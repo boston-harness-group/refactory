@@ -78,6 +78,7 @@ from types import SimpleNamespace
 from typing import Any
 
 from refactory_dsh import (adversarial as _adversarial, claim_check as _claim_check,
+                           create_ops as _create_ops,
                            empty_input as _empty_input, hygiene as _hygiene,
                            input_guard as _input_guard, input_probe as _input_probe,
                            reach_scan as _reach_scan, success_author as _success_author)
@@ -85,10 +86,75 @@ from refactory_dsh import (adversarial as _adversarial, claim_check as _claim_ch
 #: The typed findings about the mode that a repair can fix: what a send-back may list
 #: (`_run_stages`), what `create_ops.smoke_failure` sends back as it is, and never a
 #: platform error (`_is_platform_error`). Not a plain error (a stopped run, a crash in
-#: the check), a budget, or a write into the person's input.
+#: the check), a budget, or a write into the person's input. An edit's change to a frozen
+#: knob is one (`create_ops.FrozenKnobChanged`): its text quotes knob names and values the
+#: mode chose, so it must never be classified by its words (`evidence.failure_kind`).
 FINDINGS = (_success_author.ExpectedAnswerFinding, _empty_input.Finding, _adversarial.Finding,
             _claim_check.Finding, _hygiene.Finding, _input_guard.InputCopyChanged,
-            _reach_scan.ReachedOutside, _input_probe.ProbeFinding)
+            _reach_scan.ReachedOutside, _input_probe.ProbeFinding,
+            _create_ops.FrozenKnobChanged)
+
+#: The gates, as a send-back names its one to the builder (`gate_line`), in the order one
+#: is picked when a send-back holds findings of several (`first_gate`): what is unsafe
+#: first, then what does not load, then what does not run, then what is not honest, and
+#: last what only a reviewer or the judge found. The one place the labels are written.
+GATES = ("SAFE", "SOUND", "RUNS", "HONEST", "REVIEW")
+
+#: The gate each stage of the package check belongs to, when its finding's type says
+#: nothing finer (`_gate_for`).
+STAGE_GATES: dict[str, str] = {
+    "structure": "SOUND", "smoke": "RUNS", "empty-input": "RUNS",
+    "adversarial": "HONEST", "claim": "HONEST", "platform": "HONEST",
+    "authored": "HONEST", "probe": "SAFE", "qa": "HONEST",
+}
+
+#: How a send-back's text names its gate: one line, added after the failure is classified
+#: (`design_ops`), so no classifier reads it as part of what failed.
+GATE_PREFIX = "Gate: "
+
+
+def first_gate(gates: Any) -> str:
+    """The one gate of a send-back that holds findings of several: the first in `GATES`."""
+    found = [gate for gate in gates if gate in GATES]
+    return min(found, key=GATES.index) if found else ""
+
+
+def gate_line(gate: str) -> str:
+    """The line that tells the builder a send-back's gate; empty without one."""
+    return f"{GATE_PREFIX}{gate}" if gate else ""
+
+
+def without_gate_line(text: str) -> str:
+    """``text`` without its gate line: what the check said, as it was classified."""
+    lines = str(text).splitlines()
+    kept = [line for line in lines
+            if not (line.startswith(GATE_PREFIX) and line[len(GATE_PREFIX):] in GATES)]
+    return str(text) if len(kept) == len(lines) else "\n".join(kept)
+
+
+def _gate_for(stage: str, exc: BaseException | None) -> str:
+    """The gate of one failed stage of the check, one of `GATES`: by its finding's type
+    when that says more than the stage does, else the stage's own (`STAGE_GATES`)."""
+    if isinstance(exc, _create_ops.FrozenKnobChanged):
+        return "SOUND"
+    if isinstance(exc, (_reach_scan.ReachedOutside, _input_guard.InputCopyChanged,
+                        _input_guard.InputChanged, _input_probe.ProbeFinding)):
+        return "SAFE"
+    if isinstance(exc, (_claim_check.Finding, _hygiene.Finding, _adversarial.Finding,
+                        _success_author.ExpectedAnswerFinding,
+                        _create_ops.KnobMethodOverridden, _create_ops.ScoreRegressed)):
+        return "HONEST"
+    if isinstance(exc, _empty_input.Finding):
+        return "RUNS"
+    return STAGE_GATES.get(stage, "HONEST")
+
+
+def structural_gate(problems: list[str]) -> str:
+    """The gate of a structural send-back: SAFE when any of its problems is one of safety
+    (`hygiene.SafeProblem`: code that changes the platform or cannot be read), else SOUND."""
+    return first_gate(["SAFE" if isinstance(problem, _hygiene.SafeProblem) else "SOUND"
+                       for problem in problems])
+
 
 #: Where each attempt's project view is made, inside the run directory.
 ACCEPT = "accept"
@@ -549,7 +615,8 @@ def check(ctx: Any, *, attempt: str = "", beside_reviews: bool = False) -> Any:
         (Path(ctx.workdir) / ACCEPT / SELF_CHECK_PASS).unlink(missing_ok=True)
     problems = structural(ctx, view)
     if problems:
-        return result(False, problems_text(problems), stage="structure", problems=problems)
+        return result(False, problems_text(problems), stage="structure", problems=problems,
+                      gate=structural_gate(problems))
     from refactory_dsh import package_env, registry
     name = str(ctx.facts["name"])
     package_env.ensure(registry.workspace_root(view) / name)
@@ -568,7 +635,8 @@ def check(ctx: Any, *, attempt: str = "", beside_reviews: bool = False) -> Any:
             if action == "halt":
                 raise BuildLoopStop(detail) from prepass_exc
             return result(False, detail, stage="smoke",
-                          prepass=True, prepass_elapsed_s=prepass_elapsed)
+                          prepass=True, prepass_elapsed_s=prepass_elapsed,
+                          gate=_gate_for("smoke", prepass_exc))
     reused = None if self_check else _reusable(ctx, guard)
     kept: list[dict[str, Any]] = []
     only: set[str] | None = None
@@ -631,7 +699,10 @@ def check(ctx: Any, *, attempt: str = "", beside_reviews: bool = False) -> Any:
                 "status": "code_failure", "detail": detail,
                 "smoke": ctx.read_json("smoke.json", {}),
                 "revision": ctx.read_json("revision.json", None)})
-        return result(False, detail, stage=stage, **reuse)
+        # One gate a send-back: of every finding it lists, the first in `GATES`.
+        gate = first_gate([_gate_for(stage, exc),
+                           *(_gate_for(other, raised) for other, raised in also)])
+        return result(False, detail, stage=stage, gate=gate, **reuse)
     if reused is not None:
         # The self-check's platform findings on this very tree stay the attempt's: a mode
         # that passed a case here and failed it there is wrong on it (c1_rc5_1210_1246).
@@ -650,6 +721,13 @@ def check(ctx: Any, *, attempt: str = "", beside_reviews: bool = False) -> Any:
         if inconclusive_cases:
             names = "; ".join(f"{c.get('name', '?')}: {c.get('reason', '?')}" for c in inconclusive_cases)
             adversarial_detail = f"inconclusive ({names})"
+    elif cases.get("status") == "unjudged":
+        unjudged = cases.get("unjudged_cases") or []
+        if unjudged:
+            names = "; ".join(f"{c.get('name', '?')}: {c.get('reason', '?')}" for c in unjudged)
+            adversarial_detail = f"unjudged (draft: {names})"
+        else:
+            adversarial_detail = "unjudged (draft)"
     detail = (f"the package check passed: the structure is sound; the smoke of "
               f"{smoke.get('mode')} finished (score {smoke.get('score')}); the empty-input "
               f"check: {empty.get('status') or 'not run'}; the adversarial cases: "
@@ -873,8 +951,34 @@ def _run_stages(ctx: Any, view: Path, guard: Path, *, smoke: bool, only: set[str
         # whatever else failed, so a false success there is told with the rest.
         smoke_score = (ctx.read_json("smoke.json", {}) or {}).get("score")
         try:
-            create_ops.judge_adversarial(ctx, outcomes.get("adversarial"),
-                                         smoke_score=smoke_score, kept=kept)
+            adv_receipt = create_ops.judge_adversarial(ctx, outcomes.get("adversarial"),
+                                                       smoke_score=smoke_score, kept=kept)
+            # Unjudged cases: when every declared case ended inconclusive (platform
+            # failures, timeouts), re-run them once. If still unjudged after the retry,
+            # the receipt status stays "unjudged" and the delivery says it is a draft.
+            if isinstance(adv_receipt, dict) and adv_receipt.get("status") == "unjudged":
+                retry_outcome = create_ops.run_adversarial(
+                    ctx, project=view, guard=guard / "adversarial",
+                    identifier=identifier or str((ctx.read_json("smoke.json", {})
+                                                  or {}).get("mode") or ""),
+                    described=described, only=only, check_input=False,
+                    agent_nodes=agent_nodes)
+                if retry_outcome is not None:
+                    # The re-run ran after the windows above were read: the person's
+                    # input is checked against the cases' window again, before anything
+                    # is judged, so a write the re-run made goes back as any other does.
+                    window = guard / "adversarial"
+                    if (window / input_guard.BASELINE_FILE).is_file():
+                        try:
+                            input_guard.check(ctx.workdir, at=window)
+                        except input_guard.InputChanged as changed:
+                            _mark_input_changed(ctx, "adversarial", changed)
+                            return "adversarial", changed, ""
+                    again = create_ops.judge_adversarial(ctx, retry_outcome,
+                                                         smoke_score=smoke_score, kept=kept)
+                    if isinstance(again, dict) and again.get("status") == "unjudged":
+                        # Said by the delivery: these cases were run twice.
+                        ctx.write_json(_RECEIPTS["adversarial"], {**again, "rerun": True})
         except Exception as exc:  # noqa: BLE001 - a finding, judged as the smoke gate's
             if isinstance(exc, FINDINGS) or not failures:
                 failures["adversarial"] = exc
@@ -1340,6 +1444,7 @@ def main(argv: list[str] | None = None) -> int:
     with tempfile.TemporaryDirectory(prefix="refactory-pkg-view-") as _view_tmp:
         view = build_view(Path(_view_tmp) / "view", name,
                           project=Path(context["project"]), source=clone)
+        advice: list[str] = []
         problems = kept_problems(clone, context.get("keep") or ()) + create_ops.check_package(
             name, project_override=view,
             requires_data_node=bool(context.get("requires_data_node")),
@@ -1348,7 +1453,12 @@ def main(argv: list[str] | None = None) -> int:
             is_new=bool(context.get("is_new", True)),
             requires_adversarial=bool(context.get("is_new", True)),
             requires_success=context.get("requires_success") or None,
-            contract_draft=context.get("contract_draft") or None)
+            contract_draft=context.get("contract_draft") or None, advice=advice)
+    # What was a problem of a new package's README and is advice now: still said here,
+    # where the builder reads it, and never a reason to fail.
+    for line in advice:
+        if isinstance(line, create_ops.MissingSections):
+            print(f"{COMMAND}: advice (the build's check does not send it back): {line}")
     if problems:
         print(f"{COMMAND}: {len(problems)} problem(s) in {name}; the build's check would send "
               "it back for these:")

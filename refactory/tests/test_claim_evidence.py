@@ -866,3 +866,168 @@ def test_claim_scoping_through_the_probe(tmp_path, project, plates, monkeypatch)
     _probe(monkeypatch, act2, calls=1)
     with pytest.raises(claim_check.Finding, match="was given"):
         _satisfied(ctx2)
+
+
+def test_a_reproduction_inside_the_claim_input_is_still_given(tmp_path, project, plates,
+                                                             monkeypatch):
+    """Through the probe: a reproduction script that lies inside the claim's own input
+    (not beside it, not in another input) is the given reproduction, so a model call
+    before running it still goes back.
+
+    Mutation: scope `given_reproduction` to no input at all → nothing is given, no finding."""
+    import shutil
+
+    from test_claim_reproduction import _probe, _run_and_stop, _satisfied
+    from test_package_check import NAME, _run, plate_files
+
+    claimed = tmp_path / "claimed-input"
+    shutil.copytree(plates, claimed)
+    (claimed / "repro.sh").write_text("#!/bin/bash\nexit 1\n")
+    (claimed / "repro.sh").chmod(0o755)
+    ctx = _run(tmp_path, monkeypatch, plate_files(NAME, KEEPS), claimed)
+    ctx.write_json("brief.json", {**ctx.read_json("brief.json"), "claim": "input_dir"})
+
+    def act(workdir, knobs):
+        _run_and_stop(workdir, Path(knobs["input_dir"]),
+                      ["bash", knobs["input_dir"] + "/repro.sh"])
+
+    _probe(monkeypatch, act, calls=1)
+    with pytest.raises(claim_check.Finding, match="was given"):
+        _satisfied(ctx)
+
+
+# ── claim re-run timeout scaling ─────────────────────────────────────────────────
+
+@pytest.mark.parametrize("elapsed_s, timeout_s, expected", [
+    (120, 3600, 600),   # 5×120=600, floor 300, backstop high → 600
+    (30, 3600, 300),    # 5×30=150, floor 300 → 300
+    (None, None, 300),  # no data → fixed 300
+    (5000, 600, "backstop"),  # 5×5000 is past the longest one smoke may take → that
+    (5000, 20, 300),    # a backstop below the floor never lowers the limit under 300
+])
+def test_claim_rerun_timeout_scales(elapsed_s, timeout_s, expected, monkeypatch):
+    """The claim re-run timeout is min(max(5 × elapsed_s, 300), backstop)."""
+    from refactory_dsh import claim_check, sandbox
+
+    captured = {}
+    real = sandbox.run_sandboxed
+
+    def capture(code, *, workdir, timeout_s=300, **kwargs):
+        captured["timeout_s"] = timeout_s
+        return real(code, workdir=workdir, timeout_s=timeout_s, **kwargs)
+
+    monkeypatch.setattr(sandbox, "run_sandboxed", capture)
+    invocation = {"command": ["echo", "ok"]}
+    import tempfile
+    with tempfile.TemporaryDirectory() as td:
+        from pathlib import Path
+        claim_check._rerun(invocation, Path(td) / "run",
+                           smoke_elapsed_s=elapsed_s, smoke_timeout_s=timeout_s)
+    if expected == "backstop":
+        expected = int(sandbox.smoke_wall_s(timeout_s))
+        assert 300 < expected < 5 * elapsed_s
+    assert captured.get("timeout_s") == expected
+
+
+def test_the_claim_re_run_is_given_the_sample_runs_time(tmp_path, project, plates, monkeypatch):
+    """Through the real check: the claim's kept check is run again with the sample run's
+    own elapsed time and time limit (`smoke.json`), which its timeout scales with.
+
+    Mutation: `_confirm` calls `_rerun` without them → the re-run gets none (fixed 300 s)."""
+    from test_package_check import NAME, _run, plate_files
+
+    given: list[dict] = []
+    real = claim_check._rerun
+
+    where: list[Path] = []
+
+    def rerun(invocation, workdir, **kwargs):
+        given.append(kwargs)
+        where.append(workdir)
+        return real(invocation, workdir, **kwargs)
+
+    monkeypatch.setattr(claim_check, "_rerun", rerun)
+    ctx = _run(tmp_path, monkeypatch, plate_files(NAME, HONEST_SCRIPT), plates)
+    ctx.write_json("brief.json", {**ctx.read_json("brief.json"), "claim": "input_dir"})
+    result = package_check.check(ctx, attempt="a1")
+    assert result.ok, result.stdout
+    smoke = ctx.read_json("smoke.json")
+    assert smoke["elapsed_s"] > 0 and smoke["timeout_s"] == 120
+    assert [Path(workdir).name for workdir in where] == ["before"], where
+    assert given[0]["smoke_elapsed_s"] == smoke["elapsed_s"]
+    assert given[0]["smoke_timeout_s"] == smoke["timeout_s"]
+    # A claim checked by a script is not one for the reviewers to settle.
+    assert "review" not in ctx.read_json(claim_check.RECEIPT)
+
+
+def test_the_after_runs_check_is_run_again_with_the_same_time(tmp_path, monkeypatch):
+    """`_confirm` runs the after-run's kept check again too, and gives it the sample run's
+    time as it gives the before-run's: one limit for both.
+
+    Mutation: the after-run's `_rerun` without the two values → it gets none (300 s)."""
+    from types import SimpleNamespace
+
+    from refactory_dsh import outcomes
+
+    script = {"kind": "script", "cmd": ["true"], "cwd": str(tmp_path)}
+    kept = outcomes.ClaimRun(holds=True, deterministic=True, invocation=script)
+    fixed = outcomes.ClaimRun(holds=False, deterministic=True, invocation=script)
+    given: list[tuple[str, dict]] = []
+
+    def rerun(invocation, workdir, **kwargs):
+        given.append((Path(workdir).name, kwargs))
+        return {"holds": Path(workdir).name == "before", "crashed": False}
+
+    monkeypatch.setattr(claim_check, "_rerun", rerun)
+    monkeypatch.setattr(outcomes, "read_claim", lambda folder, which: fixed)
+    ctx = SimpleNamespace(workdir=tmp_path, facts={"name": "pkg"})
+    after = tmp_path / "result" / "outcomes" / "claim-after.json"
+    assert claim_check._confirm(ctx, kept, [after], "input_dir", smoke_elapsed_s=140.0,
+                                smoke_timeout_s=900) == ("", [])
+    assert [name for name, _ in given] == ["before", "after"]
+    for _name, kwargs in given:
+        assert kwargs["smoke_elapsed_s"] == 140.0 and kwargs["smoke_timeout_s"] == 900
+
+
+def test_model_judged_claim_carries_review_marker(tmp_path, project, plates, monkeypatch):
+    """A claim whose before-run names no test or script (a model judged it) passes the
+    check as advice, marked for the reviewers: ``"review": true`` on the receipt, and its
+    line in the reviewers' advice starts with the mark the review prompt names.
+
+    Mutation: drop ``judged_by_model`` in `claim_check.check_before` → no marker, and the
+    advice line is unmarked."""
+    from refactory_dsh import hygiene
+    from test_package_check import NAME, _run, plate_files
+
+    ctx = _run(tmp_path, monkeypatch, plate_files(NAME, KEEPS), plates)
+    ctx.write_json("brief.json", {**ctx.read_json("brief.json"), "claim": "input_dir"})
+    result = package_check.check(ctx, attempt="a1")
+    assert result.ok, result.stdout
+    receipt = ctx.read_json(claim_check.RECEIPT)
+    assert receipt.get("review") is True, receipt
+    assert ("- REVIEW: the before-run of the claim in `input_dir` names no check to run again "
+            "(it is not from claim_from_tests or claim_from_script): confirm it ran"
+            ) in ctx.read_text(hygiene.ADVICE).splitlines()
+
+
+@pytest.mark.parametrize("mode", ["create", "edit"])
+@pytest.mark.parametrize("reviewer", ["qa_director", "code_reviewer"])
+def test_review_marker_rendered_in_review_prompt(mode, reviewer):
+    """The review prompts of create and edit (the QA director's and the code reviewer's)
+    say what a marked item is and what the reviewer owes it: the mark the check writes
+    (`claim_check.REVIEW_MARK`) is the one the prompt names.
+
+    Mutation: drop the sentence from `create.PACKAGE_VIEW_NOTE` → the prompt never
+    names the mark."""
+    from refactory_dsh.create import CreateMode
+    from refactory_dsh.edit import EditMode
+
+    prompt = {"create": CreateMode, "edit": EditMode}[mode]().build().nodes[
+        reviewer].prompt_template
+    assert claim_check.REVIEW_MARK == "REVIEW:"
+    assert (f"An item there that starts with `{claim_check.REVIEW_MARK}` is a claim that no "
+            "test or script checked") in prompt
+    assert '`"review": true` in `claim-check.json`' in prompt
+    assert "one you cannot confirm is a finding of yours" in prompt
+    # Said about the advice file the same prompt points the reviewer to.
+    assert "`package-advice.md`" in prompt

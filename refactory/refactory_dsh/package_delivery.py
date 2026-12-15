@@ -188,11 +188,13 @@ def report_created(ctx: Any, *, require: Any = judged_complete) -> dict[str, Any
     from refactory_dsh.paths import project_for_nodes
 
     found, commit, _where = _kept(ctx)
-    draft = delivery.draft_fact(ctx)
-    if draft:
+    stopped = delivery.draft_fact(ctx)
+    if stopped:
         require_current_evidence(ctx)
     else:
         require(ctx)
+    # Reviewed and judged, but its trial cases were never judged: a draft all the same.
+    draft = stopped or unjudged_draft(Path(ctx.workdir))
     name = str(ctx.facts["name"])
     view = package_check.build_view(package_check.view_root(ctx, "report"), name,
                                     project=project_for_nodes(), repo=Path(found.path),
@@ -282,7 +284,7 @@ def install_package(ctx: Any) -> dict[str, Any]:
     # As design's delivery does: a correction that lost a section of design.md the run's
     # record is read from is undone.
     _validate_design_after_corrections(Path(ctx.workdir))
-    draft = delivery.draft_fact(ctx)
+    draft = delivery.draft_fact(ctx) or unjudged_draft(Path(ctx.workdir))
     if draft:
         return _deliver_draft(ctx, draft, name, project, found, commit, kept, shared)
     _conflict_result = None
@@ -418,6 +420,28 @@ def smoke_facts(ctx: Any) -> dict[str, Any]:
                       "revision_note": revision.get("note") or (
                           f"compared with {revision['revision_of']}: {before} → {after}")})
     return facts
+
+
+def unjudged_draft(workdir: Path) -> dict[str, Any] | None:
+    """The draft a package is delivered as when none of its trial cases could be judged.
+
+    The package check ran every declared case, twice when its receipt says ``rerun``, and
+    each run ended unjudged (stopped, or it could not run:
+    `create_ops.judge_adversarial` records ``unjudged`` with each case's reason). Nothing shows the tool wrong, so nothing goes back to the builder;
+    nothing shows it right on those cases either, so it is not installed as checked: the
+    delivery is a draft whose reason lists each unjudged case with why. None when the
+    cases were judged, or none were declared.
+    """
+    receipt = _read_receipt(workdir / "adversarial.json")
+    if receipt.get("status") != "unjudged":
+        return None
+    cases = [case for case in receipt.get("unjudged_cases") or [] if isinstance(case, dict)]
+    listed = "; ".join(f"{case.get('name') or '?'}: {case.get('reason') or 'no reason kept'}"
+                       for case in cases)
+    return {"reason": "none of its trial cases could be judged"
+                      + (", after one re-run of each" if receipt.get("rerun") else "")
+                      + (f" ({listed})" if listed else ""),
+            "unresolved": []}
 
 
 def _deliver_draft(ctx: Any, draft: dict[str, Any], name: str, project: Path,

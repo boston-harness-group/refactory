@@ -102,17 +102,55 @@ def test_a_sound_package_passes_and_its_receipts_are_the_runs(tmp_path, project,
     assert not (ctx.workdir / input_guard.BASELINE_FILE).exists()
 
 
-def test_a_readme_problem_goes_back_before_anything_runs(tmp_path, project, plates,
+#: A new package's README with its run command and nothing on its outputs or its limits.
+_NO_SECTIONS = (f"# {NAME}\n\nIt summarises.\n\n"
+                f"## Usage\nRun `refactory run {NAME}/plate --knob input_dir=<folder>`.\n")
+
+
+def test_a_readme_missing_sections_is_advice_not_a_problem(tmp_path, project, plates,
+                                                           monkeypatch):
+    """A new package whose only README issue is missing sections: `check_package` has no
+    problem and one advice line, the reviewers' advice holds that line, and the whole
+    check passes (nothing goes back).
+
+    Mutation: `problems.extend(readme_issues)` for a new package again in
+    `create_ops.check_package` → a problem, no advice line, and the check fails."""
+    from refactory_dsh import hygiene
+
+    ctx = _run(tmp_path, monkeypatch, {**plate_files(NAME, REFUSES), "README.md": _NO_SECTIONS},
+               plates)
+    view = package_check.attempt_view(ctx, "a0")
+    advice: list[str] = []
+    problems = create_ops.check_package(
+        NAME, project_override=view, requires_input=("input_dir",),
+        requires_adversarial=True, advice=advice)
+    assert problems == []
+    [line] = [line for line in advice if "README" in line]
+    assert line.startswith("the README is missing sections on: its outputs, its limits")
+    result = package_check.check(ctx, attempt="a1")
+    assert result.ok and result.payload["stage"] == "pass", result.stdout
+    assert f"- {line}" in ctx.read_text(hygiene.ADVICE).splitlines()
+
+
+def test_a_missing_readme_goes_back_before_anything_runs(tmp_path, project, plates,
                                                          monkeypatch):
-    files = {**plate_files(NAME, REFUSES), "README.md": "# plate_pkg\n\nIt summarises.\n"}
+    """"No README" stays a problem of the package's structure (gate ``sound``), told
+    before anything runs."""
+    files = {k: v for k, v in plate_files(NAME, REFUSES).items() if k != "README.md"}
     ctx = _run(tmp_path, monkeypatch, files, plates)
     ctx.write_json("smoke.json", {"status": "pass", "note": "an earlier attempt's"})
     ran = []
     monkeypatch.setattr(create_ops, "smoke", lambda *a, **k: ran.append(1))
+    advice: list[str] = []
+    problems = create_ops.check_package(
+        NAME, project_override=package_check.attempt_view(ctx, "a0"),
+        requires_input=("input_dir",), requires_adversarial=True, advice=advice)
+    assert any(problem.startswith("the package has no README.md") for problem in problems)
+    assert not [line for line in advice if "README" in line]
     result = package_check.check(ctx, attempt="a1")
     assert not result.ok and result.returncode == 1
-    assert result.payload["stage"] == "structure"
-    assert "README is missing sections" in result.stdout
+    assert result.payload["stage"] == "structure" and result.payload["gate"] == "SOUND"
+    assert "the package has no README.md" in result.stdout
     assert result.stdout.startswith("the package check found these problems")
     # The earlier attempt's receipt is moved aside, never left beside this one's evidence.
     assert ran == [] and not ctx.exists("smoke.json")
@@ -841,6 +879,12 @@ def test_the_view_imports_siblings_and_shadows_the_installed_version(tmp_path, p
     assert not (registry.workspace_root(view) / NAME).is_symlink()
 
 
+#: How the builder's own command says a new package's README lacks section headings: a
+#: line of advice, never one of the problems it lists.
+_README_ADVICE = ("advice (the build's check does not send it back): the README is missing "
+                  "sections on:")
+
+
 def test_the_builders_command_checks_its_working_tree(tmp_path, project, monkeypatch):
     """`refactory-package-check` on the builder's PATH checks the clone's files as they
     are, uncommitted ones too, with the brief's requirements, and says what is wrong."""
@@ -870,7 +914,10 @@ def test_the_builders_command_checks_its_working_tree(tmp_path, project, monkeyp
     done = subprocess.run([str(command)], cwd=clone, env=env, capture_output=True, text=True,
                           timeout=300, check=False)
     assert done.returncode == 1
-    assert "README is missing sections" in done.stdout
+    # A README with no run command is a problem; its missing section headings are not.
+    assert "the README shows no command that runs the mode" in done.stdout
+    assert "1 problem(s)" in done.stdout
+    assert _README_ADVICE in done.stdout and f"- {_README_ADVICE}" not in done.stdout
     (clone / "README.md").write_text(plate_files(NAME, REFUSES)["README.md"])
     (clone / adversarial.FILE).unlink()  # a new package must declare its cases
     done = subprocess.run([str(command)], cwd=clone, env=env, capture_output=True, text=True,
@@ -920,11 +967,18 @@ def test_the_builders_command_follows_create_or_edit_on_the_readme(tmp_path, pro
                           {"name": NAME, "acceptance": "package", "revision_of": revision_of})
     context = json.loads((tmp_path / "node" / package_check.CONTEXT).read_text())
     assert context["is_new"] is blocks
-    done = subprocess.run([str(tmp_path / "node" / "bin" / package_check.COMMAND)], cwd=clone,
+    command = tmp_path / "node" / "bin" / package_check.COMMAND
+    if os.environ.get("PYTHONPATH"):
+        # From a worktree that is not installed: without `-I`, so PYTHONPATH is read.
+        command.write_text(command.read_text().replace(" -I ", " "))
+    done = subprocess.run([str(command)], cwd=clone,
                           env={**os.environ, "PATH": prepared["env"]["PATH"]},
                           capture_output=True, text=True, timeout=300, check=False)
     assert done.returncode == (1 if blocks else 0), done.stdout + done.stderr
-    assert ("README is missing sections" in done.stdout) is blocks
+    # A create's README must show its run command; its missing section headings are
+    # advice on either. An edit's README blocks nothing.
+    assert ("the README shows no command that runs the mode" in done.stdout) is blocks
+    assert (_README_ADVICE in done.stdout) is blocks
 
 
 def test_the_clone_gets_the_command_only_on_a_package_run(tmp_path, monkeypatch):
@@ -2193,8 +2247,9 @@ def test_an_inconclusive_case_is_a_warning_and_does_not_fail_the_self_check(
     monkeypatch.setattr(sandbox, "smoke", stopped)
     own = package_check.check(ctx, attempt="a1" + package_check.SELF_CHECK)
     assert own.ok, own.stdout
-    assert own.payload["adversarial"]["status"] == "inconclusive"
-    assert "the adversarial cases: inconclusive" in own.stdout
+    # Its only case was never judged, in two runs of it: the receipt says unjudged.
+    assert own.payload["adversarial"]["status"] == "unjudged"
+    assert "the adversarial cases: unjudged (draft: " in own.stdout
     assert "an adversarial case was inconclusive" in capsys.readouterr().err
     calls = _counting_smokes(monkeypatch)
     result = package_check.check(ctx, attempt="a1")
@@ -2219,7 +2274,8 @@ def test_a_case_that_cannot_be_set_up_is_inconclusive_not_a_failure(
     monkeypatch.setattr(input_guard, "copy", failing_copy)
     result = package_check.check(ctx, attempt="a1" + package_check.SELF_CHECK)
     assert result.ok, result.stdout
-    assert result.payload["adversarial"]["status"] == "inconclusive"
+    # Its only case could not be set up, in two tries: the receipt says unjudged.
+    assert result.payload["adversarial"]["status"] == "unjudged"
     receipt = ctx.read_json(adversarial.RECEIPT)
     case = receipt["cases"][0]
     assert case["status"] == "inconclusive" and case["ran"] is True
@@ -3109,3 +3165,168 @@ def test_blocked_writes_of_several_runs_are_one_line(tmp_path):
     assert warnings[0].startswith("advisory: the confinement blocked 3 calls")
     assert "/opt/x0" in warnings[0] and "/opt/x1" in warnings[0] and "(and 1 more)" in warnings[0]
     assert "Recorded in smoke.json, platform-cases.json" in warnings[0]
+
+
+def _stopped_cases(monkeypatch, *, first_only: bool = False) -> list[str]:
+    """Make each adversarial case's run end stopped by the platform (every run of it, or
+    only its first with ``first_only``); returns the case runs made, by folder."""
+    runs: list[str] = []
+    real = sandbox.smoke
+
+    def smoke(identifier, workdir, **kwargs):
+        if "smoke-adversarial" not in str(workdir):
+            return real(identifier, workdir, **kwargs)
+        runs.append(str(workdir))
+        if first_only and len(runs) > 1:
+            return real(identifier, workdir, **kwargs)
+        return sandbox.SandboxResult(ok=False, timed_out=True, returncode=-9,
+                                     timeout_kind="inactivity", elapsed_s=300.0)
+
+    monkeypatch.setattr(sandbox, "smoke", smoke)
+    return runs
+
+
+def test_cases_that_all_end_unjudged_run_once_more_and_are_then_unjudged(
+        tmp_path, project, plates, monkeypatch):
+    """Every declared case ended unjudged (stopped by the platform): the cases run once
+    more, and when that run is unjudged too the receipt says ``unjudged`` with each case
+    and its reason, and the check's result says it is a draft and lists them. Never a
+    send-back.
+
+    Mutation: drop the re-run in `package_check._run_stages` → one case run, not two.
+    Mutation: `"inconclusive"` for all-unjudged in `create_ops.judge_adversarial` → no
+    ``unjudged`` status and no list."""
+    ctx = _run(tmp_path, monkeypatch, plate_files(NAME, REFUSES), plates)
+    runs = _stopped_cases(monkeypatch)
+    result = package_check.check(ctx, attempt="a1" + package_check.SELF_CHECK)
+    assert result.ok, result.stdout
+    assert len(runs) == 2, runs  # the one declared case, and its one re-run
+    receipt = ctx.read_json(adversarial.RECEIPT)
+    assert receipt["status"] == "unjudged"
+    assert receipt["unjudged_cases"] == [{
+        "name": "a folder with no plate CSV",
+        "reason": "the case 'a folder with no plate CSV' was stopped before it ended"}]
+    assert ("the adversarial cases: unjudged (draft: a folder with no plate CSV: the case "
+            "'a folder with no plate CSV' was stopped before it ended)") in result.stdout
+
+
+def test_cases_judged_on_their_re_run_pass(tmp_path, project, plates, monkeypatch):
+    """The re-run is a real second chance: cases the platform stopped the first time and
+    that are judged the second time pass as judged, and nothing is a draft.
+
+    Mutation: judge the first outcome again instead of the re-run's → still unjudged."""
+    from refactory_dsh import package_delivery
+
+    ctx = _run(tmp_path, monkeypatch, plate_files(NAME, REFUSES), plates)
+    runs = _stopped_cases(monkeypatch, first_only=True)
+    result = package_check.check(ctx, attempt="a1" + package_check.SELF_CHECK)
+    assert result.ok, result.stdout
+    assert len(runs) == 2, runs
+    receipt = ctx.read_json(adversarial.RECEIPT)
+    assert receipt["status"] == "pass" and "unjudged_cases" not in receipt
+    assert "the adversarial cases: pass" in result.stdout
+    assert package_delivery.unjudged_draft(ctx.workdir) is None
+
+
+def test_a_package_whose_cases_were_never_judged_is_delivered_as_a_draft(
+        tmp_path, project, plates, monkeypatch):
+    """The delivery of a package whose trial cases all stayed unjudged: a draft, not
+    installed, whose note and README say so and list each unjudged case with its reason.
+
+    Mutation: drop `unjudged_draft` from `package_delivery.install_package` → installed."""
+    from refactory_dsh import package_delivery
+
+    ctx = _run(tmp_path, monkeypatch, plate_files(NAME, REFUSES), plates)
+    _stopped_cases(monkeypatch)
+    assert package_check.check(ctx, attempt="a1").ok
+    case = ("a folder with no plate CSV: the case 'a folder with no plate CSV' was stopped "
+            "before it ended")
+    draft = package_delivery.unjudged_draft(ctx.workdir)
+    assert draft == {"unresolved": [], "reason": (
+        f"none of its trial cases could be judged, after one re-run of each ({case})")}
+    # The report says it is a draft before anything is delivered (`report_created`).
+    repo = tmp_path / "package-repo"
+    monkeypatch.setattr(package_delivery, "_kept", lambda ctx: (
+        SimpleNamespace(path=str(repo)), str(ctx.facts["commit"]), "<the branch>"))
+    from refactory_dsh import repo_change
+    monkeypatch.setattr(repo_change, "report",
+                        lambda ctx, name, payload, record=False: payload)
+    created = json.loads(package_delivery.report_created(ctx, require=lambda ctx: None)["created"])
+    assert created["draft"] is True and case in created["draft_reason"]
+    assert created["installed"] is False
+    monkeypatch.setattr(package_delivery, "_kept", lambda ctx: (None, "a" * 40, "<the branch>"))
+    produced = package_delivery.install_package(ctx)
+    assert produced["install_result"] == package_delivery.DELIVERED_DRAFT
+    assert "delivered as draft" in produced["install_note"] and case in produced["install_note"]
+    assert not (registry.workspace_root(project) / NAME).exists()
+    readme = (Path(produced["draft_path"]) / "README.md").read_text()
+    assert f"This package was delivered as a draft: none of its trial cases could be judged, " \
+           f"after one re-run of each ({case})." in readme
+    report = ctx.read_json("create.json")
+    assert report["draft"] is True and report["installed"] is False
+    assert case in report["draft_reason"]
+
+
+def test_the_draft_says_re_run_only_when_the_cases_were_run_again(tmp_path):
+    """The delivery says "after one re-run" only when the check's receipt says the cases
+    were run again (``rerun``), and nothing is a draft when they were judged."""
+    from refactory_dsh import package_delivery
+
+    case = {"name": "an empty folder", "reason": "the case was stopped before it ended"}
+    receipt = tmp_path / "adversarial.json"
+    receipt.write_text(json.dumps({"status": "unjudged", "unjudged_cases": [case]}))
+    listed = "(an empty folder: the case was stopped before it ended)"
+    assert package_delivery.unjudged_draft(tmp_path)["reason"] == (
+        f"none of its trial cases could be judged {listed}")
+    receipt.write_text(json.dumps({"status": "unjudged", "unjudged_cases": [case],
+                                   "rerun": True}))
+    assert package_delivery.unjudged_draft(tmp_path)["reason"] == (
+        f"none of its trial cases could be judged, after one re-run of each {listed}")
+    receipt.write_text(json.dumps({"status": "inconclusive", "cases": [case]}))
+    assert package_delivery.unjudged_draft(tmp_path) is None
+
+
+@pytest.mark.parametrize("when", ["first", "re-run"])
+def test_a_write_into_the_input_during_a_case_goes_back_whichever_run_made_it(
+        when, tmp_path, project, plates, monkeypatch):
+    """A write into the person's input while an adversarial case runs is a SAFE send-back,
+    in the case's first run and in its re-run alike: the re-run happens after the check
+    read its input windows, so the cases' window is read again after it.
+
+    Mutation: drop the window check after the re-run in `package_check._run_stages` → a
+    write during the re-run passes, as unjudged."""
+    ctx = _run(tmp_path, monkeypatch, plate_files(NAME, REFUSES), plates)
+    runs: list[str] = []
+    real = sandbox.smoke
+
+    def smoke(identifier, workdir, **kwargs):
+        if "smoke-adversarial" not in str(workdir):
+            return real(identifier, workdir, **kwargs)
+        runs.append(str(workdir))
+        if len(runs) == (1 if when == "first" else 2):
+            (Path(plates) / "written-by-the-run.csv").write_text("well,value\nX1,0.9\n")
+        return sandbox.SandboxResult(ok=False, timed_out=True, returncode=-9,
+                                     timeout_kind="inactivity", elapsed_s=300.0)
+
+    monkeypatch.setattr(sandbox, "smoke", smoke)
+    result = package_check.check(ctx, attempt="a1" + package_check.SELF_CHECK)
+    assert len(runs) == (1 if when == "first" else 2)
+    assert not result.ok and result.payload["gate"] == "SAFE", result.stdout
+    assert "modified the person's input" in result.stdout
+    assert "written-by-the-run.csv" in result.stdout
+    if when == "re-run":
+        assert result.payload["stage"] == "adversarial"
+        assert result.stdout.startswith("the adversarial cases' run modified the person's input")
+        assert ctx.read_json(adversarial.RECEIPT)["status"] == "input_changed"
+
+
+def test_check_result_carries_gate_on_failure(tmp_path, project, plates, monkeypatch):
+    """A failed check result carries its one gate in ``payload["gate"]``; its own output,
+    which is what gets classified, does not name it (the line the builder reads is added
+    by the build loop, after classification)."""
+    files = {k: v for k, v in plate_files(NAME, REFUSES).items() if k != "README.md"}
+    ctx = _run(tmp_path, monkeypatch, files, plates)
+    result = package_check.check(ctx, attempt="a1")
+    assert not result.ok
+    assert result.payload["gate"] == "SOUND" and result.payload["gate"] in package_check.GATES
+    assert package_check.GATE_PREFIX not in result.stdout

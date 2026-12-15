@@ -2739,6 +2739,11 @@ def nonstandard_task_score_advice(root: Path) -> list[str]:
     return advice
 
 
+class MissingSections(str):
+    """`readme_problems`' line for a README that lacks section headings: advice for a new
+    package (`check_package`), told from "no README" by its type, not by its words."""
+
+
 def readme_problems(root: Path) -> list[str]:
     """Every reason a package's README is not fit for admission (C13).
 
@@ -2798,10 +2803,10 @@ def readme_problems(root: Path) -> list[str]:
         if not matched:
             missing.append(label)
     if missing:
-        return [
+        return [MissingSections(
             f"the README is missing sections on: {', '.join(missing)}; every package's "
             "README must cover what it does, how to run it, its outputs and its limits"
-        ]
+        )]
     return []
 
 
@@ -3020,7 +3025,14 @@ def check_package(
     problems.extend(unfeedable_data_node_problems(root))
     readme_issues = readme_problems(root)
     if is_new:
-        problems.extend(readme_issues)
+        # "No README" and "could not be read" are SOUND problems; missing section
+        # headings (`MissingSections`) are advice for the reviewers (`hygiene.advise`, by
+        # the caller) and for the builder's own command, never a send-back.
+        problems.extend(issue for issue in readme_issues
+                        if not isinstance(issue, MissingSections))
+        if advice is not None:
+            advice.extend(issue for issue in readme_issues
+                          if isinstance(issue, MissingSections))
     elif readme_issues:
         from refactory_dsh import target_guard
         target_guard.warn(f"README (non-blocking): {'; '.join(readme_issues)}")
@@ -4758,8 +4770,20 @@ def judge_adversarial(ctx: Any, ran: dict[str, Any] | None, *, smoke_score: Any,
         receipt.update(status="finding", reason=all_reasons[0] if all_reasons else "")
         ctx.write_json(adversarial.RECEIPT, receipt)
         raise adversarial.Finding(receipt)
-    receipt["status"] = ("pass" if all(r["status"] == "pass" for r in results)
-                         else "inconclusive")
+    if all(r["status"] == "pass" for r in results):
+        receipt["status"] = "pass"
+    elif all(r["status"] == "inconclusive" for r in results) and results:
+        # Every declared case ended unjudged (platform failures, timeouts). The delivery
+        # says it is a draft and lists each unjudged case with its reason. Never a
+        # send-back; today it passes through as "inconclusive".
+        unjudged_cases = [
+            {"name": str(r.get("name", "?")), "reason": str(r.get("reason", "?"))}
+            for r in results if r.get("status") == "inconclusive"
+        ]
+        receipt["status"] = "unjudged"
+        receipt["unjudged_cases"] = unjudged_cases
+    else:
+        receipt["status"] = "inconclusive"
     ctx.write_json(adversarial.RECEIPT, receipt)
     return receipt
 
@@ -4831,6 +4855,20 @@ def _input_knobs(ctx: Any, source: Any) -> tuple[str, ...]:
     named = _requires_input_names(ctx.facts.get("requires_input"))
     declared = run_inputs.declared(source)
     return named if declared is None else tuple(name for name in named if name in declared)
+
+
+class FrozenKnobChanged(ValueError):
+    """The revision changed a frozen knob: a SOUND gate finding, typed."""
+
+
+class KnobMethodOverridden(ValueError):
+    """The revision overrides the mode's own knob methods (and changed no frozen knob):
+    typed for its gate (HONEST), and judged as any plain failure of the smoke is."""
+
+
+class ScoreRegressed(ValueError):
+    """The revision scores lower than the mode it revises: typed for its gate (HONEST),
+    and judged as any plain failure of the smoke is."""
 
 
 def _frozen_knob_verdicts(source: Any, revised: Any, constructed: Any = None, *,
@@ -5069,7 +5107,8 @@ def _revision(
                 f"{', '.join(overridden)}. These methods report and set knob values, so an "
                 "override can hide a frozen knob's real value from this check; declare "
                 "knobs in declare() and read them with ctx.knob() instead")
-        raise ValueError(". Also, ".join(said))
+        raise (FrozenKnobChanged if frozen_changed else KnobMethodOverridden)(
+            ". Also, ".join(said))
     if frozen_emptied:
         from refactory_dsh import hygiene
 
@@ -5117,7 +5156,7 @@ def _revision(
                 file=sys.stderr,
             )
         else:
-            raise ValueError(
+            raise ScoreRegressed(
                 f"the revision scores {after} where {revision} scores {before}, so it is not "
                 "an improvement; pass `--knob allow_regression=1` if that is intended"
             )
