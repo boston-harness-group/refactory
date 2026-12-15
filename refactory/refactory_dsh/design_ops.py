@@ -3263,7 +3263,7 @@ def _package_self_check(ctx: Any, command: str, prev_record: dict[str, Any],
         problems = package_check.self_check(ctx, f"{attempt}{package_check.SELF_CHECK}")
         result = SimpleNamespace(
             ok=not problems, stdout=package_check.problems_text(problems) if problems else "",
-            payload={"stage": "structure", "gate": package_check.STAGE_GATES["structure"]}
+            payload={"stage": "structure", "gate": package_check.structural_gate(problems)}
             if problems else {"stage": "pass"})
     else:
         result = package_check.check(ctx, attempt=f"{attempt}{package_check.SELF_CHECK}")

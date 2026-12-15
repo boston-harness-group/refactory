@@ -710,33 +710,38 @@ def test_no_gate_line_is_a_word_a_classifier_knows(gate):
     assert create_ops.blocking_findings(line) == []
 
 
+@pytest.mark.parametrize("change, gate", [("no-readme", "SOUND"), ("ships-pth", "SAFE")])
 @pytest.mark.parametrize("fix_round", ["", "review"])
-def test_self_check_fix_up_tells_the_builder_its_gate(fix_round, tmp_path, project, plates,
-                                                      monkeypatch):
+def test_self_check_fix_up_tells_the_builder_its_gate(fix_round, change, gate, tmp_path,
+                                                      project, plates, monkeypatch):
     """The self-check caller (`design_ops._package_self_check`), on the real check: the
     fix-up the builder reads names the gate on its second line (the verdict's reason, the
     ``validation`` fact, check.txt), the record holds it, and the finding's own words,
     which the no-progress check keys on, do not. Also in a narrow fix round, which checks
-    the structure only.
+    the structure only and gives the same gate as the whole check does: SAFE for a
+    package that ships a ``.pth`` file, SOUND for one with no README.
 
     Mutation: drop the gate from `_fixup_gate`, from the entry in `_package_self_check`
-    or from the narrow round's payload → no line, no record."""
+    or from the narrow round's payload → no line, no record.
+    Mutation: the structure stage's own gate for every narrow round → the ``.pth`` row
+    says SOUND there."""
     import json
 
     from refactory_dsh import design_ops
 
-    ctx = _no_readme(tmp_path, monkeypatch, plates)
+    ctx = _plate_run(tmp_path, monkeypatch, plates, files=_broken(change))
     if fix_round:
         ctx.facts["fix_round"] = fix_round
     verdict = design_ops._package_self_check(ctx, "refactory-package-check", {}, "", "a1")
     assert str(verdict) == "fixup"
+    told = "no README.md" if change == "no-readme" else "must not ship speedup.pth"
     for read in (verdict.reason, ctx.facts["validation"], ctx.read_text("check.txt")):
         lines = read.splitlines()
-        assert lines[0].startswith("self-check: ") and lines[1] == "Gate: SOUND", lines[:2]
-        assert read.count("Gate: ") == 1 and "no README.md" in read
+        assert lines[0].startswith("self-check: ") and lines[1] == f"Gate: {gate}", lines[:2]
+        assert read.count("Gate: ") == 1 and told in read
         _classified_alike(read)
     [entry] = [json.loads(line) for line in ctx.read_text(design_ops.SELF_CHECK_RECORD).splitlines()]
-    assert entry["gate"] == "SOUND" and entry["stage"] == "structure"
+    assert entry["gate"] == gate and entry["stage"] == "structure"
     assert "Gate" not in entry["unparsed"]
 
 
