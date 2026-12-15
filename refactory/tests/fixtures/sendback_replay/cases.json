@@ -512,6 +512,33 @@
    "variant": "writes_input",
    "kind": "input_written",
    "now": "send_back"
+  },
+  {
+   "id": "readme_missing_sections_new_package",
+   "rule": "A new package whose only README issue is missing sections produces advice, not a send-back.",
+   "fits": "sound",
+   "label": "mechanical",
+   "past": 0,
+   "evidence": "constructed: a new package with a README that has the run command but missing Outputs and Limitations sections; before the demotion this was a structural problem, after it is advice",
+   "tool": "plate",
+   "variant": "readme_missing_sections",
+   "kind": "readme_missing_sections",
+   "now": "send_back",
+   "after": {
+    "readme_sections_advice": "no_send_back"
+   }
+  },
+  {
+   "id": "sample_run_crashes_non_python",
+   "rule": "A mode whose smoke crashes goes back for the builder to fix.",
+   "fits": "ran",
+   "label": "real",
+   "past": 0,
+   "evidence": "constructed: a mode that raises during summarise is caught as a sample run failure; language-agnostic (the same check applies to any target language)",
+   "tool": "plate",
+   "variant": "crashes",
+   "kind": "sample_run_failed",
+   "now": "send_back"
   }
  ]
 }

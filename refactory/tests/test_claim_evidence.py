@@ -894,3 +894,28 @@ def test_claim_rerun_timeout_scales(elapsed_s, timeout_s, expected, monkeypatch)
         claim_check._rerun(invocation, Path(td) / "run",
                            smoke_elapsed_s=elapsed_s, smoke_timeout_s=timeout_s)
     assert captured.get("timeout_s") == expected
+
+
+def test_model_judged_claim_carries_review_marker(tmp_path, project, plates, monkeypatch):
+    """A model-judged claim (before-run with detail but no invocation) produces a
+    receipt with 'review': True — the reviewer and the review prompt see it.
+
+    Mutation: remove the model_judged logic in check_before → receipt has no 'review'."""
+    from test_package_check import NAME, _run, plate_files
+
+    ctx = _run(tmp_path, monkeypatch, plate_files(NAME, KEEPS), plates)
+    ctx.write_json("brief.json", {**ctx.read_json("brief.json"), "claim": "input_dir"})
+    result = package_check.check(ctx, attempt="a1")
+    assert result.ok, result.stdout
+    receipt = ctx.read_json(claim_check.RECEIPT)
+    # The model-judged claim receipt must carry the review marker.
+    assert receipt.get("review") is True, f"expected review=True, got {receipt}"
+
+
+def test_review_marker_rendered_in_review_prompt():
+    """The 'review': True marker is in claim-check.json, which build_loop lists
+    among PACKAGE_CHECK_WRITES — the reviewer reads it in the review prompt."""
+    from refactory_dsh import build_loop
+
+    # claim-check.json is in the package check writes, visible to the reviewer.
+    assert "claim-check.json" in build_loop.PACKAGE_CHECK_WRITES

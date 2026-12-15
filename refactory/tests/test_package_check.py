@@ -3126,10 +3126,14 @@ def test_blocked_writes_of_several_runs_are_one_line(tmp_path):
     assert "Recorded in smoke.json, platform-cases.json" in warnings[0]
 
 
-def test_unjudged_cases_produce_unjudged_receipt(tmp_path, project, plates, monkeypatch,
-                                                  capsys):
+def test_unjudged_cases_produce_unjudged_receipt_and_draft_text(
+        tmp_path, project, plates, monkeypatch, capsys):
     """When every declared adversarial case ends inconclusive, the receipt status
-    is 'unjudged' with each case's name and reason. Never a send-back."""
+    is 'unjudged' with each case's name and reason.  The check detail says it is
+    a draft and lists each unjudged case with its reason.  Never a send-back.
+
+    Mutation: revert unjudged handling in judge_adversarial → receipt has status
+    'inconclusive' and no unjudged_cases list, failing both assertions."""
     ctx = _run(tmp_path, monkeypatch, plate_files(NAME, REFUSES), plates)
     real = sandbox.smoke
 
@@ -3143,11 +3147,14 @@ def test_unjudged_cases_produce_unjudged_receipt(tmp_path, project, plates, monk
     result = package_check.check(ctx, attempt="a1" + package_check.SELF_CHECK)
     assert result.ok, result.stdout
     receipt = ctx.read_json(adversarial.RECEIPT)
-    assert receipt["status"] in ("unjudged", "inconclusive"), receipt["status"]
-    if receipt["status"] == "unjudged":
-        assert "unjudged_cases" in receipt
-        for case in receipt["unjudged_cases"]:
-            assert "name" in case and "reason" in case
+    # The receipt must say "unjudged" with the cases listed.
+    assert receipt["status"] == "unjudged", f"expected unjudged, got {receipt['status']}"
+    assert "unjudged_cases" in receipt
+    for case in receipt["unjudged_cases"]:
+        assert "name" in case and "reason" in case
+    # The check detail must say it is a draft and list the unjudged cases.
+    assert "unjudged" in result.stdout or "draft" in result.stdout, \
+        f"check detail must say draft/unjudged: {result.stdout[:200]}"
 
 
 def test_check_result_carries_gate_on_failure(tmp_path, project, plates, monkeypatch):

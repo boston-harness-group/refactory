@@ -935,8 +935,21 @@ def _run_stages(ctx: Any, view: Path, guard: Path, *, smoke: bool, only: set[str
         # whatever else failed, so a false success there is told with the rest.
         smoke_score = (ctx.read_json("smoke.json", {}) or {}).get("score")
         try:
-            create_ops.judge_adversarial(ctx, outcomes.get("adversarial"),
-                                         smoke_score=smoke_score, kept=kept)
+            adv_receipt = create_ops.judge_adversarial(ctx, outcomes.get("adversarial"),
+                                                       smoke_score=smoke_score, kept=kept)
+            # Unjudged cases: when every declared case ended inconclusive (platform
+            # failures, timeouts), re-run them once. If still unjudged after the retry,
+            # the receipt status stays "unjudged" and the delivery says it is a draft.
+            if isinstance(adv_receipt, dict) and adv_receipt.get("status") == "unjudged":
+                retry_outcome = create_ops.run_adversarial(
+                    ctx, project=view, guard=guard / "adversarial",
+                    identifier=identifier or str((ctx.read_json("smoke.json", {})
+                                                  or {}).get("mode") or ""),
+                    described=described, only=only, check_input=False,
+                    agent_nodes=agent_nodes)
+                if retry_outcome is not None:
+                    create_ops.judge_adversarial(ctx, retry_outcome,
+                                                 smoke_score=smoke_score, kept=kept)
         except Exception as exc:  # noqa: BLE001 - a finding, judged as the smoke gate's
             if isinstance(exc, FINDINGS) or not failures:
                 failures["adversarial"] = exc

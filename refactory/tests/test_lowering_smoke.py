@@ -40,12 +40,12 @@ def test_smoke_predicate_is_sole_discriminator():
         "ports": [],
         "memory": [],
     }
-    # With the predicate active, the gate gets the smoke envelope: three smokes (the new
-    # mode, its empty-input run, the revision source), each to its backstop and stop
-    # window (`sandbox.smoke_wall_s`).
+    # With the predicate active, the gate gets the smoke envelope: four smokes (the new
+    # mode, its empty-input run, the revision source, and an unjudged-case retry), each
+    # to its backstop and stop window (`sandbox.smoke_wall_s`).
     workflow = lowering.to_workflow(state, name="test_mode")
-    expected = lowering._smoke_envelope_s(state, 3)
-    assert expected > 3 * 3600 + 600
+    expected = lowering._smoke_envelope_s(state, 4)
+    assert expected > 4 * 3600 + 600
     assert workflow.nodes["smoke"].command_timeout_s == expected, (
         f"expected {expected}, got {workflow.nodes['smoke'].command_timeout_s}"
     )
@@ -90,8 +90,8 @@ def test_smoke_predicate_op_path():
         "memory": [],
     }
     workflow = lowering.to_workflow(state, name="test_mode")
-    assert workflow.nodes["smoke_op"].command_timeout_s == lowering._smoke_envelope_s(state, 3)
-    assert lowering._smoke_envelope_s(state, 3) > lowering._smoke_envelope_s(state, 2)
+    assert workflow.nodes["smoke_op"].command_timeout_s == lowering._smoke_envelope_s(state, 4)
+    assert lowering._smoke_envelope_s(state, 4) > lowering._smoke_envelope_s(state, 3)
 
 
 def test_smoke_timeout_s_out_of_range_is_refused():
@@ -242,11 +242,11 @@ def test_lowered_graph_byte_identical_smoke_modes_at_1800():
 
 
 def test_a_smoke_envelope_never_shrinks_below_its_sandboxed_runs():
-    """A smoke op or gate makes up to three sandboxed runs (the gate's: the new mode, its
-    empty-input run and the revision source). The smoke budget is an inactivity limit, so
-    each can run to its backstop and then take its stop window (`sandbox.smoke_wall_s`);
-    the envelope covers that for each run, and never shrinks below the backstop envelope
-    a command gets."""
+    """A smoke op or gate makes up to four sandboxed runs (the gate's: the new mode, its
+    empty-input run, the revision source, and an unjudged-case retry). The smoke budget
+    is an inactivity limit, so each can run to its backstop and then take its stop window
+    (`sandbox.smoke_wall_s`); the envelope covers that for each run, and never shrinks
+    below the backstop envelope a command gets."""
     import math
 
     from refactory_dsh.model import NODE_DISPATCH_OVERHEAD_S
@@ -261,7 +261,7 @@ def test_a_smoke_envelope_never_shrinks_below_its_sandboxed_runs():
                     knobs=("smoke_timeout_s",))
         per_run = math.ceil(smoke_wall_s(budget))
         assert per_run > min(4 * budget, COMMAND_BACKSTOP_S) + STOP_GRACE_S
-        assert lowering.command_timeout_s(op, state) == max(3 * per_run + 600, backstop)
-        assert lowering.command_timeout_s(gate, state) == max(3 * per_run + 600, backstop)
+        assert lowering.command_timeout_s(op, state) == max(4 * per_run + 600, backstop)
+        assert lowering.command_timeout_s(gate, state) == max(4 * per_run + 600, backstop)
     state = {"knobs": {"smoke_timeout_s": {"value": 3600}}}
-    assert lowering.command_timeout_s(gate, state) > 3 * (COMMAND_BACKSTOP_S + STOP_GRACE_S) > backstop
+    assert lowering.command_timeout_s(gate, state) > 4 * (COMMAND_BACKSTOP_S + STOP_GRACE_S) > backstop

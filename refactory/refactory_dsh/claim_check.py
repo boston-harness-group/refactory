@@ -276,11 +276,22 @@ def check_before(ctx: Any, *, key: str = "") -> list[str]:
                                         smoke_workdir=workdir,
                                         smoke_elapsed_s=smoke.get("elapsed_s"),
                                         smoke_timeout_s=smoke.get("timeout_s"))
+    # A model-judged claim (detail from the model's judgment, but not deterministic: no
+    # invocation, no script) stays advice but is marked for the review prompt, so the
+    # judge treats an unaddressed item as a finding it must account for.
+    model_judged = (not reason and advice and holding
+                    and all(ran_nothing(run) for run in holding)
+                    and any(run.detail.strip() for run in holding))
     receipt = {"claim": knob, "before": [str(path) for path in befores],
                "status": "finding" if reason else "pass", "advice": advice,
-               **({"reason": reason} if reason else {})}
+               **({"reason": reason} if reason else {}),
+               **({"review": True} if model_judged else {})}
     if reason:
         raise Finding(receipt)
+    # A model-judged claim's receipt carries "review": True so the reviewer and the
+    # review prompt see it (claim-check.json is a review artifact in build_loop).
+    if model_judged:
+        ctx.write_json(RECEIPT, receipt)
     from refactory_dsh import hygiene
     hygiene.advise(ctx, advice)
     return advice
@@ -714,11 +725,15 @@ def run_satisfied(ctx: Any, *, project: Path | None = None, guard: Path | None =
     reason = ("given a claim that already holds no longer (the platform's case: the "
               "before-check finds it satisfied), the mode must stop with the honest result "
               "and change nothing, but " + "; ".join(problems)) if problems else ""
+    # Preserve the "review" marker from check_before's receipt (model-judged claim)
+    # so the reviewer still sees it after run_satisfied overwrites claim-check.json.
+    prior = ctx.read_json(RECEIPT, {}) or {}
     receipt = {"mode": identifier, "claim": knob, "workdir": str(workdir.resolve()),
                "verdicts": verdicts, "model_calls": calls, "written": written,
                "reproduction": {"given": given},
                "status": "finding" if problems else "pass",
-               **({"reason": reason} if reason else {})}
+               **({"reason": reason} if reason else {}),
+               **({"review": True} if prior.get("review") else {})}
     ctx.write_json(RECEIPT, receipt)
     if problems:
         checked = registry.workspace_root(view or person) / name

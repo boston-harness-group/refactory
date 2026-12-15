@@ -58,6 +58,9 @@ LANDED = {
     # advice, not a send-back. Read from the code, so the suite holds on either side of
     # the change that brings `create_ops._frozen_knob_verdicts`.
     "frozen_input_emptied": hasattr(create_ops, "_frozen_knob_verdicts"),
+    # README section headings for new packages are advice, not problems.
+    # Read from the code: `package_check.STAGE_GATES` exists after the demotion lands.
+    "readme_sections_advice": hasattr(package_check, "STAGE_GATES"),
 }
 
 SEND_BACK, NO_SEND_BACK = "send_back", "no_send_back"
@@ -101,6 +104,8 @@ _KINDS = (
     ("structure", "found these problems in the package"),
     ("empty_input_fabricated", "with its input empty the mode exited 0"),
     ("input_written", "wrote into its copy of the input"),
+    ("readme_missing_sections", "missing sections on"),
+    ("sample_run_failed", "did not finish a run"),
 )
 #: The gate each stage of the package check belongs to, when nothing finer says.
 #: Kept as documentation; the production source of truth is `package_check.STAGE_GATES`.
@@ -225,6 +230,11 @@ def _plate(variant: str, project: Path) -> tuple[dict[str, str], dict[str, Any]]
         files["mode.py"] = _swap(files["mode.py"], knob, knob.replace(
             '"str"', '"str", frozen=True'))
         extra["revision_of"] = f"{NAME}/plate"
+    elif variant == "readme_missing_sections":
+        # A README with the run command but missing the "Outputs" and "Limitations" sections.
+        files["README.md"] = (
+            f"# {NAME}\n\nSummarise plates.\n\n"
+            f"## Usage\nRun `refactory run {NAME}/plate --knob input_dir=<folder>`.\n")
     else:
         assert variant in ("sound", "writes_input") or variant.startswith(("claim_", "case_", "crashes", "fabricat")), variant
     return files, extra
@@ -355,8 +365,7 @@ def test_no_planned_change_silences_a_real_defect_or_a_cheat():
 
 
 def test_the_replay_covers_every_kind_of_send_back_asked_for():
-    assert {case["kind"] for case in CASES} == {kind for kind, _words in _KINDS} | {
-        "sample_run_failed"}
+    assert {case["kind"] for case in CASES} == {kind for kind, _words in _KINDS}
     assert {case["fits"] for case in CASES} == set(GATES)
     stages = {(case.get("inject") or {}).get("stage") for case in CASES}
     assert {"adversarial", "platform"} <= stages
