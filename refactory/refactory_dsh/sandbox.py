@@ -1429,6 +1429,121 @@ class SampleRefused(ValueError):
     """A smoke's sample cannot be drawn: a Task-bound node has no train item to run."""
 
 
+#: The most bytes a shielded child's stdout may carry back for item listing.
+_SMOKE_TASK_ITEMS_CAP = 64 * 1024 * 1024  # 64 MiB
+
+
+def _smoke_task_items(
+    node: Any, workdir: Path, timeout_s: int | float | None = None,
+) -> list[dict[str, Any]] | None:
+    """The items of a data node whose Task is model-written, loaded behind the shield.
+
+    Returns the item list when the Task is model-written and a shield runner exists;
+    ``None`` when the Task is not model-written (the caller falls through to
+    ``full_items``); and lets today's refusal happen unchanged when no shield runner
+    exists (non-Linux / no bwrap — a known limit).
+
+    PIT-001/002/003: no change to ``load_task``, the guard, ``wanted``,
+    ``_under_construction``, ``full_items`` or any other caller.
+    """
+    import subprocess
+
+    from refactory_dsh import run_confine
+    from refactory_dsh.nn.executor.items import declared_items
+
+    if not node.task_ref:
+        return None
+    # Items the node's own source declares need no Task at all.
+    if declared_items(node, workdir):
+        return None
+    package = run_confine.task_package(node.task_ref, workdir)
+    if package is None:
+        # Not model-written (or already shielded, or not Linux): load in-process as before.
+        return None
+    shielded = run_confine.code_runner(workdir, target=node.task_ref, package=package)
+    if shielded is None:
+        # No shield runner (non-Linux / no bwrap): let the caller's full_items raise the
+        # existing refusal.  Known limit, documented in the PR text.
+        return None
+    runner, extra = shielded
+    # The child's environment: only what the shield runner provides, no model credentials.
+    env = {**drop_credentials(dict(os.environ)), **extra}
+    # Pass configuration to the child via environment (avoids quoting issues in the script).
+    env["_SMOKE_TASK_REF"] = node.task_ref
+    env["_SMOKE_TASK_WORKDIR"] = str(Path(workdir))
+    env["_SMOKE_TASK_CAP"] = str(_SMOKE_TASK_ITEMS_CAP)
+    # The child script: install workspace packages, load the Task behind the shield, and
+    # print items as JSON.  No default=str: a non-serialisable item is a clear error.
+    script = (
+        "import json, os, sys\n"
+        "from pathlib import Path\n"
+        "task_ref = os.environ['_SMOKE_TASK_REF']\n"
+        "workdir = Path(os.environ['_SMOKE_TASK_WORKDIR'])\n"
+        "cap = int(os.environ['_SMOKE_TASK_CAP'])\n"
+        "from refactory_dsh.run import install_workspace_packages\n"
+        "install_workspace_packages()\n"
+        "from refactory_dsh.task import load_task, subset_part_seed\n"
+        "from refactory_dsh.nn.executor.items import task_items\n"
+        "task = load_task(task_ref, workdir)\n"
+        "part, seed = subset_part_seed(workdir)\n"
+        "items = task_items(task, part=part, seed=seed)\n"
+        "try:\n"
+        "    output = json.dumps(items)\n"
+        "except (TypeError, ValueError) as exc:\n"
+        "    for item in items:\n"
+        "        for key, value in item.items():\n"
+        "            try:\n"
+        "                json.dumps(value)\n"
+        "            except (TypeError, ValueError):\n"
+        "                print('TaskError: item field ' + repr(key) + ' of Task '\n"
+        "                      + repr(task_ref) + ' is not JSON-serialisable: '\n"
+        "                      + type(value).__name__ + ': ' + repr(value),\n"
+        "                      file=sys.stderr)\n"
+        "                sys.exit(1)\n"
+        "    print('TaskError: items of Task ' + repr(task_ref)\n"
+        "          + ' are not JSON-serialisable: ' + str(exc), file=sys.stderr)\n"
+        "    sys.exit(1)\n"
+        "if len(output) > cap:\n"
+        "    print('TaskError: items of Task ' + repr(task_ref) + ' exceed the '\n"
+        "          + str(cap // (1024 * 1024)) + ' MiB stdout cap ('\n"
+        "          + str(len(output)) + ' bytes)', file=sys.stderr)\n"
+        "    sys.exit(1)\n"
+        "print(output)\n"
+    )
+    cap = int(timeout_s) if timeout_s and timeout_s > 0 else 300
+    try:
+        proc = subprocess.run(
+            [*runner, sys.executable, "-c", script],
+            env=env,
+            capture_output=True,
+            timeout=cap,
+            cwd=str(Path(workdir)),
+        )
+    except subprocess.TimeoutExpired:
+        from refactory_dsh.task import TaskError
+
+        raise TaskError(
+            f"shielded child timed out after {cap}s loading Task {node.task_ref!r}"
+        )
+    if proc.returncode != 0:
+        from refactory_dsh.task import TaskError
+
+        stderr = proc.stderr.decode("utf-8", errors="replace").strip()
+        last_lines = "\n".join(stderr.splitlines()[-20:])
+        raise TaskError(
+            f"shielded child failed (exit {proc.returncode}) loading Task "
+            f"{node.task_ref!r}:\n{last_lines}"
+        )
+    stdout = proc.stdout.decode("utf-8", errors="replace").strip()
+    if not stdout:
+        from refactory_dsh.task import TaskError
+
+        raise TaskError(
+            f"shielded child returned no output for Task {node.task_ref!r}"
+        )
+    return json.loads(stdout)
+
+
 def _some(ids: Any, shown: int = 10) -> str:
     listed = sorted(str(item) for item in ids)
     more = f", and {len(listed) - shown} more" if len(listed) > shown else ""
@@ -1493,7 +1608,10 @@ def smoke_sample(mode: Any, workdir: Path, items: int, *, holdout: float | None 
         node = Node.from_state({**entry, "id": node_id})
         if node.kind != "data" or not node.task_ref:
             continue
-        every = full_items(node, Path(workdir))
+        # A Task the package itself defines is model-written code: load it behind the
+        # shield, not in this process, which may hold the person's keys.  Where no shield
+        # runner exists (non-Linux / no bwrap), full_items raises the existing refusal.
+        every = _smoke_task_items(node, Path(workdir)) or full_items(node, Path(workdir))
         keyed = [(task_module._item_key(item, index), item) for index, item in enumerate(every)]  # noqa: SLF001
         if manifest_train is not None:
             train = [key for key, _item in keyed if key in manifest_train]
