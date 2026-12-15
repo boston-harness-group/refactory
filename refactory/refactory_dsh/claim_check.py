@@ -224,6 +224,11 @@ def _rerun(invocation: dict[str, Any], workdir: Path, *, tools: bool = False,
         return None
 
 
+#: How the reviewers' advice (`hygiene.ADVICE`) marks a claim no test or script checked:
+#: the review prompt (`create.PACKAGE_VIEW_NOTE`) tells the reviewers what to do with it.
+REVIEW_MARK = "REVIEW:"
+
+
 def check_before(ctx: Any, *, key: str = "") -> list[str]:
     """After a passing smoke: the run kept, through `outcomes`, a before-run showing the
     claim held on the brief's sample, and a deterministic check of it says the same when
@@ -238,6 +243,7 @@ def check_before(ctx: Any, *, key: str = "") -> list[str]:
     afters = _kept(workdir, f"claim-{outcomes.AFTER}.json") if befores else []
     advice: list[str] = []
     reason = ""
+    judged_by_model = False
     by_hand = _hand_written([*befores, *afters, *_kept(workdir, outcomes.VERDICT_FILE)],
                             key) if key else []
     if not befores:
@@ -276,21 +282,21 @@ def check_before(ctx: Any, *, key: str = "") -> list[str]:
                                         smoke_workdir=workdir,
                                         smoke_elapsed_s=smoke.get("elapsed_s"),
                                         smoke_timeout_s=smoke.get("timeout_s"))
-    # A model-judged claim (detail from the model's judgment, but not deterministic: no
-    # invocation, no script) stays advice but is marked for the review prompt, so the
-    # judge treats an unaddressed item as a finding it must account for.
-    model_judged = (not reason and advice and holding
-                    and all(ran_nothing(run) for run in holding)
-                    and any(run.detail.strip() for run in holding))
+            # No test or script stands behind the before-run (`_confirm` could run nothing
+            # again): the claim was judged by a model. It stays advice, marked for the
+            # reviewers (`REVIEW_MARK`), who settle it or report it as a finding.
+            judged_by_model = not reason and (
+                not holding[0].deterministic or not holding[0].invocation)
+    if judged_by_model:
+        advice = [f"{REVIEW_MARK} {line}" for line in advice]
     receipt = {"claim": knob, "before": [str(path) for path in befores],
                "status": "finding" if reason else "pass", "advice": advice,
                **({"reason": reason} if reason else {}),
-               **({"review": True} if model_judged else {})}
+               **({"review": True} if judged_by_model else {})}
     if reason:
         raise Finding(receipt)
-    # A model-judged claim's receipt carries "review": True so the reviewer and the
-    # review prompt see it (claim-check.json is a review artifact in build_loop).
-    if model_judged:
+    if judged_by_model:
+        # On the receipt too (`run_satisfied` keeps it), for whoever reads the record.
         ctx.write_json(RECEIPT, receipt)
     from refactory_dsh import hygiene
     hygiene.advise(ctx, advice)

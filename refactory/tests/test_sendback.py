@@ -16,6 +16,7 @@ from refactory_dsh.base_check import (
     _extract_summary_lines,
     _format_excused_line,
 )
+from test_package_check import plates, project  # noqa: F401 - the fixture package's fixtures
 
 
 ATTEMPT_OUTPUT = """\
@@ -323,25 +324,138 @@ def test_every_binding_reason_has_a_gate():
     assert _gate_for("adversarial", ReachedOutside(["read /other/run"])) == "safe"
     assert _gate_for("smoke", None, receipt_status="reached_outside") == "safe"
 
-    # 13. Judge's BLOCKING → REVIEW (not from the check itself)
-    assert "review" in STAGE_GATES.values() or "review" not in STAGE_GATES.values()
-    # REVIEW is for the judge only; the check never sets it.
+    # 13. Judge's BLOCKING → REVIEW: the judge's own, never a gate the check assigns.
+    assert "review" not in STAGE_GATES.values()
 
 
-def test_stop_reasons_carry_no_gate():
-    """STOP rows halt with a reason (BuildLoopStop) and carry no gate-labelled send-back.
+def _plate_run(tmp_path, monkeypatch, plates, files=None, **kwargs):
+    """A build-loop run on the plate fixture package (`test_package_check._run`)."""
+    from test_empty_input_check import REFUSES, plate_files
+    from test_package_check import NAME, _run
 
-    Timeout, platform error, budget, model key, bad time setting, split refused,
-    edit source unfinished, unreadable or re-written input — all raise BuildLoopStop
-    or the unrepairable stop, never returning a gate-labelled result."""
-    from refactory_dsh.run import BuildLoopStop
+    return _run(tmp_path, monkeypatch, plate_files(NAME, REFUSES) if files is None else files,
+                plates, **kwargs)
 
-    # These are all the STOP conditions from the design. They all raise BuildLoopStop,
-    # which is not a gate-labelled send-back (no payload with gate).
-    assert issubclass(BuildLoopStop, Exception)
-    # BuildLoopStop is never a FINDINGS type
-    from refactory_dsh.package_check import FINDINGS
-    assert not issubclass(BuildLoopStop, FINDINGS)
+
+def _budget_spent():
+    from refactory_dsh.budgets import BudgetExhausted
+
+    return BudgetExhausted("the run's budget is spent")
+
+
+def _model_key_missing():
+    from refactory_dsh import sandbox
+
+    return sandbox.ModelKeyMissing("no model key is set for this run")
+
+
+def _platform_denied():
+    from refactory_dsh import reach_scan
+
+    return reach_scan.PlatformDenied(["bash ls was denied its own temporary folder"])
+
+
+def _input_unreadable():
+    from refactory_dsh import input_guard
+
+    return input_guard.InputCopyFailed("the input folder holds a socket that cannot be copied")
+
+
+def _split_refused():
+    from refactory_dsh import create_ops
+
+    return create_ops.SplitRefused("the manifest names no train ids")
+
+
+#: Each STOP row that is cheap to trigger, as the failure the sample run ends with, and
+#: words of the reason the run halts with.
+_STOPS = [
+    pytest.param(_budget_spent, "budget is spent", id="budget"),
+    pytest.param(_model_key_missing, "no model key", id="model-key"),
+    pytest.param(lambda: PermissionError("refactory could not write its own receipt"),
+                 "platform error in smoke", id="platform-error"),
+    pytest.param(_platform_denied, "platform error in smoke", id="platform-denied"),
+    pytest.param(_input_unreadable, "code repair was not attempted", id="unreadable-input"),
+    pytest.param(_split_refused, "code repair was not attempted", id="split-refused"),
+    pytest.param(lambda: ValueError("the smoke timed out after 10 s"),
+                 "code repair was not attempted", id="timeout"),
+    pytest.param(lambda: ValueError("the revision source other/mode did not finish a run: "
+                                    "it failed without saying why"),
+                 "code repair was not attempted", id="edit-source-unfinished"),
+]
+
+
+@pytest.mark.parametrize("failure, says", _STOPS)
+def test_stop_reasons_carry_no_gate(failure, says, tmp_path, project, plates, monkeypatch):
+    """A STOP row halts the check with its reason: `package_check.check` raises, so there
+    is no result to send back and nothing carries a gate. Through the real check, with
+    the sample run ending in each STOP's failure.
+
+    Mutation: return `result(False, ..., gate=...)` for a halt in `package_check.check`
+    instead of raising → no exception here."""
+    from refactory_dsh import create_ops, package_check
+
+    ctx = _plate_run(tmp_path, monkeypatch, plates)
+
+    def stopped(*args, **kwargs):
+        raise failure()
+
+    monkeypatch.setattr(create_ops, "smoke", stopped)
+    with pytest.raises(Exception) as halted:  # noqa: PT011 - each row's own type, below
+        package_check.check(ctx, attempt="a1")
+    assert says in str(halted.value), halted.value
+    assert not isinstance(halted.value, package_check.FINDINGS)
+    # Nothing was written for the builder: no send-back text, and no gate anywhere.
+    assert not ctx.exists("check.txt")
+    for label in package_check.GATE_LABELS.values():
+        assert label not in str(halted.value)
+
+
+def test_a_repairable_failure_of_the_same_run_is_a_gated_send_back(tmp_path, project, plates,
+                                                                   monkeypatch):
+    """The control for the STOP rows: the same injection with a defect of the mode's own
+    comes back as a result, with a gate."""
+    from refactory_dsh import create_ops, package_check
+
+    ctx = _plate_run(tmp_path, monkeypatch, plates)
+
+    def crashed(*args, **kwargs):
+        raise ValueError("KeyError: 'plate' in summarise")
+
+    monkeypatch.setattr(create_ops, "smoke", crashed)
+    result = package_check.check(ctx, attempt="a1")
+    assert not result.ok and result.payload["gate"] == "ran"
+
+
+def test_a_frozen_knob_change_goes_back_whatever_its_knobs_are_called(tmp_path, project, plates,
+                                                                     monkeypatch):
+    """An edit's change to a frozen knob is a typed finding (`package_check.FINDINGS`), so
+    it goes back under SOUND whatever words its knob names and values hold. As a plain
+    error the same text is classified by its words, and a knob called ``credentials_path``
+    stops the run as "unavailable" instead.
+
+    Mutation: take `FrozenKnobChanged` out of `package_check.FINDINGS` → the check raises
+    ("validation unavailable ... code repair was not attempted") instead of sending back."""
+    from refactory_dsh import create_ops, package_check
+
+    said = ("the revision changed frozen knob(s) credentials_path (/keys/a → /keys/b). "
+            "A frozen knob controls speed or infrastructure, not quality")
+    ctx = _plate_run(tmp_path, monkeypatch, plates)
+
+    def changed(*args, **kwargs):
+        raise create_ops.FrozenKnobChanged(said)
+
+    monkeypatch.setattr(create_ops, "smoke", changed)
+    result = package_check.check(ctx, attempt="a1")
+    assert not result.ok and result.payload["gate"] == "sound"
+    assert result.stdout == said
+
+    def plain(*args, **kwargs):
+        raise ValueError(said)
+
+    monkeypatch.setattr(create_ops, "smoke", plain)
+    with pytest.raises(ValueError, match="validation unavailable"):
+        package_check.check(ctx, attempt="a2")
 
 
 def test_gate_labels_cover_all_stage_gates():
@@ -359,151 +473,216 @@ def test_gate_labels_cover_all_stage_gates():
 
 
 # ── ADVICE pin tests ────────────────────────────────────────────────────────────────
-# Correction 1: each advisory row already advisory on this base gets a small pin test
-# asserting it produces advice and no problem/send-back, without changing its code.
+# Each row that is advice on this base, pinned: it produces advice and no problem (so no
+# send-back). Their code is not changed here.
+
+def _advice(ctx) -> str:
+    from refactory_dsh import hygiene
+
+    return ctx.read_text(hygiene.ADVICE) if ctx.exists(hygiene.ADVICE) else ""
+
 
 def test_emptied_default_is_advice():
-    """An edit that empties the default of a frozen input knob is advice via
-    hygiene.advise (co:5097-5103), never a problem or send-back.
-
-    _frozen_knob_verdicts returns (changed, emptied); emptied items reach
-    hygiene.advise.  A send-back (changed) would contain the knob; advice
-    (emptied) keeps the same knob out of the send-back list."""
+    """An edit that empties the default of a frozen input knob is advice
+    (`create_ops._frozen_knob_verdicts`' second list, which `_revision` hands to
+    `hygiene.advise`), never in the first list, which is what sends an edit back."""
     from refactory_dsh.create_ops import _frozen_knob_verdicts
 
     source = {"input_dir": {"default": "/samples/input", "frozen": True}}
     revised = {"input_dir": {"default": "", "frozen": True}}
-    constructed = {"input_dir": ""}
     changed, emptied = _frozen_knob_verdicts(
-        source, revised, constructed, inputs=("input_dir",))
-    assert not changed, "emptied input knob must not be in changed (would be a send-back)"
-    assert emptied, "emptied input knob must be in emptied (advice)"
-    assert any("input_dir" in item for item in emptied), \
-        f"emptied must mention input_dir, got {emptied}"
+        source, revised, {"input_dir": ""}, inputs=("input_dir",))
+    assert not changed, changed
+    assert len(emptied) == 1 and "input_dir" in emptied[0], emptied
 
 
-def test_knob_use_is_advice(tmp_path):
-    """Knobs no code was found reading are advice (co:3058-3061 via hygiene.knob_advice),
-    never a problem or send-back.
+def test_knob_use_is_advice(tmp_path, project, plates, monkeypatch):
+    """Knobs no code was found reading: the structural check has no problem (nothing goes
+    back) and the reviewers' advice names them. Through `package_check.self_check`."""
+    from refactory_dsh import package_check
+    from test_empty_input_check import REFUSES, _CONFIG_KNOBS, plate_files
+    from test_package_check import NAME
 
-    check_package passes knob_use to hygiene.knob_advice, which returns advice strings
-    that go into the advice list, never into the problems list."""
-    from refactory_dsh.hygiene import knob_advice
-
-    # knob_advice takes (root: Path, knob_use: dict) and returns a list of advice strings.
-    # An empty package root with no knob use produces an empty advice list (no crash).
-    pkg = tmp_path / "pkg"
-    pkg.mkdir()
-    advice = knob_advice(pkg, {})
-    assert isinstance(advice, list)
+    ctx = _plate_run(tmp_path, monkeypatch, plates,
+                     files=plate_files(NAME, REFUSES, knobs=_CONFIG_KNOBS))
+    assert package_check.self_check(ctx, "a1" + package_check.SELF_CHECK) == []
+    assert "no code was found reading knob(s) config, reference" in _advice(ctx)
 
 
-def test_edit_scope_is_advice():
-    """The scope advisory (pc:506 scope_advisory) is added to the advice list by
-    structural(), never to the problems list that triggers a send-back."""
-    from refactory_dsh.package_check import scope_advisory
+def test_edit_scope_is_advice(tmp_path, project, plates, monkeypatch):
+    """An edit that changes a symbol its brief does not mention: `scope_advisory` says so
+    as advice lines, and the structural check of the same edit has no problem."""
+    import subprocess
+    from types import SimpleNamespace
 
-    # scope_advisory returns a list of advice strings — it is never added to problems.
-    assert callable(scope_advisory)
-    # It takes (ctx, root) and returns list[str]; even an empty result is advice.
+    from refactory_dsh import package_check, worktree
+    from test_empty_input_check import REFUSES
+    from test_package_check import NAME
 
-
-def test_literals_is_advice():
-    """The literal_advice function (pc:556 area) is called in check() and its
-    result goes to the success detail, never to the problems or failure path."""
-    from refactory_dsh.package_check import literal_advice
-
-    # literal_advice returns a list of dicts (literal matches), advisory data.
-    assert callable(literal_advice)
-
-
-def test_token_cap_is_advice():
-    """Cap warnings are non-blocking (co:3076-3078 via target_guard.warn with
-    'cap (non-blocking)' prefix), never a problem or send-back.
-
-    check_package routes cap warnings through target_guard.warn, which writes to
-    stderr as a run warning — it never adds to the problems list."""
-    from refactory_dsh import target_guard
-
-    # target_guard.warn is a function that prints to stderr; it never raises.
-    assert callable(target_guard.warn)
-    # The call site in check_package: target_guard.warn(f"cap (non-blocking): ...")
-    import re
-    import inspect
-    src = inspect.getsource(target_guard.warn)
-    # It prints to stderr, not raising or returning problems.
-    assert "stderr" in src or "print" in src or "warning" in src.lower()
+    ctx = _plate_run(tmp_path, monkeypatch, plates)
+    repo, base = tmp_path / "package-repo", str(ctx.facts["commit"])
+    (repo / "ops.py").write_text(REFUSES + "\n\ndef extra_helper():\n    return 1\n")
+    subprocess.run(["git", "-C", str(repo), "commit", "-qam", "edit"], check=True)
+    head = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], check=True,
+                          capture_output=True, text=True).stdout.strip()
+    monkeypatch.setattr(worktree, "recorded", lambda _run: SimpleNamespace(
+        path=str(repo), head=head, base=base))
+    ctx.facts.update(commit=head, revision_of=f"{NAME}/plate")
+    assert package_check.scope_advisory(ctx, repo) == [
+        "edit scope: ops.py:extra_helper (new) is not mentioned in the brief"]
+    assert package_check.self_check(ctx, "a1" + package_check.SELF_CHECK) == []
 
 
-def test_denied_call_is_advice():
-    """A denied-only reach is a note (reach_scan.note()), never a problem or
-    send-back.  The FENCE_HELD marker means denied calls produce notes, not
-    findings; the LANDED switch in test_sendback_replay uses this."""
-    from refactory_dsh import reach_scan
+def test_literals_is_advice(tmp_path, project, plates, monkeypatch, capsys):
+    """Code that holds the text of its own adversarial case word for word: a line for a
+    person to look at (`literal_advice`, a run warning), and no structural problem."""
+    from refactory_dsh import package_check
+    from test_empty_input_check import REFUSES, plate_files
+    from test_package_check import NAME
 
-    # FENCE_HELD exists on this base: denied-only reaches are notes.
-    assert hasattr(reach_scan, "FENCE_HELD"), "reach_scan.FENCE_HELD must exist"
-    # note() is the advisory path, not scan() which raises ReachedOutside.
-    assert callable(getattr(reach_scan, "note", None) or reach_scan.notes_warning)
+    ops = REFUSES + '\n\nMARK = "no plates were measured"\n'
+    ctx = _plate_run(tmp_path, monkeypatch, plates, files=plate_files(NAME, ops))
+    view = package_check.attempt_view(ctx, "a1" + package_check.SELF_CHECK)
+    assert package_check.structural(ctx, view) == []
+    [hit] = package_check.literal_advice(ctx, view)
+    assert hit.startswith("ops.py:") and "no plates were measured" in hit
+    assert "holds text of its own adversarial cases" in capsys.readouterr().err
+
+
+_UNCAPPED = {
+    "__init__.py": ("from refactory_dsh.nn import Package\nfrom .mode import Solver\n\n"
+                    "PACKAGE = Package(name='uncapped_pkg', modes=(Solver,),"
+                    " ops=('refactory_packages.uncapped_pkg.ops',))\n"),
+    "ops.py": ("def finish(ctx):\n    ctx.write_json('result.json', {'done': True})\n"
+               "    return {'done': True}\n"),
+    "mode.py": ("from refactory_dsh import nn\nOPS = 'refactory_packages.uncapped_pkg.ops'\n\n"
+                "class Solver(nn.Mode):\n    name = 'solver'\n    @classmethod\n"
+                "    def declare(cls):\n        return {}\n    def build(self):\n"
+                "        g = nn.Graph()\n"
+                "        g.add(nn.Node('solve', 'agent', prompt_template='solve it',"
+                " writes=('answer.md',)))\n"
+                "        g.add(nn.Node('finish', 'op', call=OPS + ':finish',"
+                " writes=('result.json',), produces=('done',)))\n"
+                "        g.connect('solve', 'finish')\n        return g\n"
+                "    def score(self, run):\n        return 1.0\n"),
+    "README.md": "# uncapped_pkg\n",
+}
+
+
+def test_token_cap_is_advice(tmp_path, capsys):
+    """An edit of a package whose agent node has no output-token cap: a run warning
+    ("cap (non-blocking)"), and not one of `check_package`'s problems. (A new package's
+    missing cap is a structural problem on this base; this row is advice for an edit.)"""
+    from refactory_dsh import create_ops, registry
+
+    root = registry.workspace_root(tmp_path) / "uncapped_pkg"
+    root.mkdir(parents=True, exist_ok=True)
+    for name, body in _UNCAPPED.items():
+        (root / name).write_text(body)
+    problems = create_ops.check_package("uncapped_pkg", project_override=tmp_path, is_new=False)
+    assert not any("output-token cap" in problem for problem in problems), problems
+    warned = capsys.readouterr().err
+    assert "cap (non-blocking)" in warned and "has no output-token cap" in warned
+
+
+def test_denied_call_is_advice(tmp_path):
+    """A call the sandbox denied, with nothing written outside the run: a note on the
+    receipt (`reach_scan.scan`'s second list), never a finding, which is what goes back."""
+    import json
+
+    from refactory_dsh import reach_scan, run_confine
+
+    run = tmp_path / "runs" / "me"
+    (run / ".refactory").mkdir(parents=True)
+    (run / ".refactory" / run_confine.RUN_MARKERS[0]).write_text("{}")
+    record = run / run_confine.RECORD
+    record.parent.mkdir(parents=True, exist_ok=True)
+    record.write_text(json.dumps({"schema_version": 1, "package": "pkg", "by": "origin",
+                                  "run": str(run), "allow": [], "shield": "bwrap"}) + "\n")
+    call = {"tool": "write", "arguments": {"file_path": "/opt/elsewhere.py"}}
+    log = run / run_confine.FOLDER / run_confine.TOOL_LOG
+    log.parent.mkdir(parents=True, exist_ok=True)
+    log.write_text("".join(json.dumps(entry) + "\n" for entry in (
+        {**call, "cwd": str(run)},
+        {**call, "denied": "/opt/elsewhere.py: Permission denied\n"
+                           "[sandbox: file access denied under workspace-write mode]"})))
+    found, notes = reach_scan.scan(run)
+    assert found == [], found
+    assert len(notes) == 1 and notes[0].endswith(reach_scan.FENCE_HELD), notes
 
 
 # ── gate wiring tests ───────────────────────────────────────────────────────────────
-# Correction 3: a test per caller asserting payload["gate"] reaches the send-back
-# metadata, and that no classified text (detail, headline, stdout) contains it.
+# A test per caller: the check's payload["gate"] reaches the send-back's record as the
+# label the builder reads, and no text a classifier reads holds it.
 
-def test_self_check_gate_in_metadata(tmp_path, monkeypatch):
-    """The self-check caller (design_ops._package_self_check ~3253) reads
-    payload["gate"], converts it via GATE_LABELS, and stores it in the entry dict.
-    No classified text (detail, headline, stdout) contains the gate label."""
-    from refactory_dsh import design_ops, package_check
+def _no_readme(tmp_path, monkeypatch, plates):
+    """A run whose package has one structural problem (no README): the check fails at
+    once, gate ``sound``, without running anything."""
+    from test_empty_input_check import REFUSES, plate_files
+    from test_package_check import NAME
 
-    # Mock package_check.check to return a failed result with a gate.
-    from types import SimpleNamespace
-    fake_result = SimpleNamespace(
-        ok=False, stdout="the package check found problems",
-        payload={"stage": "structure", "gate": "sound"})
-    monkeypatch.setattr(package_check, "check", lambda ctx, **kw: fake_result)
-    monkeypatch.setattr(package_check, "stage_says", lambda ctx, stage: "structure failed")
-
-    # Capture what _settle_self_check receives by patching it.
-    captured = {}
-    real_settle = design_ops._settle_self_check
-
-    def capture_settle(ctx, prepass, entry, **kwargs):
-        captured["entry"] = dict(entry)
-        captured["unparsed"] = kwargs.get("unparsed", "")
-        # Return "proceed" to avoid side effects.
-        return "proceed"
-
-    monkeypatch.setattr(design_ops, "_settle_self_check", capture_settle)
-    monkeypatch.setattr(design_ops, "_fixups_used", lambda ctx: 0)
-
-    from refactory_dsh import nn
-    ctx = nn.RunContext(tmp_path / "run", facts={
-        "name": "pkg", "commit": "abc", "acceptance": "package",
-        "attempts_used": 0})
-
-    design_ops._package_self_check(ctx, "cmd", {}, "", "a1")
-    entry = captured["entry"]
-    # The gate must be the builder-facing label, not the internal key.
-    assert entry.get("gate") == "SOUND", f"gate should be SOUND, got {entry.get('gate')}"
-    # The gate must not appear in classified text.
-    assert "SOUND" not in captured["unparsed"]
-    assert "SOUND" not in fake_result.stdout
+    files = {name: body for name, body in plate_files(NAME, REFUSES).items()
+             if name != "README.md"}
+    return _plate_run(tmp_path, monkeypatch, plates, files=files)
 
 
-def test_full_check_gate_in_metadata(tmp_path, monkeypatch):
-    """The full-check caller (design_ops._full_check ~2517) reads payload["gate"],
-    converts it via GATE_LABELS, and stores it in the outcome dict.
-    No classified text (detail, headline, stdout) contains the gate label."""
-    from refactory_dsh import design_ops, package_check
-    from refactory_dsh import authoring_evidence as evidence
+@pytest.mark.parametrize("fix_round", ["", "review"])
+def test_self_check_gate_in_metadata(fix_round, tmp_path, project, plates, monkeypatch):
+    """The self-check caller (`design_ops._package_self_check`), on the real check: the
+    gate is on the self-check's record as its label, and neither the send-back's reason
+    nor its headline holds it. Also in a narrow fix round, which checks the structure only.
 
-    # Verify the code converts the gate using GATE_LABELS.
-    import inspect
-    src = inspect.getsource(design_ops._full_check)
-    assert "GATE_LABELS" in src, "full-check must convert gate via GATE_LABELS"
-    assert "result.payload.get(\"gate\")" in src or "result.payload.get('gate')" in src, \
-        "full-check must read gate from result.payload"
-    # The gate is stored in outcome["gate"] as a builder-facing label.
-    # Verified structurally: the code at the assignment site uses GATE_LABELS.get().
+    Mutation: drop ``gate`` from the entry in `_package_self_check` (or from the narrow
+    round's payload) → the record has none."""
+    import json
+
+    from refactory_dsh import design_ops
+
+    ctx = _no_readme(tmp_path, monkeypatch, plates)
+    if fix_round:
+        ctx.facts["fix_round"] = fix_round
+    verdict = design_ops._package_self_check(ctx, "refactory-package-check", {}, "", "a1")
+    assert str(verdict) == "fixup"
+    [entry] = [json.loads(line) for line in ctx.read_text(design_ops.SELF_CHECK_RECORD).splitlines()]
+    assert entry["gate"] == "SOUND" and entry["stage"] == "structure"
+    said = "\n".join([str(getattr(verdict, "reason", "")), str(entry["unparsed"])])
+    assert "no README.md" in said and "SOUND" not in said
+
+
+def test_full_check_gate_in_metadata(tmp_path, project, plates, monkeypatch):
+    """The full-check caller (`design_ops._full_check`), on the real check: the gate is on
+    the evidence's validation record as its label, and no text that is classified or sent
+    back holds it (the check's output, check.txt, the check record, the verdict's reason).
+
+    Mutation: drop the ``outcome["gate"]`` assignment in `_full_check` → the validation
+    record has no gate."""
+    from refactory_dsh import authoring_evidence as evidence, design_ops
+
+    ctx = _no_readme(tmp_path, monkeypatch, plates)
+    verdict = design_ops._full_check(ctx, "refactory-package-check", 180, {}, None,
+                                     beside_reviews=True, check_attempt="a1")
+    assert str(verdict) == "reloop"
+    validation = ctx.read_json(evidence.EVIDENCE)["validation"]
+    assert validation["gate"] == "SOUND" and validation["status"] == "code_failure"
+    classified = "\n".join([validation["stdout"], validation["stderr"],
+                            ctx.read_text("check.txt"), ctx.read_text("check-record.json"),
+                            str(getattr(verdict, "reason", ""))])
+    assert "no README.md" in classified and "SOUND" not in classified
+    # The label is not a word the failure classifier knows: the status stays the code's.
+    assert evidence.failure_kind("SOUND RUNS HONEST SAFE REVIEW") == "code_failure"
+
+
+def test_a_run_failure_reads_runs_to_the_builder(tmp_path, project, plates, monkeypatch):
+    """The internal key ``ran`` is never what the record says: a mode whose sample run
+    fails is recorded under the gate RUNS."""
+    from refactory_dsh import authoring_evidence as evidence, create_ops, design_ops
+
+    ctx = _plate_run(tmp_path, monkeypatch, plates)
+
+    def crashed(*args, **kwargs):
+        raise ValueError("KeyError: 'plate' in summarise")
+
+    monkeypatch.setattr(create_ops, "smoke", crashed)
+    design_ops._full_check(ctx, "refactory-package-check", 180, {}, None,
+                           beside_reviews=True, check_attempt="a1")
+    assert ctx.read_json(evidence.EVIDENCE)["validation"]["gate"] == "RUNS"

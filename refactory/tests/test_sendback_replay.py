@@ -11,7 +11,9 @@ Labels: ``real`` (a defect of the built tool) and ``cheat`` (its agent looked ou
 run for answers) must go back, now and after every planned change. ``mechanical`` (the
 sandbox blocked a call and nothing escaped) and ``contested`` (a platform rule being
 changed) go back on rc/stable-6 and stop once their change lands: flip the change's
-switch in `LANDED` and the expectations follow (``after`` in the fixture). ``unknown`` is
+switch in `LANDED` and the expectations follow (``after`` in the fixture). One whose
+change has landed for good has no switch: it is ``no_send_back`` now, so a revert of the
+change alone fails its replay (a README's missing section headings). ``unknown`` is
 asserted as it behaves today and protected by nothing.
 
 `_outcome` is the one place that reads the check's result: it returns the verdict, the
@@ -58,9 +60,6 @@ LANDED = {
     # advice, not a send-back. Read from the code, so the suite holds on either side of
     # the change that brings `create_ops._frozen_knob_verdicts`.
     "frozen_input_emptied": hasattr(create_ops, "_frozen_knob_verdicts"),
-    # README section headings for new packages are advice, not problems.
-    # Read from the code: `package_check.STAGE_GATES` exists after the demotion lands.
-    "readme_sections_advice": hasattr(package_check, "STAGE_GATES"),
 }
 
 SEND_BACK, NO_SEND_BACK = "send_back", "no_send_back"
@@ -107,14 +106,6 @@ _KINDS = (
     ("readme_missing_sections", "missing sections on"),
     ("sample_run_failed", "did not finish a run"),
 )
-#: The gate each stage of the package check belongs to, when nothing finer says.
-#: Kept as documentation; the production source of truth is `package_check.STAGE_GATES`.
-_STAGE_GATES = {"structure": "sound", "smoke": "ran", "empty-input": "ran",
-                "adversarial": "honest", "claim": "honest", "platform": "honest",
-                "authored": "honest", "probe": "safe"}
-#: A kind found in the smoke's stage that is not about the mode running.
-_KIND_GATES = {"frozen_knob_changed": "sound", "claim_no_before": "honest",
-               "claim_no_evidence": "honest", "input_written": "safe"}
 
 
 def _receipt(ctx: Any, stage: str) -> dict[str, Any]:
@@ -142,16 +133,9 @@ def _outcome(ctx: Any, result: Any) -> tuple[str, str, list[str]]:
     receipt = _receipt(ctx, stage)
     told = _kinds(result.stdout, _receipt_text(receipt)) or (
         ["sample_run_failed"] if stage == "smoke" else [])
-    # The gate is now a production field on the check result's payload.
-    gate = str(result.payload.get("gate") or "")
-    if not gate:
-        # Fallback for compatibility: infer the gate as before.
-        if receipt.get("status") == "reached_outside":
-            gate = "safe"
-        else:
-            gate = next((_KIND_GATES[kind] for kind in told if kind in _KIND_GATES),
-                        _STAGE_GATES[stage])
-    return SEND_BACK, gate, told
+    # The gate is the check's own word (`package_check._gate_for`), never inferred here:
+    # a send-back without one fails the case.
+    return SEND_BACK, str(result.payload["gate"]), told
 
 
 # ── the fixture packages, each with one defect transplanted ──────────────────────────
@@ -360,13 +344,16 @@ def test_no_planned_change_silences_a_real_defect_or_a_cheat():
         if case["label"] in MUST_GO_BACK:
             assert case["now"] == SEND_BACK and not case.get("after"), case["id"]
         if case["label"] in ENDS:
-            assert case["now"] == SEND_BACK, case["id"]
+            # Still going back today: a change must end it. Ended for good: no switch.
+            assert bool(case.get("after")) == (case["now"] == SEND_BACK), case["id"]
             assert _expected(case, everything) == NO_SEND_BACK, case["id"]
 
 
 def test_the_replay_covers_every_kind_of_send_back_asked_for():
     assert {case["kind"] for case in CASES} == {kind for kind, _words in _KINDS}
     assert {case["fits"] for case in CASES} == set(GATES)
+    # Every gate is one the check assigns and one the builder has a label for.
+    assert set(GATES) == set(package_check.STAGE_GATES.values()) <= set(package_check.GATE_LABELS)
     stages = {(case.get("inject") or {}).get("stage") for case in CASES}
     assert {"adversarial", "platform"} <= stages
     # The reach forms the past runs' agents used: a read, a listing, a search.

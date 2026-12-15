@@ -523,10 +523,7 @@
    "tool": "plate",
    "variant": "readme_missing_sections",
    "kind": "readme_missing_sections",
-   "now": "send_back",
-   "after": {
-    "readme_sections_advice": "no_send_back"
-   }
+   "now": "no_send_back"
   },
   {
    "id": "sample_run_crashes_non_python",

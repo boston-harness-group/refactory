@@ -78,6 +78,7 @@ from types import SimpleNamespace
 from typing import Any
 
 from refactory_dsh import (adversarial as _adversarial, claim_check as _claim_check,
+                           create_ops as _create_ops,
                            empty_input as _empty_input, hygiene as _hygiene,
                            input_guard as _input_guard, input_probe as _input_probe,
                            reach_scan as _reach_scan, success_author as _success_author)
@@ -85,10 +86,13 @@ from refactory_dsh import (adversarial as _adversarial, claim_check as _claim_ch
 #: The typed findings about the mode that a repair can fix: what a send-back may list
 #: (`_run_stages`), what `create_ops.smoke_failure` sends back as it is, and never a
 #: platform error (`_is_platform_error`). Not a plain error (a stopped run, a crash in
-#: the check), a budget, or a write into the person's input.
+#: the check), a budget, or a write into the person's input. An edit's change to a frozen
+#: knob is one (`create_ops.FrozenKnobChanged`): its text quotes knob names and values the
+#: mode chose, so it must never be classified by its words (`evidence.failure_kind`).
 FINDINGS = (_success_author.ExpectedAnswerFinding, _empty_input.Finding, _adversarial.Finding,
             _claim_check.Finding, _hygiene.Finding, _input_guard.InputCopyChanged,
-            _reach_scan.ReachedOutside, _input_probe.ProbeFinding)
+            _reach_scan.ReachedOutside, _input_probe.ProbeFinding,
+            _create_ops.FrozenKnobChanged)
 
 #: The gate each stage of the package check belongs to, when nothing finer says.
 STAGE_GATES: dict[str, str] = {
@@ -115,8 +119,7 @@ def _gate_for(stage: str, exc: BaseException | None,
     if receipt_status == "reached_outside":
         return "safe"
     if exc is not None:
-        from refactory_dsh import create_ops
-        if isinstance(exc, getattr(create_ops, "FrozenKnobChanged", ())):
+        if isinstance(exc, _create_ops.FrozenKnobChanged):
             return "sound"
         if isinstance(exc, (_reach_scan.ReachedOutside,
                             _input_guard.InputCopyChanged, _input_guard.InputChanged)):

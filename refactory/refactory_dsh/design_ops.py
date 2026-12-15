@@ -3249,7 +3249,8 @@ def _package_self_check(ctx: Any, command: str, prev_record: dict[str, Any],
         problems = package_check.self_check(ctx, f"{attempt}{package_check.SELF_CHECK}")
         result = SimpleNamespace(
             ok=not problems, stdout=package_check.problems_text(problems) if problems else "",
-            payload={"stage": "structure" if problems else "pass"})
+            payload={"stage": "structure", "gate": package_check.STAGE_GATES["structure"]}
+            if problems else {"stage": "pass"})
     else:
         result = package_check.check(ctx, attempt=f"{attempt}{package_check.SELF_CHECK}")
     elapsed = round(time.monotonic() - started, 3)

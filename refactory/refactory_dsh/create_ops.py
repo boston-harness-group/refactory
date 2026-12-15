@@ -3021,7 +3021,7 @@ def check_package(
     readme_issues = readme_problems(root)
     if is_new:
         # "No README" and "could not be read" are SOUND problems; "missing sections" is
-        # advice only (shown to the builder and in the delivery, never a send-back).
+        # advice for the reviewers (`hygiene.advise`, by the caller), never a send-back.
         for issue in readme_issues:
             if "is missing sections on:" in issue:
                 if advice is not None:
