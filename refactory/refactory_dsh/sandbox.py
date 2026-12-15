@@ -1611,7 +1611,9 @@ def smoke_sample(mode: Any, workdir: Path, items: int, *, holdout: float | None 
         # A Task the package itself defines is model-written code: load it behind the
         # shield, not in this process, which may hold the person's keys.  Where no shield
         # runner exists (non-Linux / no bwrap), full_items raises the existing refusal.
-        every = _smoke_task_items(node, Path(workdir)) or full_items(node, Path(workdir))
+        # None means "not applicable" (not model-written); [] means "Task has zero items".
+        shielded_items = _smoke_task_items(node, Path(workdir))
+        every = shielded_items if shielded_items is not None else full_items(node, Path(workdir))
         keyed = [(task_module._item_key(item, index), item) for index, item in enumerate(every)]  # noqa: SLF001
         if manifest_train is not None:
             train = [key for key, _item in keyed if key in manifest_train]

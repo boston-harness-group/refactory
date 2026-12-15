@@ -334,6 +334,32 @@ def test_mutation_removing_shielded_branch_fails(tmp_path, project, shield_env, 
 # ── test: child stderr on failure ──────────────────────────────────────────
 
 
+def test_zero_item_task_does_not_fall_through_to_full_items(tmp_path, project, shield_env):
+    """A Task whose instances() returns [] must not fall through to full_items.
+
+    ``_smoke_task_items`` returns ``[]`` (not ``None``), so the sentinel check
+    ``is not None`` keeps it; the old ``or`` truthiness would have let ``[]``
+    fall through to ``full_items`` → ``load_task`` → TaskError from the guard.
+    With zero items the smoke correctly returns an empty result.
+    """
+    if not sys.platform.startswith("linux"):
+        pytest.skip("the shield is Linux's")
+    items_body = '        return []'
+    name = _make_package(tmp_path, project, items=items_body)
+    mode = _mode_for(name)
+    workdir = tmp_path / "zero"
+    workdir.mkdir()
+    shielded_package.install_guard()
+    # Must NOT raise TaskError from the guard.  With zero items smoke_sample raises
+    # SampleRefused (a data-issue, not a security refusal), which is the correct
+    # existing behaviour for any Task with no items.
+    with pytest.raises(sandbox.SampleRefused, match="has no train item to run"):
+        sandbox.smoke_sample(mode, workdir, 2, holdout=0.0)
+
+
+# ── test: child stderr on failure ──────────────────────────────────────────
+
+
 def test_child_failure_reports_stderr(tmp_path, project, shield_env):
     """A non-zero exit from the shielded child is reported with the child's last stderr
     lines, not a bare failure message."""
