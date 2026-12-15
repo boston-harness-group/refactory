@@ -493,3 +493,113 @@ def test_model_smoke_runs_a_model_written_package_through_the_sandboxed_path(
     assert calls["kwargs"]["model_context"] == {"provider": "dummy", "model": "dummy"}
     assert result["exit_ok"] is True
     assert result["item_scores"] == {"i0": 1.0}
+
+
+# ── network approval reaches the shielded smoke path ─────────────────────
+
+
+def _make_network_package(tmp_path: Path, project: Path) -> str:
+    """A model-written package declaring NETWORK = True with its own Task."""
+    name = _make_package(tmp_path, project, origin={"confined": True})
+    pkg_dir = registry.workspace_root(project) / name
+    init = pkg_dir / "__init__.py"
+    init.write_text(init.read_text() + "\nNETWORK = True\n")
+    return name
+
+
+def test_network_approval_reaches_shielded_smoke(tmp_path, project, shield_env, monkeypatch):
+    """A package with NETWORK=True, smoked with REFACTORY_RUN_NETWORK=1, proceeds past
+    the approval check in shielded_package.ask.
+
+    Behavioural mutation check: remove the forwarding of REFACTORY_RUN_NETWORK in
+    sandbox.smoke and the sandboxed smoke of a NETWORK package refuses with
+    PackageError."""
+    if not sys.platform.startswith("linux"):
+        pytest.skip("the shield is Linux's")
+    monkeypatch.setenv(run_confine.NETWORK_ENV, "1")
+    name = _make_network_package(tmp_path, project)
+    workdir = tmp_path / "smoke"
+    workdir.mkdir()
+    shielded_package.install_guard()
+    sample = sandbox.smoke_sample(_mode_for(name), workdir, 2, holdout=0.0)
+    assert sample["nodes"] == ["data"]
+    assert sample["per_node"]["data"] == ["i0", "i1"]
+
+
+def test_network_approval_missing_refuses_shielded_smoke(tmp_path, project, shield_env,
+                                                         monkeypatch):
+    """A package with NETWORK=True, smoked WITHOUT REFACTORY_RUN_NETWORK=1, is refused
+    with the approval message."""
+    if not sys.platform.startswith("linux"):
+        pytest.skip("the shield is Linux's")
+    monkeypatch.delenv(run_confine.NETWORK_ENV, raising=False)
+    from refactory_dsh.secrets import DUMMY_ENV
+    monkeypatch.delenv(DUMMY_ENV, raising=False)
+    name = _make_network_package(tmp_path, project)
+    workdir = tmp_path / "smoke"
+    workdir.mkdir()
+    shielded_package.install_guard()
+    from refactory_dsh.nn.package import PackageError
+    with pytest.raises(PackageError, match="needs approval"):
+        sandbox.smoke_sample(_mode_for(name), workdir, 2, holdout=0.0)
+
+
+def test_no_network_declaration_unaffected(tmp_path, project, shield_env, monkeypatch):
+    """A package without NETWORK=True is unaffected by the network approval path."""
+    if not sys.platform.startswith("linux"):
+        pytest.skip("the shield is Linux's")
+    monkeypatch.delenv(run_confine.NETWORK_ENV, raising=False)
+    name = _make_package(tmp_path, project, origin={"confined": True})
+    workdir = tmp_path / "smoke"
+    workdir.mkdir()
+    shielded_package.install_guard()
+    sample = sandbox.smoke_sample(_mode_for(name), workdir, 2, holdout=0.0)
+    assert sample["nodes"] == ["data"]
+    assert sample["per_node"]["data"] == ["i0", "i1"]
+
+
+def test_smoke_forwards_network_approval_to_sandbox_child(project, monkeypatch, shield_env,
+                                                          tmp_path):
+    """sandbox.smoke forwards REFACTORY_RUN_NETWORK through the forwarded dict so
+    shielded_package.ask inside the sandbox child can see it.
+
+    Behavioural mutation check: remove the two forwarding lines in sandbox.smoke and
+    REFACTORY_RUN_NETWORK is absent from the forwarded dict."""
+    if not sys.platform.startswith("linux"):
+        pytest.skip("the shield is Linux's")
+    monkeypatch.setenv(run_confine.NETWORK_ENV, "1")
+    name = _make_network_package(tmp_path, project)
+
+    captured: dict[str, Any] = {}
+
+    def spy_run_sandboxed(code, *, forwarded=None, **kwargs):
+        captured["forwarded"] = dict(forwarded or {})
+        return sandbox.SandboxResult(ok=True, payload={
+            "exit_ok": True, "score": 1.0, "iterations": 0, "sample": {}})
+
+    monkeypatch.setattr(sandbox, "run_sandboxed", spy_run_sandboxed)
+    sandbox.smoke(f"{name}/own", tmp_path / "smoke", project=project,
+                  model_context={})
+    assert run_confine.NETWORK_ENV in captured["forwarded"]
+    assert captured["forwarded"][run_confine.NETWORK_ENV] == "1"
+
+
+def test_smoke_does_not_forward_network_when_unset(project, monkeypatch, shield_env,
+                                                   tmp_path):
+    """When REFACTORY_RUN_NETWORK is not set, it does not appear in the forwarded dict."""
+    if not sys.platform.startswith("linux"):
+        pytest.skip("the shield is Linux's")
+    monkeypatch.delenv(run_confine.NETWORK_ENV, raising=False)
+    name = _make_network_package(tmp_path, project)
+
+    captured: dict[str, Any] = {}
+
+    def spy_run_sandboxed(code, *, forwarded=None, **kwargs):
+        captured["forwarded"] = dict(forwarded or {})
+        return sandbox.SandboxResult(ok=True, payload={
+            "exit_ok": True, "score": 1.0, "iterations": 0, "sample": {}})
+
+    monkeypatch.setattr(sandbox, "run_sandboxed", spy_run_sandboxed)
+    sandbox.smoke(f"{name}/own", tmp_path / "smoke", project=project,
+                  model_context={})
+    assert run_confine.NETWORK_ENV not in captured["forwarded"]
