@@ -5494,8 +5494,36 @@ def gate_judges(ctx: Any) -> Any:
                 *_kept_findings([item for item in _unaccounted(ctx, ow)
                                  if item["id"] not in disputed]),
                 *rejected]
-    unmet = list(ow.unmet) if ow is not None else []
-    unjudged = list(ow.unjudged) if ow is not None and ow.verdict == "redo" else []
+    # ── per-item correction tracking (split in code, not by the model) ──
+    correction_reqs = [item for item in (ctx.read_json(evidence.EVIDENCE, {}) or {}).get("requirements", [])
+                       if isinstance(item, dict) and item.get("kind") in ("correction", "constraint")]
+    correction_items: dict[str, str | None] = {}  # compound_id → clause text
+    for req in correction_reqs:
+        items = judges.split_correction_items(req.get("text", ""))
+        if len(items) == 1:
+            correction_items[req["id"]] = None  # single item, original id
+        else:
+            for i, item_text in enumerate(items, 1):
+                correction_items[f"{req['id']}#{i}"] = item_text
+    raw_judged_ids = {item["id"] for item in (ow.corrections if ow is not None else ())}
+    # Annotate model's corrections with clause text
+    annotated_corrections: list[dict[str, Any]] = []
+    for item in (ow.corrections if ow is not None else ()):
+        clause = correction_items.get(item["id"])
+        annotated_corrections.append({**item, "clause": clause} if clause else dict(item))
+    # Add not-judged entries for split items the model did not judge individually
+    for cid, clause_text in correction_items.items():
+        if "#" not in cid:
+            continue
+        if cid not in raw_judged_ids:
+            annotated_corrections.append({"id": cid, "met": None, "clause": clause_text,
+                                          "evidence": ""})
+    unmet = [item for item in annotated_corrections if item.get("met") is False]
+    unjudged_model = ([item for item in annotated_corrections if item.get("met") is None]
+                      if ow is not None and ow.verdict == "redo" else [])
+    unjudged_items = [item for item in annotated_corrections
+                      if item.get("met") is None and "#" in str(item.get("id", ""))]
+    unjudged = list({item["id"]: item for item in (*unjudged_model, *unjudged_items)}.values())
     lines = [*structural, *(judges.must_fix_line(item) for item in blocking),
              *(f"correction {judges.correction_line(item)}" for item in (*unmet, *unjudged))]
     _note_unresolved(ctx, QA_UNRESOLVED, "gate", structural)
@@ -5503,14 +5531,18 @@ def gate_judges(ctx: Any) -> Any:
 
     unread = (_quoting(ctx, note + "; acceptance was not judged, so check each ask and "
                        "correction by hand", judges.OVERWATCH_VERDICT) if ow is None else "")
-    required = [item["id"] for item in (ctx.read_json(evidence.EVIDENCE, {}) or {}).get("requirements", [])
-                if isinstance(item, dict) and item.get("kind") in ("correction", "constraint")]
-    judged = {item["id"] for item in (ow.corrections if ow is not None else ())}
+    required = [req["id"] for req in correction_reqs]
+    judged_raw = {item["id"] for item in (ow.corrections if ow is not None else ())}
+    judged = judged_raw | {cid.split("#")[0] for cid in judged_raw if "#" in cid}
+    # On pass, single-item unjudged corrections go to follow-ups (backward compat);
+    # compound items already went to send-back via unjudged above.
+    pass_unjudged = [item for item in annotated_corrections
+                     if item.get("met") is None and "#" not in str(item.get("id", ""))]
     follow = [*(ow.follow_ups if ow is not None else ()),
               *(f"{judges.must_fix_line(item)}{_held_suffix(ow)}"
                 for item in (ow.must_fix if ow is not None else ()) if item not in blocking),
               *(f"correction {judges.correction_line(item)} (the judge could not judge it)"
-                for item in (ow.unjudged if ow is not None and ow.verdict != "redo" else ())),
+                for item in (pass_unjudged if ow is not None and ow.verdict != "redo" else ())),
               *(f"correction {key}: the judge did not judge it"
                 for key in required if ow is not None and key not in judged),
               *([unread] if unread else []), *_unverified_follow_ups(ctx), *runner]
@@ -5663,9 +5695,34 @@ def audit_corrections(ctx: Any) -> dict[str, Any]:
     unread = [f"the code review's correction sites could not be read ({problem}), so no "
               "site was measured"] if problem else []
     if not rows and not problem and not unread:
-        has_corrections = any(row.get("kind") in ("correction", "constraint")
-                             for row in evidence.requirements(ctx))
-        if has_corrections:
+        correction_reqs = [row for row in evidence.requirements(ctx)
+                           if row.get("kind") in ("correction", "constraint")]
+        if correction_reqs:
+            current_audit = ctx.read_json("correction-audit.json", [])
+            if not current_audit:
+                from refactory_dsh import judges as _judges
+
+                fallback_entries: list[dict[str, Any]] = []
+                for req in correction_reqs:
+                    items = _judges.split_correction_items(req.get("text", ""))
+                    if len(items) == 1:
+                        fallback_entries.append({
+                            "id": req["id"],
+                            "text_preview": req.get("text", "")[:80],
+                            "status": "not_measured",
+                            "clauses": [{"clause": req.get("text", ""),
+                                         "sites": [], "status": "not_measured"}],
+                        })
+                    else:
+                        for i, item_text in enumerate(items, 1):
+                            fallback_entries.append({
+                                "id": f"{req['id']}#{i}",
+                                "text_preview": item_text[:80],
+                                "status": "not_measured",
+                                "clauses": [{"clause": item_text,
+                                             "sites": [], "status": "not_measured"}],
+                            })
+                ctx.write_json("correction-audit.json", fallback_entries)
             unread = ["the code reviewer did not report correction_sites, so no "
                       "correction site was measured; the judge must decide each "
                       "correction from the code and the diff alone"]

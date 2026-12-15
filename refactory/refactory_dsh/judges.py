@@ -115,6 +115,33 @@ FOLLOW_UP_KINDS = ("test", "docs", "style")
 DISMISSED_KEYS = ("finding_id", "source", "finding", "why", "probe", "conflicts_with", "rerun",
                   "demoted_to", "not_a_finding")
 
+#: Detects numbered (``1.``, ``2)``) or bulleted (``-``, ``*``) list items in a
+#: correction note, so that each item becomes a separate requirement the judge
+#: must give a verdict for.
+_ITEM_RE = re.compile(r"^\s*(?:\d+[.)]\s|[-*]\s)")
+
+
+def split_correction_items(text: str) -> list[str]:
+    """Split a correction note into items by numbered/bulleted lines.
+
+    Each matched line and its continuation lines (until the next matched line
+    or end) become one item.  A note with no matching lines returns ``[text]``
+    (one item = the whole note, as today).
+    """
+    lines = text.splitlines()
+    items: list[str] = []
+    current: list[str] = []
+    for line in lines:
+        if _ITEM_RE.match(line):
+            if current:
+                items.append("\n".join(current).strip())
+            current = [line]
+        elif current:
+            current.append(line)
+    if current:
+        items.append("\n".join(current).strip())
+    return items if items else [text]
+
 
 class Unreadable(ValueError):
     """The judge's file is missing, is not one JSON object, or is not a verdict."""
@@ -344,7 +371,8 @@ def correction_line(item: dict[str, Any]) -> str:
     """One correction as the overwatch judged it, with its evidence."""
     met = {True: "met", False: "NOT met", None: "not judged"}[item.get("met")]
     evidence = f" — {item['evidence']}" if item.get("evidence") else ""
-    return f"{item.get('id') or '(no id)'}: {met}{evidence}"
+    clause = f" ({item['clause']})" if item.get("clause") else ""
+    return f"{item.get('id') or '(no id)'}{clause}: {met}{evidence}"
 
 
 def feedback(judgment: Judgment, judge: str, *, passed: bool = False) -> str:

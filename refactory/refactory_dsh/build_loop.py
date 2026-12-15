@@ -572,8 +572,11 @@ _OVERWATCH_TAIL = (
     '"follow_ups": ["<a real finding that does not hold the change back>"], '
     '"fixed_follow_ups": ["<id of a prior follow-up the fix resolved>"], '
     + DISMISSED_SHAPE + ', '
-    '"corrections": [{"id": "<its requirement id in authoring-evidence.json, such as '
-    'ledger-5>", "met": true | false, "evidence": "<test id or path:line>"}]}\n'
+    '"corrections": [{"id": "<requirement id such as ledger-5 or ledger-5#1>", '
+    '"met": true | false, "evidence": "<test id or path:line>"}]}\n'
+    "Each numbered or bulleted item in a correction note is listed separately above. "
+    "Give met and evidence for each item id. Do not aggregate multiple items into one "
+    "verdict.\n"
     "List every correction and constraint the person gave in `corrections`. `redo` names "
     "at least one must_fix item that holds the change back, or a correction that is not "
     "met. " + JUDGE_UNAVAILABLE + "\n"

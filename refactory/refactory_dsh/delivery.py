@@ -2376,10 +2376,17 @@ def _audit_passed(ctx: Any) -> bool:
 
     if ctx.exists(judges.OVERWATCH_VERDICT):
         try:
-            return judges.read(ctx, judges.OVERWATCH_VERDICT,
-                               judges.OVERWATCH_VERDICTS).verdict == "pass"
+            ow_pass = judges.read(ctx, judges.OVERWATCH_VERDICT,
+                                  judges.OVERWATCH_VERDICTS).verdict == "pass"
         except judges.Unreadable:
             return False
+        if ow_pass:
+            audit = ctx.read_json("correction-audit.json", [])
+            blocking = [e for e in audit
+                        if e.get("status") in ("unmet", "not_judged")]
+            if blocking:
+                return False
+        return ow_pass
     try:
         audit_data = json.loads(ctx.read_text(evidence.AUDIT)) if ctx.exists(evidence.AUDIT) else None
     except (OSError, ValueError, KeyError, TypeError):
