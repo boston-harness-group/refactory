@@ -2382,6 +2382,12 @@ def _audit_passed(ctx: Any) -> bool:
             return False
         if ow_pass:
             audit = ctx.read_json("correction-audit.json", [])
+            # Secondary defense: block when a future code path writes an
+            # explicitly "unmet" or "not_judged" correction-audit entry.
+            # Today correction_audit_problems writes "pass"/"fail" and the
+            # fallback writes "not_measured"; the primary defense is
+            # gate_judges, which reloops on unmet/unjudged corrections.
+            # "not_measured" does not block (correction 2).
             blocking = [e for e in audit
                         if e.get("status") in ("unmet", "not_judged")]
             if blocking:

@@ -300,8 +300,10 @@ def test_not_measured_alone_does_not_block_delivery(tmp_path):
 
 
 def test_unmet_item_blocks_delivery(tmp_path):
-    """Overwatch pass + correction audit with one unmet entry:
-    _audit_passed returns False.
+    """Overwatch pass + correction audit with an 'unmet' entry:
+    _audit_passed returns False.  Secondary defense: gate_judges is the
+    primary mechanism (reloops on unmet), but _audit_passed catches a
+    future code path that writes 'unmet' status directly.
 
     Mutation: remove audit check in _audit_passed → this fails."""
     from refactory_dsh.delivery import _audit_passed
@@ -315,18 +317,21 @@ def test_unmet_item_blocks_delivery(tmp_path):
     assert _audit_passed(ctx) is False
 
 
-def test_not_judged_item_blocks_delivery(tmp_path):
-    """Overwatch pass + correction audit with not_judged entry:
-    _audit_passed returns False."""
+def test_fail_status_does_not_block_when_overwatch_passes(tmp_path):
+    """Overwatch pass + correction audit with a 'fail' entry (correction measured
+    but the overwatch judged it met): _audit_passed returns True.  The overwatch's
+    judgment overrides the deterministic audit's measurement — the audit is evidence,
+    not a gate (b39b).  'not_measured' also does not block (correction 2)."""
     from refactory_dsh.delivery import _audit_passed
 
     ctx = nn.RunContext(tmp_path, facts={})
     ctx.write_text(judges.OVERWATCH_VERDICT, overwatch_judgment("pass"))
     ctx.write_json("correction-audit.json", [
-        {"id": "ledger-2", "status": "not_judged",
-         "clauses": [{"clause": "a thing", "sites": [], "status": "not_judged"}]},
+        {"id": "ledger-2", "status": "fail",
+         "clauses": [{"clause": "make zero valid", "sites": [
+             {"site": "calc.py:2", "status": "fail"}], "status": "fail"}]},
     ])
-    assert _audit_passed(ctx) is False
+    assert _audit_passed(ctx) is True
 
 
 def test_audit_passed_no_corrections_still_passes(tmp_path):
@@ -423,7 +428,7 @@ def test_revert_audit_fallback_breaks_empty_audit_test(tmp_path):
 
 
 def test_revert_delivery_defense_breaks_trust_overwatch_test(tmp_path):
-    """Without the _audit_passed defense, an overwatch pass with an unmet
+    """Without the _audit_passed defense, an overwatch pass with an 'unmet'
     correction-audit entry would pass delivery.
 
     Mutation: remove audit check in _audit_passed → this fails."""
