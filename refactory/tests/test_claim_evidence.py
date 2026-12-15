@@ -902,6 +902,8 @@ def test_a_reproduction_inside_the_claim_input_is_still_given(tmp_path, project,
     (120, 3600, 600),   # 5×120=600, floor 300, backstop high → 600
     (30, 3600, 300),    # 5×30=150, floor 300 → 300
     (None, None, 300),  # no data → fixed 300
+    (5000, 600, "backstop"),  # 5×5000 is past the longest one smoke may take → that
+    (5000, 20, 300),    # a backstop below the floor never lowers the limit under 300
 ])
 def test_claim_rerun_timeout_scales(elapsed_s, timeout_s, expected, monkeypatch):
     """The claim re-run timeout is min(max(5 × elapsed_s, 300), backstop)."""
@@ -921,6 +923,9 @@ def test_claim_rerun_timeout_scales(elapsed_s, timeout_s, expected, monkeypatch)
         from pathlib import Path
         claim_check._rerun(invocation, Path(td) / "run",
                            smoke_elapsed_s=elapsed_s, smoke_timeout_s=timeout_s)
+    if expected == "backstop":
+        expected = int(sandbox.smoke_wall_s(timeout_s))
+        assert 300 < expected < 5 * elapsed_s
     assert captured.get("timeout_s") == expected
 
 
@@ -934,8 +939,11 @@ def test_the_claim_re_run_is_given_the_sample_runs_time(tmp_path, project, plate
     given: list[dict] = []
     real = claim_check._rerun
 
+    where: list[Path] = []
+
     def rerun(invocation, workdir, **kwargs):
         given.append(kwargs)
+        where.append(workdir)
         return real(invocation, workdir, **kwargs)
 
     monkeypatch.setattr(claim_check, "_rerun", rerun)
@@ -945,10 +953,40 @@ def test_the_claim_re_run_is_given_the_sample_runs_time(tmp_path, project, plate
     assert result.ok, result.stdout
     smoke = ctx.read_json("smoke.json")
     assert smoke["elapsed_s"] > 0 and smoke["timeout_s"] == 120
-    assert given and given[0]["smoke_elapsed_s"] == smoke["elapsed_s"]
+    assert [Path(workdir).name for workdir in where] == ["before"], where
+    assert given[0]["smoke_elapsed_s"] == smoke["elapsed_s"]
     assert given[0]["smoke_timeout_s"] == smoke["timeout_s"]
     # A claim checked by a script is not one for the reviewers to settle.
     assert "review" not in ctx.read_json(claim_check.RECEIPT)
+
+
+def test_the_after_runs_check_is_run_again_with_the_same_time(tmp_path, monkeypatch):
+    """`_confirm` runs the after-run's kept check again too, and gives it the sample run's
+    time as it gives the before-run's: one limit for both.
+
+    Mutation: the after-run's `_rerun` without the two values → it gets none (300 s)."""
+    from types import SimpleNamespace
+
+    from refactory_dsh import outcomes
+
+    script = {"kind": "script", "cmd": ["true"], "cwd": str(tmp_path)}
+    kept = outcomes.ClaimRun(holds=True, deterministic=True, invocation=script)
+    fixed = outcomes.ClaimRun(holds=False, deterministic=True, invocation=script)
+    given: list[tuple[str, dict]] = []
+
+    def rerun(invocation, workdir, **kwargs):
+        given.append((Path(workdir).name, kwargs))
+        return {"holds": Path(workdir).name == "before", "crashed": False}
+
+    monkeypatch.setattr(claim_check, "_rerun", rerun)
+    monkeypatch.setattr(outcomes, "read_claim", lambda folder, which: fixed)
+    ctx = SimpleNamespace(workdir=tmp_path, facts={"name": "pkg"})
+    after = tmp_path / "result" / "outcomes" / "claim-after.json"
+    assert claim_check._confirm(ctx, kept, [after], "input_dir", smoke_elapsed_s=140.0,
+                                smoke_timeout_s=900) == ("", [])
+    assert [name for name, _ in given] == ["before", "after"]
+    for _name, kwargs in given:
+        assert kwargs["smoke_elapsed_s"] == 140.0 and kwargs["smoke_timeout_s"] == 900
 
 
 def test_model_judged_claim_carries_review_marker(tmp_path, project, plates, monkeypatch):

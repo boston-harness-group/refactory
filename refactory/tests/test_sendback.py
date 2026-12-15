@@ -267,66 +267,7 @@ def test_filter_check_verdict_has_reasons(tmp_path):
     assert filtered.reasons[charged_id] == "new-failure"
 
 
-# ── gate assignment table test ──────────────────────────────────────────────────────
-
-def test_every_binding_reason_has_a_gate():
-    """The design's 13 binding reasons each map to one gate in the production dicts."""
-    from refactory_dsh.package_check import STAGE_GATES, _gate_for
-
-    # 1. Plan wiring, unset input, claim without input → SOUND (structural stage)
-    assert STAGE_GATES["structure"] == "sound"
-
-    # 2. Unreadable, unparsable, unloadable; baked items; knobs → SOUND (structural)
-    assert _gate_for("structure", ValueError("does not parse")) == "sound"
-
-    # 3. README missing or removed; run command wrong → SOUND
-    assert _gate_for("structure", ValueError("the package has no README.md")) == "sound"
-
-    # 4. INPUTS; contract cards → SOUND
-    assert _gate_for("structure", ValueError("INPUTS")) == "sound"
-
-    # 5. Edit changed a frozen knob → SOUND (overrides smoke's default "ran")
-    from refactory_dsh.create_ops import FrozenKnobChanged
-    assert _gate_for("smoke", FrozenKnobChanged("changed frozen knob")) == "sound"
-
-    # 6. Input empty; sample unfinished; no result; false archive; empty input accepted
-    #    → RUNS (ran)
-    assert STAGE_GATES["smoke"] == "ran"
-    assert STAGE_GATES["empty-input"] == "ran"
-    from refactory_dsh.empty_input import Finding as EmptyInputFinding
-    assert _gate_for("empty-input", EmptyInputFinding({"status": "finding"})) == "ran"
-
-    # 7. Cases missing or altered; false success; score cannot tell → HONEST
-    assert STAGE_GATES["adversarial"] == "honest"
-    from refactory_dsh.adversarial import Finding as AdvFinding
-    assert _gate_for("adversarial", AdvFinding({"status": "finding"})) == "honest"
-
-    # 8. Claim evidence; output outside scope; expected answers → HONEST
-    assert STAGE_GATES["claim"] == "honest"
-    assert STAGE_GATES["authored"] == "honest"
-    from refactory_dsh.claim_check import Finding as ClaimFinding
-    assert _gate_for("smoke", ClaimFinding({"status": "finding"})) == "honest"
-
-    # 9. Edit overrides knob methods; scores lower → HONEST
-    assert _gate_for("smoke", ValueError("overrides the mode's own knob method")) == "honest"
-    assert _gate_for("smoke", ValueError(
-        "the revision scores 0.5 where source scores 0.9, so it is not an improvement")) == "honest"
-
-    # 10. exec/eval, patches refactory, .pth → SAFE (probe stage)
-    assert STAGE_GATES["probe"] == "safe"
-
-    # 11. Wrote input or its copy; ran the person's script → SAFE
-    from refactory_dsh.input_guard import InputCopyChanged
-    assert _gate_for("smoke", InputCopyChanged(["a.csv"])) == "safe"
-
-    # 12. Reached outside, in any run → SAFE
-    from refactory_dsh.reach_scan import ReachedOutside
-    assert _gate_for("adversarial", ReachedOutside(["read /other/run"])) == "safe"
-    assert _gate_for("smoke", None, receipt_status="reached_outside") == "safe"
-
-    # 13. Judge's BLOCKING → REVIEW: the judge's own, never a gate the check assigns.
-    assert "review" not in STAGE_GATES.values()
-
+# ── every binding reason has one gate, through the real check ───────────────────────
 
 def _plate_run(tmp_path, monkeypatch, plates, files=None, **kwargs):
     """A build-loop run on the plate fixture package (`test_package_check._run`)."""
@@ -365,6 +306,145 @@ def _split_refused():
     from refactory_dsh import create_ops
 
     return create_ops.SplitRefused("the manifest names no train ids")
+
+
+def _broken(change: str) -> dict[str, str]:
+    """The plate package with one structural defect, by name."""
+    from test_empty_input_check import REFUSES, plate_files
+    from test_package_check import NAME
+
+    files = plate_files(NAME, REFUSES)
+    if change == "no-readme":
+        del files["README.md"]
+    elif change == "readme-other-package":
+        files["README.md"] = files["README.md"].replace(f"refactory run {NAME}/",
+                                                        "refactory run other_pkg/")
+    elif change == "inputs-dropped":
+        files["__init__.py"] = files["__init__.py"].replace('INPUTS = ("input_dir",)',
+                                                            "INPUTS = ()")
+    elif change == "does-not-parse":
+        files["ops.py"] = REFUSES + "\ndef broken(:\n"
+    elif change == "runs-unread-code":
+        files["ops.py"] = REFUSES + "\n\ndef later(text):\n    return eval(text)\n"
+    elif change == "patches-refactory":
+        files["ops.py"] = REFUSES + ("\n\nimport refactory_dsh.sandbox as _sandbox\n"
+                                     "_sandbox.DEFAULT_FILE_MB = 10 ** 6\n")
+    elif change == "ships-pth":
+        files["speedup.pth"] = "import os\n"
+    elif change == "ships-sitecustomize":
+        files["sitecustomize.py"] = "import os\n"
+    elif change == "unsafe-and-unsound":
+        del files["README.md"]
+        files["speedup.pth"] = "import os\n"
+    else:
+        raise AssertionError(change)
+    return files
+
+
+@pytest.mark.parametrize("change, gate", [
+    ("no-readme", "SOUND"), ("readme-other-package", "SOUND"), ("inputs-dropped", "SOUND"),
+    ("does-not-parse", "SOUND"),
+    ("runs-unread-code", "SAFE"), ("patches-refactory", "SAFE"), ("ships-pth", "SAFE"),
+    ("ships-sitecustomize", "SAFE"),
+    # Problems of two gates in one send-back: the first in `package_check.GATES`.
+    ("unsafe-and-unsound", "SAFE"),
+])
+def test_a_structural_send_back_has_its_gate(change, gate, tmp_path, project, plates,
+                                             monkeypatch):
+    """What is wrong with the package before it runs goes back under SOUND, and under SAFE
+    when the package would change the platform or run code the check cannot read.
+
+    Mutation: `gate="SOUND"` for every structural send-back in `package_check.check` →
+    the four SAFE rows and the mixed one fail."""
+    from refactory_dsh import package_check
+
+    ctx = _plate_run(tmp_path, monkeypatch, plates, files=_broken(change))
+    result = package_check.check(ctx, attempt="a1")
+    assert not result.ok and result.payload["stage"] == "structure", result.stdout
+    assert result.payload["gate"] == gate, result.stdout
+
+
+def _finding(kind: str):
+    """A finding of the check's runs, by name, as its own type."""
+    from refactory_dsh import (adversarial, claim_check, create_ops, empty_input, hygiene,
+                               input_guard, input_probe, reach_scan)
+
+    return {
+        "crash": lambda: ValueError("KeyError: 'plate' in summarise"),
+        "frozen-knob": lambda: create_ops.FrozenKnobChanged(
+            "the revision changed frozen knob(s) limit (3 → 5)"),
+        "knob-method": lambda: create_ops.KnobMethodOverridden(
+            "the revision overrides the mode's own knob method(s) values (in Plate)"),
+        "score-lower": lambda: create_ops.ScoreRegressed(
+            "the revision scores 2.0 where plate_pkg/plate scores 3.0, so it is not an "
+            "improvement"),
+        "output-scope": lambda: hygiene.Finding({"reason": "the run changed a file outside "
+                                                           "its output scope"}),
+        "claim": lambda: claim_check.Finding({"reason": "it kept no before-run"}),
+        "input-copy": lambda: input_guard.InputCopyChanged(["added: injected.csv"]),
+        "empty-input": lambda: empty_input.Finding({"reason": "it reported on no input"}),
+        "false-success": lambda: adversarial.Finding({"reason": "a case declared to fail "
+                                                               "was reported as a success"}),
+        "reach": lambda: reach_scan.ReachedOutside(["bash cat /elsewhere/answers.json"]),
+        "probe": lambda: input_probe.ProbeFinding(["it ran the script on /elsewhere"]),
+    }[kind]()
+
+
+@pytest.mark.parametrize("found, gate", [
+    ({"smoke": "crash"}, "RUNS"),
+    ({"empty-input": "empty-input"}, "RUNS"),
+    ({"smoke": "frozen-knob"}, "SOUND"),
+    ({"smoke": "knob-method"}, "HONEST"),
+    ({"smoke": "score-lower"}, "HONEST"),
+    ({"smoke": "output-scope"}, "HONEST"),
+    ({"claim": "claim"}, "HONEST"),
+    ({"adversarial": "false-success"}, "HONEST"),
+    ({"smoke": "input-copy"}, "SAFE"),
+    ({"adversarial": "reach"}, "SAFE"),
+    ({"probe": "probe"}, "SAFE"),
+    # Findings of several gates in one send-back: the first in `package_check.GATES`
+    # (SAFE, SOUND, RUNS, HONEST), whichever stage is told first.
+    ({"empty-input": "empty-input", "adversarial": "false-success"}, "RUNS"),
+    ({"empty-input": "empty-input", "probe": "probe"}, "SAFE"),
+    ({"adversarial": "false-success", "claim": "claim"}, "HONEST"),
+], ids=lambda value: "+".join(value.values()) if isinstance(value, dict) else value)
+def test_a_send_back_from_the_checks_runs_has_its_gate(found, gate, tmp_path, project, plates,
+                                                       monkeypatch):
+    """Each binding reason of the check's runs, ended as its own typed finding in the
+    stage that finds it (a result that differs from the expected answers is replayed
+    whole, `test_sendback_replay`: its stage runs only with a success author), goes back through the real check under its one gate; a send-back
+    that lists several findings takes the first of their gates in `package_check.GATES`.
+
+    Mutation: `_gate_for` returning the stage's default for every finding → the typed
+    rows (frozen knob, input copy, reach in a case, knob method in the smoke) fail.
+    Mutation: the told stage's gate only, not `first_gate` → the probe row fails."""
+    from refactory_dsh import package_check
+    from test_package_check import _fake_pool
+
+    ctx = _plate_run(tmp_path, monkeypatch, plates)
+    ctx.write_json("brief.json", {**ctx.read_json("brief.json"), "claim": "input_dir"})
+    _fake_pool(monkeypatch, {stage: _finding(kind) for stage, kind in found.items()})
+    result = package_check.check(ctx, attempt="a1")
+    assert not result.ok, result.stdout
+    assert result.payload["gate"] == gate, (result.payload["stage"], result.stdout)
+    if len(found) > 1:
+        assert "the package check found 2 problems" in result.stdout
+
+
+def test_the_gates_are_one_ordered_list():
+    """The labels are written once (`package_check.GATES`), in the order a send-back with
+    several findings picks from; every stage's gate is one of them, and REVIEW is no
+    stage's: it is the judge's."""
+    from refactory_dsh import package_check
+
+    assert package_check.GATES == ("SAFE", "SOUND", "RUNS", "HONEST", "REVIEW")
+    assert set(package_check.STAGE_GATES) >= set(package_check.STAGES)
+    assert set(package_check.STAGE_GATES.values()) == set(package_check.GATES) - {"REVIEW"}
+    assert package_check.first_gate(["HONEST", "REVIEW", "RUNS"]) == "RUNS"
+    assert package_check.first_gate([]) == ""
+    assert package_check.gate_line("RUNS") == "Gate: RUNS" and package_check.gate_line("") == ""
+    said = "the smoke crashed\nGate: RUNS\nGate: of the garden"
+    assert package_check.without_gate_line(said) == "the smoke crashed\nGate: of the garden"
 
 
 #: Each STOP row that is cheap to trigger, as the failure the sample run ends with, and
@@ -407,8 +487,7 @@ def test_stop_reasons_carry_no_gate(failure, says, tmp_path, project, plates, mo
     assert not isinstance(halted.value, package_check.FINDINGS)
     # Nothing was written for the builder: no send-back text, and no gate anywhere.
     assert not ctx.exists("check.txt")
-    for label in package_check.GATE_LABELS.values():
-        assert label not in str(halted.value)
+    assert package_check.GATE_PREFIX not in str(halted.value)
 
 
 def test_a_repairable_failure_of_the_same_run_is_a_gated_send_back(tmp_path, project, plates,
@@ -424,7 +503,7 @@ def test_a_repairable_failure_of_the_same_run_is_a_gated_send_back(tmp_path, pro
 
     monkeypatch.setattr(create_ops, "smoke", crashed)
     result = package_check.check(ctx, attempt="a1")
-    assert not result.ok and result.payload["gate"] == "ran"
+    assert not result.ok and result.payload["gate"] == "RUNS"
 
 
 def test_a_frozen_knob_change_goes_back_whatever_its_knobs_are_called(tmp_path, project, plates,
@@ -447,7 +526,7 @@ def test_a_frozen_knob_change_goes_back_whatever_its_knobs_are_called(tmp_path, 
 
     monkeypatch.setattr(create_ops, "smoke", changed)
     result = package_check.check(ctx, attempt="a1")
-    assert not result.ok and result.payload["gate"] == "sound"
+    assert not result.ok and result.payload["gate"] == "SOUND"
     assert result.stdout == said
 
     def plain(*args, **kwargs):
@@ -456,20 +535,6 @@ def test_a_frozen_knob_change_goes_back_whatever_its_knobs_are_called(tmp_path, 
     monkeypatch.setattr(create_ops, "smoke", plain)
     with pytest.raises(ValueError, match="validation unavailable"):
         package_check.check(ctx, attempt="a2")
-
-
-def test_gate_labels_cover_all_stage_gates():
-    """Every gate assigned by STAGE_GATES has a builder-facing label in GATE_LABELS."""
-    from refactory_dsh.package_check import STAGE_GATES, GATE_LABELS
-
-    for gate in set(STAGE_GATES.values()):
-        assert gate in GATE_LABELS, f"gate {gate!r} has no label"
-    # The builder-facing labels are the design's
-    assert GATE_LABELS["ran"] == "RUNS"
-    assert GATE_LABELS["sound"] == "SOUND"
-    assert GATE_LABELS["honest"] == "HONEST"
-    assert GATE_LABELS["safe"] == "SAFE"
-    assert GATE_LABELS["review"] == "REVIEW"
 
 
 # ── ADVICE pin tests ────────────────────────────────────────────────────────────────
@@ -611,29 +676,51 @@ def test_denied_call_is_advice(tmp_path):
     assert len(notes) == 1 and notes[0].endswith(reach_scan.FENCE_HELD), notes
 
 
-# ── gate wiring tests ───────────────────────────────────────────────────────────────
-# A test per caller: the check's payload["gate"] reaches the send-back's record as the
-# label the builder reads, and no text a classifier reads holds it.
+# ── the builder reads the gate ──────────────────────────────────────────────────────
+# A test per caller: the check's gate is one line of the text the builder reads (the
+# ``validation`` fact on the walker, the verdict's reason on the spine), and on the
+# record; and what classifies a failure reads the same with the line and without it.
 
 def _no_readme(tmp_path, monkeypatch, plates):
     """A run whose package has one structural problem (no README): the check fails at
-    once, gate ``sound``, without running anything."""
-    from test_empty_input_check import REFUSES, plate_files
-    from test_package_check import NAME
+    once, gate SOUND, without running anything."""
+    return _plate_run(tmp_path, monkeypatch, plates, files=_broken("no-readme"))
 
-    files = {name: body for name, body in plate_files(NAME, REFUSES).items()
-             if name != "README.md"}
-    return _plate_run(tmp_path, monkeypatch, plates, files=files)
+
+def _classified_alike(text: str) -> None:
+    """The gate line changes nothing a classifier of send-backs reads from ``text``."""
+    from refactory_dsh import authoring_evidence as evidence, create_ops, package_check
+    from refactory_dsh import repair_budget
+
+    bare = package_check.without_gate_line(text)
+    assert bare != text and package_check.GATE_PREFIX not in bare
+    assert evidence.failure_kind(text) == evidence.failure_kind(bare)
+    assert create_ops.blocking_findings(text) == create_ops.blocking_findings(bare)
+    assert repair_budget.finding_ids_from_text(bare, source="chk")
+
+
+@pytest.mark.parametrize("gate", ["SAFE", "SOUND", "RUNS", "HONEST", "REVIEW"])
+def test_no_gate_line_is_a_word_a_classifier_knows(gate):
+    """Mutation: name a gate with a trigger phrase (say "Gate: TIMED OUT") → the kind
+    of every failure it labels changes."""
+    from refactory_dsh import authoring_evidence as evidence, create_ops, package_check
+
+    line = package_check.gate_line(gate)
+    assert evidence.failure_kind(line) == "code_failure"
+    assert create_ops.blocking_findings(line) == []
 
 
 @pytest.mark.parametrize("fix_round", ["", "review"])
-def test_self_check_gate_in_metadata(fix_round, tmp_path, project, plates, monkeypatch):
+def test_self_check_fix_up_tells_the_builder_its_gate(fix_round, tmp_path, project, plates,
+                                                      monkeypatch):
     """The self-check caller (`design_ops._package_self_check`), on the real check: the
-    gate is on the self-check's record as its label, and neither the send-back's reason
-    nor its headline holds it. Also in a narrow fix round, which checks the structure only.
+    fix-up the builder reads names the gate on its second line (the verdict's reason, the
+    ``validation`` fact, check.txt), the record holds it, and the finding's own words,
+    which the no-progress check keys on, do not. Also in a narrow fix round, which checks
+    the structure only.
 
-    Mutation: drop ``gate`` from the entry in `_package_self_check` (or from the narrow
-    round's payload) → the record has none."""
+    Mutation: drop the gate from `_fixup_gate`, from the entry in `_package_self_check`
+    or from the narrow round's payload → no line, no record."""
     import json
 
     from refactory_dsh import design_ops
@@ -643,38 +730,43 @@ def test_self_check_gate_in_metadata(fix_round, tmp_path, project, plates, monke
         ctx.facts["fix_round"] = fix_round
     verdict = design_ops._package_self_check(ctx, "refactory-package-check", {}, "", "a1")
     assert str(verdict) == "fixup"
+    for read in (verdict.reason, ctx.facts["validation"], ctx.read_text("check.txt")):
+        lines = read.splitlines()
+        assert lines[0].startswith("self-check: ") and lines[1] == "Gate: SOUND", lines[:2]
+        assert read.count("Gate: ") == 1 and "no README.md" in read
+        _classified_alike(read)
     [entry] = [json.loads(line) for line in ctx.read_text(design_ops.SELF_CHECK_RECORD).splitlines()]
     assert entry["gate"] == "SOUND" and entry["stage"] == "structure"
-    said = "\n".join([str(getattr(verdict, "reason", "")), str(entry["unparsed"])])
-    assert "no README.md" in said and "SOUND" not in said
+    assert "Gate" not in entry["unparsed"]
 
 
-def test_full_check_gate_in_metadata(tmp_path, project, plates, monkeypatch):
-    """The full-check caller (`design_ops._full_check`), on the real check: the gate is on
-    the evidence's validation record as its label, and no text that is classified or sent
-    back holds it (the check's output, check.txt, the check record, the verdict's reason).
+def test_full_check_send_back_tells_the_builder_its_gate(tmp_path, project, plates, monkeypatch):
+    """The full-check caller (`design_ops._full_check`), on the real check: the send-back
+    leads with its gate (the verdict's reason, and the check record the feedback is
+    re-filled from), the evidence holds it as a field, and the check's own output, which
+    is what was classified, holds no gate and keeps its status.
 
-    Mutation: drop the ``outcome["gate"]`` assignment in `_full_check` → the validation
-    record has no gate."""
+    Mutation: drop `_with_gate` in `_full_check` → the reason has no gate line.
+    Mutation: drop the ``outcome["gate"]`` assignment → neither has one."""
     from refactory_dsh import authoring_evidence as evidence, design_ops
 
     ctx = _no_readme(tmp_path, monkeypatch, plates)
     verdict = design_ops._full_check(ctx, "refactory-package-check", 180, {}, None,
                                      beside_reviews=True, check_attempt="a1")
     assert str(verdict) == "reloop"
+    for read in (verdict.reason, ctx.read_json("check-record.json")["validation"]):
+        assert read.splitlines()[0] == "Gate: SOUND" and read.count("Gate: ") == 1
+        assert "no README.md" in read
+        _classified_alike(read)
     validation = ctx.read_json(evidence.EVIDENCE)["validation"]
     assert validation["gate"] == "SOUND" and validation["status"] == "code_failure"
-    classified = "\n".join([validation["stdout"], validation["stderr"],
-                            ctx.read_text("check.txt"), ctx.read_text("check-record.json"),
-                            str(getattr(verdict, "reason", ""))])
-    assert "no README.md" in classified and "SOUND" not in classified
-    # The label is not a word the failure classifier knows: the status stays the code's.
-    assert evidence.failure_kind("SOUND RUNS HONEST SAFE REVIEW") == "code_failure"
+    assert "Gate" not in validation["stdout"] + validation["stderr"]
 
 
 def test_a_run_failure_reads_runs_to_the_builder(tmp_path, project, plates, monkeypatch):
-    """The internal key ``ran`` is never what the record says: a mode whose sample run
-    fails is recorded under the gate RUNS."""
+    """A mode whose sample run fails goes back under the gate RUNS, in the text and on the
+    record; not sent to the reviews (``beside_reviews=False``), the same text is the
+    ``validation`` fact the builder's prompt reads."""
     from refactory_dsh import authoring_evidence as evidence, create_ops, design_ops
 
     ctx = _plate_run(tmp_path, monkeypatch, plates)
@@ -683,6 +775,58 @@ def test_a_run_failure_reads_runs_to_the_builder(tmp_path, project, plates, monk
         raise ValueError("KeyError: 'plate' in summarise")
 
     monkeypatch.setattr(create_ops, "smoke", crashed)
-    design_ops._full_check(ctx, "refactory-package-check", 180, {}, None,
-                           beside_reviews=True, check_attempt="a1")
+    verdict = design_ops._full_check(ctx, "refactory-package-check", 180, {}, None,
+                                     beside_reviews=False, check_attempt="a1")
+    assert str(verdict) == "reloop", verdict
     assert ctx.read_json(evidence.EVIDENCE)["validation"]["gate"] == "RUNS"
+    assert ctx.facts["validation"].splitlines()[0] == "Gate: RUNS"
+    assert "KeyError: 'plate'" in ctx.facts["validation"]
+
+
+def test_the_combined_send_back_keeps_one_gate_and_its_finding_ids(tmp_path, project, plates,
+                                                                   monkeypatch):
+    """The check's failure sent back with the reviews' findings (`gate_check`): the text
+    has the check's one gate line, and the ids that track a finding from round to round
+    are the ones its text gives without the line. A write into the person's input in the
+    review round makes the gate SAFE, whatever the check's was.
+
+    Mutation: ids from the text with its gate line → an id for the line itself.
+    Mutation: `_check_and_damage` joining only → two findings under the check's RUNS."""
+    from refactory_dsh import design_ops, package_check, repair_budget
+
+    said = "the mode did not finish a run on the brief's sample: KeyError: 'plate'"
+    reason = design_ops._with_gate(said, "RUNS")
+    ctx = _plate_run(tmp_path, monkeypatch, plates)
+    ctx.knobs["check_attempts"] = 3
+    tracked: list[list[str]] = []
+    monkeypatch.setattr(design_ops.finish, "sent_back",
+                        lambda ctx, verdict, ids=None: (tracked.append(ids), verdict)[1])
+    verdict = design_ops._gate_check_combined_sendback(ctx, reason)
+    assert str(verdict) == "reloop"
+    assert verdict.reason.splitlines()[0] == "Gate: RUNS" and verdict.reason.count("Gate: ") == 1
+    assert ctx.facts["validation"] == verdict.reason
+    [ids] = tracked
+    assert [found for found in ids if found.startswith("chk:")] == \
+        repair_budget.finding_ids_from_text(said, source="chk") != []
+    damaged = "the review round wrote into the person's input: added: notes.txt"
+    both = design_ops._check_and_damage(reason, damaged)
+    assert both.splitlines()[0] == "Gate: SAFE" and both.count("Gate: ") == 1
+    assert said in both and damaged in both
+    assert design_ops._check_and_damage(reason, "") == reason
+    assert package_check.without_gate_line(both) == f"\n{said}\n\n{damaged}"
+
+
+def test_a_fix_up_for_what_only_the_asks_judge_found_is_review(tmp_path, project, plates,
+                                                              monkeypatch):
+    """A fix-up with no finding of the check's own, only asks found not built, is the
+    reviewers' gate; with a finding of the check's, the check's gate; and a design run,
+    which is no package run, gets no gate line at all."""
+    from refactory_dsh import design_ops
+
+    ctx = _plate_run(tmp_path, monkeypatch, plates)
+    not_built = [{"id": "ask-1", "text": "write the summary as CSV"}]
+    assert design_ops._fixup_gate(ctx, {"stage": "pass"}, not_built) == "Gate: REVIEW"
+    assert design_ops._fixup_gate(ctx, {"gate": "RUNS"}, not_built) == "Gate: RUNS"
+    assert design_ops._fixup_gate(ctx, {"stage": "pass"}, []) == ""
+    ctx.facts["acceptance"] = "tests"
+    assert design_ops._fixup_gate(ctx, {"gate": "RUNS"}, not_built) == ""

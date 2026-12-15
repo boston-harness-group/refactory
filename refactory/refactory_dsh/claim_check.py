@@ -178,24 +178,29 @@ def _redirect_to_immutable(invocation: dict[str, Any], smoke_workdir: Path,
     return invocation
 
 
+#: The least time a kept check gets when it is run again: the limit it always had.
+RERUN_FLOOR_S = 300
+
+
 def _rerun(invocation: dict[str, Any], workdir: Path, *, tools: bool = False,
            smoke_elapsed_s: float | None = None,
            smoke_timeout_s: float | None = None) -> dict[str, Any] | None:
     """The kept check run again, in a sandbox as the smoke ran it (`outcomes.rerun`).
 
-    ``smoke_elapsed_s`` and ``smoke_timeout_s`` scale the wall-clock timeout:
-    min(max(5 × elapsed, 300), smoke_wall_s(smoke_timeout_s)).  Both must be
-    given for scaling; otherwise the fixed 300 s is used.
+    ``smoke_elapsed_s`` and ``smoke_timeout_s`` (the sample run's own, from its receipt)
+    scale the time limit: five times what the sample run took, at most the longest one
+    smoke may take (`sandbox.smoke_wall_s`), and never less than 300 s, the limit when
+    either is not given.
     """
     import json
     import os
 
     from refactory_dsh import sandbox
 
-    timeout = 300
+    timeout = RERUN_FLOOR_S
     if smoke_elapsed_s is not None and smoke_timeout_s is not None:
         backstop = sandbox.smoke_wall_s(int(smoke_timeout_s))
-        timeout = int(min(max(5 * smoke_elapsed_s, 300), backstop))
+        timeout = int(max(RERUN_FLOOR_S, min(5 * smoke_elapsed_s, backstop)))
 
     code = ("import json\nfrom refactory_dsh import outcomes\n"
             f"run = outcomes.rerun({invocation!r}, inactivity_s=120)\n"
@@ -519,7 +524,8 @@ def _confirm(ctx: Any, before: outcomes.ClaimRun, afters: list[Path],
         after = outcomes.read_claim(path.parent.parent, outcomes.AFTER)
         if after is None or not after.deterministic or not after.invocation:
             continue
-        again = _rerun(after.invocation, scratch / "after", tools=tools)
+        again = _rerun(after.invocation, scratch / "after", tools=tools,
+                       smoke_elapsed_s=smoke_elapsed_s, smoke_timeout_s=smoke_timeout_s)
         if again is None:
             advice.append("the after-run's check could not be run again (its folder is "
                           "gone): confirm the result was checked")

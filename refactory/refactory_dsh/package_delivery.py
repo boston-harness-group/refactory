@@ -425,9 +425,9 @@ def smoke_facts(ctx: Any) -> dict[str, Any]:
 def unjudged_draft(workdir: Path) -> dict[str, Any] | None:
     """The draft a package is delivered as when none of its trial cases could be judged.
 
-    The package check ran every declared case twice and each run ended unjudged (stopped,
-    or it could not run: `create_ops.judge_adversarial` records ``unjudged`` with each
-    case's reason). Nothing shows the tool wrong, so nothing goes back to the builder;
+    The package check ran every declared case, twice when its receipt says ``rerun``, and
+    each run ended unjudged (stopped, or it could not run:
+    `create_ops.judge_adversarial` records ``unjudged`` with each case's reason). Nothing shows the tool wrong, so nothing goes back to the builder;
     nothing shows it right on those cases either, so it is not installed as checked: the
     delivery is a draft whose reason lists each unjudged case with why. None when the
     cases were judged, or none were declared.
@@ -438,7 +438,8 @@ def unjudged_draft(workdir: Path) -> dict[str, Any] | None:
     cases = [case for case in receipt.get("unjudged_cases") or [] if isinstance(case, dict)]
     listed = "; ".join(f"{case.get('name') or '?'}: {case.get('reason') or 'no reason kept'}"
                        for case in cases)
-    return {"reason": "none of its trial cases could be judged, after one re-run of each"
+    return {"reason": "none of its trial cases could be judged"
+                      + (", after one re-run of each" if receipt.get("rerun") else "")
                       + (f" ({listed})" if listed else ""),
             "unresolved": []}
 

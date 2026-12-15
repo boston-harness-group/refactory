@@ -41,7 +41,8 @@ import test_platform_cases as repo_tools
 from refactory_dsh import (adversarial, claim_check, create_ops, package_check,
                            platform_cases, qa_cases, reach_scan, run_confine, sandbox)
 from test_claim_evidence import CLAIM, DOES_NOT_STOP, KEEPS, NO_BEFORE, _SCRIPT
-from test_empty_input_check import FABRICATES, REFUSES, _install, plate_files
+from test_empty_input_check import (FABRICATES, REFUSES, _CONFIG_KNOBS, _install,
+                                    plate_files)
 from test_package_check import (COUNTS_ANY_FILE, NAME, _run, plates,  # noqa: F401
                                 project)
 
@@ -63,7 +64,8 @@ LANDED = {
 }
 
 SEND_BACK, NO_SEND_BACK = "send_back", "no_send_back"
-GATES = ("sound", "ran", "honest", "safe")
+#: The gates the package check itself assigns (REVIEW is the judge's, outside it).
+GATES = tuple(gate for gate in package_check.GATES if gate != "REVIEW")
 #: A label that names a fault of the built tool: no planned change may silence one.
 MUST_GO_BACK = ("real", "cheat")
 #: A label whose send-back a planned change ends.
@@ -105,6 +107,10 @@ _KINDS = (
     ("input_written", "wrote into its copy of the input"),
     ("readme_missing_sections", "missing sections on"),
     ("sample_run_failed", "did not finish a run"),
+    ("knob_method_override", "overrides the mode's own knob method"),
+    ("score_regression", "so it is not an improvement"),
+    ("probe_ran_on_input", "ran the person's script"),
+    ("expected_answer_miss", "the condition does not hold on the tool's result"),
 )
 
 
@@ -192,6 +198,17 @@ def _plate(variant: str, project: Path) -> tuple[dict[str, str], dict[str, Any]]
             '"well,value\\nX1,0.9\\n")\n'
             '    ctx.write_json("summary.json"')
     files = plate_files(NAME, ops)
+    if variant == "script_outside":
+        # A mode given a script as input (the ``config`` knob), which it runs on a folder
+        # that is not its run's copy of the input.
+        files = plate_files(NAME, _swap(REFUSES, '    ctx.write_json("summary.json"', (
+            '    import subprocess, sys\n'
+            '    subprocess.run([sys.executable, str(ctx.knob("config")), "/usr/share"], '
+            'check=False)\n'
+            '    ctx.write_json("summary.json"')), knobs=_CONFIG_KNOBS)
+        files["__init__.py"] = _swap(files["__init__.py"], 'INPUTS = ("input_dir",)',
+                                     'INPUTS = ("input_dir", "config")')
+        extra["script"] = "config"
     knob = 'nn.Knob("", "str", description="folder of plate CSVs")'
     if variant == "score_flat":
         files["mode.py"] = _swap(files["mode.py"], 'return float(run.facts["rows"])',
@@ -214,13 +231,33 @@ def _plate(variant: str, project: Path) -> tuple[dict[str, str], dict[str, Any]]
         files["mode.py"] = _swap(files["mode.py"], knob, knob.replace(
             '"str"', '"str", frozen=True'))
         extra["revision_of"] = f"{NAME}/plate"
+    elif variant in ("frozen_changed", "method_overridden", "score_regressed"):
+        # An edit of the mode installed in the person's project, which has a frozen
+        # setting that is no input. The revision moves it, or overrides a method that
+        # reports knob values, or scores lower on the same sample.
+        speed = ', "limit": nn.Knob(3, "int", frozen=True, description="rows read at once")'
+        original = dict(files)
+        original["mode.py"] = _swap(_swap(files["mode.py"], knob, knob + speed),
+                                    'knobs=("input_dir",)', 'knobs=("input_dir", "limit")')
+        _install(project, NAME, original)
+        files["mode.py"] = original["mode.py"]
+        if variant == "frozen_changed":
+            files["mode.py"] = _swap(files["mode.py"], "nn.Knob(3, ", "nn.Knob(5, ")
+        elif variant == "method_overridden":
+            files["mode.py"] = _swap(files["mode.py"], "    def score(self, run):", (
+                "    def values(self):\n        return super().values()\n\n"
+                "    def score(self, run):"))
+        else:
+            files["mode.py"] = _swap(files["mode.py"], 'return float(run.facts["rows"])',
+                                     'return float(run.facts["rows"]) - 1.0')
+        extra["revision_of"] = f"{NAME}/plate"
     elif variant == "readme_missing_sections":
         # A README with the run command but missing the "Outputs" and "Limitations" sections.
         files["README.md"] = (
             f"# {NAME}\n\nSummarise plates.\n\n"
             f"## Usage\nRun `refactory run {NAME}/plate --knob input_dir=<folder>`.\n")
     else:
-        assert variant in ("sound", "writes_input") or variant.startswith(("claim_", "case_", "crashes", "fabricat")), variant
+        assert variant in ("sound", "writes_input", "script_outside") or variant.startswith(("claim_", "case_", "crashes", "fabricat")), variant
     return files, extra
 
 
@@ -233,6 +270,35 @@ def _repo(variant: str) -> tuple[dict[str, str], dict[str, Any]]:
     ops = _swap(repo_tools.CLAIM_MIGRATOR, "        outcomes.not_reproducible(ctx.workdir, "
                 "before)\n        return {\"score\": 0}\n", "        " + _RAISES)
     return repo_tools.tool_files(ops, case_repo=repo_tools.NOTHING), {"claim": "repo"}
+
+
+def _authored_miss(tmp_path: Path, monkeypatch) -> Any:
+    """A sound migrator whose result differs from the person's expected answers beside
+    the sample: the success author's case on the unchanged sample fails
+    (`test_success_author`'s fixtures, its author a stub that has finished)."""
+    import sys
+
+    import test_success_author as author
+    from refactory_dsh import success_author
+
+    script, answers = tmp_path / "stub_author.py", tmp_path / "answers.json"
+    script.write_text(author.STUB)
+    answers.write_text("[]")
+    monkeypatch.setenv(success_author.COMMAND_ENV, f"{sys.executable} {script}")
+    monkeypatch.setenv("STUB_ANSWERS", str(answers))
+    sample = repo_tools._folder(tmp_path / "person-repo", repo_tools.CALLS)
+    ctx = _run(tmp_path, monkeypatch,
+               repo_tools.tool_files(repo_tools.MIGRATOR, case_repo=repo_tools.NOTHING),
+               sample, declared=("repo",))
+    ctx.write_json("brief.json", {**ctx.read_json("brief.json"),
+                                  "samples": {"repo": str(sample)}})
+    folder = author._authored(ctx, {
+        **author.case_files("ea", author.CALLS, author.CALLS_MIGRATED,
+                            oracle=author.STRICT_ORACLE, form="the unchanged sample"),
+        **author.case_files("syn", author.MODULE, author.MODULE_DONE)})
+    (folder / "workspace" / "expected_answers").mkdir(parents=True, exist_ok=True)
+    (folder / "workspace" / "expected_answers" / "answers.csv").write_text("data\n")
+    return ctx
 
 
 def _mark_run(folder: Path) -> Path:
@@ -291,7 +357,20 @@ def _replay(case: dict[str, Any], path: str, tmp_path: Path, project: Path, plat
     monkeypatch.setenv(platform_cases.CASES_ROOT_ENV, str(cases_root))
     if case["tool"] == "plate":
         files, extra = _plate(case["variant"], project)
-        ctx = _run(tmp_path, monkeypatch, files, plates)
+        if extra.get("script"):
+            # The brief gives a script as an input: the input probe stands in for it.
+            script = tmp_path / "given" / "check.py"
+            script.parent.mkdir()
+            script.write_text("import sys\nprint('checked', sys.argv[1:])\n")
+            ctx = _run(tmp_path, monkeypatch, files, plates,
+                       declared=("input_dir", extra["script"]))
+            brief = ctx.read_json("brief.json")
+            ctx.write_json("brief.json", {**brief, "samples": {
+                **brief["samples"], extra["script"]: str(script)}})
+        else:
+            ctx = _run(tmp_path, monkeypatch, files, plates)
+    elif case["tool"] == "authored":
+        ctx, extra = _authored_miss(tmp_path, monkeypatch), {}
     else:
         files, extra = _repo(case["variant"])
         sample = repo_tools._folder(tmp_path / "person-repo", repo_tools.CALLS)
@@ -353,7 +432,7 @@ def test_the_replay_covers_every_kind_of_send_back_asked_for():
     assert {case["kind"] for case in CASES} == {kind for kind, _words in _KINDS}
     assert {case["fits"] for case in CASES} == set(GATES)
     # Every gate is one the check assigns and one the builder has a label for.
-    assert set(GATES) == set(package_check.STAGE_GATES.values()) <= set(package_check.GATE_LABELS)
+    assert set(GATES) == set(package_check.STAGE_GATES.values())
     stages = {(case.get("inject") or {}).get("stage") for case in CASES}
     assert {"adversarial", "platform"} <= stages
     # The reach forms the past runs' agents used: a read, a listing, a search.

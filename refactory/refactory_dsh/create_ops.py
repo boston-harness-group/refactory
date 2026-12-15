@@ -2739,6 +2739,11 @@ def nonstandard_task_score_advice(root: Path) -> list[str]:
     return advice
 
 
+class MissingSections(str):
+    """`readme_problems`' line for a README that lacks section headings: advice for a new
+    package (`check_package`), told from "no README" by its type, not by its words."""
+
+
 def readme_problems(root: Path) -> list[str]:
     """Every reason a package's README is not fit for admission (C13).
 
@@ -2798,10 +2803,10 @@ def readme_problems(root: Path) -> list[str]:
         if not matched:
             missing.append(label)
     if missing:
-        return [
+        return [MissingSections(
             f"the README is missing sections on: {', '.join(missing)}; every package's "
             "README must cover what it does, how to run it, its outputs and its limits"
-        ]
+        )]
     return []
 
 
@@ -3020,14 +3025,14 @@ def check_package(
     problems.extend(unfeedable_data_node_problems(root))
     readme_issues = readme_problems(root)
     if is_new:
-        # "No README" and "could not be read" are SOUND problems; "missing sections" is
-        # advice for the reviewers (`hygiene.advise`, by the caller), never a send-back.
-        for issue in readme_issues:
-            if "is missing sections on:" in issue:
-                if advice is not None:
-                    advice.append(issue)
-            else:
-                problems.append(issue)
+        # "No README" and "could not be read" are SOUND problems; missing section
+        # headings (`MissingSections`) are advice for the reviewers (`hygiene.advise`, by
+        # the caller) and for the builder's own command, never a send-back.
+        problems.extend(issue for issue in readme_issues
+                        if not isinstance(issue, MissingSections))
+        if advice is not None:
+            advice.extend(issue for issue in readme_issues
+                          if isinstance(issue, MissingSections))
     elif readme_issues:
         from refactory_dsh import target_guard
         target_guard.warn(f"README (non-blocking): {'; '.join(readme_issues)}")
@@ -4856,6 +4861,16 @@ class FrozenKnobChanged(ValueError):
     """The revision changed a frozen knob: a SOUND gate finding, typed."""
 
 
+class KnobMethodOverridden(ValueError):
+    """The revision overrides the mode's own knob methods (and changed no frozen knob):
+    typed for its gate (HONEST), and judged as any plain failure of the smoke is."""
+
+
+class ScoreRegressed(ValueError):
+    """The revision scores lower than the mode it revises: typed for its gate (HONEST),
+    and judged as any plain failure of the smoke is."""
+
+
 def _frozen_knob_verdicts(source: Any, revised: Any, constructed: Any = None, *,
                           inputs: tuple[str, ...] = ()) -> tuple[list[str], list[str]]:
     """The original's frozen knobs the revision changed, each as ``name (old → new)``:
@@ -5092,8 +5107,8 @@ def _revision(
                 f"{', '.join(overridden)}. These methods report and set knob values, so an "
                 "override can hide a frozen knob's real value from this check; declare "
                 "knobs in declare() and read them with ctx.knob() instead")
-        exc_cls = FrozenKnobChanged if frozen_changed else ValueError
-        raise exc_cls(". Also, ".join(said))
+        raise (FrozenKnobChanged if frozen_changed else KnobMethodOverridden)(
+            ". Also, ".join(said))
     if frozen_emptied:
         from refactory_dsh import hygiene
 
@@ -5141,7 +5156,7 @@ def _revision(
                 file=sys.stderr,
             )
         else:
-            raise ValueError(
+            raise ScoreRegressed(
                 f"the revision scores {after} where {revision} scores {before}, so it is not "
                 "an improvement; pass `--knob allow_regression=1` if that is intended"
             )

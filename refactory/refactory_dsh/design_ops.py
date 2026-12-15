@@ -2547,8 +2547,7 @@ def _full_check(ctx: Any, command: str, check_timeout: int, prev_record: dict[st
         outcome.update(smoke=ctx.read_json("smoke.json", {}) or {},
                        revision=ctx.read_json("revision.json", None))
         if result.payload.get("gate"):
-            outcome["gate"] = package_check.GATE_LABELS.get(
-                result.payload["gate"], result.payload["gate"])
+            outcome["gate"] = result.payload["gate"]
         if result.payload.get("reused_from"):
             # The smoke and the empty-input run were the self-check's, on the same commit.
             outcome["reused_from"] = result.payload["reused_from"]
@@ -2835,6 +2834,10 @@ def _full_check(ctx: Any, command: str, check_timeout: int, prev_record: dict[st
         if base_note not in check_txt:
             ctx.write_text("check.txt", check_txt.rstrip() + "\n\n" + base_note + "\n")
 
+    # The send-back's gate, for the builder: one line, added here, after the failure was
+    # classified and its history recorded, so nothing reads it as part of what failed.
+    detail = _with_gate(detail, str(outcome.get("gate") or ""))
+
     # Record exactly what the builder will be given (feedback re-fill reads it).
     _inherited_list = sorted(filtered.inherited) if found is not None else []
     _base_reset_list = getattr(ctx, '_base_reset', [])
@@ -2972,6 +2975,17 @@ def _script_import_probe(ctx: Any) -> str | None:
     root = Path(found.path)
     changed = base_check._all_changed_files(root, found.base)
     return probe_script_imports(root, changed)
+
+
+def _with_gate(text: str, gate: str) -> str:
+    """``text``, a package run's send-back, led by the line that names its one gate
+    (`package_check.gate_line`); as it is without a gate (design's own runs have none)."""
+    from refactory_dsh import package_check
+
+    if not gate:
+        return text
+    return (package_check.gate_line(gate) + "\n\n"
+            + package_check.without_gate_line(text).lstrip("\n"))
 
 
 def _set_validation(ctx: Any, text: str) -> None:
@@ -3263,8 +3277,7 @@ def _package_self_check(ctx: Any, command: str, prev_record: dict[str, Any],
     payload = result.payload or {}
     prepass_failed = bool(payload.get("prepass"))
     prepass_elapsed = payload.get("prepass_elapsed_s")
-    _raw_gate = str(payload.get("gate") or "")
-    gate = package_check.GATE_LABELS.get(_raw_gate, _raw_gate) if _raw_gate else ""
+    gate = str(payload.get("gate") or "")
     entry: dict[str, Any] = {
         "attempt": int(ctx.facts.get("attempts_used", 0)) + 1,
         "commit": str(ctx.facts.get("commit") or ""), "fixups_before": _fixups_used(ctx),
@@ -3457,7 +3470,7 @@ def _settle_self_check(ctx: Any, prepass: Any, entry: dict[str, Any], *, base: s
             # The base's failures stay out of what the next check counts as this change's.
             prior = {**prev_record,
                      "inherited": sorted({*prev_record.get("inherited", []), *inherited})}
-            said = [prepass.digest_text, unparsed,
+            said = [_fixup_gate(ctx, entry, not_built), prepass.digest_text, unparsed,
                     "\n".join(["Asks and corrections the early asks judge found not built:",
                                *_not_built_lines(not_built)]) if not_built else ""]
             stop = replace(prepass, digest_text="\n\n".join(part for part in said if part),
@@ -3624,6 +3637,15 @@ def _inline_no_progress(ctx: Any, entry: dict[str, Any]) -> bool:
     return False
 
 
+def _fixup_gate(ctx: Any, entry: dict[str, Any], not_built: Any) -> str:
+    """The gate line of a package run's self-check fix-up; empty in design's own runs."""
+    from refactory_dsh import package_check
+
+    if not _package(ctx):
+        return ""
+    return package_check.gate_line(str(entry.get("gate") or "") or ("REVIEW" if not_built else ""))
+
+
 def _inline_self_check_fixup(ctx: Any, prepass: Any, entry: dict[str, Any], *, base: str,
                               not_built: list[dict[str, Any]] = (), unparsed: str = "") -> Verdict:
     """The package self-check's exit-condition loop: send the finding back to emit directly,
@@ -3640,6 +3662,10 @@ def _inline_self_check_fixup(ctx: Any, prepass: Any, entry: dict[str, Any], *, b
                      "not built")
     lead = (f"self-check: {'; '.join(found)}. Fix and emit again; "
             "the check runs before the stop completes.")
+    # One gate a send-back (`package_check.GATES`): the check's own, or REVIEW when only
+    # the early asks judge found something.
+    gate = _fixup_gate(ctx, entry, not_built)
+    lead = lead + ("\n" + gate if gate else "")
     parts = [lead]
     if prepass.failing_ids:
         parts += ["", *(f"- {test_id}" for test_id in prepass.failing_ids)]
@@ -3704,6 +3730,10 @@ def _self_check_fixup(ctx: Any, prepass: Any, entry: dict[str, Any], number: int
                      "not built")
     lead = (f"self-check fix-up {number} of {allowed}: {'; '.join(found)}, before any review "
             "ran. Fix them and emit again; this attempt is not spent.")
+    # One gate a send-back (`package_check.GATES`): the check's own, or REVIEW when only
+    # the early asks judge found something.
+    gate = _fixup_gate(ctx, entry, not_built)
+    lead = lead + ("\n" + gate if gate else "")
     parts = [lead]
     if prepass.failing_ids:
         parts += ["", *(f"- {test_id}" for test_id in prepass.failing_ids)]
@@ -3896,7 +3926,7 @@ def _gate_check(ctx: Any) -> Any:
             return "proceed"
         # Check failed — compose combined send-back.
         reason = str(decided.get("reason") or "") if label != "proceed" else ""
-        return _gate_check_combined_sendback(ctx, "\n\n".join(filter(None, (reason, damaged))))
+        return _gate_check_combined_sendback(ctx, _check_and_damage(reason, damaged))
     validation = (ctx.read_json(evidence.EVIDENCE, {}) if ctx.exists(evidence.EVIDENCE)
                   else {}).get("validation", {})
     if (validation.get("status") == "skipped" and validation.get("source") == "person"
@@ -3913,7 +3943,15 @@ def _gate_check(ctx: Any) -> Any:
     if str(verdict) == "proceed" and not damaged:
         return "proceed"
     reason = (getattr(verdict, "reason", "") or str(verdict)) if str(verdict) != "proceed" else ""
-    return _gate_check_combined_sendback(ctx, "\n\n".join(filter(None, (reason, damaged))))
+    return _gate_check_combined_sendback(ctx, _check_and_damage(reason, damaged))
+
+
+def _check_and_damage(reason: str, damaged: str) -> str:
+    """The failed check's send-back and what the review round wrote into the person's
+    input, as one text. A write into the input makes the send-back's one gate SAFE,
+    whatever the check's own was (`package_check.GATES`: SAFE comes first)."""
+    said = "\n\n".join(filter(None, (reason, damaged)))
+    return _with_gate(said, "SAFE") if damaged else said
 
 
 def _reviews_input_damage(ctx: Any, attempt: str) -> str:
@@ -4020,7 +4058,9 @@ def _gate_check_combined_sendback(ctx: Any, check_reason: str) -> Any:
     count = int(ctx.facts.get("combined_sendback_count") or 0) + 1
     ctx.set_fact("combined_sendback_count", count)
     from refactory_dsh import repair_budget
-    test_ids = repair_budget.finding_ids_from_text(check_reason, source="chk")
+    from refactory_dsh import package_check
+    test_ids = repair_budget.finding_ids_from_text(
+        package_check.without_gate_line(check_reason), source="chk")
     review_ids = [f"rev:{repair_budget.content_id(f)}" for f in review_findings]
     finding_ids = test_ids + review_ids
     if count >= _combined_sendback_bound(ctx) or not finish.allows_round(ctx, finding_ids):
@@ -5488,6 +5528,11 @@ def gate_judges(ctx: Any) -> Any:
         narrow, why = _fix_round(ctx, blocking, others=[
             *structural, *(judges.correction_line(item) for item in (*unmet, *unjudged))])
         reason += f"\n{'A fix round' if narrow else 'A full round'}: {why}."
+        if _package(ctx):
+            # One gate a send-back: the judge's is REVIEW, unless the round wrote into the
+            # person's input, which is SAFE and comes first (`package_check.GATES`).
+            from refactory_dsh import package_check
+            reason += "\n" + package_check.gate_line("SAFE" if damaged else "REVIEW")
         ctx.write_text("reviews/overwatch-gate.txt", reason + "\n")
         ctx.set_fact("overwatch_review", "(the judge's items are in the list above)")
         # Set delta-round facts so reviewers get their prior findings by ID.

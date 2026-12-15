@@ -41,6 +41,13 @@ class Finding(ValueError):
         super().__init__(f"package hygiene check: {receipt.get('reason')}")
 
 
+class SafeProblem(str):
+    """A structural problem that is about safety, not soundness: the package would change
+    the platform it runs on, or run code the check cannot read (`platform_patch_problems`,
+    `sandbox.ast_check`). Text like any other problem; its type gives the send-back its
+    gate (`package_check.GATES`)."""
+
+
 def advise(ctx: Any, lines: list[str]) -> None:
     """Add ``lines`` to the reviewers' advice (`ADVICE`) and warn of each once."""
     if not lines:
@@ -403,7 +410,7 @@ def platform_patch_problems(root: Path, advice: list[str] | None = None) -> list
             problems.append(
                 f"{path.relative_to(root)}/: a package must not contain its own "
                 f"{path.name}/ folder — it shadows the platform")
-    return problems
+    return [SafeProblem(problem) for problem in problems]
 
 
 def _resolve_aliases(tree: ast.AST) -> dict[str, str]:
