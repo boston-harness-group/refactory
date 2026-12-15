@@ -29,6 +29,8 @@ import fnmatch
 from pathlib import Path
 from typing import Any
 
+from refactory_dsh import sandbox as _sandbox
+
 #: Where the package check keeps its advice for the reviewers, in the run directory.
 ADVICE = "package-advice.md"
 
@@ -41,11 +43,9 @@ class Finding(ValueError):
         super().__init__(f"package hygiene check: {receipt.get('reason')}")
 
 
-class SafeProblem(str):
-    """A structural problem that is about safety, not soundness: the package would change
-    the platform it runs on, or run code the check cannot read (`platform_patch_problems`,
-    `sandbox.ast_check`). Text like any other problem; its type gives the send-back its
-    gate (`package_check.GATES`)."""
+#: A structural problem that is about safety, not soundness (`sandbox.SafeProblem`): here,
+#: one that would change the platform the package runs on (`platform_patch_problems`).
+SafeProblem = _sandbox.SafeProblem
 
 
 def advise(ctx: Any, lines: list[str]) -> None:
