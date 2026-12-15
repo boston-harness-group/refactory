@@ -466,7 +466,7 @@ def _says_why_unscored(cls: ast.ClassDef) -> bool:
         return value is not None
     return False
 
-class SafeProblem(str):
+class _SafeProblem(str):
     """A structural problem that is about safety, not soundness: the package would run
     code the check cannot read (`ast_check`) or change the platform it runs on
     (`hygiene.platform_patch_problems`). Text like any other problem; its type is what
@@ -541,16 +541,16 @@ def ast_check(name: str, project: Path | None = None) -> list[str]:
                 "it is unscored on purpose"
             )
 
-    # Code the check cannot read before it runs: a problem of safety (`SafeProblem`).
+    # Code the check cannot read before it runs: a problem of safety (`_SafeProblem`).
     for rel_path, module in sorted(parsed.items()):
         for issue in has_dangerous_calls(module):
-            problems.append(SafeProblem(
+            problems.append(_SafeProblem(
                 f"{rel_path}: {issue}; a generated package is not run with that reach"))
         for node in ast.walk(module):
             if isinstance(node, ast.Call):
                 called = ast.unparse(node.func)
                 if called == "__import__":
-                    problems.append(SafeProblem(
+                    problems.append(_SafeProblem(
                         f"{rel_path}: the package calls __import__(); a generated package "
                         "is not run with that reach"
                     ))

@@ -43,9 +43,9 @@ class Finding(ValueError):
         super().__init__(f"package hygiene check: {receipt.get('reason')}")
 
 
-#: A structural problem that is about safety, not soundness (`sandbox.SafeProblem`): here,
+#: A structural problem that is about safety, not soundness (`sandbox._SafeProblem`): here,
 #: one that would change the platform the package runs on (`platform_patch_problems`).
-SafeProblem = _sandbox.SafeProblem
+SafeProblem = _sandbox._SafeProblem
 
 
 def advise(ctx: Any, lines: list[str]) -> None:
