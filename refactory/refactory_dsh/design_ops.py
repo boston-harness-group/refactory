@@ -2546,6 +2546,8 @@ def _full_check(ctx: Any, command: str, check_timeout: int, prev_record: dict[st
         # The package check's own receipts, as the smoke gate recorded them.
         outcome.update(smoke=ctx.read_json("smoke.json", {}) or {},
                        revision=ctx.read_json("revision.json", None))
+        if result.payload.get("gate"):
+            outcome["gate"] = result.payload["gate"]
         if result.payload.get("reused_from"):
             # The smoke and the empty-input run were the self-check's, on the same commit.
             outcome["reused_from"] = result.payload["reused_from"]
@@ -3259,6 +3261,7 @@ def _package_self_check(ctx: Any, command: str, prev_record: dict[str, Any],
     payload = result.payload or {}
     prepass_failed = bool(payload.get("prepass"))
     prepass_elapsed = payload.get("prepass_elapsed_s")
+    gate = str(payload.get("gate") or "")
     entry: dict[str, Any] = {
         "attempt": int(ctx.facts.get("attempts_used", 0)) + 1,
         "commit": str(ctx.facts.get("commit") or ""), "fixups_before": _fixups_used(ctx),
@@ -3267,6 +3270,7 @@ def _package_self_check(ctx: Any, command: str, prev_record: dict[str, Any],
         "notes": [FIX_ROUND_STRUCTURE] if ctx.facts.get("fix_round") == "review" else [],
         "limit_s": 0,
         "duration_s": elapsed, "timings": [], "stage": stage,
+        **({"gate": gate} if gate else {}),
         **({"prepass_failed": True, "prepass_elapsed_s": prepass_elapsed}
            if prepass_failed else {})}
     if result.ok:

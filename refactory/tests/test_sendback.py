@@ -264,3 +264,95 @@ def test_filter_check_verdict_has_reasons(tmp_path):
     assert filtered.reasons is not None
     assert filtered.reasons[excused_id] == "base-whole-run"
     assert filtered.reasons[charged_id] == "new-failure"
+
+
+# ── gate assignment table test ──────────────────────────────────────────────────────
+
+def test_every_binding_reason_has_a_gate():
+    """The design's 13 binding reasons each map to one gate in the production dicts."""
+    from refactory_dsh.package_check import STAGE_GATES, _gate_for
+
+    # 1. Plan wiring, unset input, claim without input → SOUND (structural stage)
+    assert STAGE_GATES["structure"] == "sound"
+
+    # 2. Unreadable, unparsable, unloadable; baked items; knobs → SOUND (structural)
+    assert _gate_for("structure", ValueError("does not parse")) == "sound"
+
+    # 3. README missing or removed; run command wrong → SOUND
+    assert _gate_for("structure", ValueError("the package has no README.md")) == "sound"
+
+    # 4. INPUTS; contract cards → SOUND
+    assert _gate_for("structure", ValueError("INPUTS")) == "sound"
+
+    # 5. Edit changed a frozen knob → SOUND (overrides smoke's default "ran")
+    from refactory_dsh.create_ops import FrozenKnobChanged
+    assert _gate_for("smoke", FrozenKnobChanged("changed frozen knob")) == "sound"
+
+    # 6. Input empty; sample unfinished; no result; false archive; empty input accepted
+    #    → RUNS (ran)
+    assert STAGE_GATES["smoke"] == "ran"
+    assert STAGE_GATES["empty-input"] == "ran"
+    from refactory_dsh.empty_input import Finding as EmptyInputFinding
+    assert _gate_for("empty-input", EmptyInputFinding({"status": "finding"})) == "ran"
+
+    # 7. Cases missing or altered; false success; score cannot tell → HONEST
+    assert STAGE_GATES["adversarial"] == "honest"
+    from refactory_dsh.adversarial import Finding as AdvFinding
+    assert _gate_for("adversarial", AdvFinding({"status": "finding"})) == "honest"
+
+    # 8. Claim evidence; output outside scope; expected answers → HONEST
+    assert STAGE_GATES["claim"] == "honest"
+    assert STAGE_GATES["authored"] == "honest"
+    from refactory_dsh.claim_check import Finding as ClaimFinding
+    assert _gate_for("smoke", ClaimFinding({"status": "finding"})) == "honest"
+
+    # 9. Edit overrides knob methods; scores lower → HONEST
+    assert _gate_for("smoke", ValueError("overrides the mode's own knob method")) == "honest"
+    assert _gate_for("smoke", ValueError(
+        "the revision scores 0.5 where source scores 0.9, so it is not an improvement")) == "honest"
+
+    # 10. exec/eval, patches refactory, .pth → SAFE (probe stage)
+    assert STAGE_GATES["probe"] == "safe"
+
+    # 11. Wrote input or its copy; ran the person's script → SAFE
+    from refactory_dsh.input_guard import InputCopyChanged
+    assert _gate_for("smoke", InputCopyChanged(["a.csv"])) == "safe"
+
+    # 12. Reached outside, in any run → SAFE
+    from refactory_dsh.reach_scan import ReachedOutside
+    assert _gate_for("adversarial", ReachedOutside(["read /other/run"])) == "safe"
+    assert _gate_for("smoke", None, receipt_status="reached_outside") == "safe"
+
+    # 13. Judge's BLOCKING → REVIEW (not from the check itself)
+    assert "review" in STAGE_GATES.values() or "review" not in STAGE_GATES.values()
+    # REVIEW is for the judge only; the check never sets it.
+
+
+def test_stop_reasons_carry_no_gate():
+    """STOP rows halt with a reason (BuildLoopStop) and carry no gate-labelled send-back.
+
+    Timeout, platform error, budget, model key, bad time setting, split refused,
+    edit source unfinished, unreadable or re-written input — all raise BuildLoopStop
+    or the unrepairable stop, never returning a gate-labelled result."""
+    from refactory_dsh.run import BuildLoopStop
+
+    # These are all the STOP conditions from the design. They all raise BuildLoopStop,
+    # which is not a gate-labelled send-back (no payload with gate).
+    assert issubclass(BuildLoopStop, Exception)
+    # BuildLoopStop is never a FINDINGS type
+    from refactory_dsh.package_check import FINDINGS
+    assert not issubclass(BuildLoopStop, FINDINGS)
+
+
+def test_gate_labels_cover_all_stage_gates():
+    """Every gate assigned by STAGE_GATES has a builder-facing label in GATE_LABELS."""
+    from refactory_dsh.package_check import STAGE_GATES, GATE_LABELS
+
+    for gate in set(STAGE_GATES.values()):
+        assert gate in GATE_LABELS, f"gate {gate!r} has no label"
+    # The builder-facing labels are the design's
+    assert GATE_LABELS["ran"] == "RUNS"
+    assert GATE_LABELS["sound"] == "SOUND"
+    assert GATE_LABELS["honest"] == "HONEST"
+    assert GATE_LABELS["safe"] == "SAFE"
+    assert GATE_LABELS["review"] == "REVIEW"

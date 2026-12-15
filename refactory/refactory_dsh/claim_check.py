@@ -178,12 +178,24 @@ def _redirect_to_immutable(invocation: dict[str, Any], smoke_workdir: Path,
     return invocation
 
 
-def _rerun(invocation: dict[str, Any], workdir: Path, *, tools: bool = False) -> dict[str, Any] | None:
-    """The kept check run again, in a sandbox as the smoke ran it (`outcomes.rerun`)."""
+def _rerun(invocation: dict[str, Any], workdir: Path, *, tools: bool = False,
+           smoke_elapsed_s: float | None = None,
+           smoke_timeout_s: float | None = None) -> dict[str, Any] | None:
+    """The kept check run again, in a sandbox as the smoke ran it (`outcomes.rerun`).
+
+    ``smoke_elapsed_s`` and ``smoke_timeout_s`` scale the wall-clock timeout:
+    min(max(5 × elapsed, 300), smoke_wall_s(smoke_timeout_s)).  Both must be
+    given for scaling; otherwise the fixed 300 s is used.
+    """
     import json
     import os
 
     from refactory_dsh import sandbox
+
+    timeout = 300
+    if smoke_elapsed_s is not None and smoke_timeout_s is not None:
+        backstop = sandbox.smoke_wall_s(int(smoke_timeout_s))
+        timeout = int(min(max(5 * smoke_elapsed_s, 300), backstop))
 
     code = ("import json\nfrom refactory_dsh import outcomes\n"
             f"run = outcomes.rerun({invocation!r}, inactivity_s=120)\n"
@@ -203,7 +215,7 @@ def _rerun(invocation: dict[str, Any], workdir: Path, *, tools: bool = False) ->
 
     (workdir / "tmp").mkdir(exist_ok=True)
     result = sandbox.run_sandboxed(
-        code, workdir=workdir, env=env, timeout_s=300,
+        code, workdir=workdir, env=env, timeout_s=timeout,
         forwarded=run_confine._jvm_environment(workdir / "tmp", workdir / "cache"),
         address_space=not tools)
     try:
@@ -261,7 +273,9 @@ def check_before(ctx: Any, *, key: str = "") -> list[str]:
                       "the original")
         else:
             reason, advice = _confirm(ctx, holding[0], afters, knob,
-                                        smoke_workdir=workdir)
+                                        smoke_workdir=workdir,
+                                        smoke_elapsed_s=smoke.get("elapsed_s"),
+                                        smoke_timeout_s=smoke.get("timeout_s"))
     receipt = {"claim": knob, "before": [str(path) for path in befores],
                "status": "finding" if reason else "pass", "advice": advice,
                **({"reason": reason} if reason else {})}
@@ -455,7 +469,9 @@ def given_reproduction(invocations: list[dict[str, Any]], *, copies: Path,
 
 
 def _confirm(ctx: Any, before: outcomes.ClaimRun, afters: list[Path],
-             knob: str, *, smoke_workdir: Path | None = None) -> tuple[str, list[str]]:
+             knob: str, *, smoke_workdir: Path | None = None,
+             smoke_elapsed_s: float | None = None,
+             smoke_timeout_s: float | None = None) -> tuple[str, list[str]]:
     """Run the kept checks again and compare: a mismatch is a finding; a check that cannot
     be run again (not a test or a script, or its folder gone) is advice.
 
@@ -472,7 +488,8 @@ def _confirm(ctx: Any, before: outcomes.ClaimRun, afters: list[Path],
     scratch = ctx.workdir / "claim-rerun"
     # The package as the check built it (`package_check.view_root`), with its declaration.
     tools = any((ctx.workdir / "accept").glob(f"*/.factory/packages/{ctx.facts.get('name')}/tools.py"))
-    again = _rerun(invocation, scratch / "before", tools=tools)
+    again = _rerun(invocation, scratch / "before", tools=tools,
+                   smoke_elapsed_s=smoke_elapsed_s, smoke_timeout_s=smoke_timeout_s)
     if again is None:
         return "", [f"the before-run's check of the claim in `{knob}` could not be run again "
                     "(its folder is gone): confirm it ran"]

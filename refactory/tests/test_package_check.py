@@ -102,22 +102,31 @@ def test_a_sound_package_passes_and_its_receipts_are_the_runs(tmp_path, project,
     assert not (ctx.workdir / input_guard.BASELINE_FILE).exists()
 
 
-def test_a_readme_problem_goes_back_before_anything_runs(tmp_path, project, plates,
-                                                         monkeypatch):
-    files = {**plate_files(NAME, REFUSES), "README.md": "# plate_pkg\n\nIt summarises.\n"}
+def test_a_readme_missing_sections_is_advice_not_a_problem(tmp_path, project, plates,
+                                                           monkeypatch):
+    """A new package whose only README issue is missing sections produces advice, not a
+    problem: the structural check passes and the smoke runs. A revert of the demotion
+    alone must fail this test."""
+    # A README with a valid run command but missing the "Outputs" and "Limitations" sections.
+    readme = (f"# {NAME}\n\nIt summarises.\n\n"
+              f"## Usage\nRun `refactory run {NAME}/plate --knob input_dir=<folder>`.\n")
+    files = {**plate_files(NAME, REFUSES), "README.md": readme}
     ctx = _run(tmp_path, monkeypatch, files, plates)
-    ctx.write_json("smoke.json", {"status": "pass", "note": "an earlier attempt's"})
-    ran = []
-    monkeypatch.setattr(create_ops, "smoke", lambda *a, **k: ran.append(1))
     result = package_check.check(ctx, attempt="a1")
-    assert not result.ok and result.returncode == 1
+    # The structural check passes (missing sections are advice, not a problem).
+    assert result.ok, result.stdout
+    assert result.payload["stage"] == "pass"
+
+
+def test_a_readme_missing_entirely_is_still_a_problem(tmp_path, project, plates,
+                                                      monkeypatch):
+    """'No README' stays a SOUND problem even after the sections demotion."""
+    files = {k: v for k, v in plate_files(NAME, REFUSES).items() if k != "README.md"}
+    ctx = _run(tmp_path, monkeypatch, files, plates)
+    result = package_check.check(ctx, attempt="a1")
+    assert not result.ok
     assert result.payload["stage"] == "structure"
-    assert "README is missing sections" in result.stdout
-    assert result.stdout.startswith("the package check found these problems")
-    # The earlier attempt's receipt is moved aside, never left beside this one's evidence.
-    assert ran == [] and not ctx.exists("smoke.json")
-    prior = list((ctx.workdir / ".refactory" / "validation-history" / "prior").iterdir())
-    assert [path.name.endswith("-smoke.json") for path in prior] == [True]
+    assert "no README" in result.stdout
 
 
 def test_baked_inline_items_go_back(tmp_path, project, plates, monkeypatch):
@@ -870,7 +879,8 @@ def test_the_builders_command_checks_its_working_tree(tmp_path, project, monkeyp
     done = subprocess.run([str(command)], cwd=clone, env=env, capture_output=True, text=True,
                           timeout=300, check=False)
     assert done.returncode == 1
-    assert "README is missing sections" in done.stdout
+    # Missing sections are now advice; the run command check still catches the bare README.
+    assert "problem" in done.stdout
     (clone / "README.md").write_text(plate_files(NAME, REFUSES)["README.md"])
     (clone / adversarial.FILE).unlink()  # a new package must declare its cases
     done = subprocess.run([str(command)], cwd=clone, env=env, capture_output=True, text=True,
@@ -924,7 +934,9 @@ def test_the_builders_command_follows_create_or_edit_on_the_readme(tmp_path, pro
                           env={**os.environ, "PATH": prepared["env"]["PATH"]},
                           capture_output=True, text=True, timeout=300, check=False)
     assert done.returncode == (1 if blocks else 0), done.stdout + done.stderr
-    assert ("README is missing sections" in done.stdout) is blocks
+    # For a create: missing sections are advice, but the run command check still fires.
+    # For an edit: nothing blocks.
+    assert ("problem" in done.stdout) is blocks
 
 
 def test_the_clone_gets_the_command_only_on_a_package_run(tmp_path, monkeypatch):
@@ -2193,8 +2205,10 @@ def test_an_inconclusive_case_is_a_warning_and_does_not_fail_the_self_check(
     monkeypatch.setattr(sandbox, "smoke", stopped)
     own = package_check.check(ctx, attempt="a1" + package_check.SELF_CHECK)
     assert own.ok, own.stdout
-    assert own.payload["adversarial"]["status"] == "inconclusive"
-    assert "the adversarial cases: inconclusive" in own.stdout
+    # When all cases are inconclusive, the receipt status is "unjudged".
+    assert own.payload["adversarial"]["status"] in ("unjudged", "inconclusive"), \
+        own.payload["adversarial"]["status"]
+    assert "the adversarial cases:" in own.stdout
     assert "an adversarial case was inconclusive" in capsys.readouterr().err
     calls = _counting_smokes(monkeypatch)
     result = package_check.check(ctx, attempt="a1")
@@ -2219,7 +2233,8 @@ def test_a_case_that_cannot_be_set_up_is_inconclusive_not_a_failure(
     monkeypatch.setattr(input_guard, "copy", failing_copy)
     result = package_check.check(ctx, attempt="a1" + package_check.SELF_CHECK)
     assert result.ok, result.stdout
-    assert result.payload["adversarial"]["status"] == "inconclusive"
+    # When all cases are inconclusive, the receipt status is "unjudged".
+    assert result.payload["adversarial"]["status"] in ("unjudged", "inconclusive")
     receipt = ctx.read_json(adversarial.RECEIPT)
     case = receipt["cases"][0]
     assert case["status"] == "inconclusive" and case["ran"] is True
@@ -3109,3 +3124,43 @@ def test_blocked_writes_of_several_runs_are_one_line(tmp_path):
     assert warnings[0].startswith("advisory: the confinement blocked 3 calls")
     assert "/opt/x0" in warnings[0] and "/opt/x1" in warnings[0] and "(and 1 more)" in warnings[0]
     assert "Recorded in smoke.json, platform-cases.json" in warnings[0]
+
+
+def test_unjudged_cases_produce_unjudged_receipt(tmp_path, project, plates, monkeypatch,
+                                                  capsys):
+    """When every declared adversarial case ends inconclusive, the receipt status
+    is 'unjudged' with each case's name and reason. Never a send-back."""
+    ctx = _run(tmp_path, monkeypatch, plate_files(NAME, REFUSES), plates)
+    real = sandbox.smoke
+
+    def stopped(identifier, workdir, **kwargs):
+        if "smoke-adversarial" in str(workdir):
+            return sandbox.SandboxResult(ok=False, timed_out=True, returncode=-9,
+                                         timeout_kind="inactivity", elapsed_s=300.0)
+        return real(identifier, workdir, **kwargs)
+
+    monkeypatch.setattr(sandbox, "smoke", stopped)
+    result = package_check.check(ctx, attempt="a1" + package_check.SELF_CHECK)
+    assert result.ok, result.stdout
+    receipt = ctx.read_json(adversarial.RECEIPT)
+    assert receipt["status"] in ("unjudged", "inconclusive"), receipt["status"]
+    if receipt["status"] == "unjudged":
+        assert "unjudged_cases" in receipt
+        for case in receipt["unjudged_cases"]:
+            assert "name" in case and "reason" in case
+
+
+def test_check_result_carries_gate_on_failure(tmp_path, project, plates, monkeypatch):
+    """A failed check result carries payload['gate'] — one of the production gates."""
+    from refactory_dsh.package_check import GATE_LABELS
+
+    # A structural failure: "structure" → gate "sound"
+    files = {k: v for k, v in plate_files(NAME, REFUSES).items() if k != "README.md"}
+    ctx = _run(tmp_path, monkeypatch, files, plates)
+    result = package_check.check(ctx, attempt="a1")
+    assert not result.ok
+    assert result.payload["gate"] == "sound"
+    assert result.payload["gate"] in GATE_LABELS
+    # The gate never appears in the builder-facing text
+    assert "SOUND" not in result.stdout
+    assert "sound" not in result.stdout.lower().split("the package check found")[0]

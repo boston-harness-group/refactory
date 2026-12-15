@@ -90,6 +90,53 @@ FINDINGS = (_success_author.ExpectedAnswerFinding, _empty_input.Finding, _advers
             _claim_check.Finding, _hygiene.Finding, _input_guard.InputCopyChanged,
             _reach_scan.ReachedOutside, _input_probe.ProbeFinding)
 
+#: The gate each stage of the package check belongs to, when nothing finer says.
+STAGE_GATES: dict[str, str] = {
+    "structure": "sound", "smoke": "ran", "empty-input": "ran",
+    "adversarial": "honest", "claim": "honest", "platform": "honest",
+    "authored": "honest", "probe": "safe", "qa": "honest",
+}
+
+#: Builder-facing labels for each internal gate key.
+GATE_LABELS: dict[str, str] = {
+    "sound": "SOUND", "ran": "RUNS", "honest": "HONEST",
+    "safe": "SAFE", "review": "REVIEW",
+}
+
+
+def _gate_for(stage: str, exc: BaseException | None,
+              receipt_status: str = "") -> str:
+    """The gate for a failed check result: one of the `STAGE_GATES` keys.
+
+    Priority: (1) a receipt that says the run reached outside → safe;
+    (2) a typed exception whose gate differs from the stage's default;
+    (3) the stage's default gate.
+    """
+    if receipt_status == "reached_outside":
+        return "safe"
+    if exc is not None:
+        from refactory_dsh import create_ops
+        if isinstance(exc, getattr(create_ops, "FrozenKnobChanged", ())):
+            return "sound"
+        if isinstance(exc, (_reach_scan.ReachedOutside,
+                            _input_guard.InputCopyChanged, _input_guard.InputChanged)):
+            return "safe"
+        if isinstance(exc, _input_probe.ProbeFinding):
+            return "safe"
+        if isinstance(exc, (_claim_check.Finding, _hygiene.Finding,
+                            _success_author.ExpectedAnswerFinding, _adversarial.Finding)):
+            return "honest"
+        if isinstance(exc, _empty_input.Finding):
+            return "ran"
+        if isinstance(exc, ValueError):
+            msg = str(exc)
+            if "overrides the mode's own knob method" in msg:
+                return "honest"
+            if "scores" in msg and "so it is not an improvement" in msg:
+                return "honest"
+    return STAGE_GATES.get(stage, "honest")
+
+
 #: Where each attempt's project view is made, inside the run directory.
 ACCEPT = "accept"
 
@@ -549,7 +596,8 @@ def check(ctx: Any, *, attempt: str = "", beside_reviews: bool = False) -> Any:
         (Path(ctx.workdir) / ACCEPT / SELF_CHECK_PASS).unlink(missing_ok=True)
     problems = structural(ctx, view)
     if problems:
-        return result(False, problems_text(problems), stage="structure", problems=problems)
+        return result(False, problems_text(problems), stage="structure", problems=problems,
+                      gate="sound")
     from refactory_dsh import package_env, registry
     name = str(ctx.facts["name"])
     package_env.ensure(registry.workspace_root(view) / name)
@@ -568,7 +616,8 @@ def check(ctx: Any, *, attempt: str = "", beside_reviews: bool = False) -> Any:
             if action == "halt":
                 raise BuildLoopStop(detail) from prepass_exc
             return result(False, detail, stage="smoke",
-                          prepass=True, prepass_elapsed_s=prepass_elapsed)
+                          prepass=True, prepass_elapsed_s=prepass_elapsed,
+                          gate=_gate_for("smoke", prepass_exc))
     reused = None if self_check else _reusable(ctx, guard)
     kept: list[dict[str, Any]] = []
     only: set[str] | None = None
@@ -631,7 +680,13 @@ def check(ctx: Any, *, attempt: str = "", beside_reviews: bool = False) -> Any:
                 "status": "code_failure", "detail": detail,
                 "smoke": ctx.read_json("smoke.json", {}),
                 "revision": ctx.read_json("revision.json", None)})
-        return result(False, detail, stage=stage, **reuse)
+        # Read the stage's receipt for the gate override (reached_outside → safe).
+        _receipt_name = _RECEIPTS.get(stage)
+        _receipt_status = ""
+        if _receipt_name:
+            _receipt_status = str((ctx.read_json(_receipt_name, {}) or {}).get("status") or "")
+        return result(False, detail, stage=stage,
+                      gate=_gate_for(stage, exc, _receipt_status), **reuse)
     if reused is not None:
         # The self-check's platform findings on this very tree stay the attempt's: a mode
         # that passed a case here and failed it there is wrong on it (c1_rc5_1210_1246).
@@ -650,6 +705,13 @@ def check(ctx: Any, *, attempt: str = "", beside_reviews: bool = False) -> Any:
         if inconclusive_cases:
             names = "; ".join(f"{c.get('name', '?')}: {c.get('reason', '?')}" for c in inconclusive_cases)
             adversarial_detail = f"inconclusive ({names})"
+    elif cases.get("status") == "unjudged":
+        unjudged = cases.get("unjudged_cases") or []
+        if unjudged:
+            names = "; ".join(f"{c.get('name', '?')}: {c.get('reason', '?')}" for c in unjudged)
+            adversarial_detail = f"unjudged (draft: {names})"
+        else:
+            adversarial_detail = "unjudged (draft)"
     detail = (f"the package check passed: the structure is sound; the smoke of "
               f"{smoke.get('mode')} finished (score {smoke.get('score')}); the empty-input "
               f"check: {empty.get('status') or 'not run'}; the adversarial cases: "

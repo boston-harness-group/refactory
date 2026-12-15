@@ -678,14 +678,14 @@ def command_timeout_s(node: Any, state: dict[str, Any]) -> int:
     """
     if node.kind == "op":
         if _is_smoke_node(node):
-            return _smoke_envelope_s(state, 3)
+            return _smoke_envelope_s(state, 4)
         if _is_check_node(node):
             return _check_envelope_s(state)
         if _is_deliver_node(node):
             return _delivery_envelope_s(state)
     elif node.kind == "gate" and getattr(node, "gate_kind", "fn") == "fn":
         if _is_smoke_node(node):
-            return _smoke_envelope_s(state, 3)
+            return _smoke_envelope_s(state, 4)
         if _is_check_node(node):
             return _check_envelope_s(state)
     return DEFAULT_COMMAND_TIMEOUT_S

@@ -103,12 +103,13 @@ _KINDS = (
     ("input_written", "wrote into its copy of the input"),
 )
 #: The gate each stage of the package check belongs to, when nothing finer says.
-_STAGE_GATES = {"structure": "sound", "smoke": "ran", "empty-input": "honest",
+#: Kept as documentation; the production source of truth is `package_check.STAGE_GATES`.
+_STAGE_GATES = {"structure": "sound", "smoke": "ran", "empty-input": "ran",
                 "adversarial": "honest", "claim": "honest", "platform": "honest",
                 "authored": "honest", "probe": "safe"}
 #: A kind found in the smoke's stage that is not about the mode running.
 _KIND_GATES = {"frozen_knob_changed": "sound", "claim_no_before": "honest",
-               "claim_no_evidence": "honest"}
+               "claim_no_evidence": "honest", "input_written": "safe"}
 
 
 def _receipt(ctx: Any, stage: str) -> dict[str, Any]:
@@ -136,11 +137,15 @@ def _outcome(ctx: Any, result: Any) -> tuple[str, str, list[str]]:
     receipt = _receipt(ctx, stage)
     told = _kinds(result.stdout, _receipt_text(receipt)) or (
         ["sample_run_failed"] if stage == "smoke" else [])
-    if receipt.get("status") == "reached_outside":
-        gate = "safe"
-    else:
-        gate = next((_KIND_GATES[kind] for kind in told if kind in _KIND_GATES),
-                    _STAGE_GATES[stage])
+    # The gate is now a production field on the check result's payload.
+    gate = str(result.payload.get("gate") or "")
+    if not gate:
+        # Fallback for compatibility: infer the gate as before.
+        if receipt.get("status") == "reached_outside":
+            gate = "safe"
+        else:
+            gate = next((_KIND_GATES[kind] for kind in told if kind in _KIND_GATES),
+                        _STAGE_GATES[stage])
     return SEND_BACK, gate, told
 
 

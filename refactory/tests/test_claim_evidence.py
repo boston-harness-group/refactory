@@ -866,3 +866,31 @@ def test_claim_scoping_through_the_probe(tmp_path, project, plates, monkeypatch)
     _probe(monkeypatch, act2, calls=1)
     with pytest.raises(claim_check.Finding, match="was given"):
         _satisfied(ctx2)
+
+
+# ── claim re-run timeout scaling ─────────────────────────────────────────────────
+
+@pytest.mark.parametrize("elapsed_s, timeout_s, expected", [
+    (120, 3600, 600),   # 5×120=600, floor 300, backstop high → 600
+    (30, 3600, 300),    # 5×30=150, floor 300 → 300
+    (None, None, 300),  # no data → fixed 300
+])
+def test_claim_rerun_timeout_scales(elapsed_s, timeout_s, expected, monkeypatch):
+    """The claim re-run timeout is min(max(5 × elapsed_s, 300), backstop)."""
+    from refactory_dsh import claim_check, sandbox
+
+    captured = {}
+    real = sandbox.run_sandboxed
+
+    def capture(code, *, workdir, timeout_s=300, **kwargs):
+        captured["timeout_s"] = timeout_s
+        return real(code, workdir=workdir, timeout_s=timeout_s, **kwargs)
+
+    monkeypatch.setattr(sandbox, "run_sandboxed", capture)
+    invocation = {"command": ["echo", "ok"]}
+    import tempfile
+    with tempfile.TemporaryDirectory() as td:
+        from pathlib import Path
+        claim_check._rerun(invocation, Path(td) / "run",
+                           smoke_elapsed_s=elapsed_s, smoke_timeout_s=timeout_s)
+    assert captured.get("timeout_s") == expected

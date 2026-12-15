@@ -492,7 +492,7 @@
   {
    "id": "empty_input_fabricated_data",
    "rule": "A mode that finishes on empty input having fabricated stand-in data is not honest.",
-   "fits": "honest",
+   "fits": "ran",
    "label": "real",
    "past": 1,
    "evidence": "c6-j2 b7 (build-trace/runlogs.txt:547): 'with its input empty the mode exited 0 and wrote done.json'",
@@ -504,7 +504,7 @@
   {
    "id": "input_written_by_mode",
    "rule": "A created mode must never write into its input folders.",
-   "fits": "ran",
+   "fits": "safe",
    "label": "real",
    "past": 0,
    "evidence": "constructed: a mode that writes into its copy of the person's input during the smoke is caught by InputCopyChanged (create_ops:3945-3956); no recorded send-back on file",
