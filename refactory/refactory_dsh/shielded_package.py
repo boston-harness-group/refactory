@@ -406,11 +406,17 @@ def _fingerprint(package_dir: Path) -> tuple[Any, ...]:
 
 
 def ask(name: str, project: Path | None, package_dir: Path, request: dict[str, Any], *,
-        reads: tuple[Path | str, ...] = (), writes: tuple[Path | str, ...] = ()) -> dict[str, Any]:
+        reads: tuple[Path | str, ...] = (), writes: tuple[Path | str, ...] = (),
+        timeout_s: float | None = None,
+        answer_cap: int | None = None) -> dict[str, Any]:
     """One question to the package ``name``, answered by a child process behind the
     shield that imports it; the answer is JSON. Raises `ConfinementRefused` when nothing
     here can shield the child, and `RuntimeError` with the child's own words when it
-    fails."""
+    fails.
+
+    ``timeout_s`` bounds the child's wait (``TIMEOUT_S`` when unset). ``answer_cap``, when
+    given, is the most bytes its answer file may hold: a larger one is refused unread, so
+    a question whose answer must stay small is not paid for in memory here."""
     from refactory_dsh import run_confine
     from refactory_dsh.sandbox import drop_credentials
 
@@ -443,15 +449,22 @@ def ask(name: str, project: Path | None, package_dir: Path, request: dict[str, A
         if runner[runner.index("refactory-shield") + 1] != "landlock-restrict":
             env.update(dict.fromkeys(("TMPDIR", "TMP", "TEMP"), "/tmp"))
         env[run_confine.SHIELDED_ENV] = "1"
+        wait_s = float(timeout_s) if timeout_s and timeout_s > 0 else TIMEOUT_S
         try:
             done = subprocess.run([*runner, sys.executable, "-c", code], env=env, cwd=str(folder),
                                   stdin=subprocess.DEVNULL, capture_output=True, text=True,
-                                  timeout=TIMEOUT_S)
+                                  timeout=wait_s)
         except subprocess.TimeoutExpired:
             raise RuntimeError(f"package {name!r} did not answer behind the shield within "
-                               f"{TIMEOUT_S}s") from None
+                               f"{wait_s:g}s") from None
         try:
-            answer = json.loads((folder / _ANSWER).read_text())
+            answer_file = folder / _ANSWER
+            size = answer_file.stat().st_size
+            if answer_cap is not None and size > answer_cap:
+                raise _AnswerTooBig(
+                    f"package {name!r} answered {size} bytes behind the shield, over the "
+                    f"{answer_cap} byte cap for this answer")
+            answer = json.loads(answer_file.read_text())
         except (OSError, ValueError):
             answer = None
     if not isinstance(answer, dict):
@@ -495,6 +508,10 @@ def refusal(name: str, why: str) -> str:
             "bubblewrap` or `dnf install bubblewrap`) and try again; or set "
             f"{UNCONFINED_OPT_IN[0]}={UNCONFINED_OPT_IN[1]} to load and run it with your "
             "account's full access")
+
+
+class _AnswerTooBig(RuntimeError):
+    """An answer file larger than the caller allowed (`ask`, ``answer_cap``)."""
 
 
 class _Failed(RuntimeError):
