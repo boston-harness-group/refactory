@@ -297,12 +297,33 @@ def distinct_paths(paths) -> list[str]:
             if not any(o != p and (p + "/").startswith(o.rstrip("/") + "/") for o in out)]
 
 
+def _symlink_dirs_on_chain(path: str) -> list[str]:
+    """Directories that are symlinks along the readlink chain of ``path``."""
+    dirs: list[str] = []
+    current = os.path.abspath(path)
+    seen = set()
+    while os.path.islink(current) and current not in seen:
+        seen.add(current)
+        target = os.readlink(current)
+        if not os.path.isabs(target):
+            target = os.path.join(os.path.dirname(current), target)
+        target = os.path.abspath(target)
+        parent = os.path.dirname(target)
+        while parent and parent != os.path.dirname(parent):
+            if os.path.islink(parent) and parent not in dirs:
+                dirs.append(parent)
+            parent = os.path.dirname(parent)
+        current = target
+    return dirs
+
+
 @functools.lru_cache(maxsize=None)
 def interpreter_dirs(python: str) -> tuple[str, ...]:
     """The directories ``python`` runs from: the prefixes it reports itself (``sys.prefix``,
-    ``base_prefix``, ``exec_prefix``, ``base_exec_prefix``) and the folder its executable
-    resolves to. Never a folder guessed from where ``python`` is named (a link to it may
-    sit anywhere); none at all when it cannot report."""
+    ``base_prefix``, ``exec_prefix``, ``base_exec_prefix``), the folder its executable
+    resolves to, and any directory that is a symlink along the executable's link chain.
+    Never a folder guessed from where ``python`` is named (a link to it may sit anywhere);
+    none at all when it cannot report."""
     import json
 
     try:
@@ -315,7 +336,8 @@ def interpreter_dirs(python: str) -> tuple[str, ...]:
         return ()
     if not found:
         return ()
-    return tuple(distinct_paths([*found, os.path.dirname(os.path.realpath(python))]))
+    return tuple(distinct_paths([*found, os.path.dirname(os.path.realpath(python)),
+                                 *_symlink_dirs_on_chain(python)]))
 
 
 def _inside(path: str, root: str) -> bool:
