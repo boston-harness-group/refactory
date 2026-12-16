@@ -202,12 +202,6 @@ def test_delivery_body_includes_set_aside_section(tmp_path):
 # ── _track_brief_set_aside_approval ──────────────────────────────────
 
 
-def _write_gate_reads(tmp_path: Path) -> str:
-    """Create the files a gate_strategy visit needs and return the review hash."""
-    (tmp_path / "design.md").write_text("# Design\n\n## Summary\n\nA thing.\n")
-    return "design.md"
-
-
 def test_track_approval_interactive_verdict(tmp_path):
     """An interactive verdict at gate_strategy means the person saw the card
     and approved — brief_set_asides_approved is True."""
