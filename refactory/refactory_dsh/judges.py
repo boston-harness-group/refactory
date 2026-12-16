@@ -294,8 +294,11 @@ def parse(text: str, verdicts: tuple[str, ...], *, name: str = "the judge's file
     for item in lists["corrections"]:
         if not isinstance(item, dict):
             raise Unreadable(f"{name}: each corrections entry must be an object")
-        corrections.append({"id": _text(item.get("id")), "met": _met(item.get("met")),
-                            "evidence": _text(item.get("evidence"))})
+        met = _met(item.get("met"))
+        ev = _text(item.get("evidence"))
+        if met is True and not ev:
+            met = None
+        corrections.append({"id": _text(item.get("id")), "met": met, "evidence": ev})
     raw_fixed = data.get("fixed_follow_ups", [])
     if not isinstance(raw_fixed, list):
         raw_fixed = []
@@ -355,13 +358,19 @@ def unaccounted(judgment: Judgment, ids: list[str]) -> list[str]:
     for (C62): a finding is accounted for when a must-fix item names it (``finding_id``)
     and blocks (`blocks`), or a ``dismissed`` entry marks it ``not_a_finding`` with a
     non-empty ``rerun``.  A demotion (``demoted_to``) or a dismissal that agrees the
-    finding is real never accounts for it: the finding goes back as must_fix."""
+    finding is real never accounts for it: the finding goes back as must_fix.
+
+    A live-run finding (``L*``) or a dismissed failed probe (``probe`` field set)
+    cannot be set aside as ``not_a_finding``: the platform's own receipt is
+    evidence the judge cannot override."""
     kept = {item.get("finding_id", "").strip() for item in judgment.must_fix
             if blocks(item)}
     set_aside = {item.get("finding_id", "").strip() for item in judgment.dismissed
                  if _met(item.get("not_a_finding")) is True
-                 and str(item.get("rerun") or "").strip()}
-    return [key for key in ids if key not in kept | set_aside]
+                 and str(item.get("rerun") or "").strip()
+                 and not str(item.get("probe") or "").strip()}
+    receipt_ids = {fid for fid in ids if fid[:1] == "L"}
+    return [key for key in ids if key not in kept | (set_aside - receipt_ids)]
 
 
 def must_fix_line(item: dict[str, str]) -> str:

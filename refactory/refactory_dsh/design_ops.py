@@ -5005,16 +5005,16 @@ def _probe_findings(text: str) -> list[str]:
 
 
 #: An ask's verdict in a package review, as the reviewers are told to write it: upper case.
-_VERDICT = _re.compile(r"\bNOT\s+(MET|VERIFIED)\b")
+_VERDICT = _re.compile(r"\bNOT[\s_]+(MET|VERIFIED)\b")
 #: A count or a denial of verdicts, not one: "NOT MET: 0 asks". It is one only when the
 #: line ends there: "NOT MET: 0 rows are written" and "NOT VERIFIED: nothing ran it" give
 #: an ask's verdict.
-_DENIED_AFTER = _re.compile(r"\bNOT\s+(?:MET|VERIFIED)\b\W*(?:0|none|nothing)(?:\s+asks?)?\W*$",
+_DENIED_AFTER = _re.compile(r"\bNOT[\s_]+(?:MET|VERIFIED)\b\W*(?:0|none|nothing)(?:\s+asks?)?\W*$",
                             _re.IGNORECASE)
 #: A denial before the verdict: "none NOT MET", "Nothing was NOT MET". It is one only in a
 #: line of at most `_DENIAL_WORDS` words besides the verdict: an ask may begin the same way
 #: ("no output on empty input NOT MET").
-_DENIED_BEFORE = _re.compile(r"\b(?:none|no|nothing|0)\b[^.;:|]*\bNOT\s+(?:MET|VERIFIED)\b",
+_DENIED_BEFORE = _re.compile(r"\b(?:none|no|nothing|0)\b[^.;:|]*\bNOT[\s_]+(?:MET|VERIFIED)\b",
                              _re.IGNORECASE)
 _DENIAL_WORDS = 4
 
@@ -5094,18 +5094,24 @@ def design_findings(ctx: Any) -> list[dict[str, str]]:
             if probe_fail not in core_set:
                 core.append(probe_fail)
                 core_set.add(probe_fail)
-        if _package(ctx):
-            # One finding an ask: a verdict a blocking line or a failed probe already
-            # holds, or that names an ask another verdict line named, is not listed twice.
-            asked = set().union(*(_asks(item.splitlines()[0]) for item in core)) if core else set()
-            for verdict in verdict_findings(text):
-                if any(verdict in item or item.splitlines()[0] in verdict for item in core) \
-                        or _asks(verdict) & asked:
-                    continue
-                core.append(verdict)
-                asked |= _asks(verdict)
+        asked = set().union(*(_asks(item.splitlines()[0]) for item in core)) if core else set()
+        for verdict in verdict_findings(text):
+            if any(verdict in item or item.splitlines()[0] in verdict for item in core) \
+                    or _asks(verdict) & asked:
+                continue
+            core.append(verdict)
+            asked |= _asks(verdict)
         found += [{"id": f"{letter}{number}", "source": source, "text": text_item}
                   for number, text_item in enumerate(dict.fromkeys(core), 1)]
+    # In a delta round, prior findings the reviewer did not mention stay open.
+    from refactory_dsh import delta_review
+    prior = ctx.facts.get(delta_review.DELTA_FINDINGS) if ctx.facts.get(delta_review.DELTA_ROUND) == "yes" else None
+    if isinstance(prior, list) and prior:
+        all_text = "".join(ctx.read_text(name) for name, _, _ in _FINDING_SOURCES if ctx.exists(name))
+        new_ids = {item["id"] for item in found}
+        for item in prior:
+            if isinstance(item, dict) and item.get("id") and item["id"] not in new_ids and item["id"] not in all_text:
+                found.append(item)
     return found + _receipt_findings(ctx) + _dispute_findings(ctx)
 
 
@@ -5510,8 +5516,19 @@ def gate_judges(ctx: Any) -> Any:
     unjudged_items = [item for item in annotated_corrections
                       if item.get("met") is None and "#" in str(item.get("id", ""))]
     unjudged = list({item["id"]: item for item in (*unjudged_model, *unjudged_items)}.values())
+    # ── evidence map: the judge's audit of its own requirements ──
+    audit_unjudged: list[str] = []
+    if ow is not None:
+        for problem in evidence.audit_problems(ctx):
+            if "exclusion rejected" in problem or "no requirement evidence" in problem:
+                audit_unjudged.append(f"evidence map: {problem}")
+            else:
+                blocking.append({"finding_id": "", "source": "intent_audit", "where": "",
+                                 "what": problem, "why": "the judge's evidence map",
+                                 "kind": "ask", "severity": "high", "breaks": "ask"})
     lines = [*structural, *(judges.must_fix_line(item) for item in blocking),
-             *(f"correction {judges.correction_line(item)}" for item in (*unmet, *unjudged))]
+             *(f"correction {judges.correction_line(item)}" for item in (*unmet, *unjudged)),
+             *audit_unjudged]
     _note_unresolved(ctx, QA_UNRESOLVED, "gate", structural)
     _note_unresolved(ctx, OVERWATCH_UNRESOLVED, _JUDGE, lines[len(structural):])
 

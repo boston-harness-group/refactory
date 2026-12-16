@@ -278,8 +278,7 @@ ACCEPTANCE_BASELINE = (
     "instead of silently narrowing scope. "
     "The strategy is what the person approved; the design is how to build it; "
     "the person's gate corrections override both. Where the design contradicts "
-    "the strategy and no correction explains it, follow the strategy and say so "
-    "in your summary.\n\n"
+    "the strategy and no correction explains it, follow the strategy.\n\n"
 )
 
 #: The acceptance baseline as a reviewer reads it: what it holds the change to, and how
@@ -519,9 +518,8 @@ _OVERWATCH_FULL_HEAD = (
     "run it again.\n\n"
     "Verify acceptance rather than repeating the reviews: take each ask in the brief and "
     "each correction above and say what proves it (a test that fails without the change, "
-    "or a command and its output) or that nothing does. Run the 2–3 most critical "
-    "CORE requirements yourself, with the exact command and its output. For the rest, "
-    "judge from evidence (reviews, tests, transcripts) and mark each `not_re_run` — "
+    "or a command and its output) or that nothing does. "
+    "Judge from evidence (reviews, tests, transcripts) and mark each `not_re_run` — "
     "not `unverified` or `blocking`. Do not promote a "
     "syntax check, file-presence check, self-report or label-string check into semantic "
     "evidence. If required validation is unavailable, keep that requirement unverified "
@@ -558,8 +556,7 @@ _OVERWATCH_DELTA_HEAD = (
     "- For each **ask you already verified** (ran a command or cited evidence), carry it "
     "forward unless the repair broke it.\n"
     "- For **new or changed findings** in this round's reviews, judge each on its "
-    "substance against the code.\n"
-    "- You may raise new findings **only on lines the repair changed**.\n\n"
+    "substance against the code.\n\n"
 )
 
 #: The tail shared by both the full and delta overwatch prompts: the rules, the verdict
