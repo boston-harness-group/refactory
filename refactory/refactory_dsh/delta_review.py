@@ -3,7 +3,7 @@
 Each reviewer gets its own prior findings by id with their evidence, the repair diff,
 and the check result after the repair.  For each prior finding it must answer ``fixed``
 (with evidence), ``not fixed`` (with evidence) or ``rebutted`` (why the repair is right
-differently).  New findings are allowed **only on lines the repair changed**.
+differently).  New findings are allowed on lines the repair changed.
 
 A finding ``not fixed`` twice becomes unresolved: it is carried to the judge or gate
 with full context, with no third loop.

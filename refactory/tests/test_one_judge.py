@@ -47,7 +47,7 @@ def _keep(finding_id: str, what: str = "fix it") -> dict:
 
 def _set_aside(finding_id: str, **why) -> dict:
     return {"finding_id": finding_id, "source": "qa_director", "finding": "the output",
-            "why": "not real", **why}
+            "why": "not real", "not_a_finding": True, **why}
 
 
 # ── ids ──────────────────────────────────────────────────────────────────────
@@ -125,8 +125,8 @@ def test_all_pass_probes_add_no_findings(tmp_path):
     ([], [], ["R1", "R2", "Q1"]),
     # a must-fix that names no id accounts for nothing
     ([{**_keep("R1"), "finding_id": ""}], [], ["R1", "R2", "Q1"]),
-    # a must-fix demoted to low severity does not account for the finding
-    ([{**_keep("R1"), "severity": "low", "breaks": "none"}, _keep("R2"), _keep("Q1")], [], ["R1"]),
+    # a must-fix at any severity accounts for the finding (all defects block)
+    ([{**_keep("R1"), "severity": "low", "breaks": "none"}, _keep("R2"), _keep("Q1")], [], []),
 ])
 def test_a_finding_is_accounted_for_only_when_kept_or_set_aside_with_a_rerun(must_fix, dismissed, left):
     judgment = judges.parse(json.dumps({"verdict": "pass", "must_fix": must_fix, "follow_ups": [
@@ -268,12 +268,9 @@ def test_qa_directors_fix_round_prompt_includes_the_live_run():
     assert "end to end" in fix_section
 
 
-def test_dismissed_findings_appear_in_the_follow_ups(tmp_path):
-    """When the judge dismisses a finding with a rerun, the dismissal is listed as a
-    follow-up so it appears on the pull request for transparency. The PR shows the
-    reviewer's original finding text, not the judge's paraphrase."""
-    from refactory_dsh.create_ops import FOLLOW_UPS
-
+def test_dismissed_findings_appear_in_dismissed_blocking(tmp_path):
+    """When the judge dismisses a core finding with a rerun, the dismissal is recorded
+    in dismissed_blocking for the README, with the reviewer's original finding text."""
     ctx = _ctx(tmp_path, json.dumps({
         "verdict": "pass", "must_fix": [], "follow_ups": ["minor"], "corrections": [],
         "dismissed": [_set_aside("R1", rerun="re-ran: fine"),
@@ -281,11 +278,10 @@ def test_dismissed_findings_appear_in_the_follow_ups(tmp_path):
                       _set_aside("Q1", rerun="re-ran sample: works")]}))
     assert design_ops.read_overwatch(ctx) == "proceed"
     assert design_ops.gate_judges(ctx) == "proceed"
-    recorded = ctx.read_json(FOLLOW_UPS, {})
-    combined = " ".join(recorded.get("judge", {}).values())
-    assert "dismissed" in combined and "re-ran" in combined
-    assert "divides by zero" in combined, "PR must show the reviewer's finding text"
-    assert "judge:" in combined, "PR must attribute the reason to the judge"
+    dismissed = ctx.facts.get("dismissed_blocking", [])
+    assert len(dismissed) == 3
+    combined = " ".join(d["finding"] for d in dismissed)
+    assert "divides by zero" in combined, "README must show the reviewer's finding text"
 
 
 def test_follow_ups_always_merge_and_drop_only_when_marked_fixed(tmp_path):
@@ -344,9 +340,10 @@ def test_fix_round_keeps_prior_follow_ups_until_marked_fixed(tmp_path):
 
     # Round 2 (fix): passes, only B listed, A not mentioned and not marked fixed.
     ctx.set_fact("fix_round", "review")
-    ctx.write_text(judges.OVERWATCH_VERDICT, overwatch_judgment(
-        "pass", must_fix=[_keep("R1"), _keep("R2"), _keep("Q1")],
-        follow_ups=["follow-up B from round 2"]))
+    ctx.write_text(judges.OVERWATCH_VERDICT, json.dumps({
+        "verdict": "pass", "must_fix": [], "corrections": [],
+        "follow_ups": ["follow-up B from round 2"],
+        "dismissed": [_set_aside(key, rerun="re-ran: fine") for key in ("R1", "R2", "Q1")]}))
     ctx.write_json(design_ops.FINDINGS_FILE, design_ops.design_findings(ctx))
     ctx.set_fact("overwatch_rereads", 1)
     assert design_ops.gate_judges(ctx) == "proceed"
@@ -358,9 +355,10 @@ def test_fix_round_keeps_prior_follow_ups_until_marked_fixed(tmp_path):
 
     # Round 3 (fix): A is marked fixed → A drops.
     ctx.set_fact("fix_round", "review")
-    ctx.write_text(judges.OVERWATCH_VERDICT, overwatch_judgment(
-        "pass", must_fix=[_keep("R1"), _keep("R2"), _keep("Q1")],
-        fixed_follow_ups=[a_id]))
+    ctx.write_text(judges.OVERWATCH_VERDICT, json.dumps({
+        "verdict": "pass", "must_fix": [], "corrections": [],
+        "fixed_follow_ups": [a_id],
+        "dismissed": [_set_aside(key, rerun="re-ran: fine") for key in ("R1", "R2", "Q1")]}))
     ctx.write_json(design_ops.FINDINGS_FILE, design_ops.design_findings(ctx))
     ctx.set_fact("overwatch_rereads", 1)
     assert design_ops.gate_judges(ctx) == "proceed"
@@ -385,9 +383,10 @@ def test_full_round_keeps_prior_follow_ups_until_marked_fixed(tmp_path):
     a_id = next(k for k, v in r1["judge"].items() if "follow-up A" in v)
 
     # Round 2 (full, NOT fix): passes listing only B, omitting A.
-    ctx.write_text(judges.OVERWATCH_VERDICT, overwatch_judgment(
-        "pass", must_fix=[_keep("R1"), _keep("R2"), _keep("Q1")],
-        follow_ups=["follow-up B from round 2"]))
+    ctx.write_text(judges.OVERWATCH_VERDICT, json.dumps({
+        "verdict": "pass", "must_fix": [], "corrections": [],
+        "follow_ups": ["follow-up B from round 2"],
+        "dismissed": [_set_aside(key, rerun="re-ran: fine") for key in ("R1", "R2", "Q1")]}))
     ctx.write_json(design_ops.FINDINGS_FILE, design_ops.design_findings(ctx))
     ctx.set_fact("overwatch_rereads", 1)
     assert design_ops.gate_judges(ctx) == "proceed"
@@ -398,9 +397,10 @@ def test_full_round_keeps_prior_follow_ups_until_marked_fixed(tmp_path):
     assert "follow-up B" in combined, "B must be recorded"
 
     # Round 3 (full): marks A fixed → A drops.
-    ctx.write_text(judges.OVERWATCH_VERDICT, overwatch_judgment(
-        "pass", must_fix=[_keep("R1"), _keep("R2"), _keep("Q1")],
-        fixed_follow_ups=[a_id]))
+    ctx.write_text(judges.OVERWATCH_VERDICT, json.dumps({
+        "verdict": "pass", "must_fix": [], "corrections": [],
+        "fixed_follow_ups": [a_id],
+        "dismissed": [_set_aside(key, rerun="re-ran: fine") for key in ("R1", "R2", "Q1")]}))
     ctx.write_json(design_ops.FINDINGS_FILE, design_ops.design_findings(ctx))
     ctx.set_fact("overwatch_rereads", 1)
     assert design_ops.gate_judges(ctx) == "proceed"

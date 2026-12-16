@@ -103,6 +103,25 @@ def test_not_a_finding_without_rerun_is_unaccounted():
     assert judges.unaccounted(judgment, ["FND-1"]) == ["FND-1"]
 
 
+# ── item 5b: not_a_finding "false" is truthy after _record stringification ──
+
+def test_not_a_finding_false_string_does_not_account(tmp_path):
+    """When the judge writes `"not_a_finding": false`, _record stringifies it to "false"
+    which is truthy. The gate must parse it as a bool: only a real true counts."""
+    import json
+    verdict = json.dumps({"verdict": "pass", "must_fix": [], "follow_ups": [],
+                          "corrections": [],
+                          "dismissed": [{"finding_id": "R1", "source": "cr",
+                                         "finding": "crashes on empty input",
+                                         "why": "it never receives empty input",
+                                         "not_a_finding": False, "demoted_to": "follow-up",
+                                         "rerun": "ran the sample: no crash"}]})
+    parsed = judges.parse(verdict, judges.OVERWATCH_VERDICTS,
+                          name=judges.OVERWATCH_VERDICT)
+    assert judges.unaccounted(parsed, ["R1"]) == ["R1"], \
+        "not_a_finding: false must NOT account for a finding"
+
+
 # ── item 6: unreadable verdict → draft delivery ─────────────────────────
 
 def test_unreadable_verdict_sets_draft_delivery(tmp_path):
@@ -127,3 +146,38 @@ def test_in_file_guardedness_exempt_not_honored(tmp_path, monkeypatch):
     import refactory_dsh.design_ops as _do
     source = __import__("inspect").getsource(_do._guardedness_exemptions)
     assert "guardedness-exempt:" not in source
+
+
+def test_guardedness_exempt_through_real_scanner(tmp_path):
+    """An in-file `# guardedness-exempt:` comment is not honoured by the real scanner.
+    Only design.md's section is read."""
+    ctx = nn.RunContext(tmp_path, facts={})
+    ctx.write_text("design.md",
+                   "# Design\n\n## Test guardedness exemptions\n\n- `test_ok.py`\n")
+    exemptions = design_ops._guardedness_exemptions(ctx)
+    assert "test_ok.py" in exemptions, "design.md exemption must work"
+    assert "test_marked.py" not in exemptions, "in-file marker must not be honoured"
+
+
+# ── proof: follow-ups wiring reaches installed package README ──────────
+
+def test_follow_ups_reach_installed_package_readme(tmp_path):
+    """Non-blocking follow-ups from gate_judges reach the installed package README."""
+    from refactory_dsh import authoring_evidence as evidence
+
+    ctx = nn.RunContext(tmp_path, facts={})
+    for name, _ in design_ops.DESIGN_QA_REVIEWS:
+        ctx.write_text(name, "ran it; fine\n")
+    ctx.write_text(judges.OVERWATCH_VERDICT,
+                   overwatch_judgment("pass", follow_ups=["add a test for empty input"]))
+    verdict = design_ops.gate_judges(ctx)
+    assert str(verdict) == "proceed"
+    from refactory_dsh.create_ops import follow_ups
+    items = follow_ups(ctx)
+    assert any("add a test for empty input" in item for item in items)
+    package = tmp_path / "pkg"
+    package.mkdir()
+    (package / "README.md").write_text("# pkg\n")
+    _add_known_issues(package, "", [], follow_ups=items)
+    readme = (package / "README.md").read_text()
+    assert "add a test for empty input" in readme

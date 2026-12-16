@@ -443,7 +443,7 @@ DISMISSED_SHAPE = (
     '"dismissed": [{"finding_id": "<its id under Findings to account for>", '
     '"source": "<the review>", "finding": "<what it said, quoted as written>", '
     '"why": "<why it does not hold, or is not a finding>", "rerun": "<the command you re-ran '
-    'and what it showed>", "demoted_to": "", "not_a_finding": false}]'
+    'and what it showed>", "not_a_finding": false}]'
 )
 
 #: A judge may not throw away a reviewer's core finding on its say-so (C52 follow-up,
@@ -473,7 +473,7 @@ UPDATED_TESTS_NOTE = (
     "## Tests the builder says it updated\n{{updated_tests}}\n"
     "A test weakened to pass after it failed (assertions removed, weakened or made "
     "trivially true), unless the update follows an ask or correction that retires the "
-    "behaviour it pinned, is a finding tagged `[non-core]`, naming the test: it does not "
+    "behaviour it pinned, is a follow-up (`kind: test`), naming the test: it does not "
     "hold the change back, because nothing tells it from an expected value the brief "
     "asked to change, so a person judges it.\n\n"
 )

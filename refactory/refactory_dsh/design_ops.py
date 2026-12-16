@@ -4326,10 +4326,8 @@ def enforce_guardedness(ctx: Any) -> list[str]:
     ``relaxed_advisory`` in ``test-guardedness.json`` by ``_write_relaxed_advisory``
     (called before the evidence receipt is taken), never returned here.
 
-    Exemptions come from two sources:
-
-    1. design.md's ``## Test guardedness exemptions`` section (full mode).
-    2. A ``# guardedness-exempt: <reason>`` comment in the test file itself.
+    Exemptions come from design.md's ``## Test guardedness exemptions`` section
+    (full mode).
 
     ``cannot_run_on_base`` files (collection error on the base, typically
     because they import newly-added code) are excluded: they are not
@@ -4951,14 +4949,6 @@ def _read_judge(ctx: Any, name: str, verdicts: tuple[str, ...], *, who: str,
                         + (", also when it was asked again" if allowed else ""))
 
 
-def _quoting(ctx: Any, note: str, name: str) -> str:
-    """``note``, then what the judge wrote, so a reader of the pull request sees it."""
-    from refactory_dsh import judges
-
-    said = judges.excerpt(ctx, name)
-    return note + (f". It wrote: {said}" if said else "")
-
-
 def _unverified_follow_ups(ctx: Any) -> list[str]:
     """The requirements nothing verified, as follow-ups for the pull request (C52).
 
@@ -5181,7 +5171,8 @@ def _rule_disputes(ctx: Any, ow: Any) -> tuple[list[dict[str, str]], list[dict[s
             for item in (ow.must_fix if ow is not None else ()) if judges.blocks(item)}
     set_aside = {str(item.get("finding_id") or "").strip(): item
                  for item in (ow.dismissed if ow is not None else ())
-                 if item.get("not_a_finding") and str(item.get("rerun") or "").strip()}
+                 if judges._met(item.get("not_a_finding")) is True
+                 and str(item.get("rerun") or "").strip()}
     rejected: list[dict[str, str]] = []
     unruled: list[dict[str, str]] = []
     for item in disputes:
@@ -5293,8 +5284,8 @@ def read_overwatch(ctx: Any) -> Any:
             ctx.set_fact(count, used + 1)
             ctx.set_fact(prompt_fact, (
                 f"\n## Your last verdict left findings unaccounted for\nThese findings are "
-                f"in no must_fix item, and in no `dismissed` entry with the check you re-ran "
-                f"(or `not_a_finding`). Account for each by its `finding_id`, then write "
+                f"in no must_fix item, and in no `dismissed` entry with `not_a_finding` and "
+                f"a re-run. Account for each by its `finding_id`, then write "
                 f"`{judges.OVERWATCH_VERDICT}` again.\n"
                 + "".join(f"- {item['id']}: {item['text']}\n" for item in left)))
             reason = f"the judge left {len(left)} finding(s) unaccounted for"
@@ -5349,8 +5340,7 @@ def _held_suffix(judgment: Any) -> str:
     """What a must-fix item that holds nothing back says on the pull request."""
     if judgment.verdict == "redo":
         return (" (the judge asked for a redo, but nothing it named holds the change back: no "
-                "unbuilt ask or correction, no failing check, no critical or high defect in "
-                "product code)")
+                "unbuilt ask or correction, no failing check, no product defect)")
     return " (the judge passed with this listed as must-fix)"
 
 
@@ -5529,15 +5519,25 @@ def gate_judges(ctx: Any) -> Any:
     judged = raw_judged_ids | {cid.split("#")[0] for cid in raw_judged_ids if "#" in cid}
     pass_unjudged = [item for item in annotated_corrections
                      if item.get("met") is None and "#" not in str(item.get("id", ""))]
-    unjudged_required = [key for key in required if key not in judged]
+    unjudged_required = [key for key in required if key not in judged] if ow is not None else []
     lines += [*(f"correction {judges.correction_line(item)} (the judge could not judge it)"
                for item in pass_unjudged),
               *(f"correction {key}: the judge did not judge it"
                 for key in unjudged_required)]
+    from refactory_dsh.create_ops import blocking_findings, split_core
+    non_core_follow: list[str] = []
+    judge_follow = set(ow.follow_ups if ow is not None else ())
+    for name, source, _ in _FINDING_SOURCES:
+        if ctx.exists(name):
+            _, non_core = split_core(blocking_findings(ctx.read_text(name)))
+            for finding in non_core:
+                bare = _re.sub(r"\s*\[non.?core\].*$", "", finding, flags=_re.I).strip()
+                if bare not in judge_follow:
+                    non_core_follow.append(f"{bare} ({source}, non-core)")
     follow = [*(ow.follow_ups if ow is not None else ()),
               *(f"{judges.must_fix_line(item)}{_held_suffix(ow)}"
                 for item in (ow.must_fix if ow is not None else ()) if item not in blocking),
-              *_unverified_follow_ups(ctx), *runner]
+              *non_core_follow, *_unverified_follow_ups(ctx), *runner]
 
     if lines:
         body = ["The judge sent the change back. Fix each of these:", *(f"- {line}" for line in lines)]
@@ -5585,7 +5585,7 @@ def gate_judges(ctx: Any) -> Any:
         _clear_delta_facts_full(ctx)
         record_follow_ups(ctx, _JUDGE, follow, fixed_ids=[])
         ctx.set_fact("draft_delivery", {
-            "reason": f"the judge's verdict could not be read ({note})",
+            "reason": note,
             "unresolved": _unresolved(ctx)})
         ctx.set_fact("dismissed_blocking", [])
         ctx.write_text("reviews/qa-gate.txt", f"proceed: {note}\n")
@@ -5612,8 +5612,6 @@ def gate_judges(ctx: Any) -> Any:
                  f"— judge: {item['why']}"
                  + (f" (re-ran: {item['rerun']})" if item.get("rerun") else "")
                  for item in ow.dismissed]
-    if dismissed:
-        record_follow_ups(ctx, _JUDGE, [*follow, *dismissed], fixed_ids=fixed)
     dismissed_items = [
         {"finding": findings_by_id.get(item.get("finding_id", ""), item["finding"]),
          "why": item["why"],

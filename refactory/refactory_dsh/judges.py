@@ -14,13 +14,11 @@ finding unaccounted for (``design_ops.read_overwatch``), and ``design_ops.gate_j
 decides from its verdict.
 
 What holds a change back is remote-factory design-v2's rule: an ask or approved
-correction that was not built, the check failing, or a critical or high defect in product
-code. Each must-fix item carries its ``kind`` (``ask``, ``check``, ``defect``, ``test``,
+correction that was not built, the check failing, or a product defect at any severity.
+Each must-fix item carries its ``kind`` (``ask``, ``check``, ``defect``, ``test``,
 ``docs`` or ``style``), its ``severity`` and what it ``breaks``. An item the judge itself
-labels ``test``, ``docs`` or ``style`` is a follow-up whatever its severity, and a
-``defect`` that is neither critical nor high and breaks nothing is one too, whatever the
-verdict says (`blocks`). A correction the person gave and the overwatch finds unmet always
-sends the change back.
+labels ``test``, ``docs`` or ``style`` is a follow-up whatever its severity (`blocks`).
+A correction the person gave and the overwatch finds unmet always sends the change back.
 """
 
 from __future__ import annotations
@@ -92,26 +90,20 @@ def runner_unavailable_lines(text: str) -> list[str]:
     return [line[0].strip() for line in UNAVAILABLE_LINE.finditer(text or "")
             if runner_unavailable(line[0])]
 
-#: The severities a must-fix item may carry, and those that block on their own.
+#: The severities a must-fix item may carry.
 SEVERITIES = ("critical", "high", "medium", "low")
-BLOCKING_SEVERITIES = ("critical", "high")
 
-#: What a must-fix item may break; all but ``none`` block a product defect whatever its
-#: severity.
+#: What a must-fix item may break.
 BREAKS = ("ask", "correction", "health", "none")
 
-#: What a must-fix item is. ``ask`` (an ask or approved correction not built) and ``check``
-#: (the check failing) always block; ``defect`` (a product-code defect) blocks when it is
-#: critical or high; the rest are never sent back, whatever their severity.
+#: What a must-fix item is. ``ask``, ``check`` and ``defect`` block; ``test``, ``docs``
+#: and ``style`` are follow-ups whatever their severity.
 KINDS = ("ask", "check", "defect", "test", "docs", "style")
-BLOCKING_KINDS = ("ask", "check")
 FOLLOW_UP_KINDS = ("test", "docs", "style")
 
 
-#: The fields of a dismissed finding (`Judgment.dismissed`). ``rerun`` is the check the
-#: judge re-ran that shows the finding is not real, and what it showed; ``demoted_to`` says
-#: where a finding it kept but lowered went (a follow-up, a lower severity); ``not_a_finding``
-#: marks a line that only quotes a format, an example or a tally (`unproven`).
+#: The fields of a dismissed finding (`Judgment.dismissed`). ``not_a_finding`` marks a line
+#: the judge says is not a real finding; ``rerun`` is the check re-ran and what it showed.
 DISMISSED_KEYS = ("finding_id", "source", "finding", "why", "probe", "conflicts_with", "rerun",
                   "demoted_to", "not_a_finding")
 
@@ -367,7 +359,8 @@ def unaccounted(judgment: Judgment, ids: list[str]) -> list[str]:
     kept = {item.get("finding_id", "").strip() for item in judgment.must_fix
             if blocks(item)}
     set_aside = {item.get("finding_id", "").strip() for item in judgment.dismissed
-                 if item.get("not_a_finding") and str(item.get("rerun") or "").strip()}
+                 if _met(item.get("not_a_finding")) is True
+                 and str(item.get("rerun") or "").strip()}
     return [key for key in ids if key not in kept | set_aside]
 
 

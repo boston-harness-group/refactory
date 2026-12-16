@@ -116,7 +116,8 @@ def test_a_blocking_tag_in_a_design_review_decides_nothing(tmp_path):
         *_planning(), BUILT,
         *_round(code=f"code review: a defect.\n\n{untagged}"),
         overwatch_judgment("pass", dismissed=[
-            {"finding_id": "R1", "rerun": "checked: not a real finding"}])])
+            {"finding_id": "R1", "not_a_finding": True,
+             "rerun": "checked: not a real finding"}])])
 
     assert run.exit_ok, run.error
     assert len([p for p in model.prompts if BUILDER in p or FIX_MARK in p]) == 1
@@ -159,8 +160,8 @@ def test_a_judge_redo_holds_the_change_back_whatever_the_tags_say(tmp_path):
 
 
 def test_a_follow_up_a_later_round_fixed_is_not_listed(tmp_path):
-    """QA proceeds with a follow-up, overwatch sends back a core defect, and the next
-    round's judges list nothing: the pull request lists no follow-up."""
+    """A non-core finding from round 1's review persists as a follow-up: the judge must
+    explicitly mark it fixed for it to leave the pull request."""
     overwatch_redo = overwatch_judgment("redo", must_fix=[MUST_FIX])
     run, model = _design_run(tmp_path, [
         *_planning(), BUILT,
@@ -170,9 +171,9 @@ def test_a_follow_up_a_later_round_fixed_is_not_listed(tmp_path):
 
     assert run.exit_ok, run.error
     assert len([p for p in model.prompts if BUILDER in p or FIX_MARK in p]) == 2
-    assert json.loads((tmp_path / "run/reviews/follow-ups.json").read_text()) == {
-        "judge": {}}
-    assert "## Follow-ups" not in (tmp_path / "run/pull-request.md").read_text()
+    recorded = json.loads((tmp_path / "run/reviews/follow-ups.json").read_text())
+    assert "add a test for an empty input file" in json.dumps(recorded)
+    assert "## Follow-ups" in (tmp_path / "run/pull-request.md").read_text()
 
 
 def test_follow_ups_stay_out_of_the_repository_questions_advisory(tmp_path):
@@ -268,7 +269,7 @@ def test_every_post_build_reviewer_is_told_to_tag_its_findings(tmp_path, mode_pa
         assert SEVERITY_RULE in nodes[reviewer].prompt_template, reviewer
     # The spine runs the lowered graph: the rule reaches it in each reviewer's prompt.
     path, _workflow = lowering.write_mode_graph(mode.state_dict(), tmp_path, name="x")
-    assert path.read_text().count("`[non-core]` otherwise") >= len(reviewers)
+    assert path.read_text().count("`[non-core]` only for") >= len(reviewers)
 
 
 @pytest.mark.parametrize("mode_path, reviewers", [

@@ -137,6 +137,7 @@ def test_a_platform_case_failed_once_on_the_commit_goes_to_the_judge(tmp_path, m
     set_aside = overwatch_judgment("pass", dismissed=[{
         "finding_id": "P1", "source": "platform_cases", "finding": "crash",
         "why": "re-ran the crash case: the mode stopped with an error",
+        "not_a_finding": True,
         "rerun": "refactory run plate_pkg/tool --knob repo=<crashing copy>"}])
     assert design_ops.gate_judges(_judged(ctx, set_aside)) == "proceed"
 
