@@ -5220,17 +5220,29 @@ def _live_run_findings(ctx: Any) -> list[dict[str, str]]:
 
 
 def _smoke_findings(ctx: Any) -> list[dict[str, str]]:
-    """The smoke's failed items as findings the judge must account for: ``E1``... for an
-    item the package raised on (kept as must_fix: it goes back), ``S1``... for one that
-    ran but scored below full (kept as must_fix, or demoted with `kind` `test` to a known
-    issue the delivery shows). Neither may be set aside as not a finding. Harness
-    incidents and harness timeouts are the platform's failures, not the package's."""
+    """The smoke's failed items as findings the judge must account for: ``S1``... for one
+    that ran but scored below full (kept as must_fix, or demoted with a non-blocking
+    ``kind`` to a known issue the delivery shows).  ``S*`` may not be set aside as not a
+    finding.  Harness incidents and harness timeouts are the platform's failures, not the
+    package's.
+
+    An unscored mode (``scored`` false) has no per-item findings: its placeholder score of
+    0.0 is not a failure.  A missing ``item_records.json`` means no per-item findings (the
+    file is absent whenever the mode has no Task-bound data node); only a file that exists
+    but cannot be parsed produces a blocking ``S1``.
+
+    ``E*`` (crash) is unreachable in production: ``run_smoke`` sets ``ok=False`` whenever a
+    non-excluded record has ``error_text``, and this function returns ``[]`` when ``ok`` is
+    false.  The existing smoke-failure path handles crashes."""
     import sys
 
     from refactory_dsh.items import harness_incident
+    from refactory_dsh.optim.request.items import harness_timeout
 
     smoke = ctx.read_json("smoke.json", {}) if ctx.exists("smoke.json") else {}
     if not isinstance(smoke, dict) or not smoke.get("ok"):
+        return []
+    if not smoke.get("scored", True):
         return []
     try:
         score = float(smoke["score"])
@@ -5242,36 +5254,33 @@ def _smoke_findings(ctx: Any) -> list[dict[str, str]]:
     path = Path(str(smoke.get("workdir") or "")) / "item_records.json"
     try:
         records = json.loads(path.read_text()) if smoke.get("workdir") else None
-    except (OSError, ValueError) as exc:
-        print(f"smoke findings: cannot read {path}: {exc}", file=sys.stderr)
+    except OSError:
         records = None
-    if not isinstance(records, list):
+    except ValueError as exc:
+        print(f"smoke findings: cannot parse {path}: {exc}", file=sys.stderr)
+        records = "corrupt"
+    if records == "corrupt":
         return [{"id": "S1", "source": "smoke",
                  "text": f"BLOCKING: smoke.json: the smoke scored {score} (below full); "
-                         "its per-item records could not be read"}]
-    errored: list[dict[str, Any]] = []
+                         "its per-item records could not be parsed"}]
+    if not isinstance(records, list):
+        return []
     low: list[dict[str, Any]] = []
     for r in records:
         if (not isinstance(r, dict) or str(r.get("id", "")) in excluded
-                or harness_incident(r) or r.get("error_kind") == "timeout"):
+                or harness_incident(r) or harness_timeout(r)):
             continue
         try:
             item_score = None if r.get("score") is None else float(r["score"])
         except (TypeError, ValueError):
             item_score = None
-        if r.get("error_text"):
-            errored.append(r)
-        elif item_score is not None and item_score < 1.0:
+        if item_score is not None and item_score < 1.0:
             low.append(r)
-    return ([{"id": f"E{n}", "source": "smoke",
-              "text": f"BLOCKING: smoke.json: smoke item {r.get('id', '?')} raised: "
-                      f"{str(r.get('error_text'))[:200]} (must be fixed)"}
-             for n, r in enumerate(errored, 1)]
-            + [{"id": f"S{n}", "source": "smoke",
-                "text": f"BLOCKING: smoke.json: smoke item {r.get('id', '?')} scored "
-                        f"{r.get('score')} (keep as must_fix, or demote with `kind` `test` "
-                        "to a known issue)"}
-               for n, r in enumerate(low, 1)])
+    return [{"id": f"S{n}", "source": "smoke",
+             "text": f"BLOCKING: smoke.json: smoke item {r.get('id', '?')} scored "
+                     f"{r.get('score')} (keep as must_fix, or demote with `kind` `test` "
+                     "to a known issue)"}
+            for n, r in enumerate(low, 1)]
 
 
 def _findings_section(findings: list[dict[str, str]]) -> str:
@@ -5335,10 +5344,15 @@ def read_overwatch(ctx: Any) -> Any:
         used, allowed = int(ctx.facts.get(count) or 0), int(ctx.knob("judge_rereads", 1))
         if left and used < allowed:
             ctx.set_fact(count, used + 1)
+            receipt = {item["id"] for item in left if item["id"][:1] in ("L", "S", "E")}
             ctx.set_fact(prompt_fact, (
                 f"\n## Your last verdict left findings unaccounted for\nAccount for each "
-                f"by its `finding_id` in a must_fix item, then write "
-                f"`{judges.OVERWATCH_VERDICT}` again.\n"
+                f"by its `finding_id`: keep it in a must_fix item, or set it aside in a "
+                f"`dismissed` entry (`not_a_finding` with `rerun`). "
+                + ("Receipt findings (" + ", ".join(sorted(receipt))
+                   + ") cannot be set aside: keep them as must_fix. "
+                   if receipt else "")
+                + f"Then write `{judges.OVERWATCH_VERDICT}` again.\n"
                 + "".join(f"- {item['id']}: {item['text']}\n" for item in left)))
             reason = f"the judge left {len(left)} finding(s) unaccounted for"
             ctx.write_text(status, f"reread: {reason}\n")

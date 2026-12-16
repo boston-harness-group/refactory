@@ -360,11 +360,11 @@ def unaccounted(judgment: Judgment, ids: list[str]) -> list[str]:
     non-empty ``rerun``.  A demotion (``demoted_to``) or a dismissal that agrees the
     finding is real never accounts for it: the finding goes back as must_fix.
 
-    A live-run finding (``L*``) or a smoke finding (``S*``) cannot be set aside as
+    A receipt finding (``L*``, ``S*``, ``E*``) cannot be set aside as
     ``not_a_finding``: the platform's own receipt is evidence the judge cannot
-    override.  An ``S*`` finding may be demoted (non-blocking must_fix): visible
-    in Known Issues, never silent.  ``P*`` (platform case) stays dismissable: the
-    judge may re-run the platform case itself
+    override.  An ``S*`` finding may be demoted (non-blocking must_fix with any
+    follow-up kind): visible in Known Issues, never silent.  ``P*`` (platform
+    case) stays dismissable: the judge may re-run the platform case itself
     (`test_a_platform_case_failed_once_on_the_commit_goes_to_the_judge`)."""
     kept = {item.get("finding_id", "").strip() for item in judgment.must_fix
             if blocks(item)}

@@ -453,7 +453,7 @@ DISMISS_RULE = (
     "Set aside a reviewer's core finding only when it is not a real finding "
     "(`not_a_finding`): a line that quotes a format, an example or a reviewer's tally. "
     "Re-run a check and record `finding_id`, `not_a_finding` and `rerun`. "
-    "Receipt findings (L*, S*) cannot be set aside: keep them as must_fix. "
+    "Receipt findings (L*, S*, E*) cannot be set aside: keep them as must_fix. "
     "A demotion (`demoted_to`) does not account for a real finding: it goes back as "
     "must_fix."
 )

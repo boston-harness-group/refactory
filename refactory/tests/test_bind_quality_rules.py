@@ -341,22 +341,17 @@ def test_smoke_incident_excluded_items_are_not_findings(tmp_path):
     assert design_ops._smoke_findings(ctx) == []
 
 
-def test_smoke_errored_item_is_a_finding(tmp_path):
-    """An item that errored (the package raised) is a finding even when it
-    has no numeric score — the error_text alone selects it.
-
-    On the base, _smoke_findings does not exist.
-    """
+def test_smoke_errored_item_unreachable_in_production(tmp_path):
+    """An item with error_text causes run_smoke to set ok=False, so _smoke_findings
+    returns [] — crashes are handled by the existing smoke-failure path."""
     ctx = _smoke_ctx(tmp_path,
-                     {"ok": True, "score": 0.5, "mode": "pkg/tool"},
+                     {"ok": False, "score": None, "mode": "pkg/tool"},
                      item_records=[
                          {"id": "ex0", "score": 1.0},
                          {"id": "ex1", "score": None,
                           "error_text": "ValueError: unexpected output format"},
                      ])
-    findings = design_ops._smoke_findings(ctx)
-    assert [f["id"] for f in findings] == ["E1"]
-    assert "raised" in findings[0]["text"]
+    assert design_ops._smoke_findings(ctx) == []
 
 
 def test_an_errored_smoke_item_cannot_be_demoted():
@@ -386,14 +381,17 @@ def test_a_harness_incident_or_timeout_is_not_the_packages_finding(tmp_path):
     assert design_ops._smoke_findings(ctx) == []
 
 
-def test_unreadable_smoke_records_still_give_a_finding(tmp_path):
-    """A low smoke score with corrupt or missing per-item records is one finding, not
-    a crash and not a silent pass."""
+def test_corrupt_smoke_records_give_a_finding(tmp_path):
+    """A low smoke score with corrupt per-item records is one finding."""
     ctx = _smoke_ctx(tmp_path, {"ok": True, "score": 0.0, "mode": "pkg/tool"})
     (Path(ctx.read_json("smoke.json", {})["workdir"]) / "item_records.json").write_text("{not json")
     assert [f["id"] for f in design_ops._smoke_findings(ctx)] == ["S1"]
-    ctx2 = _smoke_ctx(tmp_path / "b", {"ok": True, "score": 0.0, "mode": "pkg/tool"})
-    assert [f["id"] for f in design_ops._smoke_findings(ctx2)] == ["S1"]
+
+
+def test_missing_smoke_records_no_finding(tmp_path):
+    """A missing item_records.json (no Task-bound data node) is not a finding."""
+    ctx = _smoke_ctx(tmp_path, {"ok": True, "score": 0.0, "mode": "pkg/tool"})
+    assert design_ops._smoke_findings(ctx) == []
 
 
 def test_smoke_score_none_item_not_counted(tmp_path):
@@ -405,3 +403,47 @@ def test_smoke_score_none_item_not_counted(tmp_path):
                          {"id": "ex1", "score": None},
                      ])
     assert design_ops._smoke_findings(ctx) == []
+
+
+def test_unscored_mode_has_no_smoke_findings(tmp_path):
+    """An unscored mode (scored=False) with a placeholder score of 0.0 has no S* findings.
+
+    On the base, _smoke_findings would fire S1 for this case because scored is not checked."""
+    ctx = _smoke_ctx(tmp_path,
+                     {"ok": True, "score": 0.0, "scored": False, "mode": "pkg/repo_change"})
+    assert design_ops._smoke_findings(ctx) == []
+
+
+def test_missing_steps_timeout_is_not_a_finding(tmp_path):
+    """A record with a missing_steps cause of timeout is filtered by harness_timeout(),
+    not just by error_kind == 'timeout'.
+
+    On the base, the inline error_kind check misses this case."""
+    ctx = _smoke_ctx(tmp_path,
+                     {"ok": True, "score": 0.5, "mode": "pkg/tool"},
+                     item_records=[
+                         {"id": "ex0", "score": 1.0},
+                         {"id": "ex1", "score": 0.0,
+                          "missing_steps": {"step_x": {"cause": "timeout"}}},
+                     ])
+    assert design_ops._smoke_findings(ctx) == []
+
+
+def test_reread_prompt_includes_dismissal_route(tmp_path):
+    """The reread prompt tells the judge it may set aside non-receipt findings, and names
+    receipt findings as must_fix-only.
+
+    On the base, the prompt says only 'in a must_fix item' for all findings."""
+    ctx = _smoke_ctx(tmp_path,
+                     {"ok": True, "score": 0.5, "mode": "pkg/tool"},
+                     item_records=[
+                         {"id": "item-0", "passed": True, "score": 1.0},
+                         {"id": "item-1", "passed": False, "score": 0.0},
+                     ])
+    ctx.write_text(judges.OVERWATCH_VERDICT,
+                   overwatch_judgment("pass"))
+    ctx.write_json(design_ops.FINDINGS_FILE, design_ops.design_findings(ctx))
+    design_ops.read_overwatch(ctx)
+    prompt_text = str(ctx.facts.get("overwatch_reread") or "")
+    assert "set it aside" in prompt_text or "dismissed" in prompt_text
+    assert "S1" in prompt_text
