@@ -297,12 +297,42 @@ def distinct_paths(paths) -> list[str]:
             if not any(o != p and (p + "/").startswith(o.rstrip("/") + "/") for o in out)]
 
 
+def _symlink_dirs_on_chain(path: str, known_dirs: list[str]) -> list[str]:
+    """Extra names the readlink chain of *path* gives to *known_dirs*.
+
+    For each hop, strip the suffix the hop's target shares with a known
+    folder to get the name the hop gives that folder; keep it when it
+    resolves back to the known folder (and is not already known)."""
+    dirs: list[str] = []
+    current = os.path.abspath(path)
+    seen: set[str] = set()
+    while os.path.islink(current) and current not in seen:
+        seen.add(current)
+        target = os.readlink(current)
+        if not os.path.isabs(target):
+            target = os.path.join(os.path.dirname(current), target)
+        target = os.path.abspath(target)
+        real_target = os.path.realpath(target)
+        for k in known_dirs:
+            real_k = os.path.realpath(k)
+            if not (real_target == real_k or real_target.startswith(real_k + "/")):
+                continue
+            suffix = real_target[len(real_k):]
+            name = target[:-len(suffix)] if suffix else target
+            if name != k and os.path.realpath(name) == real_k and name not in dirs:
+                dirs.append(name)
+        current = target
+    return dirs
+
+
 @functools.lru_cache(maxsize=None)
 def interpreter_dirs(python: str) -> tuple[str, ...]:
     """The directories ``python`` runs from: the prefixes it reports itself (``sys.prefix``,
-    ``base_prefix``, ``exec_prefix``, ``base_exec_prefix``) and the folder its executable
-    resolves to. Never a folder guessed from where ``python`` is named (a link to it may
-    sit anywhere); none at all when it cannot report."""
+    ``base_prefix``, ``exec_prefix``, ``base_exec_prefix``), the folder its executable
+    resolves to, and the other names its link chain gives those folders (a uv venv links
+    through a version-link folder that the interpreter reports resolved).
+    Never a folder guessed from where ``python`` is named (a link to it may sit anywhere);
+    none at all when it cannot report."""
     import json
 
     try:
@@ -315,7 +345,9 @@ def interpreter_dirs(python: str) -> tuple[str, ...]:
         return ()
     if not found:
         return ()
-    return tuple(distinct_paths([*found, os.path.dirname(os.path.realpath(python))]))
+    known = [*found, os.path.dirname(os.path.realpath(python))]
+    return tuple(distinct_paths([*known,
+                                 *_symlink_dirs_on_chain(python, known)]))
 
 
 def _inside(path: str, root: str) -> bool:
