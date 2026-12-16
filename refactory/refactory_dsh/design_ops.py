@@ -5220,43 +5220,58 @@ def _live_run_findings(ctx: Any) -> list[dict[str, str]]:
 
 
 def _smoke_findings(ctx: Any) -> list[dict[str, str]]:
-    """Each smoke item that scored below full or errored, as a finding (``S1``...) the
-    judge must account for: a failing smoke item means the package does not meet the
-    brief's output contract on that input.  Harness incidents, timeouts and provider
-    errors (``incident_reruns.excluded``) are platform failures, not findings."""
+    """The smoke's failed items as findings the judge must account for: ``E1``... for an
+    item the package raised on (kept as must_fix: it goes back), ``S1``... for one that
+    ran but scored below full (kept as must_fix, or demoted with `kind` `test` to a known
+    issue the delivery shows). Neither may be set aside as not a finding. Harness
+    incidents and harness timeouts are the platform's failures, not the package's."""
+    import sys
+
+    from refactory_dsh.items import harness_incident
+
     smoke = ctx.read_json("smoke.json", {}) if ctx.exists("smoke.json") else {}
     if not isinstance(smoke, dict) or not smoke.get("ok"):
         return []
-    score = smoke.get("score")
     try:
-        if score is None or float(score) >= 1.0:
-            return []
-    except (TypeError, ValueError):
+        score = float(smoke["score"])
+    except (KeyError, TypeError, ValueError):
         return []
-    workdir = smoke.get("workdir")
-    if not workdir:
-        return []
-    path = Path(workdir) / "item_records.json"
-    if not path.exists():
-        return []
-    records = json.loads(path.read_text())
-    if not isinstance(records, list):
+    if score >= 1.0:
         return []
     excluded = set((smoke.get("incident_reruns") or {}).get("excluded") or [])
-    failed: list[dict[str, Any]] = []
+    path = Path(str(smoke.get("workdir") or "")) / "item_records.json"
+    try:
+        records = json.loads(path.read_text()) if smoke.get("workdir") else None
+    except (OSError, ValueError) as exc:
+        print(f"smoke findings: cannot read {path}: {exc}", file=sys.stderr)
+        records = None
+    if not isinstance(records, list):
+        return [{"id": "S1", "source": "smoke",
+                 "text": f"BLOCKING: smoke.json: the smoke scored {score} (below full); "
+                         "its per-item records could not be read"}]
+    errored: list[dict[str, Any]] = []
+    low: list[dict[str, Any]] = []
     for r in records:
-        if not isinstance(r, dict) or str(r.get("id", "")) in excluded:
+        if (not isinstance(r, dict) or str(r.get("id", "")) in excluded
+                or harness_incident(r) or r.get("error_kind") == "timeout"):
             continue
-        item_score = r.get("score")
-        if r.get("error_text") or (item_score is not None and float(item_score) < 1.0):
-            failed.append(r)
-    return [{"id": f"S{n}", "source": "smoke",
-             "text": (f"BLOCKING: smoke.json: smoke item {r.get('id', '?')} "
-                      + ("errored: " + str(r.get("error_text", ""))[:200]
-                         if r.get("error_text")
-                         else f"scored {r.get('score', 0)}")
-                      + f" (the smoke scored {score})")}
-            for n, r in enumerate(failed, 1)]
+        try:
+            item_score = None if r.get("score") is None else float(r["score"])
+        except (TypeError, ValueError):
+            item_score = None
+        if r.get("error_text"):
+            errored.append(r)
+        elif item_score is not None and item_score < 1.0:
+            low.append(r)
+    return ([{"id": f"E{n}", "source": "smoke",
+              "text": f"BLOCKING: smoke.json: smoke item {r.get('id', '?')} raised: "
+                      f"{str(r.get('error_text'))[:200]} (must be fixed)"}
+             for n, r in enumerate(errored, 1)]
+            + [{"id": f"S{n}", "source": "smoke",
+                "text": f"BLOCKING: smoke.json: smoke item {r.get('id', '?')} scored "
+                        f"{r.get('score')} (keep as must_fix, or demote with `kind` `test` "
+                        "to a known issue)"}
+               for n, r in enumerate(low, 1)])
 
 
 def _findings_section(findings: list[dict[str, str]]) -> str:

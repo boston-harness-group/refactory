@@ -371,7 +371,7 @@ def unaccounted(judgment: Judgment, ids: list[str]) -> list[str]:
     set_aside = {item.get("finding_id", "").strip() for item in judgment.dismissed
                  if _met(item.get("not_a_finding")) is True
                  and str(item.get("rerun") or "").strip()}
-    receipt_ids = {fid for fid in ids if fid[:1] in ("L", "S")}
+    receipt_ids = {fid for fid in ids if fid[:1] in ("L", "S", "E")}
     demoted_smoke = {item.get("finding_id", "").strip() for item in judgment.must_fix
                      if not blocks(item)} & {fid for fid in ids if fid[:1] == "S"}
     return [key for key in ids if key not in kept | (set_aside - receipt_ids) | demoted_smoke]

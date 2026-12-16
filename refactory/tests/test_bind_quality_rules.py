@@ -355,8 +355,45 @@ def test_smoke_errored_item_is_a_finding(tmp_path):
                           "error_text": "ValueError: unexpected output format"},
                      ])
     findings = design_ops._smoke_findings(ctx)
-    assert len(findings) == 1
-    assert "errored" in findings[0]["text"]
+    assert [f["id"] for f in findings] == ["E1"]
+    assert "raised" in findings[0]["text"]
+
+
+def test_an_errored_smoke_item_cannot_be_demoted():
+    """E* (the package raised) kept as a non-blocking must_fix is still unaccounted:
+    a crash goes back, it is never only a known issue."""
+    judgment = judges.Judgment(
+        verdict="pass",
+        must_fix=({"finding_id": "E1", "source": "smoke", "where": "smoke.json",
+                   "what": "item ex1 raised ValueError", "why": "flaky", "kind": "test",
+                   "severity": "low", "breaks": "none"},),
+    )
+    assert judges.unaccounted(judgment, ["E1"]) == ["E1"]
+
+
+def test_a_harness_incident_or_timeout_is_not_the_packages_finding(tmp_path):
+    """Records the harness marks as its own failure are skipped even when the rerun
+    did not exclude them."""
+    ctx = _smoke_ctx(tmp_path,
+                     {"ok": True, "score": 0.333, "mode": "pkg/tool"},
+                     item_records=[
+                         {"id": "ex0", "score": 1.0},
+                         {"id": "ex1", "score": 0.0, "error_kind": "harness_incident",
+                          "error_text": "provider 529 overloaded"},
+                         {"id": "ex2", "score": 0.0, "error_kind": "timeout",
+                          "error_text": "model call timed out"},
+                     ])
+    assert design_ops._smoke_findings(ctx) == []
+
+
+def test_unreadable_smoke_records_still_give_a_finding(tmp_path):
+    """A low smoke score with corrupt or missing per-item records is one finding, not
+    a crash and not a silent pass."""
+    ctx = _smoke_ctx(tmp_path, {"ok": True, "score": 0.0, "mode": "pkg/tool"})
+    (Path(ctx.read_json("smoke.json", {})["workdir"]) / "item_records.json").write_text("{not json")
+    assert [f["id"] for f in design_ops._smoke_findings(ctx)] == ["S1"]
+    ctx2 = _smoke_ctx(tmp_path / "b", {"ok": True, "score": 0.0, "mode": "pkg/tool"})
+    assert [f["id"] for f in design_ops._smoke_findings(ctx2)] == ["S1"]
 
 
 def test_smoke_score_none_item_not_counted(tmp_path):
