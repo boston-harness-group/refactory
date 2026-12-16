@@ -915,10 +915,9 @@ def test_a_minor_overwatch_redo_goes_on_but_an_unmet_correction_still_goes_back(
     assert design_ops.gate_judges(ctx) == "reloop"
 
 
-def test_a_pass_lists_what_it_did_not_judge_and_the_must_fix_it_left(tmp_path, monkeypatch):
-    """R10, R16: a pass with unjudged corrections sends the change back — unjudged
-    corrections are not silently passed through. The send-back names each unjudged
-    correction."""
+def test_a_pass_lists_what_it_did_not_judge_as_follow_ups(tmp_path, monkeypatch):
+    """R10, R16: a pass with unjudged corrections proceeds — the builder cannot fix
+    the judge's omission. The unjudged corrections appear as follow-ups."""
     monkeypatch.setattr(evidence, "current_problems", lambda ctx, workers: [])
     ctx = _gate_ctx(tmp_path, overwatch_judgment(
         "pass", must_fix=[{**MINOR, "severity": "high", "kind": "test"}],
@@ -927,9 +926,11 @@ def test_a_pass_lists_what_it_did_not_judge_and_the_must_fix_it_left(tmp_path, m
         {"id": "ledger-2", "kind": "correction", "text": "a"},
         {"id": "ledger-3", "kind": "constraint", "text": "b"}]})
     verdict = design_ops.gate_judges(ctx)
-    assert str(verdict) == "reloop"
-    assert "ledger-2" in verdict.reason and "could not judge it" in verdict.reason
-    assert "ledger-3" in verdict.reason and "did not judge it" in verdict.reason
+    assert str(verdict) == "proceed"
+    from refactory_dsh.create_ops import follow_ups
+    items = follow_ups(ctx)
+    assert any("ledger-2" in item and "could not judge it" in item for item in items)
+    assert any("ledger-3" in item and "did not judge it" in item for item in items)
 
 
 def test_a_verdict_among_prose_is_read(tmp_path):

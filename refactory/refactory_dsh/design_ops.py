@@ -5504,8 +5504,7 @@ def gate_judges(ctx: Any) -> Any:
                 annotated_corrections.append({"id": cid, "met": None, "item_text": split_text,
                                               "evidence": ""})
     unmet = [item for item in annotated_corrections if item.get("met") is False]
-    unjudged_model = ([item for item in annotated_corrections
-                       if item.get("met") is None and "#" in str(item.get("id", ""))]
+    unjudged_model = ([item for item in annotated_corrections if item.get("met") is None]
                       if ow is not None and ow.verdict == "redo" else [])
     unjudged_items = [item for item in annotated_corrections
                       if item.get("met") is None and "#" in str(item.get("id", ""))]
@@ -5517,8 +5516,10 @@ def gate_judges(ctx: Any) -> Any:
 
     required = [req["id"] for req in correction_reqs]
     judged = raw_judged_ids | {cid.split("#")[0] for cid in raw_judged_ids if "#" in cid}
+    unjudged_ids = {item["id"] for item in unjudged}
     pass_unjudged = [item for item in annotated_corrections
-                     if item.get("met") is None and "#" not in str(item.get("id", ""))]
+                     if item.get("met") is None and "#" not in str(item.get("id", ""))
+                     and item.get("id") not in unjudged_ids]
     unjudged_required = [key for key in required if key not in judged] if ow is not None else []
     from refactory_dsh.create_ops import blocking_findings, split_core
     non_core_follow: list[str] = []
