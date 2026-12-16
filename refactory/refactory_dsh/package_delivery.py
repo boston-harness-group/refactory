@@ -203,8 +203,10 @@ def report_created(ctx: Any, *, require: Any = judged_complete) -> dict[str, Any
     contracts = (described.payload.get("mode_contracts") or {}) if described.ok else {}
     payload = create_ops.result_payload(ctx, contracts,
                                         package_dir=str(registry.workspace_root(view) / name))
+    from refactory_dsh.create_ops import follow_ups as _get_follow_ups
+    _follow_ups = _get_follow_ups(ctx)
     payload.update({"package_path": str(destination(_project(ctx), name)), "installed": False,
-                    "commit": commit})
+                    "commit": commit, "follow_ups": _follow_ups})
     if draft:
         payload.update({"draft": True, "draft_reason": draft.get("reason", ""),
                         "draft_unresolved": draft.get("unresolved", [])})
@@ -354,8 +356,11 @@ def install_package(ctx: Any) -> dict[str, Any]:
                             "(pre-rc7 run or edit without a contract)")
                 (package / registry.ORIGIN).write_text(json.dumps(origin, indent=2, default=str))
                 _dismissed = ctx.facts.get("dismissed_blocking") or []
-                if _dismissed:
-                    _add_known_issues(package, "", [], dismissed=_dismissed)
+                from refactory_dsh.create_ops import follow_ups as _get_follow_ups
+                _follow_ups = _get_follow_ups(ctx)
+                if _dismissed or _follow_ups:
+                    _add_known_issues(package, "", [], dismissed=_dismissed,
+                                      follow_ups=_follow_ups)
                 swap_in(package, shared)
             finally:
                 shutil.rmtree(built, ignore_errors=True)
@@ -468,11 +473,13 @@ def _deliver_draft(ctx: Any, draft: dict[str, Any], name: str, project: Path,
         from refactory_dsh import package_env
         package_env.ensure(package)
     dismissed = ctx.facts.get("dismissed_blocking") or []
+    from refactory_dsh.create_ops import follow_ups as _get_follow_ups
+    _follow_ups = _get_follow_ups(ctx)
     _add_known_issues(package, draft.get("reason", ""), unresolved,
                       workdir=Path(ctx.workdir),
                       check_failure=str(draft.get("check_failure") or "")
                       if draft.get("check_failing") else "",
-                      dismissed=dismissed)
+                      dismissed=dismissed, follow_ups=_follow_ups)
     origin: dict[str, Any] = {"draft": True, "commit": commit}
     (package / registry.ORIGIN).write_text(json.dumps(origin, indent=2, default=str))
     if found is not None:
@@ -502,14 +509,15 @@ _KNOWN_ISSUES_END = "<!-- /known-issues -->"
 
 def _add_known_issues(package: Path, reason: str, unresolved: list[dict[str, Any]],
                       *, workdir: Path | None = None, check_failure: str = "",
-                      dismissed: list[dict[str, Any]] | None = None) -> None:
+                      dismissed: list[dict[str, Any]] | None = None,
+                      follow_ups: list[str] | None = None) -> None:
     """Add a "Known Issues" section to the package's README.
 
     What the failing check said last (``check_failure``: its cause, not only that the
     attempts ran out), then one plain line per failing stage, with how to reproduce it,
     plus what passed (e.g. "runs on samples A, B").  Unresolved review findings are
     listed after the check results.  Dismissed blocking findings from the judge are
-    listed with the judge's stated reason.
+    listed with the judge's stated reason.  Follow-ups from the reviews are listed last.
     """
     readme = package / "README.md"
     section_lines = [_KNOWN_ISSUES_START, "", "## Known Issues", ""]
@@ -543,6 +551,12 @@ def _add_known_issues(package: Path, reason: str, unresolved: list[dict[str, Any
             if why:
                 line += f" — judge: {why}"
             section_lines.append(line)
+        section_lines.append("")
+    if follow_ups:
+        section_lines.append("Follow-ups (non-blocking findings from the reviews):")
+        section_lines.append("")
+        for item in follow_ups:
+            section_lines.append(f"- {item}")
         section_lines.append("")
     disputed = adversarial.changed_section(workdir) if workdir is not None else ""
     if disputed:

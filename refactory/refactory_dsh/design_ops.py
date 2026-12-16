@@ -4254,24 +4254,6 @@ def _guardedness_exemptions(ctx: Any) -> set[str]:
                 idx = bullet_text.find(' — ')
                 exempted.add(bullet_text[:idx].strip() if idx >= 0 else bullet_text.split()[0] if bullet_text else "")
 
-    try:
-        found = worktree.recorded(ctx.workdir)
-        if found is not None:
-            guardedness = ctx.read_json("test-guardedness.json", {}) if ctx.exists("test-guardedness.json") else {}
-            for result in guardedness.get("results", []):
-                if result.get("guarding") is False and result.get("file_level") != "cannot_run_on_base":
-                    tf = result.get("file", "")
-                    tf_path = Path(found.path) / tf
-                    if tf_path.is_file():
-                        try:
-                            content = tf_path.read_text(errors="replace")
-                            if _re.search(r'#\s*guardedness-exempt:', content):
-                                exempted.add(tf)
-                        except OSError:
-                            pass
-    except (ValueError, AttributeError):
-        pass
-
     return exempted
 
 
@@ -5199,7 +5181,7 @@ def _rule_disputes(ctx: Any, ow: Any) -> tuple[list[dict[str, str]], list[dict[s
             for item in (ow.must_fix if ow is not None else ()) if judges.blocks(item)}
     set_aside = {str(item.get("finding_id") or "").strip(): item
                  for item in (ow.dismissed if ow is not None else ())
-                 if str(item.get("rerun") or "").strip()}
+                 if judges.valid_rerun(item.get("rerun"))}
     rejected: list[dict[str, str]] = []
     unruled: list[dict[str, str]] = []
     for item in disputes:
@@ -5508,7 +5490,7 @@ def gate_judges(ctx: Any) -> Any:
     rejected, unruled = _rule_disputes(ctx, ow)
     disputed = {item["id"] for item in unruled}
     rejected_ids = {item.get("finding_id") for item in rejected}
-    blocking = [*(item for item in (ow.blocking if ow is not None and ow.verdict == "redo" else [])
+    blocking = [*(item for item in (ow.blocking if ow is not None else [])
                   if item.get("finding_id") not in rejected_ids),
                 *_kept_findings([item for item in _unaccounted(ctx, ow)
                                  if item["id"] not in disputed]),
@@ -5543,22 +5525,19 @@ def gate_judges(ctx: Any) -> Any:
     _note_unresolved(ctx, QA_UNRESOLVED, "gate", structural)
     _note_unresolved(ctx, OVERWATCH_UNRESOLVED, _JUDGE, lines[len(structural):])
 
-    unread = (_quoting(ctx, note + "; acceptance was not judged, so check each ask and "
-                       "correction by hand", judges.OVERWATCH_VERDICT) if ow is None else "")
     required = [req["id"] for req in correction_reqs]
     judged = raw_judged_ids | {cid.split("#")[0] for cid in raw_judged_ids if "#" in cid}
-    # On pass, single-item unjudged corrections go to follow-ups (backward compat);
-    # compound items already went to send-back via unjudged above.
     pass_unjudged = [item for item in annotated_corrections
                      if item.get("met") is None and "#" not in str(item.get("id", ""))]
+    unjudged_required = [key for key in required if key not in judged]
+    lines += [*(f"correction {judges.correction_line(item)} (the judge could not judge it)"
+               for item in pass_unjudged),
+              *(f"correction {key}: the judge did not judge it"
+                for key in unjudged_required)]
     follow = [*(ow.follow_ups if ow is not None else ()),
               *(f"{judges.must_fix_line(item)}{_held_suffix(ow)}"
                 for item in (ow.must_fix if ow is not None else ()) if item not in blocking),
-              *(f"correction {judges.correction_line(item)} (the judge could not judge it)"
-                for item in (pass_unjudged if ow is not None and ow.verdict != "redo" else ())),
-              *(f"correction {key}: the judge did not judge it"
-                for key in required if ow is not None and key not in judged),
-              *([unread] if unread else []), *_unverified_follow_ups(ctx), *runner]
+              *_unverified_follow_ups(ctx), *runner]
 
     if lines:
         body = ["The judge sent the change back. Fix each of these:", *(f"- {line}" for line in lines)]
@@ -5601,50 +5580,62 @@ def gate_judges(ctx: Any) -> Any:
         return routed
 
     # ── nothing holds the change back ──
+    if ow is None:
+        _set_facts(ctx, fix_tier.cleared())
+        _clear_delta_facts_full(ctx)
+        record_follow_ups(ctx, _JUDGE, follow, fixed_ids=[])
+        ctx.set_fact("draft_delivery", {
+            "reason": f"the judge's verdict could not be read ({note})",
+            "unresolved": _unresolved(ctx)})
+        ctx.set_fact("dismissed_blocking", [])
+        ctx.write_text("reviews/qa-gate.txt", f"proceed: {note}\n")
+        ctx.write_text("reviews/overwatch-gate.txt", f"unreadable: {note}\n")
+        ctx.set_fact("qa_gate", f"({note})")
+        ctx.set_fact("overwatch_review", "(overwatch verdict unreadable)")
+        ctx.write_text("validation.txt", "(overwatch verdict unreadable)\n")
+        _set_validation(ctx, "(overwatch verdict unreadable)")
+        return "proceed"
     if unruled:
         _unruled_draft(ctx, unruled)
     # A fix round's reviews answer only their items, not the repository questions.
     narrowed = ctx.facts.get("fix_round") == "review"
     _set_facts(ctx, fix_tier.cleared())
     _clear_delta_facts_full(ctx)
-    fixed = list(ow.fixed_follow_ups) if ow is not None else []
+    fixed = list(ow.fixed_follow_ups)
     record_follow_ups(ctx, _JUDGE, follow, fixed_ids=fixed)
     advisory = "" if narrowed else _review_questions_advisory(ctx)
-    summary = unread or ("the judge passed" if ow.verdict == "pass" else
-                         "the judge found nothing that holds the change back")
+    summary = ("the judge passed" if ow.verdict == "pass" else
+               "the judge found nothing that holds the change back")
     findings_by_id = {f["id"]: f["text"] for f in _round_findings(ctx)}
     dismissed = [f"dismissed [{item['source']}] {item.get('finding_id') or ''} "
                  f"{findings_by_id.get(item.get('finding_id', ''), item['finding'])} "
                  f"— judge: {item['why']}"
                  + (f" (re-ran: {item['rerun']})" if item.get("rerun") else "")
-                 for item in (ow.dismissed if ow is not None else ())]
+                 for item in ow.dismissed]
     if dismissed:
         record_follow_ups(ctx, _JUDGE, [*follow, *dismissed], fixed_ids=fixed)
     dismissed_items = [
         {"finding": findings_by_id.get(item.get("finding_id", ""), item["finding"]),
          "why": item["why"],
          "rerun": item.get("rerun") or ""}
-        for item in (ow.dismissed if ow is not None else ())
+        for item in ow.dismissed
         if item.get("finding_id", "").strip() in findings_by_id
     ]
     ctx.set_fact("dismissed_blocking", dismissed_items)
     by_hand = evidence.correction_audit_advisories(ctx)
     audit_note = evidence.advisory_correction_audit(by_hand) + "\n" if by_hand else ""
-    # The advisory goes last: delivery reads the repository-question advisory to the end.
     ctx.write_text("reviews/qa-gate.txt", f"proceed: {summary}\n" + "".join(
         f"{line}\n" for line in (*(f"follow-up: {item}" for item in follow), *dismissed,
                                  advisory) if line))
-    status = "overwatch passed" if ow is not None else "the judge's verdict could not be read"
-    ctx.write_text("reviews/overwatch-gate.txt", f"proceed: {status}\n"
+    ctx.write_text("reviews/overwatch-gate.txt", f"proceed: overwatch passed\n"
                    + "".join(f"follow-up: {item}\n" for item in follow)
                    + "".join(f"correction {judges.correction_line(item)}\n"
-                             for item in (ow.corrections if ow is not None else ()))
+                             for item in ow.corrections)
                    + audit_note)
     ctx.set_fact("qa_gate", f"({summary})" + (f"\n{advisory}" if advisory else ""))
-    ctx.set_fact("overwatch_review", f"({status})")
-    verdict_text = "(overwatch passed)" if ow is not None else "(overwatch verdict unreadable)"
-    ctx.write_text("validation.txt", verdict_text + "\n")
-    _set_validation(ctx, verdict_text)
+    ctx.set_fact("overwatch_review", "(overwatch passed)")
+    ctx.write_text("validation.txt", "(overwatch passed)\n")
+    _set_validation(ctx, "(overwatch passed)")
     return "proceed"
 
 

@@ -4773,9 +4773,6 @@ def judge_adversarial(ctx: Any, ran: dict[str, Any] | None, *, smoke_score: Any,
     if all(r["status"] == "pass" for r in results):
         receipt["status"] = "pass"
     elif all(r["status"] == "inconclusive" for r in results) and results:
-        # Every declared case ended unjudged (platform failures, timeouts). The delivery
-        # says it is a draft and lists each unjudged case with its reason. Never a
-        # send-back; today it passes through as "inconclusive".
         unjudged_cases = [
             {"name": str(r.get("name", "?")), "reason": str(r.get("reason", "?"))}
             for r in results if r.get("status") == "inconclusive"
@@ -5498,10 +5495,8 @@ def blocking_findings(text: str) -> list[str]:
 
 # ── core and non-core findings ────────────────────────────────────────────
 #
-# A build is held back only by a defect in its core: an ask in the brief, an
-# accepted criterion, a correction or constraint the person gave, or existing
-# behaviour it breaks. Every other blocking finding is real work for later, and
-# the run delivers with it listed as a follow-up instead of spending a round.
+# A reproduced defect blocks at any severity. Only test/docs/style items are
+# follow-ups. Non-core findings are still recorded and shown.
 
 #: What every post-build reviewer is told about classifying its blocking findings.
 SEVERITY_RULE = (

@@ -115,6 +115,26 @@ FOLLOW_UP_KINDS = ("test", "docs", "style")
 DISMISSED_KEYS = ("finding_id", "source", "finding", "why", "probe", "conflicts_with", "rerun",
                   "demoted_to", "not_a_finding")
 
+_PLACEHOLDER_RERUN = re.compile(
+    r"^(?:n/?a|none|not\s+applicable|not\s+(?:re-?)?run|no\s+re-?run|no\s+check|"
+    r"did\s+not\s+(?:re-?)?run|skipped|omitted|—|-+|\.+)$",
+    re.IGNORECASE,
+)
+
+
+def valid_rerun(text: str) -> bool:
+    """Whether ``text`` is an actual re-run record, not a placeholder.
+
+    A dismissal or demotion without a real re-run does not stand: DISMISS_RULE
+    promises the finding goes back as must_fix.  Placeholders such as "n/a",
+    "none", "not applicable", "not run" and similar are rejected.
+    """
+    cleaned = str(text or "").strip()
+    if not cleaned:
+        return False
+    return not bool(_PLACEHOLDER_RERUN.match(cleaned))
+
+
 _ITEM_RE = re.compile(r"^(\s*)(\d+[.)]\s|[-*]\s)")
 
 
@@ -174,9 +194,8 @@ def blocks(item: dict[str, str]) -> bool:
 
     Never when the judge labels it ``test``, ``docs`` or ``style`` (a weak assertion or a
     missing edge-case test is a follow-up, even when it touches a correction). Always when
-    it is an unbuilt ``ask`` or a failing ``check``. Otherwise it is a product defect and
-    blocks when it is critical or high, or breaks an ask, a correction the person gave, or
-    the health check. A missing ``kind`` is a defect.
+    it is an unbuilt ``ask`` or a failing ``check``. A product ``defect`` blocks at any
+    severity: a reproduced failure is never a follow-up. A missing ``kind`` is a defect.
 
     A weakened existing test is deliberately NOT blocking. The detector that finds one
     cannot tell a loosened assertion from an expected value updated to match a
@@ -185,9 +204,7 @@ def blocks(item: dict[str, str]) -> bool:
     kind = item.get("kind") or "defect"
     if kind in FOLLOW_UP_KINDS:
         return False
-    if kind in BLOCKING_KINDS:
-        return True
-    return item.get("severity") in BLOCKING_SEVERITIES or item.get("breaks") not in ("none", "")
+    return True
 
 
 @dataclass(frozen=True)
@@ -372,7 +389,7 @@ def unaccounted(judgment: Judgment, ids: list[str]) -> list[str]:
     kept = {item.get("finding_id", "").strip() for item in judgment.must_fix
             if blocks(item)}
     set_aside = {item.get("finding_id", "").strip() for item in judgment.dismissed
-                 if str(item.get("rerun") or "").strip()}
+                 if valid_rerun(item.get("rerun"))}
     return [key for key in ids if key not in kept | set_aside]
 
 

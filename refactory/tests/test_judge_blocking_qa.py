@@ -81,11 +81,10 @@ def test_defect_high_blocks():
     assert judges.blocks(item)
 
 
-def test_defect_medium_does_not_block_unless_breaks_something():
-    item_no_break = {"kind": "defect", "severity": "medium", "breaks": "none"}
-    assert not judges.blocks(item_no_break)
-    item_breaks = {"kind": "defect", "severity": "medium", "breaks": "ask"}
-    assert judges.blocks(item_breaks)
+def test_defect_medium_blocks():
+    """A medium defect blocks at any severity — a reproduced failure is never a follow-up."""
+    item = {"kind": "defect", "severity": "medium", "breaks": "none"}
+    assert judges.blocks(item)
 
 
 def test_test_kind_never_blocks():

@@ -466,8 +466,8 @@ def test_each_round_gets_its_own_reread(tmp_path):
 
 def test_a_verdict_still_unreadable_goes_on_with_a_note_the_pull_request_carries(tmp_path):
     """D3, R11: the judge's verdict unreadable again is not asked a third time. The
-    gate goes on with a note that acceptance was not judged; and the pull request does
-    not say the audit passed."""
+    gate delivers as a draft (not fully checked); the pull request does not say the
+    audit passed."""
     repo = git_repo(tmp_path / "repo")
     model = FakeModel(_answers(_round(
         _tool("built"),
@@ -478,8 +478,8 @@ def test_a_verdict_still_unreadable_goes_on_with_a_note_the_pull_request_carries
     assert result.exit_ok, result.error
     assert len(_prompts(model, OVERWATCH_JUDGE_MARK)) == 2
     assert not result.facts.get("review_attempts_used")
-    follow_ups = (run / "reviews/follow-ups.md").read_text()
-    assert "acceptance was not judged, so check each ask and correction by hand" in follow_ups
+    draft = result.facts.get("draft_delivery")
+    assert isinstance(draft, dict) and "could not be read" in draft.get("reason", "")
     body = (run / delivery.BODY).read_text()
     assert "- **Reviews:** not all review steps completed." in body
     assert "overwatch audit passed" not in body
@@ -684,8 +684,8 @@ MINOR = {"source": "code_reviewer", "where": "tool.py:3", "what": "no --quiet fl
 
 
 @pytest.mark.parametrize("item, back", [
-    (MINOR, False),
-    ({**MINOR, "severity": "medium"}, False),
+    (MINOR, True),
+    ({**MINOR, "severity": "medium"}, True),
     ({**MINOR, "severity": "high"}, True),
     ({**MINOR, "severity": "critical"}, True),
     ({**MINOR, "severity": "medium", "breaks": "ask"}, True),
@@ -695,9 +695,7 @@ MINOR = {"source": "code_reviewer", "where": "tool.py:3", "what": "no --quiet fl
     ({key: value for key, value in MINOR.items() if key != "severity"}, True),
 ])
 def test_only_what_holds_the_change_back_sends_it_back(tmp_path, item, back):
-    """The severity bar (remote-factory design-v2's rule): a redo goes back only for an
-    item that is critical or high, or breaks an ask, a correction or the health check.
-    Otherwise the change goes on and the items are follow-ups (R15)."""
+    """A defect blocks at any severity — a reproduced failure is never a follow-up."""
     ctx = _gate_ctx(tmp_path, overwatch_judgment("redo", must_fix=[item]))
     verdict = design_ops.gate_judges(ctx)
     assert str(verdict) == ("reloop" if back else "proceed")
@@ -723,20 +721,20 @@ TAUTOLOGY = {"source": "verifier", "where": "tests/test_pitfalls.py:394",
     ({**TAUTOLOGY, "severity": "high", "breaks": "none"}, False),
     ({**TAUTOLOGY, "kind": "docs", "severity": "high"}, False),
     ({**TAUTOLOGY, "kind": "style", "severity": "critical"}, False),
-    # An unbuilt ask, a failing check, and a high or critical product defect send it back.
+    # An unbuilt ask, a failing check, and any product defect send it back.
     ({**MINOR, "kind": "ask", "severity": "low"}, True),
     ({**MINOR, "kind": "check", "severity": "low"}, True),
     ({**MINOR, "kind": "defect", "severity": "high"}, True),
     ({**MINOR, "kind": "defect", "severity": "critical"}, True),
-    # Any other product defect is a follow-up, and a kind the judge misspells is a defect.
-    ({**MINOR, "kind": "defect", "severity": "medium"}, False),
+    # A defect blocks at any severity; a kind the judge misspells is a defect.
+    ({**MINOR, "kind": "defect", "severity": "medium"}, True),
     ({**MINOR, "kind": "refactor", "severity": "high"}, True),
 ])
 def test_a_must_fix_the_judge_labels_a_test_docs_or_style_nit_is_a_follow_up(
         tmp_path, monkeypatch, item, back):
-    """The send-back bar by `kind`: only an unbuilt ask, a failing check or a critical or
-    high product defect goes back. What the judge itself labels test, docs or style is a
-    follow-up the pull request lists, not a build round."""
+    """The send-back bar by `kind`: an unbuilt ask, a failing check, or any product defect
+    goes back. What the judge itself labels test, docs or style is a follow-up the pull
+    request lists, not a build round."""
     monkeypatch.setattr(evidence, "current_problems", lambda ctx, workers: [])
     ctx = _gate_ctx(tmp_path, overwatch_judgment("redo", must_fix=[item]))
     verdict = design_ops.gate_judges(ctx)
@@ -867,10 +865,12 @@ def test_the_tautology_does_not_block_on_the_spine_either(tmp_path, monkeypatch)
 
 
 def test_a_pass_lists_the_must_fix_items_it_left(tmp_path):
-    """R15: a pass that still names must-fix items lists them on the pull request."""
-    ctx = _gate_ctx(tmp_path, overwatch_judgment("pass", must_fix=[{**MINOR, "severity": "high"}]))
+    """R15: a pass with a non-blocking must-fix (kind=test) lists it as a follow-up.
+    A defect blocks at any severity, so only test/docs/style items can be listed."""
+    item = {**MINOR, "severity": "high", "kind": "test"}
+    ctx = _gate_ctx(tmp_path, overwatch_judgment("pass", must_fix=[item]))
     assert design_ops.gate_judges(ctx) == "proceed"
-    assert ("[code_reviewer] tool.py:3: no --quiet flag (why: nice to have) (high) "
+    assert ("[code_reviewer] tool.py:3: no --quiet flag (why: nice to have) (test, high) "
             "(the judge passed with this listed as must-fix)"
             in (tmp_path / "reviews/follow-ups.md").read_text())
 
@@ -904,33 +904,32 @@ def test_an_overwatch_redo_for_a_correction_tells_the_builder_which_and_why(tmp_
 
 
 def test_a_minor_overwatch_redo_goes_on_but_an_unmet_correction_still_goes_back(tmp_path):
-    """The severity bar applies to the overwatch's must-fix items, except that an unmet
-    correction always sends the change back."""
-    ctx = _gate_ctx(tmp_path, overwatch_judgment("redo", must_fix=[MINOR]))
+    """A redo with only test/docs/style items goes on; a defect blocks at any severity.
+    An unmet correction always sends the change back."""
+    nit = {**MINOR, "kind": "test"}
+    ctx = _gate_ctx(tmp_path, overwatch_judgment("redo", must_fix=[nit]))
     assert design_ops.gate_judges(ctx) == "proceed"
     assert "no --quiet flag" in (tmp_path / "reviews/follow-ups.md").read_text()
-    ctx = _gate_ctx(tmp_path, overwatch_judgment("redo", must_fix=[MINOR], corrections=[
+    ctx = _gate_ctx(tmp_path, overwatch_judgment("redo", must_fix=[nit], corrections=[
         {"id": "ledger-2", "met": False, "evidence": "e"}]))
     assert design_ops.gate_judges(ctx) == "reloop"
 
 
 def test_a_pass_lists_what_it_did_not_judge_and_the_must_fix_it_left(tmp_path, monkeypatch):
-    """R10, R16: a pass ships, and the pull request names every correction the overwatch
-    did not judge -- listed without a decision, or not listed at all -- and every must-fix
-    item it left."""
+    """R10, R16: a pass with unjudged corrections sends the change back — unjudged
+    corrections are not silently passed through. The send-back names each unjudged
+    correction."""
     monkeypatch.setattr(evidence, "current_problems", lambda ctx, workers: [])
     ctx = _gate_ctx(tmp_path, overwatch_judgment(
-        "pass", must_fix=[{**MINOR, "severity": "high"}],
+        "pass", must_fix=[{**MINOR, "severity": "high", "kind": "test"}],
         corrections=[{"id": "ledger-2", "met": None, "evidence": "could not run it"}]))
     ctx.write_json(evidence.EVIDENCE, {"requirements": [
         {"id": "ledger-2", "kind": "correction", "text": "a"},
         {"id": "ledger-3", "kind": "constraint", "text": "b"}]})
-    assert design_ops.gate_judges(ctx) == "proceed"
-    follow_ups = (tmp_path / "reviews/follow-ups.md").read_text()
-    assert ("correction ledger-2: not judged — could not run it (the judge could not judge it)"
-            in follow_ups)
-    assert "correction ledger-3: the judge did not judge it" in follow_ups
-    assert "no --quiet flag" in follow_ups and "(the judge passed with this listed as must-fix)" in follow_ups
+    verdict = design_ops.gate_judges(ctx)
+    assert str(verdict) == "reloop"
+    assert "ledger-2" in verdict.reason and "could not judge it" in verdict.reason
+    assert "ledger-3" in verdict.reason and "did not judge it" in verdict.reason
 
 
 def test_a_verdict_among_prose_is_read(tmp_path):
@@ -943,8 +942,7 @@ def test_a_verdict_among_prose_is_read(tmp_path):
 
 def test_an_unreadable_overwatch_verdict_is_read_again_then_goes_on_with_a_note(tmp_path):
     """Sending the builder back cannot repair a judge's file: it is read again once, and
-    then the change goes on, with the pull request saying acceptance was not judged and
-    what the overwatch wrote."""
+    then the change goes on as a draft (the verdict could not be read)."""
     ctx = _gate_ctx(tmp_path, "VERDICT: FAIL\nthe ask has no evidence")
     first = design_ops.read_overwatch(ctx)
     assert first == "reread" and "holds no JSON object" in first.reason
@@ -952,9 +950,8 @@ def test_an_unreadable_overwatch_verdict_is_read_again_then_goes_on_with_a_note(
     assert "overwatch-verdict.json holds no JSON object" in ctx.facts["overwatch_reread"]
     assert design_ops.read_overwatch(ctx) == "proceed"
     assert design_ops.gate_judges(ctx) == "proceed"
-    notes = (tmp_path / "reviews/follow-ups.md").read_text()
-    assert "acceptance was not judged" in notes
-    assert "It wrote: VERDICT: FAIL the ask has no evidence" in notes
+    draft = ctx.facts.get("draft_delivery")
+    assert isinstance(draft, dict) and "could not be read" in draft.get("reason", "")
     assert not ctx.facts.get("review_attempts_used")
 
 
