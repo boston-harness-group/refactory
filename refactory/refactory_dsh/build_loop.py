@@ -1120,7 +1120,8 @@ def wire_build_loop(
     graph.add(Node(
         "pick_corrections", "gate", evaluator=f"{OPS}:pick_gate_corrections",
         produces=("gate_corrections", "design_corrections_applied",
-                  "requirements_and_corrections", CORRECTIONS_PICKED),
+                  "requirements_and_corrections", CORRECTIONS_PICKED,
+                  "brief_set_asides_approved"),
         max_iterations=2,
         notes="deterministically extract the person's corrections to the approved design "
               "from the ledger, after the approval and on every send-back to the builder; "
