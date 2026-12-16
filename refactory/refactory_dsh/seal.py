@@ -73,7 +73,7 @@ import sys
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any
 
 from refactory_dsh import seal_cgroup, seal_reaper, snippet
 
@@ -297,12 +297,12 @@ def distinct_paths(paths) -> list[str]:
             if not any(o != p and (p + "/").startswith(o.rstrip("/") + "/") for o in out)]
 
 
-def _symlink_dirs_on_chain(path: str, known_dirs: Sequence[str] = ()) -> list[str]:
-    """Directories that are symlinks along the readlink chain of ``path``.
+def _symlink_dirs_on_chain(path: str, known_dirs: list[str]) -> list[str]:
+    """Extra names the readlink chain of *path* gives to *known_dirs*.
 
-    When *known_dirs* is given, only symlink ancestors whose resolved path
-    equals or lies inside one of *known_dirs* are kept.  This prevents
-    over-binding broad system symlinks (e.g. ``/var -> /private/var``)."""
+    For each hop, strip the suffix the hop's target shares with a known
+    folder to get the name the hop gives that folder; keep it when it
+    resolves back to the known folder (and is not already known)."""
     dirs: list[str] = []
     current = os.path.abspath(path)
     seen: set[str] = set()
@@ -312,14 +312,15 @@ def _symlink_dirs_on_chain(path: str, known_dirs: Sequence[str] = ()) -> list[st
         if not os.path.isabs(target):
             target = os.path.join(os.path.dirname(current), target)
         target = os.path.abspath(target)
-        parent = os.path.dirname(target)
-        while parent and parent != os.path.dirname(parent):
-            if os.path.islink(parent) and parent not in dirs:
-                if not known_dirs or any(
-                    _inside(parent, k) for k in known_dirs
-                ):
-                    dirs.append(parent)
-            parent = os.path.dirname(parent)
+        real_target = os.path.realpath(target)
+        for k in known_dirs:
+            real_k = os.path.realpath(k)
+            if not (real_target == real_k or real_target.startswith(real_k + "/")):
+                continue
+            suffix = real_target[len(real_k):]
+            name = target[:-len(suffix)] if suffix else target
+            if name != k and os.path.realpath(name) == real_k and name not in dirs:
+                dirs.append(name)
         current = target
     return dirs
 
