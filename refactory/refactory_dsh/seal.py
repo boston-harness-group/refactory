@@ -73,7 +73,7 @@ import sys
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Sequence
 
 from refactory_dsh import seal_cgroup, seal_reaper, snippet
 
@@ -297,11 +297,15 @@ def distinct_paths(paths) -> list[str]:
             if not any(o != p and (p + "/").startswith(o.rstrip("/") + "/") for o in out)]
 
 
-def _symlink_dirs_on_chain(path: str) -> list[str]:
-    """Directories that are symlinks along the readlink chain of ``path``."""
+def _symlink_dirs_on_chain(path: str, known_dirs: Sequence[str] = ()) -> list[str]:
+    """Directories that are symlinks along the readlink chain of ``path``.
+
+    When *known_dirs* is given, only symlink ancestors whose resolved path
+    equals or lies inside one of *known_dirs* are kept.  This prevents
+    over-binding broad system symlinks (e.g. ``/var -> /private/var``)."""
     dirs: list[str] = []
     current = os.path.abspath(path)
-    seen = set()
+    seen: set[str] = set()
     while os.path.islink(current) and current not in seen:
         seen.add(current)
         target = os.readlink(current)
@@ -311,7 +315,10 @@ def _symlink_dirs_on_chain(path: str) -> list[str]:
         parent = os.path.dirname(target)
         while parent and parent != os.path.dirname(parent):
             if os.path.islink(parent) and parent not in dirs:
-                dirs.append(parent)
+                if not known_dirs or any(
+                    _inside(parent, k) for k in known_dirs
+                ):
+                    dirs.append(parent)
             parent = os.path.dirname(parent)
         current = target
     return dirs
@@ -336,8 +343,9 @@ def interpreter_dirs(python: str) -> tuple[str, ...]:
         return ()
     if not found:
         return ()
-    return tuple(distinct_paths([*found, os.path.dirname(os.path.realpath(python)),
-                                 *_symlink_dirs_on_chain(python)]))
+    known = [*found, os.path.dirname(os.path.realpath(python))]
+    return tuple(distinct_paths([*known,
+                                 *_symlink_dirs_on_chain(python, known)]))
 
 
 def _inside(path: str, root: str) -> bool:

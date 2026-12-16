@@ -8,6 +8,7 @@ the venv link dangles inside the sandbox.
 from __future__ import annotations
 
 import os
+import shutil
 import sys
 from pathlib import Path
 
@@ -30,7 +31,16 @@ def _fake_install(tmp_path: Path) -> tuple[str, Path]:
     real_bin.mkdir(parents=True)
 
     real_exe = real_bin / "python3.12"
-    real_exe.symlink_to(os.path.realpath(sys.executable))
+    shutil.copy2(os.path.realpath(sys.executable), real_exe)
+
+    # Symlink the stdlib so the subprocess recognises this dir as a valid prefix
+    # (mirrors a real uv install where the stdlib lives under the install dir).
+    ver = f"{sys.version_info.major}.{sys.version_info.minor}"
+    plat = getattr(sys, "platlibdir", "lib")
+    base = os.path.realpath(getattr(sys, "base_prefix", sys.prefix))
+    real_lib = real / plat
+    real_lib.mkdir(exist_ok=True)
+    (real_lib / f"python{ver}").symlink_to(os.path.join(base, plat, f"python{ver}"))
 
     link = install / "cpython-3.12-linux-x86_64-gnu"
     link.symlink_to(real)
@@ -65,12 +75,58 @@ def test_interpreter_dirs_includes_link_folder(tmp_path):
 
 def test_symlink_dirs_on_chain_finds_link_ancestor(tmp_path):
     """_symlink_dirs_on_chain returns the symlink directory when a link target's
-    ancestor is a symlink."""
+    ancestor is a symlink and its resolved path lies inside a known dir."""
     from refactory_dsh.seal import _symlink_dirs_on_chain
 
     python, link_folder = _fake_install(tmp_path)
-    dirs = _symlink_dirs_on_chain(python)
+    install = link_folder.parent
+    dirs = _symlink_dirs_on_chain(python, [str(install)])
     assert str(link_folder) in dirs
+
+
+def test_symlink_dirs_on_chain_excludes_ancestor_above_install(tmp_path):
+    """A symlinked ancestor ABOVE the install is NOT returned."""
+    from refactory_dsh.seal import _symlink_dirs_on_chain
+
+    real_root = tmp_path / "real_root"
+    real_root.mkdir()
+    install = real_root / "install"
+    real = install / "cpython-3.12.16-linux-x86_64-gnu"
+    real_bin = real / "bin"
+    real_bin.mkdir(parents=True)
+    real_exe = real_bin / "python3.12"
+    real_exe.symlink_to(os.path.realpath(sys.executable))
+
+    link = install / "cpython-3.12-linux-x86_64-gnu"
+    link.symlink_to(real)
+
+    # Symlink an ancestor above the install: fake_home -> real_root
+    fake_home = tmp_path / "fake_home"
+    fake_home.symlink_to(real_root)
+
+    venv = tmp_path / "myvenv"
+    venv_bin = venv / "bin"
+    venv_bin.mkdir(parents=True)
+    # Link through fake_home so the chain traverses the symlinked ancestor
+    (venv_bin / "python").symlink_to(fake_home / "install" / "cpython-3.12-linux-x86_64-gnu" / "bin" / "python3.12")
+
+    dirs = _symlink_dirs_on_chain(str(venv_bin / "python"), [str(install)])
+    resolved = {os.path.realpath(d) for d in dirs}
+    # The version-link folder (inside install) should still be returned
+    assert str(link.resolve()) in resolved
+    # But fake_home (above the install) must NOT be returned
+    assert str(fake_home.resolve()) not in resolved
+
+
+def test_symlink_dirs_on_chain_version_link_returned(tmp_path):
+    """The version-link case is returned when known_dirs covers the install."""
+    from refactory_dsh.seal import _symlink_dirs_on_chain
+
+    python, link_folder = _fake_install(tmp_path)
+    install = link_folder.parent
+    dirs = _symlink_dirs_on_chain(python, [str(install)])
+    assert str(link_folder) in dirs
+    assert str(link_folder.resolve()) not in dirs  # the real dir is not a symlink
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="sandbox needs Linux namespaces")
