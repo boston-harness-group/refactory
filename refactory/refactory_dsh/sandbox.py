@@ -1894,6 +1894,9 @@ def smoke(
     forwarded = toolchain.tool_env(identifier.split("/", 1)[0], project)
     forwarded.update(shield_env)
     forwarded.update(env or {})
+    _net_approval = os.environ.get(run_confine.NETWORK_ENV)
+    if _net_approval is not None:
+        forwarded[run_confine.NETWORK_ENV] = _net_approval
     declaration = toolchain._module_path(identifier.split("/", 1)[0], project)
     if model or (declaration is not None and declaration.is_file()):
         # Two runtimes a smoke may start reserve far more address space than they use,
