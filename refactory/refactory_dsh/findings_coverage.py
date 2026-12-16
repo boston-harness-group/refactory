@@ -311,6 +311,44 @@ def finding_coverage_from_json(
     return (addressed, set_aside, missing)
 
 
+def brief_set_aside_details(
+    strategy_text: str, findings: list[dict],
+) -> list[dict[str, str]]:
+    """Brief-ask findings the strategy set aside: perspective findings (from strategy/)
+    whose coverage entry is ``[set-aside: reason]``.
+
+    Returns ``[{id, text, reason, source_file}]``.  Empty when there are no perspective
+    set-asides.  Used by ``create_ops.review_design`` to show them on the approval card.
+    """
+    try:
+        payload = json.loads(
+            strategy_text[strategy_text.index("{"):strategy_text.rindex("}") + 1]
+        )
+    except (ValueError, json.JSONDecodeError):
+        return []
+    findings_map = payload.get('findings') or {}
+    if not isinstance(findings_map, dict):
+        return []
+    result: list[dict[str, str]] = []
+    for f in findings:
+        fid = f['id']
+        source = f.get('source_file', '')
+        if not source.startswith('strategy/'):
+            continue
+        desc = str(findings_map.get(fid) or '').strip()
+        if not desc:
+            continue
+        sa_match = coverage_helpers.SET_ASIDE_RE.search(desc)
+        if sa_match and sa_match.group(1).strip():
+            result.append({
+                'id': fid,
+                'text': f.get('text', ''),
+                'reason': sa_match.group(1).strip(),
+                'source_file': source,
+            })
+    return result
+
+
 def gate_problems(ctx: Any, document: str = 'design.md') -> list[str]:
     """Single entry point for gates.
 

@@ -325,6 +325,35 @@ def _update_requirements_and_corrections(ctx: Any, corrections: str) -> None:
                  "\n\n".join(parts) if parts else "(no requirements)")
 
 
+def _track_brief_set_aside_approval(ctx: Any, workdir: Path) -> None:
+    """Record whether the person explicitly approved the brief-ask set-asides.
+
+    An interactive verdict at gate_strategy means the person saw the card (which lists the
+    set-asides) and chose to proceed — that is explicit approval.  An upfront verdict
+    (``ceo --approve``) means they did not see the card; the set-asides are unanswered and
+    the delivery ends as a draft.  Called from `pick_gate_corrections`.
+    """
+    brief_sa = ctx.facts.get("brief_set_asides")
+    if not brief_sa or not isinstance(brief_sa, list):
+        return
+    from refactory_dsh.steering import Ledger, VERDICT_KIND
+    ledger_path = workdir / "intent-ledger.md"
+    if not ledger_path.exists():
+        return
+    ledger = Ledger(workdir)
+    latest_gs = None
+    for entry in reversed(ledger.entries()):
+        if entry.get("kind") == VERDICT_KIND:
+            fields = Ledger._fields(entry)
+            if fields.get("gate") == "gate_strategy" and fields.get("verdict", "").lower() == "proceed":
+                latest_gs = fields
+                break
+    if latest_gs is None:
+        return
+    approved = latest_gs.get("source") != "upfront"
+    ctx.set_fact("brief_set_asides_approved", approved)
+
+
 def pick_gate_corrections(ctx: Any) -> str:
     """Gate evaluator: extract gate_strategy corrections from the intent ledger.
 
@@ -343,6 +372,7 @@ def pick_gate_corrections(ctx: Any) -> str:
     from refactory_dsh.steering import LEDGER
 
     approval, due = gate_corrections_due(Path(ctx.workdir))
+    _track_brief_set_aside_approval(ctx, Path(ctx.workdir))
     if not (Path(ctx.workdir) / LEDGER).exists():
         ctx.set_fact("gate_corrections", "")
         ctx.set_fact("design_corrections_applied", "0 corrections (no ledger)")
@@ -1948,6 +1978,12 @@ def _review_results_table(facts: dict) -> str:
                 rows.append(f"| Approach review | gaps | {sr_detail} |")
             else:
                 rows.append(f"| Approach review | — | {sr_head} |")
+    brief_sa = facts.get("brief_set_asides") or []
+    if isinstance(brief_sa, list) and brief_sa:
+        asks = "; ".join(item.get("text", item.get("id", "?"))[:80] for item in brief_sa
+                         if isinstance(item, dict))
+        rows.append(f"| Brief ask set aside | {len(brief_sa)} | "
+                    f"{asks} — approve to accept, or change to require |")
     note_count = _advisory_note_count(facts)
     if note_count > 0:
         files = [f for k, f in ADVISORY_FILES.items() if facts.get(k)]
@@ -4640,6 +4676,7 @@ def synthesize_qa(ctx: Any) -> dict[str, Any]:
         + "## The design's Changes\n\n" + (changes or "(design.md has no Changes section)") + "\n"
     )
     body += _not_built_section(ctx)
+    body += _approved_set_asides_section(ctx)
     body += _updated_tests_section(ctx)
     # The platform's and the success author's cases, run beside the reviews: never a
     # send-back on their own (`platform_cases.advisory_section`); a platform finding is
@@ -4878,6 +4915,26 @@ def _not_built_section(ctx: Any) -> str:
         "rather than stopping: judge each one. An ask or correction that is not built holds "
         "the change back.",
         *entry.get("not_built", []), ""])
+
+
+def _approved_set_asides_section(ctx: Any) -> str:
+    """Section for the QA synthesis: brief asks the person approved setting aside."""
+    brief_sa = ctx.facts.get("brief_set_asides")
+    if not isinstance(brief_sa, list) or not brief_sa:
+        return ""
+    if not ctx.facts.get("brief_set_asides_approved"):
+        return ""
+    lines = ["", "", "## Brief asks set aside by the person's decision", "",
+             "The person approved the approach's set-aside of these brief asks at the "
+             "approval gate. Do not count them against the change — they are the person's "
+             "explicit decision, not an oversight."]
+    for item in brief_sa:
+        if isinstance(item, dict):
+            text = item.get("text", item.get("id", "?"))
+            reason = item.get("reason", "")
+            lines.append(f"- {text}" + (f" (reason: {reason})" if reason else ""))
+    lines.append("")
+    return "\n".join(lines)
 
 
 def _unwrap(text: str) -> str:
@@ -5645,6 +5702,17 @@ def gate_judges(ctx: Any) -> Any:
     verdict_text = "(overwatch passed)" if ow is not None else "(overwatch verdict unreadable)"
     ctx.write_text("validation.txt", verdict_text + "\n")
     _set_validation(ctx, verdict_text)
+    # Brief-ask set-asides that the person did not explicitly approve → draft delivery.
+    brief_sa = ctx.facts.get("brief_set_asides")
+    if isinstance(brief_sa, list) and brief_sa and not ctx.facts.get("brief_set_asides_approved"):
+        asks = [item.get("text", item.get("id", "?")) for item in brief_sa if isinstance(item, dict)]
+        ctx.set_fact("draft_delivery", {
+            "reason": ("brief ask set aside by the approach without the person's explicit approval: "
+                       + "; ".join(asks)),
+            "unresolved": [{"text": f"brief ask not built: {ask}", "source": "strategy",
+                            "rounds": [int(ctx.facts.get("attempts_used") or 0) + 1]}
+                           for ask in asks],
+        })
     return "proceed"
 
 

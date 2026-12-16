@@ -1254,6 +1254,17 @@ def review_design(ctx: Any) -> str:
     except Exception as exc:  # a strategy whose nodes or knobs are not lists (`_review`)
         coverage = [f"the findings could not be checked against the strategy: "
                     f"{type(exc).__name__}: {exc}"]
+    # Brief-ask set-asides: perspective findings the strategy set aside. Shown on the
+    # approval card so the person can approve or reject them.
+    brief_sa: list[dict[str, str]] = []
+    try:
+        detail_dirs = [r for r in getattr(ctx, 'declared_reads', ()) if r.endswith('/')]
+        if detail_dirs:
+            sa_findings, _ = findings_coverage.collect_findings(ctx.workdir, detail_dirs)
+            brief_sa = findings_coverage.brief_set_aside_details(raw, sa_findings)
+    except Exception:
+        pass
+    ctx.set_fact("brief_set_asides", brief_sa)
     advisories = [f"- {_finding_source(problem)}: {_finding_advisory(problem)}"
                   for problem in coverage]
     advisories += [f"- inputs: {line}" for line in unsure]

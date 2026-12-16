@@ -2512,6 +2512,13 @@ def _body(ctx: Any, found: worktree.Worktree, *, merge: MergeResult | None = Non
     if corrections:
         sections.append("## Corrections given at approval\n\n"
                         + "\n".join(f"- {item}" for item in corrections))
+    brief_sa = ctx.facts.get("brief_set_asides")
+    if isinstance(brief_sa, list) and brief_sa and ctx.facts.get("brief_set_asides_approved"):
+        sa_lines = [f"- Not done, by your decision: {_flat(item.get('text', item.get('id', '?')))} "
+                    f"({_flat(item.get('reason', 'set aside by approach'))})"
+                    for item in brief_sa if isinstance(item, dict)]
+        if sa_lines:
+            sections.append("## Brief asks not built\n\n" + "\n".join(sa_lines))
     from refactory_dsh import finish
 
     finishing = finish.fact(ctx)
