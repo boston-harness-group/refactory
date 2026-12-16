@@ -128,17 +128,18 @@ def test_code_split_continuation_lines():
     assert "Second item" in items[1]
 
 
-def test_code_split_preamble_stays_at_note_level():
-    """A lead-in before the list is not numbered as item #1 — items start
-    from the person's first marker so numbering is not shifted."""
+def test_code_split_preamble_kept_as_own_item():
+    """A non-heading lead-in before the list is kept as its own item (#0) so
+    the gate still checks it.  Marker items keep their person-given numbers."""
     text = "Never call the network.\n1. drop X\n2. add Y"
     items = judges.split_correction_items(text)
-    assert len(items) == 2
-    assert "drop X" in items[0]
-    assert "add Y" in items[1]
+    assert len(items) == 3
+    assert items[0] == "Never call the network."
+    assert "drop X" in items[1]
+    assert "add Y" in items[2]
 
 
-def test_code_split_heading_preamble_stays_at_note_level():
+def test_code_split_heading_preamble_dropped():
     """A heading ending in ':' before the first marker is not kept as its own item."""
     text = "Changes:\n1. drop X\n2. add Y"
     items = judges.split_correction_items(text)
@@ -147,12 +148,14 @@ def test_code_split_heading_preamble_stays_at_note_level():
 
 
 def test_code_split_ignores_fenced_code_blocks():
-    """List markers inside fenced code blocks are not split as items."""
+    """List markers inside fenced code blocks are not split as items.
+    The preamble (with the code fence) is kept as its own item."""
     text = "Use this:\n```\n- name: x\n- name: y\n```\n1. do A\n2. do B"
     items = judges.split_correction_items(text)
-    assert len(items) == 2
-    assert "do A" in items[0]
-    assert "do B" in items[1]
+    assert len(items) == 3
+    assert "```" in items[0]
+    assert "do A" in items[1]
+    assert "do B" in items[2]
 
 
 def test_code_split_nested_stays_inside_parent():
@@ -198,6 +201,45 @@ def test_code_split_single_marker_no_split():
     items = judges.split_correction_items(text)
     assert len(items) == 1
     assert items[0] == text
+
+
+def test_code_split_trailing_text_kept_as_own_item():
+    """Text after the list separated by a blank line is its own item."""
+    text = "1. a\n2. b\n\nAlso never touch the public API."
+    items = judges.split_correction_items(text)
+    assert len(items) == 3
+    assert "1. a" in items[0]
+    assert "2. b" in items[1]
+    assert "Also never touch the public API." in items[2]
+
+
+def test_code_split_tilde_fence():
+    """~~~ fences are recognised alongside ``` fences."""
+    text = "1. do A\n~~~\n- not a marker\n~~~\n2. do B"
+    items = judges.split_correction_items(text)
+    assert len(items) == 2
+    assert "not a marker" in items[0]
+    assert "do B" in items[1]
+
+
+def test_code_split_plus_bullets():
+    """`+` bullets are split the same as `-` and `*`."""
+    text = "+ first\n+ second\n+ third"
+    items = judges.split_correction_items(text)
+    assert len(items) == 3
+    assert "first" in items[0]
+    assert "third" in items[2]
+
+
+def test_code_split_preamble_gets_id_zero():
+    """_split_correction_map assigns #0 to a lead-in and #1+ to marker items."""
+    reqs = [{"id": "ledger-2", "kind": "correction",
+             "text": "Never call the network.\n1. drop X\n2. add Y"}]
+    result = design_ops._split_correction_map(reqs)
+    assert "ledger-2#0" in result
+    assert result["ledger-2#0"] == "Never call the network."
+    assert "ledger-2#1" in result
+    assert "ledger-2#2" in result
 
 
 # ── 7-item correction sends back naming each unmet clause ─────────────
@@ -298,6 +340,45 @@ def test_aggregate_note_level_met_triggers_reloop_for_multi_item(tmp_path, monke
     # Each of the 7 sub-items should be noted as not judged
     for i in range(1, 8):
         assert f"ledger-2#{i}" in verdict.reason
+
+
+def test_preamble_unmet_triggers_reloop(tmp_path, monkeypatch):
+    """A correction with a lead-in before the list: the lead-in gets #0 and
+    sends the change back when the judge says it is not met.
+
+    Mutation: remove preamble tracking → the lead-in is invisible to the gate."""
+    text = "Never call the network.\n1. drop X\n2. add Y"
+    corrections = [
+        {"id": "ledger-2#0", "met": False, "evidence": "network call found in main.py:3"},
+        {"id": "ledger-2#1", "met": True, "evidence": "X dropped"},
+        {"id": "ledger-2#2", "met": True, "evidence": "Y added"},
+    ]
+    ctx = _gate_ctx(tmp_path, overwatch_judgment("pass", corrections=corrections),
+                    monkeypatch)
+    _write_evidence(tmp_path, [
+        {"id": "ledger-2", "kind": "correction", "text": text}])
+    verdict = design_ops.gate_judges(ctx)
+    assert verdict == "reloop"
+    assert "ledger-2#0" in verdict.reason
+    assert "NOT met" in verdict.reason
+
+
+def test_preamble_unjudged_triggers_reloop(tmp_path, monkeypatch):
+    """When the judge omits a verdict for the preamble item (#0), it is
+    treated as not judged and triggers reloop."""
+    text = "Never call the network.\n1. drop X\n2. add Y"
+    corrections = [
+        {"id": "ledger-2#1", "met": True, "evidence": "X dropped"},
+        {"id": "ledger-2#2", "met": True, "evidence": "Y added"},
+    ]
+    ctx = _gate_ctx(tmp_path, overwatch_judgment("pass", corrections=corrections),
+                    monkeypatch)
+    _write_evidence(tmp_path, [
+        {"id": "ledger-2", "kind": "correction", "text": text}])
+    verdict = design_ops.gate_judges(ctx)
+    assert verdict == "reloop"
+    assert "ledger-2#0" in verdict.reason
+    assert "not judged" in verdict.reason
 
 
 # ── create mode fixture ──────────────────────────────────────────────────
@@ -454,14 +535,17 @@ def test_delivery_report_mentions_unmeasured_corrections(tmp_path):
 
 
 def test_not_measured_alone_does_not_block_delivery(tmp_path):
-    """Overwatch pass + correction audit with only not_measured entries:
-    _audit_passed returns True. (Correction 2: not_measured alone must not block.)
+    """No verdict file, correction audit with only not_measured entries:
+    _audit_passed returns True on the fallback path.  not_measured means the
+    audit could not measure the correction, not that it failed.
 
-    Mutation: block on not_measured → this fails."""
+    Mutation: count not_measured as blocking in read_correction_audit → this fails."""
     from refactory_dsh.delivery import _audit_passed
 
     ctx = nn.RunContext(tmp_path, facts={})
-    ctx.write_text(judges.OVERWATCH_VERDICT, overwatch_judgment("pass"))
+    # Write intent-audit.json (the fallback path needs it)
+    ctx.write_json("intent-audit.json", {"requirements": [
+        {"id": "ledger-2", "kind": "correction", "text": "first"}]})
     ctx.write_json("correction-audit.json", [
         {"id": "ledger-2#1", "status": "not_measured",
          "clauses": [{"clause": "first", "sites": [], "status": "not_measured"}]},
@@ -480,6 +564,22 @@ def test_unmet_correction_in_verdict_blocks_delivery(tmp_path):
     ctx.write_text(judges.OVERWATCH_VERDICT, overwatch_judgment(
         "pass", corrections=[
             {"id": "ledger-2", "met": False, "evidence": "calc.py:2 still wrong"}]))
+    assert _audit_passed(ctx) is False
+
+
+def test_note_level_verdict_for_multi_item_blocks_delivery(tmp_path):
+    """A note-level verdict (ledger-2: met) for a 7-item correction does not
+    count as judging the individual items.  _audit_passed returns False.
+
+    Mutation: remove split-item check in _audit_passed → this fails."""
+    from refactory_dsh.delivery import _audit_passed
+
+    ctx = nn.RunContext(tmp_path, facts={})
+    ctx.write_text(judges.OVERWATCH_VERDICT, overwatch_judgment(
+        "pass", corrections=[
+            {"id": "ledger-2", "met": True, "evidence": "looks good overall"}]))
+    _write_evidence(tmp_path, [
+        {"id": "ledger-2", "kind": "correction", "text": SEVEN_ITEM_CORRECTION}])
     assert _audit_passed(ctx) is False
 
 
@@ -554,6 +654,23 @@ def test_delivery_report_does_not_say_audit_passed_with_unmet(tmp_path):
     line = _reviews_line(ctx, check_passed=True, left=[])
     assert "audit passed" not in line.lower(), f"should not say audit passed: {line}"
     assert "not all review steps" in line.lower(), f"should say reviews incomplete: {line}"
+
+
+def test_unjudged_single_correction_says_unjudged_not_incomplete(tmp_path):
+    """When a single-item correction is unjudged and the check passed, the
+    reviews line says a correction was left unjudged, not 'not all review steps
+    completed'.
+
+    Mutation: remove the unjudged-specific wording → this fails."""
+    from refactory_dsh.delivery import _reviews_line
+
+    ctx = nn.RunContext(tmp_path, facts={})
+    ctx.write_text(judges.OVERWATCH_VERDICT, overwatch_judgment(
+        "pass", corrections=[
+            {"id": "ledger-2", "met": None, "evidence": ""}]))
+    line = _reviews_line(ctx, check_passed=True, left=[])
+    assert "unjudged" in line.lower(), f"should say unjudged: {line}"
+    assert "not all review steps" not in line.lower(), f"wrong wording: {line}"
 
 
 def test_draft_report_unmet_items_in_body(tmp_path, monkeypatch):
