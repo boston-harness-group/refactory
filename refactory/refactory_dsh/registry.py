@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import importlib
 import json
+import os
 import re
 import threading
 from pathlib import Path
@@ -758,11 +759,15 @@ def smoke(project: Path, identifier: str, *, model: bool = False, client: Any = 
             from refactory_dsh import run_confine, sandbox
 
             context = client.context() if callable(getattr(client, "context", None)) else None
+            net_env: dict[str, str] = {}
+            _net = os.environ.get(run_confine.NETWORK_ENV)
+            if _net is not None:
+                net_env[run_confine.NETWORK_ENV] = _net
             try:
                 ran = sandbox.smoke(
                     identifier, Path(tmp), project=Path(project), model=True,
                     model_context=context, smoke_items=smoke_items, holdout=holdout,
-                    parts_manifest=parts_manifest)
+                    parts_manifest=parts_manifest, env=net_env)
             except (sandbox.SandboxError, run_confine.ConfinementRefused) as exc:
                 result = _SandboxedRun(None, error=str(exc))
             else:
