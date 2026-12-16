@@ -104,10 +104,11 @@ def test_interpreter_dirs_includes_symlinked_ancestor(tmp_path):
     finally:
         interpreter_dirs.cache_clear()
 
+    linked_name = str(lnk / "pyinst" / "cpython-3.12.16-linux-x86_64-gnu")
+    assert linked_name in dirs, (
+        f"the name the venv link uses, {linked_name}, is not bound: {dirs}")
     resolved = {os.path.realpath(d) for d in dirs}
-    assert str(real.resolve()) in resolved, (
-        f"install dir {real.resolve()} not reachable in interpreter_dirs: {dirs}")
-    assert str(real_root.resolve()) not in resolved, (
+    assert str(lnk) not in dirs and str(real_root.resolve()) not in resolved, (
         f"broad ancestor {real_root.resolve()} should NOT be bound: {dirs}")
 
 

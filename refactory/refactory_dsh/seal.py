@@ -329,7 +329,8 @@ def _symlink_dirs_on_chain(path: str, known_dirs: list[str]) -> list[str]:
 def interpreter_dirs(python: str) -> tuple[str, ...]:
     """The directories ``python`` runs from: the prefixes it reports itself (``sys.prefix``,
     ``base_prefix``, ``exec_prefix``, ``base_exec_prefix``), the folder its executable
-    resolves to, and any directory that is a symlink along the executable's link chain.
+    resolves to, and the other names its link chain gives those folders (a uv venv links
+    through a version-link folder that the interpreter reports resolved).
     Never a folder guessed from where ``python`` is named (a link to it may sit anywhere);
     none at all when it cannot report."""
     import json
