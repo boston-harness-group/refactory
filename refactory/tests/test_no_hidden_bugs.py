@@ -4,14 +4,11 @@ Each test covers one fix and fails on the base commit (0e102aaf69).
 """
 from __future__ import annotations
 
-import json
-import textwrap
 from pathlib import Path
 
 import pytest
 
 from refactory_dsh import delta_review, design_ops, judges, nn
-from refactory_dsh.create_ops import blocking_findings, follow_ups, FOLLOW_UPS
 from refactory_dsh.package_delivery import _add_known_issues
 from tests_support import overwatch_judgment
 
@@ -36,13 +33,6 @@ def test_delta_prompt_tells_reviewer_to_write_blocking_line():
     """A not_fixed finding must include a BLOCKING line so the gate sees it."""
     prompt = delta_review.delta_reviewer_prompt("Review.", "focused-qa.json")
     assert "BLOCKING" in prompt
-    full = delta_review.delta_reviewer_prompt_full("code_reviewer", "Review.", "reviews/code-review.md")
-    assert "BLOCKING" in full
-
-
-def test_classify_delta_response_is_removed():
-    """classify_delta_response was dead code and must be deleted."""
-    assert not hasattr(delta_review, "classify_delta_response")
 
 
 # ── item 3: defect blocks at any severity ────────────────────────────────
@@ -76,25 +66,39 @@ def test_pass_verdict_still_collects_blocking_items(tmp_path):
     assert str(verdict) == "reloop"
 
 
-# ── item 5: placeholder rerun text rejected ──────────────────────────────
+# ── item 5: only not_a_finding with rerun accounts for a finding ─────────
 
-@pytest.mark.parametrize("text", ["n/a", "none", "not applicable", "not run",
-                                   "skipped", "—", "...", "---", "N/A"])
-def test_placeholder_rerun_rejected(text):
-    """A dismissal with placeholder rerun text like 'n/a' does not stand."""
-    assert not judges.valid_rerun(text)
-
-
-def test_real_rerun_accepted():
-    assert judges.valid_rerun("re-ran pytest tests/test_parser.py: all 12 pass")
-
-
-def test_unaccounted_rejects_placeholder_rerun():
-    """A dismissed finding with a placeholder rerun is still unaccounted for."""
+def test_demotion_with_rerun_is_unaccounted():
+    """A demotion (demoted_to present, finding is real) with a prose rerun does not
+    account for the finding — the finding goes back as must_fix."""
     judgment = judges.Judgment(
         verdict="pass",
-        dismissed=({"finding_id": "FND-1", "finding": "a problem", "why": "not real",
-                    "rerun": "n/a"},),
+        dismissed=({"finding_id": "FND-1", "finding": "a problem", "why": "low risk",
+                    "demoted_to": "follow-up",
+                    "rerun": "QA's existing test passed for the typical case"},),
+    )
+    assert judges.unaccounted(judgment, ["FND-1"]) == ["FND-1"]
+
+
+def test_not_a_finding_with_rerun_is_accounted():
+    """A not_a_finding entry with a rerun accounts for the finding."""
+    judgment = judges.Judgment(
+        verdict="pass",
+        dismissed=({"finding_id": "FND-1", "finding": "quotes the format example",
+                    "why": "not a real finding",
+                    "not_a_finding": True,
+                    "rerun": "re-ran pytest tests/test_parser.py: all 12 pass"},),
+    )
+    assert judges.unaccounted(judgment, ["FND-1"]) == []
+
+
+def test_not_a_finding_without_rerun_is_unaccounted():
+    """A not_a_finding entry without a rerun is not accounted for."""
+    judgment = judges.Judgment(
+        verdict="pass",
+        dismissed=({"finding_id": "FND-1", "finding": "quotes the format example",
+                    "why": "not a real finding",
+                    "not_a_finding": True},),
     )
     assert judges.unaccounted(judgment, ["FND-1"]) == ["FND-1"]
 

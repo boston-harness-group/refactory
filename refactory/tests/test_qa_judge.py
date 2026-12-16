@@ -1092,6 +1092,7 @@ def test_the_qa_tail_runs_node_by_node_on_the_spine(tmp_path, monkeypatch):
                       "what": "no evidence for the ask"}],
         "dismissed": [{"finding_id": "Q1", "source": "qa_director",
                        "finding": "quoted in prose", "why": "not an issue",
+                       "not_a_finding": True,
                        "rerun": "checked: not a real finding"}]}))
     code, out, err = _on_the_spine(run, monkeypatch, "read_overwatch", "gate", knobs)
     assert code == 0, err
@@ -1110,9 +1111,11 @@ def test_the_qa_tail_runs_node_by_node_on_the_spine(tmp_path, monkeypatch):
         "verdict": "pass", "must_fix": [], "follow_ups": [], "corrections": [],
         "dismissed": [{"finding_id": "R1", "source": "code_reviewer",
                        "finding": "quoted in prose", "why": "not an issue",
+                       "not_a_finding": True,
                        "rerun": "checked: not a real finding"},
                       {"finding_id": "Q1", "source": "qa_director",
                        "finding": "quoted in prose", "why": "not an issue",
+                       "not_a_finding": True,
                        "rerun": "checked: not a real finding"}]}))
     code, out, err = _gate_judges_on_the_spine(run, monkeypatch, knobs)
     assert code == 0, err
@@ -1280,9 +1283,10 @@ RERUN = "python -c 'import tool; tool.run([])' -> exit 0, prints built"
     # Dismissed on reading alone: not accounted for.
     (overwatch_judgment("pass", corrections=[]),
      ["R1"]),
-    # Re-run and recorded: it stands (accounted for).
+    # Not a finding, re-run and recorded: it stands (accounted for).
     (json.dumps({"verdict": "pass", "corrections": [],
-                 "dismissed": [{**DISMISSAL, "finding_id": "R1", "rerun": RERUN}]}),
+                 "dismissed": [{**DISMISSAL, "finding_id": "R1", "rerun": RERUN,
+                                "not_a_finding": True}]}),
      []),
     # Kept as must-fix: accounted for.
     (json.dumps({"verdict": "redo", "corrections": [],
@@ -1316,7 +1320,7 @@ def test_a_dismissal_without_a_re_run_is_asked_again_then_sent_back(tmp_path, mo
 
 def test_a_dismissal_with_its_re_run_stands(tmp_path, monkeypatch):
     monkeypatch.setattr(evidence, "current_problems", lambda ctx, workers: [])
-    proven = [{**DISMISSAL, "finding_id": "R1", "rerun": RERUN}]
+    proven = [{**DISMISSAL, "finding_id": "R1", "rerun": RERUN, "not_a_finding": True}]
     ow = json.dumps({"verdict": "pass", "corrections": [], "dismissed": proven})
     ctx = _core_ctx(tmp_path, ow)
     findings = design_ops.design_findings(ctx)
@@ -1352,14 +1356,11 @@ def _dismissed_gate_ctx(tmp_path, dismissed_items, monkeypatch):
     return ctx
 
 
-def test_demoted_blocking_finding_recorded_in_dismissed_fact(tmp_path, monkeypatch):
-    """A demoted BLOCKING finding (demoted_to + rerun) is recorded in dismissed_blocking."""
+def test_demoted_blocking_finding_is_unaccounted(tmp_path, monkeypatch):
+    """A demotion does not account for a real finding — it goes back as must_fix."""
     item = {**DISMISSAL, "finding_id": "R1", "rerun": RERUN, "demoted_to": "follow-up"}
     ctx = _dismissed_gate_ctx(tmp_path, [item], monkeypatch)
-    assert design_ops.gate_judges(ctx) == "proceed"
-    dismissed = ctx.facts.get("dismissed_blocking", [])
-    assert len(dismissed) == 1
-    assert "crashes on an empty list" in dismissed[0]["finding"]
+    assert design_ops.gate_judges(ctx) == "reloop"
 
 
 def test_not_a_finding_blocking_recorded_in_dismissed_fact(tmp_path, monkeypatch):
@@ -1375,7 +1376,7 @@ def test_nit_dismissal_not_recorded(tmp_path, monkeypatch):
     """A dismissed nit (finding_id not in the round's BLOCKING findings) is not recorded."""
     nit = {"source": "code_reviewer", "finding": "style nit",
            "why": "not important", "finding_id": "X99", "rerun": RERUN}
-    blocking = {**DISMISSAL, "finding_id": "R1", "rerun": RERUN}
+    blocking = {**DISMISSAL, "finding_id": "R1", "rerun": RERUN, "not_a_finding": True}
     ctx = _dismissed_gate_ctx(tmp_path, [blocking, nit], monkeypatch)
     assert design_ops.gate_judges(ctx) == "proceed"
     dismissed = ctx.facts.get("dismissed_blocking", [])
@@ -1387,7 +1388,7 @@ def test_dismissed_finding_reaches_delivery_readme(tmp_path, monkeypatch):
     """End-to-end: gate_judges sets the fact, _deliver_draft writes it to the README."""
     from refactory_dsh import package_delivery
 
-    item = {**DISMISSAL, "finding_id": "R1", "rerun": RERUN}
+    item = {**DISMISSAL, "finding_id": "R1", "rerun": RERUN, "not_a_finding": True}
     ctx = _dismissed_gate_ctx(tmp_path, [item], monkeypatch)
     assert design_ops.gate_judges(ctx) == "proceed"
     assert ctx.facts.get("dismissed_blocking")
@@ -1431,7 +1432,7 @@ def test_dismissed_finding_reaches_installed_package_readme(tmp_path, monkeypatc
     from refactory_dsh import package_delivery, package_contract, registry
     from refactory_dsh import adversarial, graph_op
 
-    item = {**DISMISSAL, "finding_id": "R1", "rerun": RERUN}
+    item = {**DISMISSAL, "finding_id": "R1", "rerun": RERUN, "not_a_finding": True}
     ctx = _dismissed_gate_ctx(tmp_path, [item], monkeypatch)
     assert design_ops.gate_judges(ctx) == "proceed"
     assert ctx.facts.get("dismissed_blocking")

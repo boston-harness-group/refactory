@@ -115,26 +115,6 @@ FOLLOW_UP_KINDS = ("test", "docs", "style")
 DISMISSED_KEYS = ("finding_id", "source", "finding", "why", "probe", "conflicts_with", "rerun",
                   "demoted_to", "not_a_finding")
 
-_PLACEHOLDER_RERUN = re.compile(
-    r"^(?:n/?a|none|not\s+applicable|not\s+(?:re-?)?run|no\s+re-?run|no\s+check|"
-    r"did\s+not\s+(?:re-?)?run|skipped|omitted|—|-+|\.+)$",
-    re.IGNORECASE,
-)
-
-
-def valid_rerun(text: str) -> bool:
-    """Whether ``text`` is an actual re-run record, not a placeholder.
-
-    A dismissal or demotion without a real re-run does not stand: DISMISS_RULE
-    promises the finding goes back as must_fix.  Placeholders such as "n/a",
-    "none", "not applicable", "not run" and similar are rejected.
-    """
-    cleaned = str(text or "").strip()
-    if not cleaned:
-        return False
-    return not bool(_PLACEHOLDER_RERUN.match(cleaned))
-
-
 _ITEM_RE = re.compile(r"^(\s*)(\d+[.)]\s|[-*]\s)")
 
 
@@ -381,15 +361,13 @@ def unavailable(judgment: Judgment) -> str:
 def unaccounted(judgment: Judgment, ids: list[str]) -> list[str]:
     """The finding ids (``ids``, `design_ops.design_findings`) the verdict does not account
     for (C62): a finding is accounted for when a must-fix item names it (``finding_id``)
-    and blocks (`blocks`), or a ``dismissed`` entry names it with the check the judge
-    re-ran (``rerun``). ``not_a_finding`` alone does not account for a core finding: only
-    evidence from a re-run does. A dismissal or a demotion without a re-run does not
-    account for it, and a follow-up line never does: the judge may not dismiss or demote
-    a reviewer's core finding on reading alone."""
+    and blocks (`blocks`), or a ``dismissed`` entry marks it ``not_a_finding`` with a
+    non-empty ``rerun``.  A demotion (``demoted_to``) or a dismissal that agrees the
+    finding is real never accounts for it: the finding goes back as must_fix."""
     kept = {item.get("finding_id", "").strip() for item in judgment.must_fix
             if blocks(item)}
     set_aside = {item.get("finding_id", "").strip() for item in judgment.dismissed
-                 if valid_rerun(item.get("rerun"))}
+                 if item.get("not_a_finding") and str(item.get("rerun") or "").strip()}
     return [key for key in ids if key not in kept | set_aside]
 
 

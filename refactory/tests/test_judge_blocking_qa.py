@@ -112,11 +112,12 @@ def test_dismissed_without_rerun_is_unaccounted():
     assert judges.unaccounted(judgment, ["FND-1"]) == ["FND-1"]
 
 
-def test_dismissed_with_rerun_is_accounted():
-    """A dismissed finding with a rerun is accounted for."""
+def test_dismissed_not_a_finding_with_rerun_is_accounted():
+    """A not_a_finding dismissal with a rerun is accounted for."""
     judgment = judges.Judgment(
         verdict="pass",
         dismissed=({"finding_id": "FND-1", "finding": "a problem", "why": "not real",
+                     "not_a_finding": True,
                      "rerun": "re-ran the check: it passes now"},),
     )
     assert judges.unaccounted(judgment, ["FND-1"]) == []

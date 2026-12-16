@@ -451,14 +451,12 @@ DISMISSED_SHAPE = (
 #: dismissed or demoted at least 7 real defects). The gate holds it to this
 #: (`judges.unproven`, `design_ops.gate_judges`), whether one judge or two.
 DISMISS_RULE = (
-    "You may not dismiss a reviewer's core finding, or demote it to a follow-up or a lower "
-    "severity, on reading alone: re-run a check that shows it is not real -- the "
-    "reviewer's own command, a probe, a test -- and record it in that finding's `dismissed` "
-    "entry: its `finding_id`, `rerun` with the command and what it showed, and "
-    "`demoted_to` when you keep it lower. A listed finding that only quotes a format, an "
-    "example or a reviewer's tally is not a finding: mark its entry `not_a_finding`. A "
-    "dismissal or demotion without a re-run does not stand: the gate sends the finding "
-    "back to the builder as must_fix."
+    "Set aside a reviewer's core finding only when it is not a real finding "
+    "(`not_a_finding`): a line that quotes a format, an example or a reviewer's tally. "
+    "Re-run a check — the reviewer's own command, a probe, a test — and record "
+    "`finding_id`, `not_a_finding` and `rerun` with what you ran and what it showed. "
+    "A demotion (`demoted_to`) does not account for a real finding: it goes back as "
+    "must_fix."
 )
 
 #: Every core finding is accounted for in the verdict, by its id (C62): the gate checks it
