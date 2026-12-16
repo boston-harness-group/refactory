@@ -356,21 +356,22 @@ def unavailable(judgment: Judgment) -> str:
 def unaccounted(judgment: Judgment, ids: list[str]) -> list[str]:
     """The finding ids (``ids``, `design_ops.design_findings`) the verdict does not account
     for (C62): a finding is accounted for when a must-fix item names it (``finding_id``)
-    and blocks (`blocks`), or a ``dismissed`` entry marks it ``not_a_finding`` with a
-    non-empty ``rerun``.  A demotion (``demoted_to``) or a dismissal that agrees the
-    finding is real never accounts for it: the finding goes back as must_fix.
+    and blocks (`blocks`), or a ``dismissed`` entry names it with the check the judge
+    re-ran (``rerun``) and is not a demotion (no ``demoted_to``). A demotion agrees the
+    finding is real and lowers it — it never accounts for a core finding. A dismissal
+    without a re-run does not account either: the judge may not set aside a reviewer's
+    core finding on reading alone.
 
-    A receipt finding (``L*``, ``S*``, ``E*``) cannot be set aside as
-    ``not_a_finding``: the platform's own receipt is evidence the judge cannot
-    override.  An ``S*`` finding may be demoted (non-blocking must_fix with any
-    follow-up kind): visible in Known Issues, never silent.  ``P*`` (platform
-    case) stays dismissable: the judge may re-run the platform case itself
-    (`test_a_platform_case_failed_once_on_the_commit_goes_to_the_judge`)."""
+    A receipt finding (``L*``, ``S*``, ``E*``) cannot be set aside: the platform's own
+    receipt is evidence the judge cannot override.  An ``S*`` finding may be demoted
+    (non-blocking must_fix with any follow-up kind): visible in Known Issues, never
+    silent.  ``P*`` (platform case) stays dismissable: the judge may re-run the platform
+    case itself (`test_a_platform_case_failed_once_on_the_commit_goes_to_the_judge`)."""
     kept = {item.get("finding_id", "").strip() for item in judgment.must_fix
             if blocks(item)}
     set_aside = {item.get("finding_id", "").strip() for item in judgment.dismissed
-                 if _met(item.get("not_a_finding")) is True
-                 and str(item.get("rerun") or "").strip()}
+                 if str(item.get("rerun") or "").strip()
+                 and not item.get("demoted_to")}
     receipt_ids = {fid for fid in ids if fid[:1] in ("L", "S", "E")}
     demoted_smoke = {item.get("finding_id", "").strip() for item in judgment.must_fix
                      if not blocks(item)} & {fid for fid in ids if fid[:1] == "S"}

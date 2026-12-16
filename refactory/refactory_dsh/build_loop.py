@@ -472,7 +472,7 @@ UPDATED_TESTS_NOTE = (
     "## Tests the builder says it updated\n{{updated_tests}}\n"
     "A test weakened to pass after it failed (assertions removed, weakened or made "
     "trivially true), unless the update follows an ask or correction that retires the "
-    "behaviour it pinned, is a follow-up (`kind: test`), naming the test: it does not "
+    "behaviour it pinned, is a finding tagged `[non-core]`, naming the test: it does not "
     "hold the change back, because nothing tells it from an expected value the brief "
     "asked to change, so a person judges it.\n\n"
 )
