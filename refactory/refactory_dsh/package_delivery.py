@@ -83,6 +83,7 @@ def open_repo(workdir: Path, name: str, source: Path | None) -> tuple[Path, list
         dropped = _copy_package(source, staging) if source is not None else []
         (staging / registry.ORIGIN).unlink(missing_ok=True)
         (staging / CARD_FILE).unlink(missing_ok=True)
+        _strip_known_issues(staging)
         worktree.git(staging, "add", "-A")
         worktree.git(staging, *worktree.NO_HOOKS, "-c", "gc.auto=0",
                      "-c", "maintenance.auto=false", "-c", "commit.gpgsign=false",
@@ -354,6 +355,8 @@ def install_package(ctx: Any) -> dict[str, Any]:
                 _dismissed = ctx.facts.get("dismissed_blocking") or []
                 if _dismissed:
                     _add_known_issues(package, "", [], dismissed=_dismissed)
+                else:
+                    _strip_known_issues(package)
                 swap_in(package, shared)
             finally:
                 shutil.rmtree(built, ignore_errors=True)
@@ -474,6 +477,20 @@ def _deliver_draft(ctx: Any, draft: dict[str, Any], name: str, project: Path,
 #: The marker in a README's known-issues section, so a later edit can replace it.
 _KNOWN_ISSUES_START = "<!-- known-issues -->"
 _KNOWN_ISSUES_END = "<!-- /known-issues -->"
+
+
+def _strip_known_issues(package: Path) -> None:
+    """Remove a previous run's known-issues block from the README."""
+    readme = package / "README.md"
+    if not readme.exists():
+        return
+    text = readme.read_text()
+    if _KNOWN_ISSUES_START not in text:
+        return
+    start = text.index(_KNOWN_ISSUES_START)
+    end = text.index(_KNOWN_ISSUES_END) + len(_KNOWN_ISSUES_END)
+    cleaned = text[:start].rstrip("\n") + text[end:].lstrip("\n")
+    readme.write_text(cleaned)
 
 
 def _add_known_issues(package: Path, reason: str, unresolved: list[dict[str, Any]],
