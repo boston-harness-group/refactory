@@ -21,6 +21,7 @@ Each test names the runtimes it covers in its docstring.
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -562,6 +563,28 @@ def test_a_sealed_command_cannot_write_into_the_interpreter_s_folders(tmp_path):
                                       "python3 -c 'import sys; print(sys.prefix)'")
     assert not (venv / "planted").exists() and not (Path(made.bin) / "planted").exists()
     assert result.stdout.split() == [str(venv)], result
+
+
+def test_a_sealed_command_runs_through_a_linked_interpreter_folder(tmp_path):
+    """[seal, Linux, sealed command] The sealed runner works when the interpreter's
+    path traverses a symlinked folder (a version link or a symlinked ancestor)."""
+    from test_sealed_tools import _sealable
+
+    _sealable()
+    run, _pass, workspace = _layout(tmp_path)
+    venv = tmp_path / "venvs" / "v"
+    subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(venv)], check=True)
+
+    link = tmp_path / "link"
+    link.symlink_to(tmp_path / "venvs")
+
+    seal.interpreter_dirs.cache_clear()
+    made = seal.tool_path(str(link / "v" / "bin" / "python"), workspace.parent / "tool-bin",
+                          workspace=workspace, runs=[run])
+    result = _sealed(workspace, made, "python3 -c 'import sys; print(sys.prefix)'")
+    assert result.returncode == 0, result.stderr
+    reported = result.stdout.strip()
+    assert os.path.realpath(reported) == str(venv.resolve()), result
 
 
 def test_dsh_s_own_sandbox_provider_runs_the_task_s_interpreter(tmp_path):
