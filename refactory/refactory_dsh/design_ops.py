@@ -5117,7 +5117,7 @@ def design_findings(ctx: Any) -> list[dict[str, str]]:
 
 def _receipt_findings(ctx: Any) -> list[dict[str, str]]:
     """The round's findings the platform's own receipts hold, whatever a review wrote."""
-    return _live_run_findings(ctx) + _platform_case_findings(ctx)
+    return _live_run_findings(ctx) + _platform_case_findings(ctx) + _smoke_findings(ctx)
 
 
 def _platform_case_findings(ctx: Any) -> list[dict[str, str]]:
@@ -5225,6 +5225,40 @@ def _live_run_findings(ctx: Any) -> list[dict[str, str]]:
                       f"{qa_cases.brief(row.get('error') or 'no error given', ctx.workdir)}; "
                       f"expected: {qa_cases.brief(row.get('expect'), ctx.workdir)}")}
             for number, row in enumerate(rows, 1)]
+
+
+def _smoke_findings(ctx: Any) -> list[dict[str, str]]:
+    """Each smoke item that scored below full or errored, as a finding (``S1``...) the
+    judge must account for: a failing smoke item means the package does not meet the
+    brief's output contract on that input."""
+    smoke = ctx.read_json("smoke.json", {}) if ctx.exists("smoke.json") else {}
+    if not isinstance(smoke, dict) or not smoke.get("ok"):
+        return []
+    score = smoke.get("score")
+    if score is None or float(score) >= 1.0:
+        return []
+    records: list[dict[str, Any]] = []
+    workdir = smoke.get("workdir")
+    if workdir:
+        try:
+            path = Path(workdir) / "item_records.json"
+            if path.exists():
+                loaded = json.loads(path.read_text())
+                records = loaded if isinstance(loaded, list) else []
+        except (OSError, json.JSONDecodeError, ValueError):
+            pass
+    failed = [r for r in records if isinstance(r, dict)
+              and (float(r.get("score", 1.0)) < 1.0 or r.get("error_text"))]
+    if not failed:
+        return [{"id": "S1", "source": "smoke",
+                 "text": f"BLOCKING: smoke.json: the smoke scored {score} (below 1.0)"}]
+    return [{"id": f"S{n}", "source": "smoke",
+             "text": (f"BLOCKING: smoke.json: smoke item {r.get('id', '?')} "
+                      + ("errored: " + str(r.get("error_text", ""))[:200]
+                         if r.get("error_text")
+                         else f"scored {r.get('score', 0)}")
+                      + f" (the smoke scored {score})")}
+            for n, r in enumerate(failed, 1)]
 
 
 def _findings_section(findings: list[dict[str, str]]) -> str:

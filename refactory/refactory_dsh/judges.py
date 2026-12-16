@@ -360,16 +360,16 @@ def unaccounted(judgment: Judgment, ids: list[str]) -> list[str]:
     non-empty ``rerun``.  A demotion (``demoted_to``) or a dismissal that agrees the
     finding is real never accounts for it: the finding goes back as must_fix.
 
-    A live-run finding (``L*``) or a dismissed failed probe (``probe`` field set)
-    cannot be set aside as ``not_a_finding``: the platform's own receipt is
-    evidence the judge cannot override."""
+    A live-run finding (``L*``), a smoke finding (``S*``) or a dismissed failed
+    probe (``probe`` field set) cannot be set aside as ``not_a_finding``: the
+    platform's own receipt is evidence the judge cannot override."""
     kept = {item.get("finding_id", "").strip() for item in judgment.must_fix
             if blocks(item)}
     set_aside = {item.get("finding_id", "").strip() for item in judgment.dismissed
                  if _met(item.get("not_a_finding")) is True
                  and str(item.get("rerun") or "").strip()
                  and not str(item.get("probe") or "").strip()}
-    receipt_ids = {fid for fid in ids if fid[:1] == "L"}
+    receipt_ids = {fid for fid in ids if fid[:1] in ("L", "S")}
     return [key for key in ids if key not in kept | (set_aside - receipt_ids)]
 
 

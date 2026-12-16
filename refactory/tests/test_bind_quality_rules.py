@@ -272,3 +272,77 @@ def test_delta_overwatch_does_not_restrict_findings_to_changed_lines():
     """
     from refactory_dsh.build_loop import _OVERWATCH_DELTA_HEAD
     assert "only on lines the repair changed" not in _OVERWATCH_DELTA_HEAD
+
+
+# ── item 7: failing smoke items are findings ──────────────────────────────
+
+def _smoke_ctx(tmp_path, smoke_payload, *, item_records=None):
+    """A RunContext with smoke.json (and optionally item_records.json)."""
+    ctx = nn.RunContext(tmp_path, facts={})
+    smoke_dir = tmp_path / "smoke" / "run1"
+    smoke_dir.mkdir(parents=True, exist_ok=True)
+    smoke_payload.setdefault("workdir", str(smoke_dir))
+    ctx.write_json("smoke.json", smoke_payload)
+    if item_records is not None:
+        (smoke_dir / "item_records.json").write_text(json.dumps(item_records))
+    for name, _ in design_ops.DESIGN_QA_REVIEWS:
+        ctx.write_text(name, "ran it; fine\n")
+    return ctx
+
+
+def test_failed_smoke_item_is_a_finding(tmp_path):
+    """A smoke that passed (ok=True) with one item below full score produces a
+    finding the judge must account for.
+
+    On the base, _smoke_findings does not exist and design_findings returns
+    no S* finding.
+    """
+    ctx = _smoke_ctx(tmp_path,
+                     {"ok": True, "score": 0.333, "mode": "pkg/tool"},
+                     item_records=[
+                         {"id": "item-0", "passed": True, "score": 1.0},
+                         {"id": "item-1", "passed": False, "score": 0.0},
+                         {"id": "item-2", "passed": False, "score": 0.0},
+                     ])
+    findings = design_ops.design_findings(ctx)
+    smoke_ids = [f["id"] for f in findings if f["source"] == "smoke"]
+    assert smoke_ids == ["S1", "S2"], f"expected two smoke findings, got {smoke_ids}"
+    assert "item-1" in findings[0]["text"] or "item-1" in findings[1]["text"]
+
+
+def test_smoke_finding_sent_back_when_judge_passes_in_silence(tmp_path):
+    """A judge that passes without accounting for the S* finding gets sent
+    back — same as L* and P* findings.
+
+    On the base, no S* finding is generated so gate_judges sees nothing to
+    send back.
+    """
+    ctx = _smoke_ctx(tmp_path,
+                     {"ok": True, "score": 0.5, "mode": "pkg/tool"},
+                     item_records=[
+                         {"id": "item-0", "passed": True, "score": 1.0},
+                         {"id": "item-1", "passed": False, "score": 0.0},
+                     ])
+    ctx.write_text(judges.OVERWATCH_VERDICT,
+                   overwatch_judgment("pass"))
+    ctx.write_json(design_ops.FINDINGS_FILE, design_ops.design_findings(ctx))
+    verdict = design_ops.gate_judges(ctx)
+    assert verdict == "reloop", f"expected reloop, got {verdict}"
+    assert "smoke" in verdict.reason.lower() or "S1" in verdict.reason
+
+
+def test_smoke_finding_cannot_be_dismissed_as_not_a_finding():
+    """An S* finding dismissed with not_a_finding is still unaccounted —
+    the smoke's receipt is empirical evidence.
+
+    On the base, S* is not in receipt_ids so dismissal would work.
+    """
+    judgment = judges.Judgment(
+        verdict="pass",
+        dismissed=({"finding_id": "S1", "source": "smoke",
+                    "finding": "smoke item failed", "why": "stochastic",
+                    "not_a_finding": True,
+                    "rerun": "re-ran: passed this time"},),
+    )
+    assert judges.unaccounted(judgment, ["S1"]) == ["S1"], \
+        "S* smoke findings must not be dismissible as not_a_finding"
