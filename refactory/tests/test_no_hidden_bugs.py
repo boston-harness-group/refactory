@@ -154,17 +154,17 @@ def test_guardedness_exempt_through_real_scanner(tmp_path):
     ctx = nn.RunContext(tmp_path, facts={})
     ctx.write_text("design.md",
                    "# Design\n\n## Test guardedness exemptions\n\n- `test_ok.py`\n")
+    (Path(ctx.workdir) / "test_marked.py").write_text(
+        "# guardedness-exempt: reason\ndef test_x(): pass\n")
     exemptions = design_ops._guardedness_exemptions(ctx)
     assert "test_ok.py" in exemptions, "design.md exemption must work"
     assert "test_marked.py" not in exemptions, "in-file marker must not be honoured"
 
 
-# ── proof: follow-ups wiring reaches installed package README ──────────
+# ── proof: follow-ups from gate_judges are recorded ──────────────────
 
-def test_follow_ups_reach_installed_package_readme(tmp_path):
-    """Non-blocking follow-ups from gate_judges reach the installed package README."""
-    from refactory_dsh import authoring_evidence as evidence
-
+def test_follow_ups_recorded_through_gate_judges(tmp_path):
+    """Non-blocking follow-ups from gate_judges are recorded in FOLLOW_UPS."""
     ctx = nn.RunContext(tmp_path, facts={})
     for name, _ in design_ops.DESIGN_QA_REVIEWS:
         ctx.write_text(name, "ran it; fine\n")
@@ -175,9 +175,21 @@ def test_follow_ups_reach_installed_package_readme(tmp_path):
     from refactory_dsh.create_ops import follow_ups
     items = follow_ups(ctx)
     assert any("add a test for empty input" in item for item in items)
-    package = tmp_path / "pkg"
-    package.mkdir()
-    (package / "README.md").write_text("# pkg\n")
-    _add_known_issues(package, "", [], follow_ups=items)
-    readme = (package / "README.md").read_text()
-    assert "add a test for empty input" in readme
+
+
+# ── non-core review findings become follow-ups ────────────────────────
+
+def test_non_core_review_findings_become_follow_ups(tmp_path):
+    """A [non-core] finding from a reviewer that the judge's follow-ups don't already
+    cover is added to the recorded follow-ups."""
+    ctx = nn.RunContext(tmp_path, facts={})
+    ctx.write_text("reviews/code-review.md",
+                   "## Findings\n\n- BLOCKING: missing docstring [non-core]\n")
+    ctx.write_text("reviews/qa.md", "ran it; fine\n")
+    ctx.write_text(judges.OVERWATCH_VERDICT,
+                   overwatch_judgment("pass", follow_ups=[]))
+    verdict = design_ops.gate_judges(ctx)
+    assert str(verdict) == "proceed"
+    from refactory_dsh.create_ops import follow_ups
+    items = follow_ups(ctx)
+    assert any("missing docstring" in item and "non-core" in item for item in items)

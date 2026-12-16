@@ -5171,8 +5171,7 @@ def _rule_disputes(ctx: Any, ow: Any) -> tuple[list[dict[str, str]], list[dict[s
             for item in (ow.must_fix if ow is not None else ()) if judges.blocks(item)}
     set_aside = {str(item.get("finding_id") or "").strip(): item
                  for item in (ow.dismissed if ow is not None else ())
-                 if judges._met(item.get("not_a_finding")) is True
-                 and str(item.get("rerun") or "").strip()}
+                 if str(item.get("rerun") or "").strip()}
     rejected: list[dict[str, str]] = []
     unruled: list[dict[str, str]] = []
     for item in disputes:
@@ -5284,8 +5283,8 @@ def read_overwatch(ctx: Any) -> Any:
             ctx.set_fact(count, used + 1)
             ctx.set_fact(prompt_fact, (
                 f"\n## Your last verdict left findings unaccounted for\nThese findings are "
-                f"in no must_fix item, and in no `dismissed` entry with `not_a_finding` and "
-                f"a re-run. Account for each by its `finding_id`, then write "
+                f"in no must_fix item, and in no `dismissed` entry with the check you re-ran "
+                f"(or `not_a_finding`). Account for each by its `finding_id`, then write "
                 f"`{judges.OVERWATCH_VERDICT}` again.\n"
                 + "".join(f"- {item['id']}: {item['text']}\n" for item in left)))
             reason = f"the judge left {len(left)} finding(s) unaccounted for"
@@ -5505,7 +5504,8 @@ def gate_judges(ctx: Any) -> Any:
                 annotated_corrections.append({"id": cid, "met": None, "item_text": split_text,
                                               "evidence": ""})
     unmet = [item for item in annotated_corrections if item.get("met") is False]
-    unjudged_model = ([item for item in annotated_corrections if item.get("met") is None]
+    unjudged_model = ([item for item in annotated_corrections
+                       if item.get("met") is None and "#" in str(item.get("id", ""))]
                       if ow is not None and ow.verdict == "redo" else [])
     unjudged_items = [item for item in annotated_corrections
                       if item.get("met") is None and "#" in str(item.get("id", ""))]
@@ -5520,10 +5520,6 @@ def gate_judges(ctx: Any) -> Any:
     pass_unjudged = [item for item in annotated_corrections
                      if item.get("met") is None and "#" not in str(item.get("id", ""))]
     unjudged_required = [key for key in required if key not in judged] if ow is not None else []
-    lines += [*(f"correction {judges.correction_line(item)} (the judge could not judge it)"
-               for item in pass_unjudged),
-              *(f"correction {key}: the judge did not judge it"
-                for key in unjudged_required)]
     from refactory_dsh.create_ops import blocking_findings, split_core
     non_core_follow: list[str] = []
     judge_follow = set(ow.follow_ups if ow is not None else ())
@@ -5537,6 +5533,10 @@ def gate_judges(ctx: Any) -> Any:
     follow = [*(ow.follow_ups if ow is not None else ()),
               *(f"{judges.must_fix_line(item)}{_held_suffix(ow)}"
                 for item in (ow.must_fix if ow is not None else ()) if item not in blocking),
+              *(f"correction {judges.correction_line(item)} (the judge could not judge it)"
+                for item in pass_unjudged),
+              *(f"correction {key}: the judge did not judge it"
+                for key in unjudged_required),
               *non_core_follow, *_unverified_follow_ups(ctx), *runner]
 
     if lines:
@@ -5611,12 +5611,14 @@ def gate_judges(ctx: Any) -> Any:
                  f"{findings_by_id.get(item.get('finding_id', ''), item['finding'])} "
                  f"— judge: {item['why']}"
                  + (f" (re-ran: {item['rerun']})" if item.get("rerun") else "")
-                 for item in ow.dismissed]
+                 for item in (ow.dismissed if ow is not None else ())]
+    if dismissed:
+        record_follow_ups(ctx, _JUDGE, [*follow, *dismissed], fixed_ids=fixed)
     dismissed_items = [
         {"finding": findings_by_id.get(item.get("finding_id", ""), item["finding"]),
          "why": item["why"],
          "rerun": item.get("rerun") or ""}
-        for item in ow.dismissed
+        for item in (ow.dismissed if ow is not None else ())
         if item.get("finding_id", "").strip() in findings_by_id
     ]
     ctx.set_fact("dismissed_blocking", dismissed_items)

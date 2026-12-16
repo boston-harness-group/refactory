@@ -5503,13 +5503,12 @@ SEVERITY_RULE = (
     "End the first line of each BLOCKING finding with `[core]` when it breaks an ask in "
     "the brief, an acceptance criterion, a correction or constraint the person gave, or "
     "existing behaviour (a regression: name the test or file:line that shows it), and "
-    "with `[non-core]` only for missing tests, docs, style and refactors. "
+    "with `[non-core]` otherwise: extra tests, docs, edge cases beyond the asks, "
+    "refactors and style. "
     "A reproduced failure on an input the brief's words "
-    "cover is always `[core]`, however unusual the input. A real wrong-output bug must "
-    "be labelled `defect`, which the judge's rule already says. A finding with no tag "
-    "counts as core. "
-    "Non-core findings do not hold the change back; the pull request lists them as "
-    "follow-ups."
+    "cover is always `[core]`, however unusual the input. A finding with no tag "
+    "counts as core. Non-core findings do not hold the change back; the pull request "
+    "lists them as follow-ups."
 )
 
 #: What every reviewer is told about where and how to write the blocking marker

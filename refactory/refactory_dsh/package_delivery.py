@@ -203,10 +203,8 @@ def report_created(ctx: Any, *, require: Any = judged_complete) -> dict[str, Any
     contracts = (described.payload.get("mode_contracts") or {}) if described.ok else {}
     payload = create_ops.result_payload(ctx, contracts,
                                         package_dir=str(registry.workspace_root(view) / name))
-    from refactory_dsh.create_ops import follow_ups as _get_follow_ups
-    _follow_ups = _get_follow_ups(ctx)
     payload.update({"package_path": str(destination(_project(ctx), name)), "installed": False,
-                    "commit": commit, "follow_ups": _follow_ups})
+                    "commit": commit})
     if draft:
         payload.update({"draft": True, "draft_reason": draft.get("reason", ""),
                         "draft_unresolved": draft.get("unresolved", [])})
@@ -356,11 +354,8 @@ def install_package(ctx: Any) -> dict[str, Any]:
                             "(pre-rc7 run or edit without a contract)")
                 (package / registry.ORIGIN).write_text(json.dumps(origin, indent=2, default=str))
                 _dismissed = ctx.facts.get("dismissed_blocking") or []
-                from refactory_dsh.create_ops import follow_ups as _get_follow_ups
-                _follow_ups = _get_follow_ups(ctx)
-                if _dismissed or _follow_ups:
-                    _add_known_issues(package, "", [], dismissed=_dismissed,
-                                      follow_ups=_follow_ups)
+                if _dismissed:
+                    _add_known_issues(package, "", [], dismissed=_dismissed)
                 swap_in(package, shared)
             finally:
                 shutil.rmtree(built, ignore_errors=True)
@@ -473,13 +468,11 @@ def _deliver_draft(ctx: Any, draft: dict[str, Any], name: str, project: Path,
         from refactory_dsh import package_env
         package_env.ensure(package)
     dismissed = ctx.facts.get("dismissed_blocking") or []
-    from refactory_dsh.create_ops import follow_ups as _get_follow_ups
-    _follow_ups = _get_follow_ups(ctx)
     _add_known_issues(package, draft.get("reason", ""), unresolved,
                       workdir=Path(ctx.workdir),
                       check_failure=str(draft.get("check_failure") or "")
                       if draft.get("check_failing") else "",
-                      dismissed=dismissed, follow_ups=_follow_ups)
+                      dismissed=dismissed)
     origin: dict[str, Any] = {"draft": True, "commit": commit}
     (package / registry.ORIGIN).write_text(json.dumps(origin, indent=2, default=str))
     if found is not None:
