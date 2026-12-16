@@ -132,7 +132,32 @@ def test_symlink_dirs_on_chain_version_link_returned(tmp_path):
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="sandbox needs Linux namespaces")
 def test_sandbox_runs_through_link_folder(tmp_path):
     """The sandbox can exec through the version-link folder."""
-    python, link_folder = _fake_install(tmp_path)
+    # Use a symlink to the real Python prefix instead of copying the binary +
+    # symlinking the stdlib.  _fake_install copies the binary so the subprocess
+    # reports the fake prefix, but that leaves a stdlib symlink whose target may
+    # live outside the sandbox's SYSTEM_DIRS (e.g. /opt/hostedtoolcache on CI).
+    # Here we point 'real' at the actual prefix so the stdlib is always reachable.
+    base_prefix = os.path.realpath(getattr(sys, "base_prefix", sys.prefix))
+    real_python = os.path.realpath(sys.executable)
+
+    install = tmp_path / "install"
+    install.mkdir()
+    real = install / "cpython-3.12.16-linux-x86_64-gnu"
+    real.symlink_to(base_prefix)
+
+    link = install / "cpython-3.12-linux-x86_64-gnu"
+    link.symlink_to(real)
+
+    venv = tmp_path / "home" / "py312"
+    venv_bin = venv / "bin"
+    venv_bin.mkdir(parents=True)
+    (venv_bin / "python").symlink_to(link / "bin" / os.path.basename(real_python))
+    (venv_bin / "python3").symlink_to("python")
+
+    pyvenv = venv / "pyvenv.cfg"
+    pyvenv.write_text(f"home = {os.path.dirname(real_python)}\n")
+
+    python = str(venv_bin / "python")
     interpreter_dirs.cache_clear()
     try:
         from refactory_packages.spreadsheetbench import sandbox
