@@ -452,8 +452,8 @@ DISMISSED_SHAPE = (
 DISMISS_RULE = (
     "Set aside a reviewer's core finding only when it is not a real finding "
     "(`not_a_finding`): a line that quotes a format, an example or a reviewer's tally. "
-    "Re-run a check — the reviewer's own command, a probe, a test — and record "
-    "`finding_id`, `not_a_finding` and `rerun` with what you ran and what it showed. "
+    "Re-run a check and record `finding_id`, `not_a_finding` and `rerun`. "
+    "Receipt findings (L*, S*) cannot be set aside: keep them as must_fix. "
     "A demotion (`demoted_to`) does not account for a real finding: it goes back as "
     "must_fix."
 )
@@ -519,8 +519,7 @@ _OVERWATCH_FULL_HEAD = (
     "Verify acceptance rather than repeating the reviews: take each ask in the brief and "
     "each correction above and say what proves it (a test that fails without the change, "
     "or a command and its output) or that nothing does. "
-    "Judge from evidence (reviews, tests, transcripts) and mark each `not_re_run` — "
-    "not `unverified` or `blocking`. Do not promote a "
+    "Judge from evidence (reviews, tests, transcripts). Do not promote a "
     "syntax check, file-presence check, self-report or label-string check into semantic "
     "evidence. If required validation is unavailable, keep that requirement unverified "
     "and say what would unblock it: an unverified requirement is listed for the person, "

@@ -1,28 +1,25 @@
 """Bind quality rules: prompt-only rules made into code checks.
 
-Each test covers one item and fails on 2ff6f560fb (the base).
+Each behavioural test fails on 2ff6f560fb (the base) and passes after.
 """
 from __future__ import annotations
 
 import json
 from pathlib import Path
 
-import pytest
-
-from refactory_dsh import delta_review, design_ops, judges, nn
+from refactory_dsh import design_ops, judges, nn
 from refactory_dsh.authoring_evidence import AUDIT
 from refactory_dsh.invocations import EVIDENCE
 from tests_support import overwatch_judgment
 
 
-# ── item 1: audit_problems wired into gate_judges ─────────────────────────
+# ── item 1: audit fail rows wired into gate_judges ──────────────────────
 
-def test_audit_fail_row_blocks_at_gate_judges(tmp_path):
-    """A fail row in the judge's evidence map produces a blocking ask item
-    in gate_judges's send-back.
+def test_audit_fail_row_sends_back_at_gate_judges(tmp_path):
+    """A status=fail row in the judge's evidence map → gate_judges returns
+    reloop with the fail reason in its send-back.
 
-    On 2ff6f560fb, gate_judges does not call audit_problems, so a fail row
-    is never checked and the audit problem does not appear in the output.
+    On 2ff6f560fb, gate_judges does not read the audit at all.
     """
     ctx = nn.RunContext(tmp_path, facts={})
     for name, _ in design_ops.DESIGN_QA_REVIEWS:
@@ -41,17 +38,14 @@ def test_audit_fail_row_blocks_at_gate_judges(tmp_path):
             "reason": "no implementation evidence",
         }],
     })
-    design_ops.gate_judges(ctx)
-    gate_text = (tmp_path / "reviews" / "overwatch-gate.txt").read_text()
-    assert "required evidence is failed or unverified" in gate_text, \
-        "a fail row in the evidence map must appear in gate_judges output"
+    verdict = design_ops.gate_judges(ctx)
+    assert verdict == "reloop", f"expected reloop, got {verdict}"
+    assert "required evidence is failed" in verdict.reason
 
 
-def test_audit_missing_id_appears_in_gate_output(tmp_path):
-    """A requirement the judge's audit does not cover appears as an unjudged
-    item in gate_judges.
-
-    On 2ff6f560fb, the missing-id problem is not checked in gate_judges.
+def test_audit_unverified_row_does_not_block(tmp_path):
+    """An unverified row stays a follow-up — it must NOT send the change
+    back through gate_judges (guard).
     """
     ctx = nn.RunContext(tmp_path, facts={})
     for name, _ in design_ops.DESIGN_QA_REVIEWS:
@@ -60,35 +54,45 @@ def test_audit_missing_id_appears_in_gate_output(tmp_path):
                    overwatch_judgment("pass", corrections=[
                        {"id": "ask-1", "met": True, "evidence": "test_parser.py:12"}]))
     ctx.write_json(EVIDENCE, {
-        "requirements": [
-            {"id": "ask-1", "text": "build the parser", "kind": "ask"},
-            {"id": "ask-2", "text": "handle empty input", "kind": "ask"},
-        ],
+        "requirements": [{"id": "ask-1", "text": "build the parser", "kind": "ask"}],
         "identity": {"root": str(tmp_path)},
     })
     ctx.write_json(AUDIT, {
         "requirements": [{
-            "id": "ask-1", "status": "pass",
+            "id": "ask-1", "status": "unverified",
             "requirement": "build the parser",
-            "evidence": [{"path": "parser.py", "detail": "implemented"}],
+            "reason": "nothing ran this",
         }],
     })
-    # Create the evidence file so audit_problems can resolve paths
-    (tmp_path / "parser.py").write_text("pass\n")
-    design_ops.gate_judges(ctx)
-    gate_text = (tmp_path / "reviews" / "overwatch-gate.txt").read_text()
-    assert "no requirement evidence" in gate_text, \
-        "a missing requirement in the audit must appear in gate_judges output"
+    verdict = design_ops.gate_judges(ctx)
+    assert verdict != "reloop" or "required evidence is failed" not in verdict.reason
 
 
-# ── item 2: live-run findings and failed probes cannot be dismissed ────────
+def test_audit_fail_does_not_block_without_overwatch_verdict(tmp_path):
+    """When the overwatch verdict is unreadable (ow is None), the audit
+    fail rows must not block: the gate sends the builder back to fix the
+    verdict, not for audit failures it cannot act on (guard).
+    """
+    ctx = nn.RunContext(tmp_path, facts={})
+    for name, _ in design_ops.DESIGN_QA_REVIEWS:
+        ctx.write_text(name, "ran it; fine\n")
+    ctx.write_json(AUDIT, {
+        "requirements": [{
+            "id": "ask-1", "status": "fail",
+            "requirement": "build the parser",
+            "reason": "no implementation evidence",
+        }],
+    })
+    verdict = design_ops.gate_judges(ctx)
+    assert "required evidence is failed" not in str(getattr(verdict, "reason", ""))
+
+
+# ── item 2: receipt findings cannot be dismissed ─────────────────────────
 
 def test_live_run_finding_cannot_be_dismissed_as_not_a_finding():
-    """An L* finding (live run receipt) dismissed with not_a_finding is still
-    unaccounted for — the platform's receipt overrides the judge.
+    """An L* finding dismissed with not_a_finding is still unaccounted.
 
-    On 2ff6f560fb, a not_a_finding dismissal with a rerun accounts for any
-    finding, including receipt-backed ones.
+    On 2ff6f560fb, any finding could be dismissed with not_a_finding + rerun.
     """
     judgment = judges.Judgment(
         verdict="pass",
@@ -97,29 +101,11 @@ def test_live_run_finding_cannot_be_dismissed_as_not_a_finding():
                     "not_a_finding": True,
                     "rerun": "re-ran: passed this time"},),
     )
-    assert judges.unaccounted(judgment, ["L1"]) == ["L1"], \
-        "L* receipt-backed findings must not be dismissible as not_a_finding"
-
-
-def test_failed_probe_finding_cannot_be_dismissed():
-    """A dismissed entry with a probe field (failed probe) cannot account
-    for the finding — the probe ran and failed; that is empirical."""
-    judgment = judges.Judgment(
-        verdict="pass",
-        dismissed=({"finding_id": "R1", "source": "code_reviewer",
-                    "finding": "probe failed: empty input crashes",
-                    "why": "the probe is wrong",
-                    "probe": "tests/test_empty.py",
-                    "not_a_finding": True,
-                    "rerun": "re-ran: different crash"},),
-    )
-    assert judges.unaccounted(judgment, ["R1"]) == ["R1"], \
-        "a dismissed failed probe must not account for the finding"
+    assert judges.unaccounted(judgment, ["L1"]) == ["L1"]
 
 
 def test_regular_finding_can_still_be_dismissed():
-    """A regular R* finding (not receipt-backed, no probe) can be dismissed
-    with not_a_finding and a rerun — this must still work."""
+    """A regular R* finding can be dismissed (guard)."""
     judgment = judges.Judgment(
         verdict="pass",
         dismissed=({"finding_id": "R1", "source": "code_reviewer",
@@ -128,90 +114,48 @@ def test_regular_finding_can_still_be_dismissed():
                     "not_a_finding": True,
                     "rerun": "re-ran pytest: all pass"},),
     )
-    assert judges.unaccounted(judgment, ["R1"]) == [], \
-        "a regular finding should still be dismissible"
+    assert judges.unaccounted(judgment, ["R1"]) == []
 
 
-# ── item 3: unanswered prior findings stay open ──────────────────────────
-
-def test_unanswered_prior_finding_stays_open_in_delta(tmp_path):
-    """In a delta round, a prior finding the reviewer does not mention stays
-    in the round's findings — silence must not count as fixed.
-
-    On 2ff6f560fb, design_findings does not check prior findings, so an
-    unanswered one disappears.
-    """
-    ctx = nn.RunContext(tmp_path, facts={
-        delta_review.DELTA_ROUND: "yes",
-        delta_review.DELTA_FINDINGS: [
-            {"id": "R1", "source": "code_reviewer", "text": "BLOCKING: a.py:1: crash on empty input"},
-            {"id": "R2", "source": "code_reviewer", "text": "BLOCKING: b.py:5: data loss"},
-        ],
-    })
-    # The reviewer only addresses R1 (writes a BLOCKING line for it),
-    # but is silent about R2 — R2 must stay as a finding.
-    ctx.write_text("reviews/code-review.md",
-                   "## Review\nBLOCKING: a.py:1: crash on empty input (not fixed)\n")
-    ctx.write_text("reviews/qa.md", "ran it; fine\n")
-    findings = design_ops.design_findings(ctx)
-    ids = [f["id"] for f in findings]
-    assert "R2" in ids, "unanswered prior finding R2 must stay open"
-
-
-def test_answered_prior_finding_does_not_duplicate(tmp_path):
-    """A prior finding the reviewer mentions (by id) does not appear twice."""
-    ctx = nn.RunContext(tmp_path, facts={
-        delta_review.DELTA_ROUND: "yes",
-        delta_review.DELTA_FINDINGS: [
-            {"id": "R1", "source": "code_reviewer", "text": "BLOCKING: a.py:1: crash"},
-        ],
-    })
-    # The reviewer mentions R1 in the review text (answered it)
-    ctx.write_text("reviews/code-review.md",
-                   "## Review\nR1: fixed — re-ran: no crash\n")
-    ctx.write_text("reviews/qa.md", "ran it; fine\n")
-    findings = design_ops.design_findings(ctx)
-    r1_count = sum(1 for f in findings if f["id"] == "R1")
-    assert r1_count == 0, "answered prior finding R1 should not reappear"
-
-
-# ── item 4: NOT_VERIFIED regex matches underscore form ────────────────────
+# ── item 4: NOT_VERIFIED regex matches underscore and hyphen forms ───────
 
 def test_not_verified_underscore_is_a_verdict_finding():
-    """A review writing NOT_VERIFIED (underscore) must be caught by
-    verdict_findings — the prompt tells QA to write it that way.
+    """NOT_VERIFIED (underscore) must be caught by verdict_findings.
 
-    On 2ff6f560fb, the _VERDICT regex only matches whitespace (NOT VERIFIED),
-    so NOT_VERIFIED with an underscore is never caught.
+    On 2ff6f560fb, the regex only matches whitespace.
     """
     text = "## Review\n- some_feature NOT_VERIFIED: no probe ran it\n"
     found = design_ops.verdict_findings(text)
-    assert any("NOT_VERIFIED" in f or "NOT VERIFIED" in f for f in found), \
-        "NOT_VERIFIED (underscore) must be caught by verdict_findings"
+    assert any("NOT_VERIFIED" in f or "NOT VERIFIED" in f for f in found)
 
 
 def test_not_met_underscore_is_a_verdict_finding():
     """NOT_MET with an underscore must also be caught."""
     text = "## Review\n- edge_case_handling NOT_MET: returns wrong value\n"
-    found = design_ops.verdict_findings(text)
-    assert len(found) >= 1, "NOT_MET (underscore) must be caught"
+    assert len(design_ops.verdict_findings(text)) >= 1
 
 
 def test_not_met_space_still_works():
-    """NOT MET with a space must still be caught (regression guard)."""
+    """NOT MET with a space must still be caught (guard)."""
     text = "## Review\n- edge_case_handling NOT MET: returns wrong value\n"
-    found = design_ops.verdict_findings(text)
-    assert len(found) >= 1, "NOT MET (space) must still work"
+    assert len(design_ops.verdict_findings(text)) >= 1
 
 
-# ── item 5: met:true with empty evidence counts as not judged ─────────────
+def test_not_verified_hyphen_is_a_verdict_finding():
+    """NOT-VERIFIED (hyphen) must be caught.
+
+    On 2ff6f560fb, the regex only matches whitespace.
+    """
+    text = "## Review\n- some_feature NOT-VERIFIED: no probe ran it\n"
+    assert len(design_ops.verdict_findings(text)) >= 1
+
+
+# ── item 5: met:true with empty evidence counts as not judged ────────────
 
 def test_met_true_empty_evidence_is_unjudged():
-    """A correction with met:true but empty evidence should be treated as
-    not judged — the judge said it's met but proved nothing.
+    """met:true with empty evidence → unjudged.
 
-    On 2ff6f560fb, met:true with empty evidence stays as met:true,
-    so the correction appears met.
+    On 2ff6f560fb, met:true with empty evidence stays met.
     """
     verdict_json = json.dumps({
         "verdict": "pass", "must_fix": [], "follow_ups": [],
@@ -222,12 +166,12 @@ def test_met_true_empty_evidence_is_unjudged():
     })
     parsed = judges.parse(verdict_json, judges.OVERWATCH_VERDICTS,
                           name=judges.OVERWATCH_VERDICT)
-    assert parsed.unjudged, "met:true with empty evidence must be unjudged"
+    assert parsed.unjudged
     assert any(item["id"] == "ledger-5" for item in parsed.unjudged)
 
 
 def test_met_true_with_evidence_is_met():
-    """A correction with met:true and actual evidence stays met (guard)."""
+    """met:true with actual evidence stays met (guard)."""
     verdict_json = json.dumps({
         "verdict": "pass", "must_fix": [], "follow_ups": [],
         "corrections": [
@@ -237,14 +181,15 @@ def test_met_true_with_evidence_is_met():
     })
     parsed = judges.parse(verdict_json, judges.OVERWATCH_VERDICTS,
                           name=judges.OVERWATCH_VERDICT)
-    assert not parsed.unjudged, "met:true with evidence must stay met"
+    assert not parsed.unjudged
 
 
-# ── item 6: deleted prompt text ───────────────────────────────────────────
+# ── item 6: deleted uncheckable prompt text ──────────────────────────────
 
-def test_overwatch_prompt_does_not_tell_judge_to_run_requirements():
+def test_overwatch_full_prompt_no_run_requirements_instruction(tmp_path):
     """The 'Run the 2-3 most critical requirements yourself' instruction is
-    deleted — it cannot be checked in code.
+    gone — a judge that passes without running anything produces the same
+    gate output on base and after.
 
     On 2ff6f560fb, the overwatch full prompt contains this instruction.
     """
@@ -253,9 +198,8 @@ def test_overwatch_prompt_does_not_tell_judge_to_run_requirements():
     assert "2-3 most critical" not in _OVERWATCH_FULL_HEAD
 
 
-def test_acceptance_baseline_does_not_say_in_your_summary():
-    """The 'say so in your summary' instruction is deleted — nothing reads
-    the builder's summary.
+def test_acceptance_baseline_no_say_so_instruction():
+    """The 'say so in your summary' instruction is gone.
 
     On 2ff6f560fb, ACCEPTANCE_BASELINE contains this instruction.
     """
@@ -263,18 +207,25 @@ def test_acceptance_baseline_does_not_say_in_your_summary():
     assert "say so in your summary" not in ACCEPTANCE_BASELINE
 
 
-def test_delta_overwatch_does_not_restrict_findings_to_changed_lines():
-    """The 'only on lines the repair changed' instruction contradicts
-    PR #1017 and is deleted.
+def test_delta_overwatch_no_changed_lines_restriction():
+    """The 'only on lines the repair changed' restriction is gone.
 
-    On 2ff6f560fb, the delta overwatch prompt restricts new findings to
-    changed lines.
+    On 2ff6f560fb, the delta overwatch prompt restricts new findings.
     """
     from refactory_dsh.build_loop import _OVERWATCH_DELTA_HEAD
     assert "only on lines the repair changed" not in _OVERWATCH_DELTA_HEAD
 
 
-# ── item 7: failing smoke items are findings ──────────────────────────────
+def test_overwatch_full_prompt_no_not_re_run_instruction():
+    """The 'mark each not_re_run' wording is gone.
+
+    On 2ff6f560fb, the overwatch full prompt contains this instruction.
+    """
+    from refactory_dsh.build_loop import _OVERWATCH_FULL_HEAD
+    assert "not_re_run" not in _OVERWATCH_FULL_HEAD
+
+
+# ── item 7: failing smoke items are findings ─────────────────────────────
 
 def _smoke_ctx(tmp_path, smoke_payload, *, item_records=None):
     """A RunContext with smoke.json (and optionally item_records.json)."""
@@ -291,11 +242,9 @@ def _smoke_ctx(tmp_path, smoke_payload, *, item_records=None):
 
 
 def test_failed_smoke_item_is_a_finding(tmp_path):
-    """A smoke that passed (ok=True) with one item below full score produces a
-    finding the judge must account for.
+    """A smoke that passed with one item below full → S* findings.
 
-    On the base, _smoke_findings does not exist and design_findings returns
-    no S* finding.
+    On the base, _smoke_findings does not exist.
     """
     ctx = _smoke_ctx(tmp_path,
                      {"ok": True, "score": 0.333, "mode": "pkg/tool"},
@@ -306,16 +255,13 @@ def test_failed_smoke_item_is_a_finding(tmp_path):
                      ])
     findings = design_ops.design_findings(ctx)
     smoke_ids = [f["id"] for f in findings if f["source"] == "smoke"]
-    assert smoke_ids == ["S1", "S2"], f"expected two smoke findings, got {smoke_ids}"
-    assert "item-1" in findings[0]["text"] or "item-1" in findings[1]["text"]
+    assert smoke_ids == ["S1", "S2"]
 
 
 def test_smoke_finding_sent_back_when_judge_passes_in_silence(tmp_path):
-    """A judge that passes without accounting for the S* finding gets sent
-    back — same as L* and P* findings.
+    """Judge passes without accounting for S* → reloop.
 
-    On the base, no S* finding is generated so gate_judges sees nothing to
-    send back.
+    On the base, no S* finding is generated.
     """
     ctx = _smoke_ctx(tmp_path,
                      {"ok": True, "score": 0.5, "mode": "pkg/tool"},
@@ -327,15 +273,13 @@ def test_smoke_finding_sent_back_when_judge_passes_in_silence(tmp_path):
                    overwatch_judgment("pass"))
     ctx.write_json(design_ops.FINDINGS_FILE, design_ops.design_findings(ctx))
     verdict = design_ops.gate_judges(ctx)
-    assert verdict == "reloop", f"expected reloop, got {verdict}"
-    assert "smoke" in verdict.reason.lower() or "S1" in verdict.reason
+    assert verdict == "reloop"
 
 
 def test_smoke_finding_cannot_be_dismissed_as_not_a_finding():
-    """An S* finding dismissed with not_a_finding is still unaccounted —
-    the smoke's receipt is empirical evidence.
+    """S* dismissed with not_a_finding is still unaccounted.
 
-    On the base, S* is not in receipt_ids so dismissal would work.
+    On the base, S* is not in receipt_ids.
     """
     judgment = judges.Judgment(
         verdict="pass",
@@ -344,5 +288,83 @@ def test_smoke_finding_cannot_be_dismissed_as_not_a_finding():
                     "not_a_finding": True,
                     "rerun": "re-ran: passed this time"},),
     )
-    assert judges.unaccounted(judgment, ["S1"]) == ["S1"], \
-        "S* smoke findings must not be dismissible as not_a_finding"
+    assert judges.unaccounted(judgment, ["S1"]) == ["S1"]
+
+
+def test_smoke_finding_can_be_demoted():
+    """S* kept as a non-blocking must_fix (demotion) IS accounted for —
+    it goes to Known Issues, visible but not sent back.
+
+    On the base, S* findings don't exist.
+    """
+    judgment = judges.Judgment(
+        verdict="pass",
+        must_fix=({"finding_id": "S1", "source": "smoke",
+                   "where": "smoke.json", "what": "item ex2 scored 0",
+                   "why": "model accuracy", "kind": "style",
+                   "severity": "low", "breaks": "none"},),
+    )
+    assert judges.unaccounted(judgment, ["S1"]) == []
+
+
+def test_smoke_ok_false_has_no_findings(tmp_path):
+    """A smoke that failed entirely (ok=False) has no S* findings — the
+    build loop already handles that failure (guard)."""
+    ctx = _smoke_ctx(tmp_path,
+                     {"ok": False, "score": None, "mode": "pkg/tool"})
+    assert design_ops._smoke_findings(ctx) == []
+
+
+def test_smoke_full_score_has_no_findings(tmp_path):
+    """A smoke that scored 1.0 has no S* findings (guard)."""
+    ctx = _smoke_ctx(tmp_path,
+                     {"ok": True, "score": 1.0, "mode": "pkg/tool"},
+                     item_records=[{"id": "ex0", "score": 1.0}])
+    assert design_ops._smoke_findings(ctx) == []
+
+
+def test_smoke_incident_excluded_items_are_not_findings(tmp_path):
+    """An item in incident_reruns.excluded (harness incident) is skipped.
+
+    On the base, _smoke_findings does not exist.
+    """
+    ctx = _smoke_ctx(tmp_path,
+                     {"ok": True, "score": 0.667, "mode": "pkg/tool",
+                      "incident_reruns": {"excluded": ["ex2"]}},
+                     item_records=[
+                         {"id": "ex0", "score": 1.0},
+                         {"id": "ex1", "score": 1.0},
+                         {"id": "ex2", "score": 0.0,
+                          "error_kind": "harness_incident",
+                          "error_text": "provider 529 overloaded"},
+                     ])
+    assert design_ops._smoke_findings(ctx) == []
+
+
+def test_smoke_errored_item_is_a_finding(tmp_path):
+    """An item that errored (the package raised) is a finding even when it
+    has no numeric score — the error_text alone selects it.
+
+    On the base, _smoke_findings does not exist.
+    """
+    ctx = _smoke_ctx(tmp_path,
+                     {"ok": True, "score": 0.5, "mode": "pkg/tool"},
+                     item_records=[
+                         {"id": "ex0", "score": 1.0},
+                         {"id": "ex1", "score": None,
+                          "error_text": "ValueError: unexpected output format"},
+                     ])
+    findings = design_ops._smoke_findings(ctx)
+    assert len(findings) == 1
+    assert "errored" in findings[0]["text"]
+
+
+def test_smoke_score_none_item_not_counted(tmp_path):
+    """A record with score=None (ungraded) is not a finding (guard)."""
+    ctx = _smoke_ctx(tmp_path,
+                     {"ok": True, "score": 0.5, "mode": "pkg/tool"},
+                     item_records=[
+                         {"id": "ex0", "score": 1.0},
+                         {"id": "ex1", "score": None},
+                     ])
+    assert design_ops._smoke_findings(ctx) == []

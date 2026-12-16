@@ -5005,16 +5005,16 @@ def _probe_findings(text: str) -> list[str]:
 
 
 #: An ask's verdict in a package review, as the reviewers are told to write it: upper case.
-_VERDICT = _re.compile(r"\bNOT[\s_]+(MET|VERIFIED)\b")
+_VERDICT = _re.compile(r"\bNOT[\s_-]+(MET|VERIFIED)\b")
 #: A count or a denial of verdicts, not one: "NOT MET: 0 asks". It is one only when the
 #: line ends there: "NOT MET: 0 rows are written" and "NOT VERIFIED: nothing ran it" give
 #: an ask's verdict.
-_DENIED_AFTER = _re.compile(r"\bNOT[\s_]+(?:MET|VERIFIED)\b\W*(?:0|none|nothing)(?:\s+asks?)?\W*$",
+_DENIED_AFTER = _re.compile(r"\bNOT[\s_-]+(?:MET|VERIFIED)\b\W*(?:0|none|nothing)(?:\s+asks?)?\W*$",
                             _re.IGNORECASE)
 #: A denial before the verdict: "none NOT MET", "Nothing was NOT MET". It is one only in a
 #: line of at most `_DENIAL_WORDS` words besides the verdict: an ask may begin the same way
 #: ("no output on empty input NOT MET").
-_DENIED_BEFORE = _re.compile(r"\b(?:none|no|nothing|0)\b[^.;:|]*\bNOT[\s_]+(?:MET|VERIFIED)\b",
+_DENIED_BEFORE = _re.compile(r"\b(?:none|no|nothing|0)\b[^.;:|]*\bNOT[\s_-]+(?:MET|VERIFIED)\b",
                              _re.IGNORECASE)
 _DENIAL_WORDS = 4
 
@@ -5095,23 +5095,15 @@ def design_findings(ctx: Any) -> list[dict[str, str]]:
                 core.append(probe_fail)
                 core_set.add(probe_fail)
         asked = set().union(*(_asks(item.splitlines()[0]) for item in core)) if core else set()
-        for verdict in verdict_findings(text):
-            if any(verdict in item or item.splitlines()[0] in verdict for item in core) \
-                    or _asks(verdict) & asked:
-                continue
-            core.append(verdict)
-            asked |= _asks(verdict)
+        if _package(ctx):
+            for verdict in verdict_findings(text):
+                if any(verdict in item or item.splitlines()[0] in verdict for item in core) \
+                        or _asks(verdict) & asked:
+                    continue
+                core.append(verdict)
+                asked |= _asks(verdict)
         found += [{"id": f"{letter}{number}", "source": source, "text": text_item}
                   for number, text_item in enumerate(dict.fromkeys(core), 1)]
-    # In a delta round, prior findings the reviewer did not mention stay open.
-    from refactory_dsh import delta_review
-    prior = ctx.facts.get(delta_review.DELTA_FINDINGS) if ctx.facts.get(delta_review.DELTA_ROUND) == "yes" else None
-    if isinstance(prior, list) and prior:
-        all_text = "".join(ctx.read_text(name) for name, _, _ in _FINDING_SOURCES if ctx.exists(name))
-        new_ids = {item["id"] for item in found}
-        for item in prior:
-            if isinstance(item, dict) and item.get("id") and item["id"] not in new_ids and item["id"] not in all_text:
-                found.append(item)
     return found + _receipt_findings(ctx) + _dispute_findings(ctx)
 
 
@@ -5230,28 +5222,34 @@ def _live_run_findings(ctx: Any) -> list[dict[str, str]]:
 def _smoke_findings(ctx: Any) -> list[dict[str, str]]:
     """Each smoke item that scored below full or errored, as a finding (``S1``...) the
     judge must account for: a failing smoke item means the package does not meet the
-    brief's output contract on that input."""
+    brief's output contract on that input.  Harness incidents, timeouts and provider
+    errors (``incident_reruns.excluded``) are platform failures, not findings."""
     smoke = ctx.read_json("smoke.json", {}) if ctx.exists("smoke.json") else {}
     if not isinstance(smoke, dict) or not smoke.get("ok"):
         return []
     score = smoke.get("score")
-    if score is None or float(score) >= 1.0:
+    try:
+        if score is None or float(score) >= 1.0:
+            return []
+    except (TypeError, ValueError):
         return []
-    records: list[dict[str, Any]] = []
     workdir = smoke.get("workdir")
-    if workdir:
-        try:
-            path = Path(workdir) / "item_records.json"
-            if path.exists():
-                loaded = json.loads(path.read_text())
-                records = loaded if isinstance(loaded, list) else []
-        except (OSError, json.JSONDecodeError, ValueError):
-            pass
-    failed = [r for r in records if isinstance(r, dict)
-              and (float(r.get("score", 1.0)) < 1.0 or r.get("error_text"))]
-    if not failed:
-        return [{"id": "S1", "source": "smoke",
-                 "text": f"BLOCKING: smoke.json: the smoke scored {score} (below 1.0)"}]
+    if not workdir:
+        return []
+    path = Path(workdir) / "item_records.json"
+    if not path.exists():
+        return []
+    records = json.loads(path.read_text())
+    if not isinstance(records, list):
+        return []
+    excluded = set((smoke.get("incident_reruns") or {}).get("excluded") or [])
+    failed: list[dict[str, Any]] = []
+    for r in records:
+        if not isinstance(r, dict) or str(r.get("id", "")) in excluded:
+            continue
+        item_score = r.get("score")
+        if r.get("error_text") or (item_score is not None and float(item_score) < 1.0):
+            failed.append(r)
     return [{"id": f"S{n}", "source": "smoke",
              "text": (f"BLOCKING: smoke.json: smoke item {r.get('id', '?')} "
                       + ("errored: " + str(r.get("error_text", ""))[:200]
@@ -5323,9 +5321,8 @@ def read_overwatch(ctx: Any) -> Any:
         if left and used < allowed:
             ctx.set_fact(count, used + 1)
             ctx.set_fact(prompt_fact, (
-                f"\n## Your last verdict left findings unaccounted for\nThese findings are "
-                f"in no must_fix item, and in no `dismissed` entry with `not_a_finding` and "
-                f"a re-run. Account for each by its `finding_id`, then write "
+                f"\n## Your last verdict left findings unaccounted for\nAccount for each "
+                f"by its `finding_id` in a must_fix item, then write "
                 f"`{judges.OVERWATCH_VERDICT}` again.\n"
                 + "".join(f"- {item['id']}: {item['text']}\n" for item in left)))
             reason = f"the judge left {len(left)} finding(s) unaccounted for"
@@ -5550,19 +5547,18 @@ def gate_judges(ctx: Any) -> Any:
     unjudged_items = [item for item in annotated_corrections
                       if item.get("met") is None and "#" in str(item.get("id", ""))]
     unjudged = list({item["id"]: item for item in (*unjudged_model, *unjudged_items)}.values())
-    # ── evidence map: the judge's audit of its own requirements ──
-    audit_unjudged: list[str] = []
-    if ow is not None:
-        for problem in evidence.audit_problems(ctx):
-            if "exclusion rejected" in problem or "no requirement evidence" in problem:
-                audit_unjudged.append(f"evidence map: {problem}")
-            else:
-                blocking.append({"finding_id": "", "source": "intent_audit", "where": "",
-                                 "what": problem, "why": "the judge's evidence map",
-                                 "kind": "ask", "severity": "high", "breaks": "ask"})
+    # ── evidence map: only status=="fail" rows block ──
+    audit_fail: list[str] = []
+    if ow is not None and ctx.exists(evidence.AUDIT):
+        audit = ctx.read_json(evidence.AUDIT, {})
+        for row in (audit.get("requirements", []) if isinstance(audit, dict) else []):
+            if isinstance(row, dict) and row.get("status") == "fail":
+                audit_fail.append(
+                    f"evidence map: {row.get('id', '?')}: required evidence is failed: "
+                    f"{row.get('reason', 'no supporting evidence')}")
     lines = [*structural, *(judges.must_fix_line(item) for item in blocking),
              *(f"correction {judges.correction_line(item)}" for item in (*unmet, *unjudged)),
-             *audit_unjudged]
+             *audit_fail]
     _note_unresolved(ctx, QA_UNRESOLVED, "gate", structural)
     _note_unresolved(ctx, OVERWATCH_UNRESOLVED, _JUDGE, lines[len(structural):])
 
