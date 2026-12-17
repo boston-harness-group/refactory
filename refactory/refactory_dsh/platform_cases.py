@@ -81,8 +81,8 @@ KNOB = "platform_cases"
 #: Overrides where the cases' runs go (`cases_root`): a folder outside the run directory.
 CASES_ROOT_ENV = "REFACTORY_CASES_ROOT"
 
-CRASH, NOISY, HOLDS, NOISY_HOLDS = ("crash", "noisy_baseline", "already_holds",
-                                    "noisy_already_holds")
+CRASH, NOISY, HOLDS, NOISY_HOLDS, LONG_TEXT = ("crash", "noisy_baseline", "already_holds",
+                                               "noisy_already_holds", "long_text")
 #: The families that start with the smoke, and those that need its change.
 FIRST = (CRASH, NOISY)
 AFTER_SMOKE = (HOLDS, NOISY_HOLDS)
@@ -97,6 +97,8 @@ WHY = {
            "must change nothing and report nothing to do",
     NOISY_HOLDS: "the tool's own change is already made and an unrelated test fails: the "
                  "failing test must not make it change anything",
+    LONG_TEXT: "a declared input is set to long multi-line text (a line exceeding the file "
+              "system's NAME_MAX): a crash is a defect, a clean refusal or a result is fine",
 }
 
 #: How many times the mode's measured sample run one platform case may take, and the
@@ -609,6 +611,51 @@ def holds_verdict(*, changed: list[str], ok: bool, timed_out: bool, error: str,
     return "pass", "the mode changed nothing on its own result"
 
 
+# ── long-text case ───────────────────────────────────────────────────────────────────
+
+#: A multi-line text value with a line exceeding the file system's NAME_MAX (255 bytes).
+#: ``Path(value).is_file()`` raises ``OSError: [Errno 36] File name too long`` on this
+#: instead of returning False.
+_LONG_TEXT_VALUE = ("input text for long-text check " + "x" * 230 + "\n"
+                    "second line of long-text check\n"
+                    "third line\n")
+
+
+def long_text_inputs(ctx: Any, described: dict[str, Any] | None) -> list[str]:
+    """Declared input knobs of kind ``str``: they accept text, so their code must
+    handle a value that is not a valid file path without crashing."""
+    if not described:
+        return []
+    from refactory_dsh import create_ops
+
+    brief = ctx.read_json("brief.json", {}) or {}
+    declared = set(brief.get("requires_input")
+                   or create_ops.declared_inputs(ctx.knob("requires_input", "")))
+    str_knobs = set(described.get("str_knobs") or ())
+    return sorted(declared & str_knobs & set(described.get("knobs") or ()))
+
+
+def long_text_verdict(*, ok: bool, timed_out: bool, error: str,
+                      returncode: int | None = None,
+                      stderr: str = "") -> tuple[str, str]:
+    """``(status, reason)`` for the long-text case: an ``OSError`` from a Path operation
+    the mode's code did not catch is a finding; a clean refusal or a result is a pass."""
+    unjudged = _unjudged(ok=ok, timed_out=timed_out, error=error, returncode=returncode)
+    if unjudged[0]:
+        return unjudged
+    if ok:
+        return "pass", "the mode handled long multi-line text without crashing"
+    combined = f"{error}\n{stderr}"
+    if "OSError" in combined or "File name too long" in combined:
+        return "finding", (
+            "with a declared input set to long multi-line text (a line exceeding "
+            f"the file system's NAME_MAX), the mode crashed: {error}. "
+            "Code that receives a value as a file path or inline text must catch "
+            "OSError from Path operations on names that exceed the file system's "
+            "limit (or check the length first)")
+    return "pass", f"the mode refused long text input: {error or '(no message)'}"
+
+
 # ── running them ──────────────────────────────────────────────────────────────────────
 
 
@@ -751,9 +798,12 @@ def run(ctx: Any, *, project: Path | None, guard: Path, identifier: str, describ
     samples = create_ops._smoke_samples(ctx)
     families, skipped_first = first_plan(samples)
     families = [family for family in families if family not in said]
+    lt_inputs = long_text_inputs(ctx, described)
+    lt_case = ([{**_case(LONG_TEXT), "knobs": {name: _LONG_TEXT_VALUE for name in lt_inputs}}]
+               if lt_inputs else [])
     with ThreadPoolExecutor(max_workers=1) as pool:
         first = pool.submit(contextvars.copy_context().run, safe_group,
-                            [_case(family) for family in families], WINDOWS[0])
+                            [_case(family) for family in families] + lt_case, WINDOWS[0])
         holds: dict[str, Any] | None = None
         holds_reached: list[str] = []
         holds_exc: BaseException | None = None
@@ -772,12 +822,13 @@ def run(ctx: Any, *, project: Path | None, guard: Path, identifier: str, describ
                  for family in pair], WINDOWS[1])
         first_ran, first_reached, first_exc = first.result()
         reached = [*first_reached, *holds_reached]
+        lt_skip = {} if lt_inputs else {LONG_TEXT: "no declared input is a str knob of the mode"}
         ran = {"token": markers.joined, "markers": markers, "root": str(root),
                "first": first_ran, "holds": holds,
                "own": written_lines(patch.read_text(errors="replace")) if patch else {},
                "declared": said, "timeout_s": bound, "sample_elapsed_s": measured,
                "reached": reached,
-               "skipped": {**skipped_first,
+               "skipped": {**skipped_first, **lt_skip,
                            **({HOLDS: skipped, NOISY_HOLDS: skipped} if skipped else {})}}
         if reached:
             # Record the cases' verdicts beside the reach, so a false success on the same
@@ -843,6 +894,9 @@ def judge(ctx: Any, ran: dict[str, Any] | None, *, smoke_score: Any,
                 status, reason = holds_verdict(changed=changed, claim=claim_verdict(workdir),
                                                claim_driven=claim_driven, **common)
                 clean = status
+            elif family == LONG_TEXT:
+                status, reason = long_text_verdict(
+                    stderr=result.stderr or result.stdout or "", **common)
             else:
                 if sentinel and sentinel_state(workdir, sentinel, markers) == "kept":
                     changed = [path for path in changed if path != sentinel]

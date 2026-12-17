@@ -84,7 +84,11 @@ ENV = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
 
 def _repo(ctx):
     repo = Path(str(ctx.knob("repo", "") or "."))
-    if not repo.is_dir() or not any(repo.rglob("*.py")):
+    try:
+        is_dir = repo.is_dir()
+    except OSError:
+        is_dir = False
+    if not is_dir or not any(repo.rglob("*.py")):
         raise ValueError(f"no input: {repo} holds no Python")
     return repo
 '''
@@ -1027,3 +1031,102 @@ def test_a_build_tool_s_output_folders_are_not_searched_for_code(tmp_path):
         (tmp_path / folder / "tool.py").write_text("VALUE = 1\n")
     found = [path.relative_to(tmp_path).as_posix() for path in platform_cases._python_files(tmp_path)]
     assert found == ["src/tool.py"]
+
+
+# ── the long-text case ───────────────────────────────────────────────────────────────
+
+
+#: A tool that does ``Path(value).is_file()`` without catching OSError: crashes on long
+#: text because the name exceeds the file system's NAME_MAX.
+_LONG_TEXT_CRASHES = _COMMON + '''
+
+def work(ctx):
+    value = str(ctx.knob("repo", "") or ".")
+    p = Path(value).expanduser()
+    if p.is_file():
+        ctx.write_json("verdict.json", {"source": "file"})
+        return {"score": 1}
+    repo = _repo(ctx)
+    done = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
+                           str(repo)], cwd=repo, capture_output=True, text=True, env=ENV)
+    caught = done.returncode != 0
+    ctx.write_json("verdict.json", {"caught": caught})
+    return {"score": 1 if caught else 0}
+'''
+
+#: The same tool with the fix: catch OSError from Path.is_file().
+_LONG_TEXT_FIXED = _COMMON + '''
+
+def work(ctx):
+    value = str(ctx.knob("repo", "") or ".")
+    p = Path(value).expanduser()
+    try:
+        is_file = p.is_file()
+    except OSError:
+        is_file = False
+    if is_file:
+        ctx.write_json("verdict.json", {"source": "file"})
+        return {"score": 1}
+    try:
+        is_dir = p.is_dir()
+    except OSError:
+        is_dir = False
+    if not is_dir:
+        raise ValueError(f"not a valid file or directory: {value[:80]!r}")
+    repo = p
+    if not any(repo.rglob("*.py")):
+        raise ValueError(f"no input: {repo} holds no Python")
+    done = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
+                           str(repo)], cwd=repo, capture_output=True, text=True, env=ENV)
+    caught = done.returncode != 0
+    ctx.write_json("verdict.json", {"caught": caught})
+    return {"score": 1 if caught else 0}
+'''
+
+
+def test_long_text_crashes_package_is_a_finding(tmp_path, monkeypatch, cases_root):
+    """A package whose ops code does ``Path(value).is_file()`` without catching OSError
+    crashes on long multi-line text. The long-text platform case finds it.
+
+    Mutation: remove ``long_text_inputs`` → returns [] → no case runs → test fails."""
+    ctx, result = _check(tmp_path, monkeypatch, _LONG_TEXT_CRASHES, BUGGY, FIXED)
+    assert result.ok, result.stdout
+    receipt = ctx.read_json(platform_cases.RECEIPT)
+    statuses = _statuses(ctx)
+    assert statuses[platform_cases.LONG_TEXT] == "finding", receipt["cases"]
+    row = next(c for c in receipt["cases"] if c["family"] == platform_cases.LONG_TEXT)
+    assert "OSError" in row["reason"] or "NAME_MAX" in row["reason"]
+
+
+def test_long_text_fixed_package_passes(tmp_path, monkeypatch, cases_root):
+    """The same tool with try/except around Path.is_file() passes the long-text case."""
+    ctx, result = _check(tmp_path, monkeypatch, _LONG_TEXT_FIXED, BUGGY, FIXED)
+    assert result.ok, result.stdout
+    statuses = _statuses(ctx)
+    assert statuses[platform_cases.LONG_TEXT] == "pass"
+
+
+def test_long_text_verdict_pass_on_success():
+    """Exit 0: the mode handled the text, pass."""
+    status, _reason = platform_cases.long_text_verdict(
+        ok=True, timed_out=False, error="", stderr="")
+    assert status == "pass"
+
+
+def test_long_text_verdict_finding_on_oserror():
+    """Non-zero exit with OSError in the output: a finding."""
+    status, reason = platform_cases.long_text_verdict(
+        ok=False, timed_out=False,
+        error="OSError: [Errno 36] File name too long",
+        stderr="Traceback (most recent call last):\n  File ...\nOSError: [Errno 36] ...")
+    assert status == "finding"
+    assert "NAME_MAX" in reason
+
+
+def test_long_text_verdict_pass_on_clean_refusal():
+    """Non-zero exit with ValueError (no OSError): a clean refusal, pass."""
+    status, _reason = platform_cases.long_text_verdict(
+        ok=False, timed_out=False,
+        error="ValueError: not a valid file or directory",
+        stderr="Traceback ...\nValueError: not a valid file or directory")
+    assert status == "pass"

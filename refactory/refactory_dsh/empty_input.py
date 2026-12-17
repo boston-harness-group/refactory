@@ -191,6 +191,8 @@ def describe(identifier: str, project: Path, *, timeout_s: int = DESCRIBE_TIMEOU
         "    'data_body_nodes': sorted({nid for n in graph.nodes.values()\n"
         "                               if n.kind == 'data'\n"
         "                               for nid in graph.data_body(n.id)}),\n"
+        "    'str_knobs': sorted(name for name, entry in knobs.items()\n"
+        "                       if (entry or {}).get('spec', {}).get('kind') == 'str'),\n"
         "}, default=str))\n"
     )
     result = sandbox.run_sandboxed(code, workdir=Path(project), env=dict(os.environ),
