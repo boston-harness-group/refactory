@@ -71,7 +71,12 @@ def keep(workdir: str | Path, node_id: str, exc: BaseException | str) -> None:
             text = "".join(traceback_mod.format_exception(exc))
         text = text[-_MAX_TEXT_BYTES:]
         text = mask_shaped(mask(text))
-        body = _normalise(text, str(Path(workdir).resolve())) + "\n"
+        resolved = str(Path(workdir).resolve())
+        raw = str(workdir)
+        body = _normalise(text, resolved)
+        if raw != resolved:
+            body = body.replace(raw + os.sep, "." + os.sep)
+        body += "\n"
         folder = Path(workdir) / ".refactory" / "step-errors"
         folder.mkdir(parents=True, exist_ok=True)
         safe_id = re.sub(r"[^\w.-]", "_", node_id)

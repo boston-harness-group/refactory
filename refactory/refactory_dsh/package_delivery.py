@@ -489,7 +489,9 @@ def _strip_known_issues(package: Path) -> None:
         return
     start = text.index(_KNOWN_ISSUES_START)
     end = text.index(_KNOWN_ISSUES_END) + len(_KNOWN_ISSUES_END)
-    cleaned = text[:start].rstrip("\n") + text[end:].lstrip("\n")
+    before = text[:start].rstrip("\n")
+    after = text[end:].lstrip("\n")
+    cleaned = before + "\n\n" + after if before and after else before + after
     readme.write_text(cleaned)
 
 
