@@ -3814,6 +3814,14 @@ def _record_check_verdict(ctx: Any, attempt: str, verdict: Any) -> None:
     ctx.write_json(CHECK_VERDICT, data)
 
 
+def _mark_check_sendback(ctx: Any) -> None:
+    """Record in CHECK_VERDICT that gate_check sent the builder back despite the check
+    passing (input damage during the review round)."""
+    data = ctx.read_json(CHECK_VERDICT, {}) if ctx.exists(CHECK_VERDICT) else {}
+    data["sendback"] = True
+    ctx.write_json(CHECK_VERDICT, data)
+
+
 def _decided(ctx: Any, attempt: str) -> dict[str, Any]:
     """The decision recorded for ``attempt`` with the current check command, or {}."""
     decided = ctx.read_json(CHECK_VERDICT, {}) if ctx.exists(CHECK_VERDICT) else {}
@@ -3926,6 +3934,8 @@ def _gate_check(ctx: Any) -> Any:
         label = str(decided.get("verdict") or "")
         if label == "proceed" and not damaged:
             return "proceed"
+        if label == "proceed" and damaged:
+            _mark_check_sendback(ctx)
         # Check failed — compose combined send-back.
         reason = str(decided.get("reason") or "") if label != "proceed" else ""
         return _gate_check_combined_sendback(ctx, _check_and_damage(reason, damaged))
@@ -3944,6 +3954,8 @@ def _gate_check(ctx: Any) -> Any:
     damaged = _reviews_input_damage(ctx, attempt)
     if str(verdict) == "proceed" and not damaged:
         return "proceed"
+    if str(verdict) == "proceed" and damaged:
+        _mark_check_sendback(ctx)
     reason = (getattr(verdict, "reason", "") or str(verdict)) if str(verdict) != "proceed" else ""
     return _gate_check_combined_sendback(ctx, _check_and_damage(reason, damaged))
 

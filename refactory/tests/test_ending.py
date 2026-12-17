@@ -520,6 +520,29 @@ def test_stale_warnings_from_earlier_rounds_are_not_shown(tmp_path):
     assert "stale" not in text.lower()
 
 
+def test_pre_loop_warning_survives_later_rounds(tmp_path):
+    """A warning emitted before the build loop (a pre-loop or intake warning) survives
+    regardless of how many rounds follow."""
+    from refactory_dsh.interactive import run_warnings
+    from refactory_dsh import live
+
+    workdir = tmp_path / "run"
+    workdir.mkdir()
+    (workdir / ".refactory").mkdir()
+    live.emit(workdir, "run_warning", node_id="prepare",
+              state="warning", summary="refactory: run warning: target has uncommitted changes")
+    live.emit(workdir, "node_started", node_id="emit", state="running", summary="attempt 1")
+    live.emit(workdir, "run_warning", node_id="check",
+              state="warning", summary="refactory: run warning: stale check warning")
+    live.emit(workdir, "node_started", node_id="emit", state="running", summary="attempt 2")
+    live.emit(workdir, "run_warning", node_id="check",
+              state="warning", summary="refactory: run warning: current check warning")
+    text = run_warnings(workdir)
+    assert "Target has uncommitted changes" in text
+    assert "Current check warning" in text
+    assert "stale" not in text.lower()
+
+
 # ── provider error mapping ────────────────────────────────────────────────────
 
 

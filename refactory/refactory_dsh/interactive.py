@@ -966,17 +966,19 @@ def run_warnings(workdir: Path) -> str:
     lists them itself once it ends. Empty when no step warned.
     """
     from refactory_dsh import live
+    from refactory_dsh.narration import PHASES
 
     records, _ = live.events(Path(workdir))
     last_emit = -1
     for i, record in enumerate(records):
         if record.get("kind") == "node_started" and record.get("node_id") == "emit":
             last_emit = i
+    _per_round = frozenset({"building", "reviews"})
     lines = list(dict.fromkeys(
         _warning_line(_clean_warning(record['summary']))
         for i, record in enumerate(records)
         if record.get("kind") == "run_warning" and record.get("summary")
-        and i > last_emit
+        and (PHASES.get(record.get("node_id", "")) not in _per_round or i > last_emit)
     ))
     if not lines:
         return ""
