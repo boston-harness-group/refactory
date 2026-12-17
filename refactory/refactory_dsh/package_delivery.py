@@ -511,7 +511,12 @@ def _strip_known_issues(package: Path) -> None:
         return
     start = text.index(_KNOWN_ISSUES_START)
     end = text.index(_KNOWN_ISSUES_END) + len(_KNOWN_ISSUES_END)
-    cleaned = text[:start].rstrip("\n") + text[end:].lstrip("\n")
+    before = text[:start].rstrip("\n")
+    after = text[end:].lstrip("\n")
+    if before and after:
+        cleaned = before + "\n\n" + after
+    else:  # the block was at the start or the end: keep the file's final newline
+        cleaned = (before + "\n") if before else after
     readme.write_text(cleaned)
 
 

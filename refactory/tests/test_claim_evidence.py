@@ -991,11 +991,11 @@ def test_the_after_runs_check_is_run_again_with_the_same_time(tmp_path, monkeypa
 
 def test_model_judged_claim_carries_review_marker(tmp_path, project, plates, monkeypatch):
     """A claim whose before-run names no test or script (a model judged it) passes the
-    check as advice, marked for the reviewers: ``"review": true`` on the receipt, and its
-    line in the reviewers' advice starts with the mark the review prompt names.
+    check as advice, marked for the reviewers: its line in the reviewers' advice starts
+    with the mark the review prompt names.
 
-    Mutation: drop ``judged_by_model`` in `claim_check.check_before` → no marker, and the
-    advice line is unmarked."""
+    Mutation: drop ``judged_by_model`` in `claim_check.check_before` → the advice line
+    is unmarked."""
     from refactory_dsh import hygiene
     from test_package_check import NAME, _run, plate_files
 
@@ -1003,8 +1003,6 @@ def test_model_judged_claim_carries_review_marker(tmp_path, project, plates, mon
     ctx.write_json("brief.json", {**ctx.read_json("brief.json"), "claim": "input_dir"})
     result = package_check.check(ctx, attempt="a1")
     assert result.ok, result.stdout
-    receipt = ctx.read_json(claim_check.RECEIPT)
-    assert receipt.get("review") is True, receipt
     assert ("- REVIEW: the before-run of the claim in `input_dir` names no check to run again "
             "(it is not from claim_from_tests or claim_from_script): confirm it ran"
             ) in ctx.read_text(hygiene.ADVICE).splitlines()
@@ -1012,9 +1010,9 @@ def test_model_judged_claim_carries_review_marker(tmp_path, project, plates, mon
 
 def test_model_judged_receipt_does_not_clobber_satisfied_finding(tmp_path, monkeypatch):
     """When ``run_satisfied`` finishes before ``check_before`` and writes a finding to
-    ``RECEIPT``, ``check_before``'s model-judged write must not overwrite it.
+    ``RECEIPT``, ``check_before`` must not overwrite it.
 
-    Mutation: make ``check_before`` write to ``RECEIPT`` instead of ``REVIEW_MARKER`` →
+    Mutation: make ``check_before`` write to ``RECEIPT`` on the model-judged path →
     the finding receipt is replaced with a "pass"."""
     from refactory_dsh import nn
 
@@ -1035,7 +1033,25 @@ def test_model_judged_receipt_does_not_clobber_satisfied_finding(tmp_path, monke
     assert receipt["status"] == "finding", (
         "check_before must not overwrite run_satisfied's finding receipt")
     assert receipt["reason"] == "it kept an after-run"
-    assert ctx.read_json(claim_check.REVIEW_MARKER, {}).get("review") is True
+
+
+def test_check_before_with_declared_writes(tmp_path, monkeypatch):
+    """``check_before`` writes only files the check node declares.
+
+    Mutation: add an undeclared ``ctx.write_json`` to ``check_before`` →
+    ``ExecutionError`` from the write enforcement."""
+    from refactory_dsh import nn
+    from refactory_dsh.build_loop import PACKAGE_CHECK_WRITES
+
+    ctx = nn.RunContext(tmp_path / "run")
+    ctx.write_json("brief.json", {"claim": "input_dir"})
+    smoke_dir = tmp_path / "smoke"
+    ctx.write_json("smoke.json", {"workdir": str(smoke_dir)})
+    key = claim_check.new_key()
+    _signed_before(smoke_dir / "item-1", monkeypatch, key,
+                   outcomes.ClaimRun(holds=True, detail="model says the bug shows"))
+    ctx._declared = PACKAGE_CHECK_WRITES
+    claim_check.check_before(ctx, key=key)
 
 
 @pytest.mark.parametrize("mode", ["create", "edit"])

@@ -38,11 +38,6 @@ from refactory_dsh import outcomes
 #: The receipt of the "claim already satisfied" run.
 RECEIPT = "claim-check.json"
 
-#: Written by ``check_before`` when the claim was model-judged (no deterministic check
-#: stood behind it). ``run_satisfied`` reads this rather than the main receipt, so the
-#: two never race on ``RECEIPT``.
-REVIEW_MARKER = "claim-review.json"
-
 
 class Finding(ValueError):
     """The mode's claim evidence is missing or wrong: a repairable code finding, typed."""
@@ -305,8 +300,6 @@ def check_before(ctx: Any, *, key: str = "") -> list[str]:
                **({"review": True} if judged_by_model else {})}
     if reason:
         raise Finding(receipt)
-    if judged_by_model:
-        ctx.write_json(REVIEW_MARKER, {"review": True})
     from refactory_dsh import hygiene
     hygiene.advise(ctx, advice)
     return advice
@@ -741,13 +734,11 @@ def run_satisfied(ctx: Any, *, project: Path | None = None, guard: Path | None =
     reason = ("given a claim that already holds no longer (the platform's case: the "
               "before-check finds it satisfied), the mode must stop with the honest result "
               "and change nothing, but " + "; ".join(problems)) if problems else ""
-    review_marker = ctx.read_json(REVIEW_MARKER, {}) or {}
     receipt = {"mode": identifier, "claim": knob, "workdir": str(workdir.resolve()),
                "verdicts": verdicts, "model_calls": calls, "written": written,
                "reproduction": {"given": given},
                "status": "finding" if problems else "pass",
-               **({"reason": reason} if reason else {}),
-               **({"review": True} if review_marker.get("review") else {})}
+               **({"reason": reason} if reason else {})}
     ctx.write_json(RECEIPT, receipt)
     if problems:
         checked = registry.workspace_root(view or person) / name
