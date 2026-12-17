@@ -50,35 +50,6 @@ def test_is_unresolved_after_two_strikes():
     assert delta_review.is_unresolved("F1", counts)
 
 
-def test_classify_delta_response_tracks_fixed_not_fixed_rebutted():
-    findings = [{"id": "F1", "source": "qa", "text": "bug 1"},
-                {"id": "F2", "source": "qa", "text": "bug 2"},
-                {"id": "F3", "source": "qa", "text": "bug 3"}]
-    response = {
-        "prior_findings": [
-            {"finding_id": "F1", "status": "fixed", "evidence": "runs correctly now"},
-            {"finding_id": "F2", "status": "not_fixed", "evidence": "still broken"},
-            {"finding_id": "F3", "status": "rebutted", "evidence": "correct by design"}],
-        "new_findings": []}
-    result = delta_review.classify_delta_response(findings, response, {})
-    assert result["fixed"] == ["F1"]
-    assert result["not_fixed"] == ["F2"]
-    assert result["rebutted"] == ["F3"]
-    assert result["unresolved"] == []
-    assert result["updated_counts"]["F2"] == 1
-
-
-def test_classify_delta_response_unresolved_on_second_not_fixed():
-    response = {
-        "prior_findings": [
-            {"finding_id": "F1", "status": "not_fixed", "evidence": "still broken"}],
-        "new_findings": []}
-    result = delta_review.classify_delta_response([], response, {"F1": 1})
-    assert result["unresolved"] == ["F1"]
-    assert result["not_fixed"] == []
-    assert result["updated_counts"]["F1"] == 2
-
-
 def test_format_prior_findings_produces_id_lines():
     findings = [{"id": "R1", "source": "code_reviewer", "text": "off-by-one"},
                 {"id": "Q1", "source": "qa_director", "text": "crash on empty"}]
@@ -94,7 +65,7 @@ def test_delta_reviewer_prompt_wraps_with_conditional():
     assert "{% else %}" in wrapped
     assert "Check the riskiest cases first" in wrapped
     assert "prior findings to re-check" in wrapped
-    assert "only on lines the repair changed" in wrapped
+    assert "on lines the repair changed" in wrapped
 
 
 def test_delta_reviewer_prompt_full_wraps_with_conditional():

@@ -389,12 +389,10 @@ def checks_line(workdir: Path, facts: dict[str, Any], created: dict[str, Any]) -
         pass
     if entries:
         last = entries[-1]
-        # Each record is one build the self-check judged, but an emission that changed
-        # nothing (``empty_diff_fixup``) built nothing; every kind of fix-up counts
-        # (``fixup``, ``fixup_inline``, ``import_error_fixup``…): ea2 built 7 times, 6 of
-        # them fix-ups, and the line said "after 2 fix-ups".
-        builds = sum(1 for entry in entries if entry.get("outcome") != "empty_diff_fixup")
-        fixups = sum(1 for entry in entries if "fixup" in str(entry.get("outcome") or ""))
+        builds = len(entries)
+        fixups = sum(1 for entry in entries
+                     if "fixup" in str(entry.get("outcome") or "")
+                     and entry.get("outcome") != "empty_diff_fixup")
         parts.append(f"self-check {'passed' if last.get('outcome') == 'pass' else last.get('outcome')}"
                      + f" after {builds} build{'s' if builds != 1 else ''}"
                      + (f" ({fixups} fix-up{'s' if fixups != 1 else ''})" if fixups else ""))

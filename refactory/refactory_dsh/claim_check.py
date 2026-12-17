@@ -178,12 +178,29 @@ def _redirect_to_immutable(invocation: dict[str, Any], smoke_workdir: Path,
     return invocation
 
 
-def _rerun(invocation: dict[str, Any], workdir: Path, *, tools: bool = False) -> dict[str, Any] | None:
-    """The kept check run again, in a sandbox as the smoke ran it (`outcomes.rerun`)."""
+#: The least time a kept check gets when it is run again: the limit it always had.
+RERUN_FLOOR_S = 300
+
+
+def _rerun(invocation: dict[str, Any], workdir: Path, *, tools: bool = False,
+           smoke_elapsed_s: float | None = None,
+           smoke_timeout_s: float | None = None) -> dict[str, Any] | None:
+    """The kept check run again, in a sandbox as the smoke ran it (`outcomes.rerun`).
+
+    ``smoke_elapsed_s`` and ``smoke_timeout_s`` (the sample run's own, from its receipt)
+    scale the time limit: five times what the sample run took, at most the longest one
+    smoke may take (`sandbox.smoke_wall_s`), and never less than 300 s, the limit when
+    either is not given.
+    """
     import json
     import os
 
     from refactory_dsh import sandbox
+
+    timeout = RERUN_FLOOR_S
+    if smoke_elapsed_s is not None and smoke_timeout_s is not None:
+        backstop = sandbox.smoke_wall_s(int(smoke_timeout_s))
+        timeout = int(max(RERUN_FLOOR_S, min(5 * smoke_elapsed_s, backstop)))
 
     code = ("import json\nfrom refactory_dsh import outcomes\n"
             f"run = outcomes.rerun({invocation!r}, inactivity_s=120)\n"
@@ -203,13 +220,18 @@ def _rerun(invocation: dict[str, Any], workdir: Path, *, tools: bool = False) ->
 
     (workdir / "tmp").mkdir(exist_ok=True)
     result = sandbox.run_sandboxed(
-        code, workdir=workdir, env=env, timeout_s=300,
+        code, workdir=workdir, env=env, timeout_s=timeout,
         forwarded=run_confine._jvm_environment(workdir / "tmp", workdir / "cache"),
         address_space=not tools)
     try:
         return json.loads((result.stdout or "").strip().splitlines()[-1])
     except (ValueError, IndexError):
         return None
+
+
+#: How the reviewers' advice (`hygiene.ADVICE`) marks a claim no test or script checked:
+#: the review prompt (`create.PACKAGE_VIEW_NOTE`) tells the reviewers what to do with it.
+REVIEW_MARK = "REVIEW:"
 
 
 def check_before(ctx: Any, *, key: str = "") -> list[str]:
@@ -226,6 +248,7 @@ def check_before(ctx: Any, *, key: str = "") -> list[str]:
     afters = _kept(workdir, f"claim-{outcomes.AFTER}.json") if befores else []
     advice: list[str] = []
     reason = ""
+    judged_by_model = False
     by_hand = _hand_written([*befores, *afters, *_kept(workdir, outcomes.VERDICT_FILE)],
                             key) if key else []
     if not befores:
@@ -261,10 +284,20 @@ def check_before(ctx: Any, *, key: str = "") -> list[str]:
                       "the original")
         else:
             reason, advice = _confirm(ctx, holding[0], afters, knob,
-                                        smoke_workdir=workdir)
+                                        smoke_workdir=workdir,
+                                        smoke_elapsed_s=smoke.get("elapsed_s"),
+                                        smoke_timeout_s=smoke.get("timeout_s"))
+            # No test or script stands behind the before-run (`_confirm` could run nothing
+            # again): the claim was judged by a model. It stays advice, marked for the
+            # reviewers (`REVIEW_MARK`), who settle it or report it as a finding.
+            judged_by_model = not reason and (
+                not holding[0].deterministic or not holding[0].invocation)
+    if judged_by_model:
+        advice = [f"{REVIEW_MARK} {line}" for line in advice]
     receipt = {"claim": knob, "before": [str(path) for path in befores],
                "status": "finding" if reason else "pass", "advice": advice,
-               **({"reason": reason} if reason else {})}
+               **({"reason": reason} if reason else {}),
+               **({"review": True} if judged_by_model else {})}
     if reason:
         raise Finding(receipt)
     from refactory_dsh import hygiene
@@ -455,7 +488,9 @@ def given_reproduction(invocations: list[dict[str, Any]], *, copies: Path,
 
 
 def _confirm(ctx: Any, before: outcomes.ClaimRun, afters: list[Path],
-             knob: str, *, smoke_workdir: Path | None = None) -> tuple[str, list[str]]:
+             knob: str, *, smoke_workdir: Path | None = None,
+             smoke_elapsed_s: float | None = None,
+             smoke_timeout_s: float | None = None) -> tuple[str, list[str]]:
     """Run the kept checks again and compare: a mismatch is a finding; a check that cannot
     be run again (not a test or a script, or its folder gone) is advice.
 
@@ -472,7 +507,8 @@ def _confirm(ctx: Any, before: outcomes.ClaimRun, afters: list[Path],
     scratch = ctx.workdir / "claim-rerun"
     # The package as the check built it (`package_check.view_root`), with its declaration.
     tools = any((ctx.workdir / "accept").glob(f"*/.factory/packages/{ctx.facts.get('name')}/tools.py"))
-    again = _rerun(invocation, scratch / "before", tools=tools)
+    again = _rerun(invocation, scratch / "before", tools=tools,
+                   smoke_elapsed_s=smoke_elapsed_s, smoke_timeout_s=smoke_timeout_s)
     if again is None:
         return "", [f"the before-run's check of the claim in `{knob}` could not be run again "
                     "(its folder is gone): confirm it ran"]
@@ -485,7 +521,8 @@ def _confirm(ctx: Any, before: outcomes.ClaimRun, afters: list[Path],
         after = outcomes.read_claim(path.parent.parent, outcomes.AFTER)
         if after is None or not after.deterministic or not after.invocation:
             continue
-        again = _rerun(after.invocation, scratch / "after", tools=tools)
+        again = _rerun(after.invocation, scratch / "after", tools=tools,
+                       smoke_elapsed_s=smoke_elapsed_s, smoke_timeout_s=smoke_timeout_s)
         if again is None:
             advice.append("the after-run's check could not be run again (its folder is "
                           "gone): confirm the result was checked")

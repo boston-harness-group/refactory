@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import importlib
 import json
+import os
 import re
 import threading
 from pathlib import Path
@@ -644,6 +645,47 @@ def _mode_smoke_items(mode: Any, receipt: dict[str, Any] | None = None) -> int:
     return SMOKE_ITEMS
 
 
+class _SandboxedRun:
+    """What `smoke` reads of a run, from `sandbox.smoke`'s payload; or the refusal that
+    stopped the smoke before it ran (``ran`` None, with the reason)."""
+
+    def __init__(self, ran: Any, *, error: str = "") -> None:
+        payload = (ran.payload or {}) if ran is not None and ran.ok else {}
+        self.exit_ok = bool(ran is not None and ran.ok and payload.get("exit_ok"))
+        self.error = error if ran is None or not ran.ok else ""
+        self.error = self.error or str(payload.get("error") or "")
+        if ran is not None and not ran.ok and not self.error:
+            self.error = ran.problem()
+        score = payload.get("score")
+        self.score = float(score) if isinstance(score, (int, float)) else 0.0
+        iterations = payload.get("iterations")
+        self.iterations = iterations if isinstance(iterations, int) else 0
+        # The spine writes the run's own ``item_records.json`` (`smoke` reads it then).
+        self.item_records: list[dict[str, Any]] = []
+
+
+def _loads_a_shielded_task(mode: Any, workdir: Path) -> bool:
+    """Whether a data node of ``mode`` binds a Task that is code of a package a model
+    wrote (`run_confine.task_package`): the walker would load it in this process, where
+    the import guard refuses it. A mode that cannot say is left to its run to report."""
+    from refactory_dsh import run_confine
+
+    try:
+        graph = mode.graph()
+    except Exception:  # noqa: BLE001 -- the run itself reports a mode it cannot read
+        return False
+    for node in graph.nodes.values():
+        if node.kind != "data":
+            continue
+        references = [node.task_ref] if node.task_ref else []
+        references += [str(ref) for ref
+                       in ((node.provenance or {}).get("component_task_refs") or {}).values()]
+        if any(run_confine.task_package(str(ref), workdir) is not None
+               for ref in references):
+            return True
+    return False
+
+
 def smoke(project: Path, identifier: str, *, model: bool = False, client: Any = None) -> dict[str, Any]:
     """Run one mode once, so a package can be checked rather than merely imported.
 
@@ -709,12 +751,35 @@ def smoke(project: Path, identifier: str, *, model: bool = False, client: Any = 
     smoke_items = _mode_smoke_items(mode, receipt)
     no_receipt = not receipt
     with tempfile.TemporaryDirectory(prefix="refactory-smoke-") as tmp:
-        if model or receipt:
-            from refactory_dsh.sandbox import smoke_sample
+        # A Task a model wrote is that package's own code. The walker below would load
+        # it in this process, which may hold the person's keys; the smoke that can run
+        # it is the sandboxed one create's check uses, whose spine runs the Task behind
+        # the shield (`items.main`: list, setup and verify each shielded).
+        if model and _loads_a_shielded_task(mode, Path(tmp)):
+            from refactory_dsh import run_confine, sandbox
 
-            sample = smoke_sample(mode, Path(tmp), smoke_items,
-                                  holdout=holdout, parts_manifest=parts_manifest)
-        result = mode.evaluate(Path(tmp), model=client, on_item=on_item)
+            context = client.context() if callable(getattr(client, "context", None)) else None
+            net_env: dict[str, str] = {}
+            _net = os.environ.get(run_confine.NETWORK_ENV)
+            if _net is not None:
+                net_env[run_confine.NETWORK_ENV] = _net
+            try:
+                ran = sandbox.smoke(
+                    identifier, Path(tmp), project=Path(project), model=True,
+                    model_context=context, smoke_items=smoke_items, holdout=holdout,
+                    parts_manifest=parts_manifest, env=net_env)
+            except (sandbox.SandboxError, run_confine.ConfinementRefused) as exc:
+                result = _SandboxedRun(None, error=str(exc))
+            else:
+                sample = ran.payload.get("sample") or {}
+                result = _SandboxedRun(ran)
+        else:
+            if model or receipt:
+                from refactory_dsh.sandbox import smoke_sample
+
+                sample = smoke_sample(mode, Path(tmp), smoke_items,
+                                      holdout=holdout, parts_manifest=parts_manifest)
+            result = mode.evaluate(Path(tmp), model=client, on_item=on_item)
         records = [record for record in (getattr(result, "item_records", None) or [])
                    if isinstance(record, dict)]
         if not records:

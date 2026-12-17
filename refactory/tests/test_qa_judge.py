@@ -466,8 +466,8 @@ def test_each_round_gets_its_own_reread(tmp_path):
 
 def test_a_verdict_still_unreadable_goes_on_with_a_note_the_pull_request_carries(tmp_path):
     """D3, R11: the judge's verdict unreadable again is not asked a third time. The
-    gate goes on with a note that acceptance was not judged; and the pull request does
-    not say the audit passed."""
+    gate delivers as a draft (not fully checked); the pull request does not say the
+    audit passed."""
     repo = git_repo(tmp_path / "repo")
     model = FakeModel(_answers(_round(
         _tool("built"),
@@ -478,8 +478,8 @@ def test_a_verdict_still_unreadable_goes_on_with_a_note_the_pull_request_carries
     assert result.exit_ok, result.error
     assert len(_prompts(model, OVERWATCH_JUDGE_MARK)) == 2
     assert not result.facts.get("review_attempts_used")
-    follow_ups = (run / "reviews/follow-ups.md").read_text()
-    assert "acceptance was not judged, so check each ask and correction by hand" in follow_ups
+    draft = result.facts.get("draft_delivery")
+    assert isinstance(draft, dict) and "could not be read" in draft.get("reason", "")
     body = (run / delivery.BODY).read_text()
     assert "- **Reviews:** not all review steps completed." in body
     assert "overwatch audit passed" not in body
@@ -684,8 +684,8 @@ MINOR = {"source": "code_reviewer", "where": "tool.py:3", "what": "no --quiet fl
 
 
 @pytest.mark.parametrize("item, back", [
-    (MINOR, False),
-    ({**MINOR, "severity": "medium"}, False),
+    (MINOR, True),
+    ({**MINOR, "severity": "medium"}, True),
     ({**MINOR, "severity": "high"}, True),
     ({**MINOR, "severity": "critical"}, True),
     ({**MINOR, "severity": "medium", "breaks": "ask"}, True),
@@ -695,9 +695,7 @@ MINOR = {"source": "code_reviewer", "where": "tool.py:3", "what": "no --quiet fl
     ({key: value for key, value in MINOR.items() if key != "severity"}, True),
 ])
 def test_only_what_holds_the_change_back_sends_it_back(tmp_path, item, back):
-    """The severity bar (remote-factory design-v2's rule): a redo goes back only for an
-    item that is critical or high, or breaks an ask, a correction or the health check.
-    Otherwise the change goes on and the items are follow-ups (R15)."""
+    """A defect blocks at any severity — a reproduced failure is never a follow-up."""
     ctx = _gate_ctx(tmp_path, overwatch_judgment("redo", must_fix=[item]))
     verdict = design_ops.gate_judges(ctx)
     assert str(verdict) == ("reloop" if back else "proceed")
@@ -723,20 +721,20 @@ TAUTOLOGY = {"source": "verifier", "where": "tests/test_pitfalls.py:394",
     ({**TAUTOLOGY, "severity": "high", "breaks": "none"}, False),
     ({**TAUTOLOGY, "kind": "docs", "severity": "high"}, False),
     ({**TAUTOLOGY, "kind": "style", "severity": "critical"}, False),
-    # An unbuilt ask, a failing check, and a high or critical product defect send it back.
+    # An unbuilt ask, a failing check, and any product defect send it back.
     ({**MINOR, "kind": "ask", "severity": "low"}, True),
     ({**MINOR, "kind": "check", "severity": "low"}, True),
     ({**MINOR, "kind": "defect", "severity": "high"}, True),
     ({**MINOR, "kind": "defect", "severity": "critical"}, True),
-    # Any other product defect is a follow-up, and a kind the judge misspells is a defect.
-    ({**MINOR, "kind": "defect", "severity": "medium"}, False),
+    # A defect blocks at any severity; a kind the judge misspells is a defect.
+    ({**MINOR, "kind": "defect", "severity": "medium"}, True),
     ({**MINOR, "kind": "refactor", "severity": "high"}, True),
 ])
 def test_a_must_fix_the_judge_labels_a_test_docs_or_style_nit_is_a_follow_up(
         tmp_path, monkeypatch, item, back):
-    """The send-back bar by `kind`: only an unbuilt ask, a failing check or a critical or
-    high product defect goes back. What the judge itself labels test, docs or style is a
-    follow-up the pull request lists, not a build round."""
+    """The send-back bar by `kind`: an unbuilt ask, a failing check, or any product defect
+    goes back. What the judge itself labels test, docs or style is a follow-up the pull
+    request lists, not a build round."""
     monkeypatch.setattr(evidence, "current_problems", lambda ctx, workers: [])
     ctx = _gate_ctx(tmp_path, overwatch_judgment("redo", must_fix=[item]))
     verdict = design_ops.gate_judges(ctx)
@@ -867,10 +865,12 @@ def test_the_tautology_does_not_block_on_the_spine_either(tmp_path, monkeypatch)
 
 
 def test_a_pass_lists_the_must_fix_items_it_left(tmp_path):
-    """R15: a pass that still names must-fix items lists them on the pull request."""
-    ctx = _gate_ctx(tmp_path, overwatch_judgment("pass", must_fix=[{**MINOR, "severity": "high"}]))
+    """R15: a pass with a non-blocking must-fix (kind=test) lists it as a follow-up.
+    A defect blocks at any severity, so only test/docs/style items can be listed."""
+    item = {**MINOR, "severity": "high", "kind": "test"}
+    ctx = _gate_ctx(tmp_path, overwatch_judgment("pass", must_fix=[item]))
     assert design_ops.gate_judges(ctx) == "proceed"
-    assert ("[code_reviewer] tool.py:3: no --quiet flag (why: nice to have) (high) "
+    assert ("[code_reviewer] tool.py:3: no --quiet flag (why: nice to have) (test, high) "
             "(the judge passed with this listed as must-fix)"
             in (tmp_path / "reviews/follow-ups.md").read_text())
 
@@ -904,33 +904,33 @@ def test_an_overwatch_redo_for_a_correction_tells_the_builder_which_and_why(tmp_
 
 
 def test_a_minor_overwatch_redo_goes_on_but_an_unmet_correction_still_goes_back(tmp_path):
-    """The severity bar applies to the overwatch's must-fix items, except that an unmet
-    correction always sends the change back."""
-    ctx = _gate_ctx(tmp_path, overwatch_judgment("redo", must_fix=[MINOR]))
+    """A redo with only test/docs/style items goes on; a defect blocks at any severity.
+    An unmet correction always sends the change back."""
+    nit = {**MINOR, "kind": "test"}
+    ctx = _gate_ctx(tmp_path, overwatch_judgment("redo", must_fix=[nit]))
     assert design_ops.gate_judges(ctx) == "proceed"
     assert "no --quiet flag" in (tmp_path / "reviews/follow-ups.md").read_text()
-    ctx = _gate_ctx(tmp_path, overwatch_judgment("redo", must_fix=[MINOR], corrections=[
+    ctx = _gate_ctx(tmp_path, overwatch_judgment("redo", must_fix=[nit], corrections=[
         {"id": "ledger-2", "met": False, "evidence": "e"}]))
     assert design_ops.gate_judges(ctx) == "reloop"
 
 
-def test_a_pass_lists_what_it_did_not_judge_and_the_must_fix_it_left(tmp_path, monkeypatch):
-    """R10, R16: a pass ships, and the pull request names every correction the overwatch
-    did not judge -- listed without a decision, or not listed at all -- and every must-fix
-    item it left."""
+def test_a_pass_lists_what_it_did_not_judge_as_follow_ups(tmp_path, monkeypatch):
+    """R10, R16: a pass with unjudged corrections proceeds — the builder cannot fix
+    the judge's omission. The unjudged corrections appear as follow-ups."""
     monkeypatch.setattr(evidence, "current_problems", lambda ctx, workers: [])
     ctx = _gate_ctx(tmp_path, overwatch_judgment(
-        "pass", must_fix=[{**MINOR, "severity": "high"}],
+        "pass", must_fix=[{**MINOR, "severity": "high", "kind": "test"}],
         corrections=[{"id": "ledger-2", "met": None, "evidence": "could not run it"}]))
     ctx.write_json(evidence.EVIDENCE, {"requirements": [
         {"id": "ledger-2", "kind": "correction", "text": "a"},
         {"id": "ledger-3", "kind": "constraint", "text": "b"}]})
-    assert design_ops.gate_judges(ctx) == "proceed"
-    follow_ups = (tmp_path / "reviews/follow-ups.md").read_text()
-    assert ("correction ledger-2: not judged — could not run it (the judge could not judge it)"
-            in follow_ups)
-    assert "correction ledger-3: the judge did not judge it" in follow_ups
-    assert "no --quiet flag" in follow_ups and "(the judge passed with this listed as must-fix)" in follow_ups
+    verdict = design_ops.gate_judges(ctx)
+    assert str(verdict) == "proceed"
+    from refactory_dsh.create_ops import follow_ups
+    items = follow_ups(ctx)
+    assert any("ledger-2" in item and "could not judge it" in item for item in items)
+    assert any("ledger-3" in item and "did not judge it" in item for item in items)
 
 
 def test_a_verdict_among_prose_is_read(tmp_path):
@@ -943,8 +943,7 @@ def test_a_verdict_among_prose_is_read(tmp_path):
 
 def test_an_unreadable_overwatch_verdict_is_read_again_then_goes_on_with_a_note(tmp_path):
     """Sending the builder back cannot repair a judge's file: it is read again once, and
-    then the change goes on, with the pull request saying acceptance was not judged and
-    what the overwatch wrote."""
+    then the change goes on as a draft (the verdict could not be read)."""
     ctx = _gate_ctx(tmp_path, "VERDICT: FAIL\nthe ask has no evidence")
     first = design_ops.read_overwatch(ctx)
     assert first == "reread" and "holds no JSON object" in first.reason
@@ -952,9 +951,8 @@ def test_an_unreadable_overwatch_verdict_is_read_again_then_goes_on_with_a_note(
     assert "overwatch-verdict.json holds no JSON object" in ctx.facts["overwatch_reread"]
     assert design_ops.read_overwatch(ctx) == "proceed"
     assert design_ops.gate_judges(ctx) == "proceed"
-    notes = (tmp_path / "reviews/follow-ups.md").read_text()
-    assert "acceptance was not judged" in notes
-    assert "It wrote: VERDICT: FAIL the ask has no evidence" in notes
+    draft = ctx.facts.get("draft_delivery")
+    assert isinstance(draft, dict) and "could not be read" in draft.get("reason", "")
     assert not ctx.facts.get("review_attempts_used")
 
 
@@ -1095,6 +1093,7 @@ def test_the_qa_tail_runs_node_by_node_on_the_spine(tmp_path, monkeypatch):
                       "what": "no evidence for the ask"}],
         "dismissed": [{"finding_id": "Q1", "source": "qa_director",
                        "finding": "quoted in prose", "why": "not an issue",
+                       "not_a_finding": True,
                        "rerun": "checked: not a real finding"}]}))
     code, out, err = _on_the_spine(run, monkeypatch, "read_overwatch", "gate", knobs)
     assert code == 0, err
@@ -1113,9 +1112,11 @@ def test_the_qa_tail_runs_node_by_node_on_the_spine(tmp_path, monkeypatch):
         "verdict": "pass", "must_fix": [], "follow_ups": [], "corrections": [],
         "dismissed": [{"finding_id": "R1", "source": "code_reviewer",
                        "finding": "quoted in prose", "why": "not an issue",
+                       "not_a_finding": True,
                        "rerun": "checked: not a real finding"},
                       {"finding_id": "Q1", "source": "qa_director",
                        "finding": "quoted in prose", "why": "not an issue",
+                       "not_a_finding": True,
                        "rerun": "checked: not a real finding"}]}))
     code, out, err = _gate_judges_on_the_spine(run, monkeypatch, knobs)
     assert code == 0, err
@@ -1283,15 +1284,21 @@ RERUN = "python -c 'import tool; tool.run([])' -> exit 0, prints built"
     # Dismissed on reading alone: not accounted for.
     (overwatch_judgment("pass", corrections=[]),
      ["R1"]),
-    # Re-run and recorded: it stands (accounted for).
+    # Not a finding, re-run and recorded: it stands (accounted for).
     (json.dumps({"verdict": "pass", "corrections": [],
-                 "dismissed": [{**DISMISSAL, "finding_id": "R1", "rerun": RERUN}]}),
+                 "dismissed": [{**DISMISSAL, "finding_id": "R1", "rerun": RERUN,
+                                "not_a_finding": True}]}),
      []),
     # Kept as must-fix: accounted for.
     (json.dumps({"verdict": "redo", "corrections": [],
                  "must_fix": [{"finding_id": "R1", "where": "tool.py:2",
                                "what": "crashes on an empty list"}]}),
      []),
+    # Re-run alone, without not_a_finding: NOT accounted for — the judge re-ran it but
+    # does not say it is not real (a reproduced failure called model behaviour).
+    (json.dumps({"verdict": "pass", "corrections": [],
+                 "dismissed": [{**DISMISSAL, "finding_id": "R1", "rerun": RERUN}]}),
+     ["R1"]),
     # Marked not_a_finding alone: NOT accounted for — a core finding needs evidence.
     (json.dumps({"verdict": "pass", "corrections": [],
                  "dismissed": [{**DISMISSAL, "finding_id": "R1", "not_a_finding": True}]}),
@@ -1319,7 +1326,7 @@ def test_a_dismissal_without_a_re_run_is_asked_again_then_sent_back(tmp_path, mo
 
 def test_a_dismissal_with_its_re_run_stands(tmp_path, monkeypatch):
     monkeypatch.setattr(evidence, "current_problems", lambda ctx, workers: [])
-    proven = [{**DISMISSAL, "finding_id": "R1", "rerun": RERUN}]
+    proven = [{**DISMISSAL, "finding_id": "R1", "rerun": RERUN, "not_a_finding": True}]
     ow = json.dumps({"verdict": "pass", "corrections": [], "dismissed": proven})
     ctx = _core_ctx(tmp_path, ow)
     findings = design_ops.design_findings(ctx)
@@ -1355,14 +1362,11 @@ def _dismissed_gate_ctx(tmp_path, dismissed_items, monkeypatch):
     return ctx
 
 
-def test_demoted_blocking_finding_recorded_in_dismissed_fact(tmp_path, monkeypatch):
-    """A demoted BLOCKING finding (demoted_to + rerun) is recorded in dismissed_blocking."""
+def test_demoted_blocking_finding_is_unaccounted(tmp_path, monkeypatch):
+    """A demotion does not account for a real finding — it goes back as must_fix."""
     item = {**DISMISSAL, "finding_id": "R1", "rerun": RERUN, "demoted_to": "follow-up"}
     ctx = _dismissed_gate_ctx(tmp_path, [item], monkeypatch)
-    assert design_ops.gate_judges(ctx) == "proceed"
-    dismissed = ctx.facts.get("dismissed_blocking", [])
-    assert len(dismissed) == 1
-    assert "crashes on an empty list" in dismissed[0]["finding"]
+    assert design_ops.gate_judges(ctx) == "reloop"
 
 
 def test_not_a_finding_blocking_recorded_in_dismissed_fact(tmp_path, monkeypatch):
@@ -1378,7 +1382,7 @@ def test_nit_dismissal_not_recorded(tmp_path, monkeypatch):
     """A dismissed nit (finding_id not in the round's BLOCKING findings) is not recorded."""
     nit = {"source": "code_reviewer", "finding": "style nit",
            "why": "not important", "finding_id": "X99", "rerun": RERUN}
-    blocking = {**DISMISSAL, "finding_id": "R1", "rerun": RERUN}
+    blocking = {**DISMISSAL, "finding_id": "R1", "rerun": RERUN, "not_a_finding": True}
     ctx = _dismissed_gate_ctx(tmp_path, [blocking, nit], monkeypatch)
     assert design_ops.gate_judges(ctx) == "proceed"
     dismissed = ctx.facts.get("dismissed_blocking", [])
@@ -1386,11 +1390,12 @@ def test_nit_dismissal_not_recorded(tmp_path, monkeypatch):
     assert "crashes on an empty list" in dismissed[0]["finding"]
 
 
-def test_dismissed_finding_reaches_delivery_readme(tmp_path, monkeypatch):
-    """End-to-end: gate_judges sets the fact, _deliver_draft writes it to the README."""
+def test_set_aside_finding_excluded_from_draft_readme(tmp_path, monkeypatch):
+    """A set-aside finding (not_a_finding, re-ran) is not still open: it does not appear
+    in the draft delivery's Known Issues (#1023)."""
     from refactory_dsh import package_delivery
 
-    item = {**DISMISSAL, "finding_id": "R1", "rerun": RERUN}
+    item = {**DISMISSAL, "finding_id": "R1", "rerun": RERUN, "not_a_finding": True}
     ctx = _dismissed_gate_ctx(tmp_path, [item], monkeypatch)
     assert design_ops.gate_judges(ctx) == "proceed"
     assert ctx.facts.get("dismissed_blocking")
@@ -1404,9 +1409,7 @@ def test_dismissed_finding_reaches_delivery_readme(tmp_path, monkeypatch):
         found=None, commit="abc123", kept="kept",
         shared=tmp_path / "shared")
     readme = (package / "README.md").read_text()
-    assert "Dismissed review findings" in readme
-    assert "crashes on an empty list" in readme
-    assert "the list is never empty" in readme
+    assert "Dismissed review findings" not in readme, f"set-aside appeared:\n{readme}"
     assert readme.startswith("# pkg")
 
 
@@ -1427,17 +1430,14 @@ def test_send_back_clears_dismissed_fact(tmp_path, monkeypatch):
     assert ctx.facts.get("dismissed_blocking") == []
 
 
-def test_dismissed_finding_reaches_installed_package_readme(tmp_path, monkeypatch):
-    """End-to-end through install_package: a dismissed BLOCKING finding reaches
-    the installed package's README via the hook at package_delivery.py ~354-356."""
+def _install_with_dismissed(tmp_path, monkeypatch, dismissed_blocking):
+    """Install a package with given dismissed_blocking items; return the installed README."""
     from types import SimpleNamespace
     from refactory_dsh import package_delivery, package_contract, registry
     from refactory_dsh import adversarial, graph_op
 
-    item = {**DISMISSAL, "finding_id": "R1", "rerun": RERUN}
-    ctx = _dismissed_gate_ctx(tmp_path, [item], monkeypatch)
-    assert design_ops.gate_judges(ctx) == "proceed"
-    assert ctx.facts.get("dismissed_blocking")
+    ctx = _gate_ctx(tmp_path, overwatch_judgment("pass"))
+    ctx.set_fact("dismissed_blocking", dismissed_blocking)
 
     project = tmp_path / "project"
     project.mkdir()
@@ -1509,6 +1509,23 @@ def test_dismissed_finding_reaches_installed_package_readme(tmp_path, monkeypatc
     result = package_delivery.install_package(ctx)
     assert result["install_result"] == package_delivery.INSTALLED
     assert captured_pkg, "swap_in was never called"
-    readme = captured_pkg[0]
-    assert "Dismissed review findings" in readme, f"README:\n{readme}"
-    assert "crashes on an empty list" in readme
+    return captured_pkg[0]
+
+
+def test_set_aside_finding_does_not_reach_installed_package_readme(tmp_path, monkeypatch):
+    """A finding set aside (not_a_finding, re-ran) is not open: it does not appear in
+    the installed package's Known Issues (#1023)."""
+    dismissed = [{"finding": CORE, "why": "the list is never empty",
+                  "rerun": RERUN, "not_a_finding": True, "demoted_to": ""}]
+    readme = _install_with_dismissed(tmp_path, monkeypatch, dismissed)
+    assert "Known Issues" not in readme, f"README:\n{readme}"
+    assert "Dismissed" not in readme, f"README:\n{readme}"
+
+
+def test_install_strips_known_issues_regardless_of_dismissed(tmp_path, monkeypatch):
+    """The install path strips Known Issues — dismissed_blocking items do not add them
+    back because only setup_failed evidence produces not_run."""
+    dismissed = [{"finding": CORE, "why": "demoted to follow-up",
+                  "rerun": RERUN, "not_a_finding": False, "demoted_to": "follow-up"}]
+    readme = _install_with_dismissed(tmp_path, monkeypatch, dismissed)
+    assert "Known Issues" not in readme, f"README:\n{readme}"

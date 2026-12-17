@@ -2546,6 +2546,8 @@ def _full_check(ctx: Any, command: str, check_timeout: int, prev_record: dict[st
         # The package check's own receipts, as the smoke gate recorded them.
         outcome.update(smoke=ctx.read_json("smoke.json", {}) or {},
                        revision=ctx.read_json("revision.json", None))
+        if result.payload.get("gate"):
+            outcome["gate"] = result.payload["gate"]
         if result.payload.get("reused_from"):
             # The smoke and the empty-input run were the self-check's, on the same commit.
             outcome["reused_from"] = result.payload["reused_from"]
@@ -2832,6 +2834,10 @@ def _full_check(ctx: Any, command: str, check_timeout: int, prev_record: dict[st
         if base_note not in check_txt:
             ctx.write_text("check.txt", check_txt.rstrip() + "\n\n" + base_note + "\n")
 
+    # The send-back's gate, for the builder: one line, added here, after the failure was
+    # classified and its history recorded, so nothing reads it as part of what failed.
+    detail = _with_gate(detail, str(outcome.get("gate") or ""))
+
     # Record exactly what the builder will be given (feedback re-fill reads it).
     _inherited_list = sorted(filtered.inherited) if found is not None else []
     _base_reset_list = getattr(ctx, '_base_reset', [])
@@ -2969,6 +2975,17 @@ def _script_import_probe(ctx: Any) -> str | None:
     root = Path(found.path)
     changed = base_check._all_changed_files(root, found.base)
     return probe_script_imports(root, changed)
+
+
+def _with_gate(text: str, gate: str) -> str:
+    """``text``, a package run's send-back, led by the line that names its one gate
+    (`package_check.gate_line`); as it is without a gate (design's own runs have none)."""
+    from refactory_dsh import package_check
+
+    if not gate:
+        return text
+    return (package_check.gate_line(gate) + "\n\n"
+            + package_check.without_gate_line(text).lstrip("\n"))
 
 
 def _set_validation(ctx: Any, text: str) -> None:
@@ -3246,7 +3263,8 @@ def _package_self_check(ctx: Any, command: str, prev_record: dict[str, Any],
         problems = package_check.self_check(ctx, f"{attempt}{package_check.SELF_CHECK}")
         result = SimpleNamespace(
             ok=not problems, stdout=package_check.problems_text(problems) if problems else "",
-            payload={"stage": "structure" if problems else "pass"})
+            payload={"stage": "structure", "gate": package_check.structural_gate(problems)}
+            if problems else {"stage": "pass"})
     else:
         result = package_check.check(ctx, attempt=f"{attempt}{package_check.SELF_CHECK}")
     elapsed = round(time.monotonic() - started, 3)
@@ -3259,6 +3277,7 @@ def _package_self_check(ctx: Any, command: str, prev_record: dict[str, Any],
     payload = result.payload or {}
     prepass_failed = bool(payload.get("prepass"))
     prepass_elapsed = payload.get("prepass_elapsed_s")
+    gate = str(payload.get("gate") or "")
     entry: dict[str, Any] = {
         "attempt": int(ctx.facts.get("attempts_used", 0)) + 1,
         "commit": str(ctx.facts.get("commit") or ""), "fixups_before": _fixups_used(ctx),
@@ -3267,6 +3286,7 @@ def _package_self_check(ctx: Any, command: str, prev_record: dict[str, Any],
         "notes": [FIX_ROUND_STRUCTURE] if ctx.facts.get("fix_round") == "review" else [],
         "limit_s": 0,
         "duration_s": elapsed, "timings": [], "stage": stage,
+        **({"gate": gate} if gate else {}),
         **({"prepass_failed": True, "prepass_elapsed_s": prepass_elapsed}
            if prepass_failed else {})}
     if result.ok:
@@ -3450,7 +3470,7 @@ def _settle_self_check(ctx: Any, prepass: Any, entry: dict[str, Any], *, base: s
             # The base's failures stay out of what the next check counts as this change's.
             prior = {**prev_record,
                      "inherited": sorted({*prev_record.get("inherited", []), *inherited})}
-            said = [prepass.digest_text, unparsed,
+            said = [_fixup_gate(ctx, entry, not_built), prepass.digest_text, unparsed,
                     "\n".join(["Asks and corrections the early asks judge found not built:",
                                *_not_built_lines(not_built)]) if not_built else ""]
             stop = replace(prepass, digest_text="\n\n".join(part for part in said if part),
@@ -3617,6 +3637,15 @@ def _inline_no_progress(ctx: Any, entry: dict[str, Any]) -> bool:
     return False
 
 
+def _fixup_gate(ctx: Any, entry: dict[str, Any], not_built: Any) -> str:
+    """The gate line of a package run's self-check fix-up; empty in design's own runs."""
+    from refactory_dsh import package_check
+
+    if not _package(ctx):
+        return ""
+    return package_check.gate_line(str(entry.get("gate") or "") or ("REVIEW" if not_built else ""))
+
+
 def _inline_self_check_fixup(ctx: Any, prepass: Any, entry: dict[str, Any], *, base: str,
                               not_built: list[dict[str, Any]] = (), unparsed: str = "") -> Verdict:
     """The package self-check's exit-condition loop: send the finding back to emit directly,
@@ -3633,6 +3662,10 @@ def _inline_self_check_fixup(ctx: Any, prepass: Any, entry: dict[str, Any], *, b
                      "not built")
     lead = (f"self-check: {'; '.join(found)}. Fix and emit again; "
             "the check runs before the stop completes.")
+    # One gate a send-back (`package_check.GATES`): the check's own, or REVIEW when only
+    # the early asks judge found something.
+    gate = _fixup_gate(ctx, entry, not_built)
+    lead = lead + ("\n" + gate if gate else "")
     parts = [lead]
     if prepass.failing_ids:
         parts += ["", *(f"- {test_id}" for test_id in prepass.failing_ids)]
@@ -3698,6 +3731,10 @@ def _self_check_fixup(ctx: Any, prepass: Any, entry: dict[str, Any], number: int
                      "not built")
     lead = (f"self-check fix-up {number} of {allowed}: {'; '.join(found)}, before any review "
             "ran. Fix them and emit again; this attempt is not spent.")
+    # One gate a send-back (`package_check.GATES`): the check's own, or REVIEW when only
+    # the early asks judge found something.
+    gate = _fixup_gate(ctx, entry, not_built)
+    lead = lead + ("\n" + gate if gate else "")
     parts = [lead]
     if prepass.failing_ids:
         parts += ["", *(f"- {test_id}" for test_id in prepass.failing_ids)]
@@ -3774,6 +3811,14 @@ def _record_check_verdict(ctx: Any, attempt: str, verdict: Any) -> None:
         data["charged"] = sorted(
             tid for tid, reason in cr["reasons"].items() if tid not in excused_set
         )
+    ctx.write_json(CHECK_VERDICT, data)
+
+
+def _mark_check_sendback(ctx: Any) -> None:
+    """Record in CHECK_VERDICT that gate_check sent the builder back despite the check
+    passing (input damage during the review round)."""
+    data = ctx.read_json(CHECK_VERDICT, {}) if ctx.exists(CHECK_VERDICT) else {}
+    data["sendback"] = True
     ctx.write_json(CHECK_VERDICT, data)
 
 
@@ -3889,9 +3934,11 @@ def _gate_check(ctx: Any) -> Any:
         label = str(decided.get("verdict") or "")
         if label == "proceed" and not damaged:
             return "proceed"
+        if label == "proceed" and damaged:
+            _mark_check_sendback(ctx)
         # Check failed — compose combined send-back.
         reason = str(decided.get("reason") or "") if label != "proceed" else ""
-        return _gate_check_combined_sendback(ctx, "\n\n".join(filter(None, (reason, damaged))))
+        return _gate_check_combined_sendback(ctx, _check_and_damage(reason, damaged))
     validation = (ctx.read_json(evidence.EVIDENCE, {}) if ctx.exists(evidence.EVIDENCE)
                   else {}).get("validation", {})
     if (validation.get("status") == "skipped" and validation.get("source") == "person"
@@ -3907,8 +3954,18 @@ def _gate_check(ctx: Any) -> Any:
     damaged = _reviews_input_damage(ctx, attempt)
     if str(verdict) == "proceed" and not damaged:
         return "proceed"
+    if str(verdict) == "proceed" and damaged:
+        _mark_check_sendback(ctx)
     reason = (getattr(verdict, "reason", "") or str(verdict)) if str(verdict) != "proceed" else ""
-    return _gate_check_combined_sendback(ctx, "\n\n".join(filter(None, (reason, damaged))))
+    return _gate_check_combined_sendback(ctx, _check_and_damage(reason, damaged))
+
+
+def _check_and_damage(reason: str, damaged: str) -> str:
+    """The failed check's send-back and what the review round wrote into the person's
+    input, as one text. A write into the input makes the send-back's one gate SAFE,
+    whatever the check's own was (`package_check.GATES`: SAFE comes first)."""
+    said = "\n\n".join(filter(None, (reason, damaged)))
+    return _with_gate(said, "SAFE") if damaged else said
 
 
 def _reviews_input_damage(ctx: Any, attempt: str) -> str:
@@ -4015,7 +4072,9 @@ def _gate_check_combined_sendback(ctx: Any, check_reason: str) -> Any:
     count = int(ctx.facts.get("combined_sendback_count") or 0) + 1
     ctx.set_fact("combined_sendback_count", count)
     from refactory_dsh import repair_budget
-    test_ids = repair_budget.finding_ids_from_text(check_reason, source="chk")
+    from refactory_dsh import package_check
+    test_ids = repair_budget.finding_ids_from_text(
+        package_check.without_gate_line(check_reason), source="chk")
     review_ids = [f"rev:{repair_budget.content_id(f)}" for f in review_findings]
     finding_ids = test_ids + review_ids
     if count >= _combined_sendback_bound(ctx) or not finish.allows_round(ctx, finding_ids):
@@ -4209,24 +4268,6 @@ def _guardedness_exemptions(ctx: Any) -> set[str]:
                 idx = bullet_text.find(' — ')
                 exempted.add(bullet_text[:idx].strip() if idx >= 0 else bullet_text.split()[0] if bullet_text else "")
 
-    try:
-        found = worktree.recorded(ctx.workdir)
-        if found is not None:
-            guardedness = ctx.read_json("test-guardedness.json", {}) if ctx.exists("test-guardedness.json") else {}
-            for result in guardedness.get("results", []):
-                if result.get("guarding") is False and result.get("file_level") != "cannot_run_on_base":
-                    tf = result.get("file", "")
-                    tf_path = Path(found.path) / tf
-                    if tf_path.is_file():
-                        try:
-                            content = tf_path.read_text(errors="replace")
-                            if _re.search(r'#\s*guardedness-exempt:', content):
-                                exempted.add(tf)
-                        except OSError:
-                            pass
-    except (ValueError, AttributeError):
-        pass
-
     return exempted
 
 
@@ -4299,10 +4340,8 @@ def enforce_guardedness(ctx: Any) -> list[str]:
     ``relaxed_advisory`` in ``test-guardedness.json`` by ``_write_relaxed_advisory``
     (called before the evidence receipt is taken), never returned here.
 
-    Exemptions come from two sources:
-
-    1. design.md's ``## Test guardedness exemptions`` section (full mode).
-    2. A ``# guardedness-exempt: <reason>`` comment in the test file itself.
+    Exemptions come from design.md's ``## Test guardedness exemptions`` section
+    (full mode).
 
     ``cannot_run_on_base`` files (collection error on the base, typically
     because they import newly-added code) are excluded: they are not
@@ -4924,14 +4963,6 @@ def _read_judge(ctx: Any, name: str, verdicts: tuple[str, ...], *, who: str,
                         + (", also when it was asked again" if allowed else ""))
 
 
-def _quoting(ctx: Any, note: str, name: str) -> str:
-    """``note``, then what the judge wrote, so a reader of the pull request sees it."""
-    from refactory_dsh import judges
-
-    said = judges.excerpt(ctx, name)
-    return note + (f". It wrote: {said}" if said else "")
-
-
 def _unverified_follow_ups(ctx: Any) -> list[str]:
     """The requirements nothing verified, as follow-ups for the pull request (C52).
 
@@ -4988,16 +5019,16 @@ def _probe_findings(text: str) -> list[str]:
 
 
 #: An ask's verdict in a package review, as the reviewers are told to write it: upper case.
-_VERDICT = _re.compile(r"\bNOT\s+(MET|VERIFIED)\b")
+_VERDICT = _re.compile(r"\bNOT[\s_-]+(MET|VERIFIED)\b")
 #: A count or a denial of verdicts, not one: "NOT MET: 0 asks". It is one only when the
 #: line ends there: "NOT MET: 0 rows are written" and "NOT VERIFIED: nothing ran it" give
 #: an ask's verdict.
-_DENIED_AFTER = _re.compile(r"\bNOT\s+(?:MET|VERIFIED)\b\W*(?:0|none|nothing)(?:\s+asks?)?\W*$",
+_DENIED_AFTER = _re.compile(r"\bNOT[\s_-]+(?:MET|VERIFIED)\b\W*(?:0|none|nothing)(?:\s+asks?)?\W*$",
                             _re.IGNORECASE)
 #: A denial before the verdict: "none NOT MET", "Nothing was NOT MET". It is one only in a
 #: line of at most `_DENIAL_WORDS` words besides the verdict: an ask may begin the same way
 #: ("no output on empty input NOT MET").
-_DENIED_BEFORE = _re.compile(r"\b(?:none|no|nothing|0)\b[^.;:|]*\bNOT\s+(?:MET|VERIFIED)\b",
+_DENIED_BEFORE = _re.compile(r"\b(?:none|no|nothing|0)\b[^.;:|]*\bNOT[\s_-]+(?:MET|VERIFIED)\b",
                              _re.IGNORECASE)
 _DENIAL_WORDS = 4
 
@@ -5077,10 +5108,8 @@ def design_findings(ctx: Any) -> list[dict[str, str]]:
             if probe_fail not in core_set:
                 core.append(probe_fail)
                 core_set.add(probe_fail)
+        asked = set().union(*(_asks(item.splitlines()[0]) for item in core)) if core else set()
         if _package(ctx):
-            # One finding an ask: a verdict a blocking line or a failed probe already
-            # holds, or that names an ask another verdict line named, is not listed twice.
-            asked = set().union(*(_asks(item.splitlines()[0]) for item in core)) if core else set()
             for verdict in verdict_findings(text):
                 if any(verdict in item or item.splitlines()[0] in verdict for item in core) \
                         or _asks(verdict) & asked:
@@ -5094,7 +5123,7 @@ def design_findings(ctx: Any) -> list[dict[str, str]]:
 
 def _receipt_findings(ctx: Any) -> list[dict[str, str]]:
     """The round's findings the platform's own receipts hold, whatever a review wrote."""
-    return _live_run_findings(ctx) + _platform_case_findings(ctx)
+    return _live_run_findings(ctx) + _platform_case_findings(ctx) + _smoke_findings(ctx)
 
 
 def _platform_case_findings(ctx: Any) -> list[dict[str, str]]:
@@ -5134,17 +5163,18 @@ def _dispute_findings(ctx: Any) -> list[dict[str, str]]:
              "text": (f"BLOCKING: {entry['file']}: the builder {entry['changed']} the "
                       f"adversarial case {name!r}, which found a defect: {entry['why']} "
                       f"(evidence: {entry['evidence']}). ACCEPT the change by setting this "
-                      "aside with the check you re-ran (it stands); REJECT it by keeping it "
-                      "as must-fix (the builder puts the case back and fixes the mode)")}
+                      "aside as `not_a_finding` with the check you re-ran (it stands); "
+                      "REJECT it by keeping it as must-fix (the builder puts the case back "
+                      "and fixes the mode)")}
             for number, (name, entry) in enumerate(sorted(disputed.items()), 1)]
 
 
 def _rule_disputes(ctx: Any, ow: Any) -> tuple[list[dict[str, str]], list[dict[str, str]]]:
     """Record the rulings on the round's disputes (`_dispute_findings`), as the reviews made
-    them and the judge's verdict accounts for them: one the judge sets aside with a re-run
-    is accepted (`adversarial.ACCEPTED`), one it keeps as must-fix is rejected. Returns
-    ``(rejected, unruled)``: the must-fix items of the rejected ones, which always go back to
-    the builder, and the disputes it left without a ruling (`_unruled_draft`)."""
+    them and the judge's verdict accounts for them: one the judge sets aside
+    (`judges.sets_aside`) is accepted (`adversarial.ACCEPTED`), one it keeps as must-fix is
+    rejected. Returns ``(rejected, unruled)``: the must-fix items of the rejected ones, which
+    always go back to the builder, and the disputes it left without a ruling (`_unruled_draft`)."""
     from refactory_dsh import adversarial, judges
 
     disputes = [item for item in _round_findings(ctx) if item.get("case")]
@@ -5154,7 +5184,7 @@ def _rule_disputes(ctx: Any, ow: Any) -> tuple[list[dict[str, str]], list[dict[s
             for item in (ow.must_fix if ow is not None else ()) if judges.blocks(item)}
     set_aside = {str(item.get("finding_id") or "").strip(): item
                  for item in (ow.dismissed if ow is not None else ())
-                 if str(item.get("rerun") or "").strip()}
+                 if judges.sets_aside(item)}
     rejected: list[dict[str, str]] = []
     unruled: list[dict[str, str]] = []
     for item in disputes:
@@ -5201,6 +5231,70 @@ def _live_run_findings(ctx: Any) -> list[dict[str, str]]:
                       f"{qa_cases.brief(row.get('error') or 'no error given', ctx.workdir)}; "
                       f"expected: {qa_cases.brief(row.get('expect'), ctx.workdir)}")}
             for number, row in enumerate(rows, 1)]
+
+
+def _smoke_findings(ctx: Any) -> list[dict[str, str]]:
+    """The smoke's failed items as findings the judge must account for: ``S1``... for one
+    that ran but scored below full (kept as must_fix, or demoted with a non-blocking
+    ``kind`` to a known issue the delivery shows).  ``S*`` may not be set aside as not a
+    finding.  Harness incidents and harness timeouts are the platform's failures, not the
+    package's.
+
+    An unscored mode (``scored`` false) has no per-item findings: its placeholder score of
+    0.0 is not a failure.  A missing ``item_records.json`` means no per-item findings (the
+    file is absent whenever the mode has no Task-bound data node); only a file that exists
+    but cannot be parsed produces a blocking ``S1``.
+
+    ``E*`` (crash) is unreachable in production: ``run_smoke`` sets ``ok=False`` whenever a
+    non-excluded record has ``error_text``, and this function returns ``[]`` when ``ok`` is
+    false.  The existing smoke-failure path handles crashes."""
+    import sys
+
+    from refactory_dsh.items import harness_incident
+    from refactory_dsh.optim.request.items import harness_timeout
+
+    smoke = ctx.read_json("smoke.json", {}) if ctx.exists("smoke.json") else {}
+    if not isinstance(smoke, dict) or not smoke.get("ok"):
+        return []
+    if not smoke.get("scored", True):
+        return []
+    try:
+        score = float(smoke["score"])
+    except (KeyError, TypeError, ValueError):
+        return []
+    if score >= 1.0:
+        return []
+    excluded = set((smoke.get("incident_reruns") or {}).get("excluded") or [])
+    path = Path(str(smoke.get("workdir") or "")) / "item_records.json"
+    try:
+        records = json.loads(path.read_text()) if smoke.get("workdir") else None
+    except OSError:
+        records = None
+    except ValueError as exc:
+        print(f"smoke findings: cannot parse {path}: {exc}", file=sys.stderr)
+        records = "corrupt"
+    if records == "corrupt":
+        return [{"id": "S1", "source": "smoke",
+                 "text": f"BLOCKING: smoke.json: the smoke scored {score} (below full); "
+                         "its per-item records could not be parsed"}]
+    if not isinstance(records, list):
+        return []
+    low: list[dict[str, Any]] = []
+    for r in records:
+        if (not isinstance(r, dict) or str(r.get("id", "")) in excluded
+                or harness_incident(r) or harness_timeout(r)):
+            continue
+        try:
+            item_score = None if r.get("score") is None else float(r["score"])
+        except (TypeError, ValueError):
+            item_score = None
+        if item_score is not None and item_score < 1.0:
+            low.append(r)
+    return [{"id": f"S{n}", "source": "smoke",
+             "text": f"BLOCKING: smoke.json: smoke item {r.get('id', '?')} scored "
+                     f"{r.get('score')} (keep as must_fix, or demote with `kind` `test` "
+                     "to a known issue)"}
+            for n, r in enumerate(low, 1)]
 
 
 def _findings_section(findings: list[dict[str, str]]) -> str:
@@ -5264,11 +5358,16 @@ def read_overwatch(ctx: Any) -> Any:
         used, allowed = int(ctx.facts.get(count) or 0), int(ctx.knob("judge_rereads", 1))
         if left and used < allowed:
             ctx.set_fact(count, used + 1)
+            receipt = {item["id"] for item in left if item["id"][:1] in ("L", "S", "E")}
             ctx.set_fact(prompt_fact, (
                 f"\n## Your last verdict left findings unaccounted for\nThese findings are "
-                f"in no must_fix item, and in no `dismissed` entry with the check you re-ran "
-                f"(or `not_a_finding`). Account for each by its `finding_id`, then write "
-                f"`{judges.OVERWATCH_VERDICT}` again.\n"
+                f"in no must_fix item, and in no `dismissed` entry that marks it "
+                f"`not_a_finding` with the check you re-ran. Account for each by its "
+                f"`finding_id`. "
+                + ("Receipt findings (" + ", ".join(sorted(receipt))
+                   + ") cannot be set aside: keep them as must_fix. "
+                   if receipt else "")
+                + f"Then write `{judges.OVERWATCH_VERDICT}` again.\n"
                 + "".join(f"- {item['id']}: {item['text']}\n" for item in left)))
             reason = f"the judge left {len(left)} finding(s) unaccounted for"
             ctx.write_text(status, f"reread: {reason}\n")
@@ -5322,8 +5421,7 @@ def _held_suffix(judgment: Any) -> str:
     """What a must-fix item that holds nothing back says on the pull request."""
     if judgment.verdict == "redo":
         return (" (the judge asked for a redo, but nothing it named holds the change back: no "
-                "unbuilt ask or correction, no failing check, no critical or high defect in "
-                "product code)")
+                "unbuilt ask or correction, no failing check, no product defect)")
     return " (the judge passed with this listed as must-fix)"
 
 
@@ -5377,6 +5475,32 @@ def _fix_round(ctx: Any, items: list[dict[str, str]], *, others: list[str]) -> t
     _set_facts(ctx, fix_tier.facts_for(items, base=str(ctx.facts.get("commit") or ""))
                if narrow else fix_tier.cleared(resume=True))
     return narrow, why
+
+
+def _split_correction_map(reqs: list[dict[str, Any]]) -> dict[str, str | None]:
+    """Build a {compound_id → item_text} map from correction requirements.
+
+    Single-item corrections map to ``{req_id: None}``.  Multi-item corrections
+    map each marker item to ``{req_id#n: item_text}`` (1-based).  A non-heading
+    lead-in before the first marker gets ``{req_id#0: text}`` so the gate checks
+    it; trailing text after the list gets the next number.
+    """
+    from refactory_dsh import judges
+
+    result: dict[str, str | None] = {}
+    for req in reqs:
+        items = judges.split_correction_items(req.get("text", ""))
+        if len(items) == 1:
+            result[req["id"]] = None
+        else:
+            marker_idx = 1
+            for item_text in items:
+                if marker_idx == 1 and not judges.starts_with_marker(item_text):
+                    result[f"{req['id']}#0"] = item_text
+                else:
+                    result[f"{req['id']}#{marker_idx}"] = item_text
+                    marker_idx += 1
+    return result
 
 
 def gate_judges(ctx: Any) -> Any:
@@ -5444,31 +5568,76 @@ def gate_judges(ctx: Any) -> Any:
     rejected, unruled = _rule_disputes(ctx, ow)
     disputed = {item["id"] for item in unruled}
     rejected_ids = {item.get("finding_id") for item in rejected}
-    blocking = [*(item for item in (ow.blocking if ow is not None and ow.verdict == "redo" else [])
+    blocking = [*(item for item in (ow.blocking if ow is not None else [])
                   if item.get("finding_id") not in rejected_ids),
                 *_kept_findings([item for item in _unaccounted(ctx, ow)
                                  if item["id"] not in disputed]),
                 *rejected]
-    unmet = list(ow.unmet) if ow is not None else []
-    unjudged = list(ow.unjudged) if ow is not None and ow.verdict == "redo" else []
+    # ── per-item correction tracking (split in code, not by the model) ──
+    correction_reqs = [item for item in (ctx.read_json(evidence.EVIDENCE, {}) or {}).get("requirements", [])
+                       if isinstance(item, dict) and item.get("kind") in ("correction", "constraint")]
+    correction_items = _split_correction_map(correction_reqs)
+    raw_judged_ids = {item["id"] for item in (ow.corrections if ow is not None else ())}
+    # Annotate model's corrections with the code-split item text
+    annotated_corrections: list[dict[str, Any]] = []
+    for item in (ow.corrections if ow is not None else ()):
+        split_text = correction_items.get(item["id"])
+        annotated_corrections.append({**item, "item_text": split_text} if split_text else dict(item))
+    # Add not-judged entries for split items the model did not judge individually;
+    # only when a verdict exists — without one, read_overwatch re-asks the judge.
+    if ow is not None:
+        for cid, split_text in correction_items.items():
+            if "#" not in cid:
+                continue
+            if cid not in raw_judged_ids:
+                annotated_corrections.append({"id": cid, "met": None, "item_text": split_text,
+                                              "evidence": ""})
+    unmet = [item for item in annotated_corrections if item.get("met") is False]
+    unjudged_model = ([item for item in annotated_corrections if item.get("met") is None]
+                      if ow is not None and ow.verdict == "redo" else [])
+    unjudged_items = [item for item in annotated_corrections
+                      if item.get("met") is None and "#" in str(item.get("id", ""))]
+    unjudged = list({item["id"]: item for item in (*unjudged_model, *unjudged_items)}.values())
+    # ── evidence map: only status=="fail" rows block ──
+    audit_fail: list[str] = []
+    if ow is not None and ctx.exists(evidence.AUDIT):
+        audit = ctx.read_json(evidence.AUDIT, {})
+        for row in (audit.get("requirements", []) if isinstance(audit, dict) else []):
+            if isinstance(row, dict) and row.get("status") == "fail":
+                audit_fail.append(
+                    f"evidence map: {row.get('id', '?')}: required evidence is failed: "
+                    f"{row.get('reason', 'no supporting evidence')}")
     lines = [*structural, *(judges.must_fix_line(item) for item in blocking),
-             *(f"correction {judges.correction_line(item)}" for item in (*unmet, *unjudged))]
+             *(f"correction {judges.correction_line(item)}" for item in (*unmet, *unjudged)),
+             *audit_fail]
     _note_unresolved(ctx, QA_UNRESOLVED, "gate", structural)
     _note_unresolved(ctx, OVERWATCH_UNRESOLVED, _JUDGE, lines[len(structural):])
 
-    unread = (_quoting(ctx, note + "; acceptance was not judged, so check each ask and "
-                       "correction by hand", judges.OVERWATCH_VERDICT) if ow is None else "")
-    required = [item["id"] for item in (ctx.read_json(evidence.EVIDENCE, {}) or {}).get("requirements", [])
-                if isinstance(item, dict) and item.get("kind") in ("correction", "constraint")]
-    judged = {item["id"] for item in (ow.corrections if ow is not None else ())}
+    required = [req["id"] for req in correction_reqs]
+    judged = raw_judged_ids | {cid.split("#")[0] for cid in raw_judged_ids if "#" in cid}
+    unjudged_ids = {item["id"] for item in unjudged}
+    pass_unjudged = [item for item in annotated_corrections
+                     if item.get("met") is None and "#" not in str(item.get("id", ""))
+                     and item.get("id") not in unjudged_ids]
+    unjudged_required = [key for key in required if key not in judged] if ow is not None else []
+    from refactory_dsh.create_ops import blocking_findings, split_core
+    non_core_follow: list[str] = []
+    judge_follow = set(ow.follow_ups if ow is not None else ())
+    for name, source, _ in _FINDING_SOURCES:
+        if ctx.exists(name):
+            _, non_core = split_core(blocking_findings(ctx.read_text(name)))
+            for finding in non_core:
+                bare = _re.sub(r"\s*\[non.?core\].*$", "", finding, flags=_re.I).strip()
+                if bare not in judge_follow:
+                    non_core_follow.append(f"{bare} ({source}, non-core)")
     follow = [*(ow.follow_ups if ow is not None else ()),
               *(f"{judges.must_fix_line(item)}{_held_suffix(ow)}"
                 for item in (ow.must_fix if ow is not None else ()) if item not in blocking),
               *(f"correction {judges.correction_line(item)} (the judge could not judge it)"
-                for item in (ow.unjudged if ow is not None and ow.verdict != "redo" else ())),
+                for item in pass_unjudged),
               *(f"correction {key}: the judge did not judge it"
-                for key in required if ow is not None and key not in judged),
-              *([unread] if unread else []), *_unverified_follow_ups(ctx), *runner]
+                for key in unjudged_required),
+              *non_core_follow, *_unverified_follow_ups(ctx), *runner]
 
     if lines:
         body = ["The judge sent the change back. Fix each of these:", *(f"- {line}" for line in lines)]
@@ -5483,6 +5652,11 @@ def gate_judges(ctx: Any) -> Any:
         narrow, why = _fix_round(ctx, blocking, others=[
             *structural, *(judges.correction_line(item) for item in (*unmet, *unjudged))])
         reason += f"\n{'A fix round' if narrow else 'A full round'}: {why}."
+        if _package(ctx):
+            # One gate a send-back: the judge's is REVIEW, unless the round wrote into the
+            # person's input, which is SAFE and comes first (`package_check.GATES`).
+            from refactory_dsh import package_check
+            reason += "\n" + package_check.gate_line("SAFE" if damaged else "REVIEW")
         ctx.write_text("reviews/overwatch-gate.txt", reason + "\n")
         ctx.set_fact("overwatch_review", "(the judge's items are in the list above)")
         # Set delta-round facts so reviewers get their prior findings by ID.
@@ -5506,17 +5680,32 @@ def gate_judges(ctx: Any) -> Any:
         return routed
 
     # ── nothing holds the change back ──
+    if ow is None:
+        _set_facts(ctx, fix_tier.cleared())
+        _clear_delta_facts_full(ctx)
+        record_follow_ups(ctx, _JUDGE, follow, fixed_ids=[])
+        ctx.set_fact("draft_delivery", {
+            "reason": note,
+            "unresolved": _unresolved(ctx)})
+        ctx.set_fact("dismissed_blocking", [])
+        ctx.write_text("reviews/qa-gate.txt", f"proceed: {note}\n")
+        ctx.write_text("reviews/overwatch-gate.txt", f"unreadable: {note}\n")
+        ctx.set_fact("qa_gate", f"({note})")
+        ctx.set_fact("overwatch_review", "(overwatch verdict unreadable)")
+        ctx.write_text("validation.txt", "(overwatch verdict unreadable)\n")
+        _set_validation(ctx, "(overwatch verdict unreadable)")
+        return "proceed"
     if unruled:
         _unruled_draft(ctx, unruled)
     # A fix round's reviews answer only their items, not the repository questions.
     narrowed = ctx.facts.get("fix_round") == "review"
     _set_facts(ctx, fix_tier.cleared())
     _clear_delta_facts_full(ctx)
-    fixed = list(ow.fixed_follow_ups) if ow is not None else []
+    fixed = list(ow.fixed_follow_ups)
     record_follow_ups(ctx, _JUDGE, follow, fixed_ids=fixed)
     advisory = "" if narrowed else _review_questions_advisory(ctx)
-    summary = unread or ("the judge passed" if ow.verdict == "pass" else
-                         "the judge found nothing that holds the change back")
+    summary = ("the judge passed" if ow.verdict == "pass" else
+               "the judge found nothing that holds the change back")
     findings_by_id = {f["id"]: f["text"] for f in _round_findings(ctx)}
     dismissed = [f"dismissed [{item['source']}] {item.get('finding_id') or ''} "
                  f"{findings_by_id.get(item.get('finding_id', ''), item['finding'])} "
@@ -5528,40 +5717,57 @@ def gate_judges(ctx: Any) -> Any:
     dismissed_items = [
         {"finding": findings_by_id.get(item.get("finding_id", ""), item["finding"]),
          "why": item["why"],
-         "rerun": item.get("rerun") or ""}
+         "rerun": item.get("rerun") or "",
+         "not_a_finding": bool(item.get("not_a_finding")),
+         "demoted_to": str(item.get("demoted_to") or "")}
         for item in (ow.dismissed if ow is not None else ())
         if item.get("finding_id", "").strip() in findings_by_id
     ]
     ctx.set_fact("dismissed_blocking", dismissed_items)
     by_hand = evidence.correction_audit_advisories(ctx)
     audit_note = evidence.advisory_correction_audit(by_hand) + "\n" if by_hand else ""
-    # The advisory goes last: delivery reads the repository-question advisory to the end.
     ctx.write_text("reviews/qa-gate.txt", f"proceed: {summary}\n" + "".join(
         f"{line}\n" for line in (*(f"follow-up: {item}" for item in follow), *dismissed,
                                  advisory) if line))
-    status = "overwatch passed" if ow is not None else "the judge's verdict could not be read"
-    ctx.write_text("reviews/overwatch-gate.txt", f"proceed: {status}\n"
+    ctx.write_text("reviews/overwatch-gate.txt", f"proceed: overwatch passed\n"
                    + "".join(f"follow-up: {item}\n" for item in follow)
                    + "".join(f"correction {judges.correction_line(item)}\n"
-                             for item in (ow.corrections if ow is not None else ()))
+                             for item in ow.corrections)
                    + audit_note)
     ctx.set_fact("qa_gate", f"({summary})" + (f"\n{advisory}" if advisory else ""))
-    ctx.set_fact("overwatch_review", f"({status})")
-    verdict_text = "(overwatch passed)" if ow is not None else "(overwatch verdict unreadable)"
-    ctx.write_text("validation.txt", verdict_text + "\n")
-    _set_validation(ctx, verdict_text)
+    ctx.set_fact("overwatch_review", "(overwatch passed)")
+    ctx.write_text("validation.txt", "(overwatch passed)\n")
+    _set_validation(ctx, "(overwatch passed)")
     return "proceed"
 
 
 def _correction_audit_summary(audit: Any, problems: list[str], map_problems: list[str],
-                              advisories: list[str]) -> str:
+                              advisories: list[str], *,
+                              split_items: dict[str, str | None] | None = None) -> str:
     """The correction audit as both judges read it in their prompts."""
+    if split_items:
+        multi = [(cid, text) for cid, text in split_items.items() if text is not None]
+        if multi:
+            lines = ["### Correction items (give a verdict for each id)"]
+            for cid, text in multi:
+                lines.append(f"- {cid}: {text}")
+            lines.append("")
+            listed_ids = {cid for cid, _ in multi}
+        else:
+            lines = []
+            listed_ids = set()
+    else:
+        lines = []
+        listed_ids = set()
     items = [item for item in audit if isinstance(item, dict)] if isinstance(audit, list) else []
-    lines: list[str] = []
     if not items:
         lines.append("No correction or constraint from the person has sites to audit.")
     for item in items:
-        lines.append(f"### {item.get('id', '?')}: {item.get('text_preview', '')}")
+        item_id = item.get("id", "?")
+        has_sites = any(isinstance(c, dict) and c.get("sites") for c in item.get("clauses", []))
+        if item_id in listed_ids and not has_sites:
+            continue
+        lines.append(f"### {item_id}: {item.get('text_preview', '')}")
         for number, clause in enumerate(item.get("clauses", []), 1):
             if not isinstance(clause, dict):
                 continue
@@ -5612,13 +5818,35 @@ def audit_corrections(ctx: Any) -> dict[str, Any]:
         ctx.write_json("site-revert-results.json", {})
     unread = [f"the code review's correction sites could not be read ({problem}), so no "
               "site was measured"] if problem else []
-    if not rows and not problem and not unread:
-        has_corrections = any(row.get("kind") in ("correction", "constraint")
-                             for row in evidence.requirements(ctx))
-        if has_corrections:
-            unread = ["the code reviewer did not report correction_sites, so no "
-                      "correction site was measured; the judge must decide each "
-                      "correction from the code and the diff alone"]
+    # Build the split-items map so the judge sees each item with its compound id.
+    all_correction_reqs = [row for row in evidence.requirements(ctx)
+                           if row.get("kind") in ("correction", "constraint")]
+    split_items = _split_correction_map(all_correction_reqs)
+
+    if not rows and not problem and not unread and all_correction_reqs:
+        unread = ["the code reviewer did not report correction_sites, so no "
+                  "correction site was measured; the judge must decide each "
+                  "correction from the code and the diff alone"]
+    # Add not_measured entries for any correction still missing from the audit.
+    if all_correction_reqs:
+        current_audit = ctx.read_json("correction-audit.json", [])
+        audited_ids = {e["id"] for e in current_audit if isinstance(e, dict)}
+        missing_entries: list[dict[str, Any]] = []
+        req_texts = {req["id"]: req.get("text", "") for req in all_correction_reqs}
+        for cid, item_text in split_items.items():
+            note_id = cid.split("#")[0] if "#" in cid else cid
+            if cid not in audited_ids and note_id not in audited_ids:
+                text = item_text or req_texts.get(note_id, "")
+                missing_entries.append({
+                    "id": cid,
+                    "text_preview": text[:80],
+                    "status": "not_measured",
+                    "clauses": [{"clause": text,
+                                 "sites": [], "status": "not_measured"}],
+                })
+        if missing_entries:
+            ctx.write_json("correction-audit.json", current_audit + missing_entries)
     summary = _correction_audit_summary(ctx.read_json("correction-audit.json", []), problems,
-                                        unread, evidence.correction_audit_advisories(ctx))
+                                        unread, evidence.correction_audit_advisories(ctx),
+                                        split_items=split_items)
     return {"correction_audit": summary}

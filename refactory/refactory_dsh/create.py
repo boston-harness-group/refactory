@@ -129,7 +129,11 @@ PACKAGE_VIEW_NOTE = (
     "there). The package check runs beside you: its smoke runs the mode on the brief's "
     "samples and with its input empty, and its receipts (`smoke.json`, "
     "`empty-input.json`) are in the run directory once it is done; what it could not be "
-    "sure of is in `package-advice.md` there: check each item.\n"
+    "sure of is in `package-advice.md` there: check each item. An item there that starts "
+    "with `REVIEW:` is a claim that no test or script checked (`\"review\": true` in "
+    "`claim-check.json`): settle it yourself, with a run of your own or the evidence the "
+    "run kept, and say in your review what you found; one you cannot confirm is a finding "
+    "of yours, never left unsaid.\n"
 )
 
 #: What create's QA director adds to the build loop's: run the built mode beyond the smoke.

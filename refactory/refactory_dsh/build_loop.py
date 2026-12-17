@@ -278,8 +278,7 @@ ACCEPTANCE_BASELINE = (
     "instead of silently narrowing scope. "
     "The strategy is what the person approved; the design is how to build it; "
     "the person's gate corrections override both. Where the design contradicts "
-    "the strategy and no correction explains it, follow the strategy and say so "
-    "in your summary.\n\n"
+    "the strategy and no correction explains it, follow the strategy.\n\n"
 )
 
 #: The acceptance baseline as a reviewer reads it: what it holds the change to, and how
@@ -317,11 +316,12 @@ PROBE_LIST_RULE = (
 #: nothing, and its gate applies the same rule to what the judge names (`judges.blocks`).
 JUDGE_RULE = (
     "Send the change back (`redo`, with a must_fix item) only for: an ask in the brief or a "
-    "correction the person gave that was not built (`kind` `ask`); the check failing, "
+    "correction the person gave that was not built, or that is shown not to work by a "
+    "reproduced failure (`kind` `ask`); the check failing, "
     "including a failed health check, where the artifact does not run as a user runs it "
-    "(`kind` `check`); or a critical or high defect in product code (`kind` `defect`: "
+    "(`kind` `check`); or a defect in product code (`kind` `defect`: "
     "wrong behaviour, data loss, a crash or a security problem, or a regression, with the "
-    "test or path:line that shows it).\n"
+    "test or path:line that shows it) — a defect blocks at any severity.\n"
     "A weakened existing test — an assertion removed, relaxed, or made trivially true, an "
     "expected value changed to match new behaviour, or a test marked skip/xfail — is "
     "reported with `kind` `test` and `breaks` set to what it breaks (e.g. `correction`). "
@@ -344,11 +344,14 @@ JUDGE_RULE = (
     "treat it as an unavailable tool (see below) instead. "
     "Otherwise a merely missing test, a missing edge-case test, or a tautological "
     "new test is a follow-up with `kind` `test` and `breaks` `none`.\n"
+    "Neither a strategy set-aside nor a \"model behaviour\" classification waives a brief "
+    "ask: if the brief asks for it and a test or live run shows it does not work, it is "
+    "must_fix (`kind` `ask`) whatever its severity or the strategy's position.\n"
     "These are always follow-ups, never must_fix: docs wording, style, dead code, minor "
-    "refactors, and any low or medium finding. Put them in `follow_ups`. If you list one in "
-    "must_fix anyway, label it with its `kind` (`test`, `docs` or `style`, or a `defect` of "
-    "`medium` or `low` severity): the gate moves it to the follow-ups and the pull request "
-    "lists it.\n"
+    "refactors, missing tests, and missing edge-case tests. Put "
+    "them in `follow_ups`. If you list one in must_fix anyway, label it with its `kind` "
+    "(`test`, `docs` or `style`"
+    "): the gate moves it to the follow-ups and the pull request lists it.\n"
     "Give each must_fix item its `kind` (`ask`, `check`, `defect`, `test`, `docs` or "
     "`style`), its `severity` (`critical`, `high`, `medium` or `low`) and what it `breaks` "
     "(`ask`, `correction`, `health` or `none`). Answer `redo` only when at least one item "
@@ -439,7 +442,7 @@ DISMISSED_SHAPE = (
     '"dismissed": [{"finding_id": "<its id under Findings to account for>", '
     '"source": "<the review>", "finding": "<what it said, quoted as written>", '
     '"why": "<why it does not hold, or is not a finding>", "rerun": "<the command you re-ran '
-    'and what it showed>", "demoted_to": "", "not_a_finding": false}]'
+    'and what it showed>", "not_a_finding": false}]'
 )
 
 #: A judge may not throw away a reviewer's core finding on its say-so (C52 follow-up,
@@ -447,14 +450,14 @@ DISMISSED_SHAPE = (
 #: dismissed or demoted at least 7 real defects). The gate holds it to this
 #: (`judges.unproven`, `design_ops.gate_judges`), whether one judge or two.
 DISMISS_RULE = (
-    "You may not dismiss a reviewer's core finding, or demote it to a follow-up or a lower "
-    "severity, on reading alone: re-run a check that shows it is not real -- the "
-    "reviewer's own command, a probe, a test -- and record it in that finding's `dismissed` "
-    "entry: its `finding_id`, `rerun` with the command and what it showed, and "
-    "`demoted_to` when you keep it lower. A listed finding that only quotes a format, an "
-    "example or a reviewer's tally is not a finding: mark its entry `not_a_finding`. A "
-    "dismissal or demotion without a re-run does not stand: the gate sends the finding "
-    "back to the builder as must_fix."
+    "Set aside a reviewer's core finding only when it is not a real finding "
+    "(`not_a_finding`): your re-run shows it does not reproduce, or the line quotes a "
+    "format, an example or a reviewer's tally. "
+    "Re-run a check — the reviewer's own command, a probe, a test — and record "
+    "`finding_id`, `not_a_finding` and `rerun` with what you ran and what it showed. "
+    "Receipt findings (L*, S*, E*) cannot be set aside: keep them as must_fix. "
+    "A demotion (`demoted_to`) does not account for a real finding: it goes back as "
+    "must_fix."
 )
 
 #: Every core finding is accounted for in the verdict, by its id (C62): the gate checks it
@@ -517,10 +520,8 @@ _OVERWATCH_FULL_HEAD = (
     "run it again.\n\n"
     "Verify acceptance rather than repeating the reviews: take each ask in the brief and "
     "each correction above and say what proves it (a test that fails without the change, "
-    "or a command and its output) or that nothing does. Run the 2–3 most critical "
-    "CORE requirements yourself, with the exact command and its output. For the rest, "
-    "judge from evidence (reviews, tests, transcripts) and mark each `not_re_run` — "
-    "not `unverified` or `blocking`. Do not promote a "
+    "or a command and its output) or that nothing does. "
+    "Judge from evidence (reviews, tests, transcripts). Do not promote a "
     "syntax check, file-presence check, self-report or label-string check into semantic "
     "evidence. If required validation is unavailable, keep that requirement unverified "
     "and say what would unblock it: an unverified requirement is listed for the person, "
@@ -556,8 +557,7 @@ _OVERWATCH_DELTA_HEAD = (
     "- For each **ask you already verified** (ran a command or cited evidence), carry it "
     "forward unless the repair broke it.\n"
     "- For **new or changed findings** in this round's reviews, judge each on its "
-    "substance against the code.\n"
-    "- You may raise new findings **only on lines the repair changed**.\n\n"
+    "substance against the code.\n\n"
 )
 
 #: The tail shared by both the full and delta overwatch prompts: the rules, the verdict
@@ -572,8 +572,11 @@ _OVERWATCH_TAIL = (
     '"follow_ups": ["<a real finding that does not hold the change back>"], '
     '"fixed_follow_ups": ["<id of a prior follow-up the fix resolved>"], '
     + DISMISSED_SHAPE + ', '
-    '"corrections": [{"id": "<its requirement id in authoring-evidence.json, such as '
-    'ledger-5>", "met": true | false, "evidence": "<test id or path:line>"}]}\n'
+    '"corrections": [{"id": "<requirement id such as ledger-5 or ledger-5#1>", '
+    '"met": true | false, "evidence": "<test id or path:line>"}]}\n'
+    "Each numbered or bulleted item in a correction note is a separate correction entry "
+    "with a compound id (e.g. ledger-5#1). Give met and evidence for each item id. "
+    "Do not aggregate multiple items into one verdict.\n"
     "List every correction and constraint the person gave in `corrections`. `redo` names "
     "at least one must_fix item that holds the change back, or a correction that is not "
     "met. " + JUDGE_UNAVAILABLE + "\n"

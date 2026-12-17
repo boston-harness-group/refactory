@@ -14,13 +14,11 @@ finding unaccounted for (``design_ops.read_overwatch``), and ``design_ops.gate_j
 decides from its verdict.
 
 What holds a change back is remote-factory design-v2's rule: an ask or approved
-correction that was not built, the check failing, or a critical or high defect in product
-code. Each must-fix item carries its ``kind`` (``ask``, ``check``, ``defect``, ``test``,
+correction that was not built, the check failing, or a product defect at any severity.
+Each must-fix item carries its ``kind`` (``ask``, ``check``, ``defect``, ``test``,
 ``docs`` or ``style``), its ``severity`` and what it ``breaks``. An item the judge itself
-labels ``test``, ``docs`` or ``style`` is a follow-up whatever its severity, and a
-``defect`` that is neither critical nor high and breaks nothing is one too, whatever the
-verdict says (`blocks`). A correction the person gave and the overwatch finds unmet always
-sends the change back.
+labels ``test``, ``docs`` or ``style`` is a follow-up whatever its severity (`blocks`).
+A correction the person gave and the overwatch finds unmet always sends the change back.
 """
 
 from __future__ import annotations
@@ -92,28 +90,129 @@ def runner_unavailable_lines(text: str) -> list[str]:
     return [line[0].strip() for line in UNAVAILABLE_LINE.finditer(text or "")
             if runner_unavailable(line[0])]
 
-#: The severities a must-fix item may carry, and those that block on their own.
+#: The severities a must-fix item may carry.
 SEVERITIES = ("critical", "high", "medium", "low")
-BLOCKING_SEVERITIES = ("critical", "high")
 
-#: What a must-fix item may break; all but ``none`` block a product defect whatever its
-#: severity.
+#: What a must-fix item may break.
 BREAKS = ("ask", "correction", "health", "none")
 
-#: What a must-fix item is. ``ask`` (an ask or approved correction not built) and ``check``
-#: (the check failing) always block; ``defect`` (a product-code defect) blocks when it is
-#: critical or high; the rest are never sent back, whatever their severity.
+#: What a must-fix item is. ``ask``, ``check`` and ``defect`` block; ``test``, ``docs``
+#: and ``style`` are follow-ups whatever their severity.
 KINDS = ("ask", "check", "defect", "test", "docs", "style")
-BLOCKING_KINDS = ("ask", "check")
 FOLLOW_UP_KINDS = ("test", "docs", "style")
 
 
-#: The fields of a dismissed finding (`Judgment.dismissed`). ``rerun`` is the check the
-#: judge re-ran that shows the finding is not real, and what it showed; ``demoted_to`` says
-#: where a finding it kept but lowered went (a follow-up, a lower severity); ``not_a_finding``
-#: marks a line that only quotes a format, an example or a tally (`unproven`).
+#: The fields of a dismissed finding (`Judgment.dismissed`). ``not_a_finding`` marks a line
+#: the judge says is not a real finding; ``rerun`` is the check re-ran and what it showed.
 DISMISSED_KEYS = ("finding_id", "source", "finding", "why", "probe", "conflicts_with", "rerun",
                   "demoted_to", "not_a_finding")
+
+_ITEM_RE = re.compile(r"^(\s*)(\d+[.)]\s|[-*+]\s)")
+_FENCE_RE = re.compile(r"^(\s*)(`{3,}|~{3,})")
+
+
+def _is_fence(line: str) -> bool:
+    return bool(_FENCE_RE.match(line))
+
+
+def _is_heading(text: str) -> bool:
+    """A short line ending in ':' is a heading (dropped, not kept as an item)."""
+    s = text.strip()
+    return bool(s) and s.endswith(":") and "\n" not in s
+
+
+def starts_with_marker(text: str) -> bool:
+    """Whether ``text`` starts with a list marker (numbered or bulleted)."""
+    first = text.split("\n", 1)[0] if text else ""
+    return bool(_ITEM_RE.match(first))
+
+
+def split_correction_items(text: str) -> list[str]:
+    """Split a correction note into items by numbered/bulleted lines.
+
+    The first marker line's indentation is the top level; deeper markers stay
+    inside their parent.  Requires at least two top-level markers to split.
+    A non-heading lead-in before the first marker is kept as its own item so
+    the gate still checks it.  Trailing text after the last top-level item
+    that is separated by a blank line is kept as its own item.
+    Lines inside fenced code blocks (``` or ~~~) are never treated as markers.
+    """
+    lines = text.splitlines()
+    # Count markers at each indent level; pick the leftmost with ≥2.
+    indent_counts: dict[str, int] = {}
+    in_fence = False
+    for line in lines:
+        if _is_fence(line):
+            in_fence = not in_fence
+            continue
+        if in_fence:
+            continue
+        m = _ITEM_RE.match(line)
+        if m:
+            indent_counts[m.group(1)] = indent_counts.get(m.group(1), 0) + 1
+    candidates = [(indent, count) for indent, count in indent_counts.items() if count >= 2]
+    if not candidates:
+        return [text]
+    top_indent = min(candidates, key=lambda x: len(x[0]))[0]
+    top_count = indent_counts[top_indent]
+    if top_count < 2:
+        return [text]
+    assert top_indent is not None
+    items: list[str] = []
+    preamble: list[str] = []
+    current: list[str] = []
+    in_fence = False
+    seen_top = False
+    for line in lines:
+        if _is_fence(line):
+            in_fence = not in_fence
+        m = _ITEM_RE.match(line) if not in_fence else None
+        is_top = m is not None and m.group(1) == top_indent
+        if is_top:
+            if current:
+                items.append("\n".join(current).strip())
+            current = [line]
+            seen_top = True
+        elif not seen_top:
+            preamble.append(line)
+        else:
+            current.append(line)
+    if current:
+        items.append("\n".join(current).strip())
+    # Separate trailing non-list text from the last item: text after a blank
+    # line that is not a marker or indented continuation belongs at note level.
+    if items:
+        last_lines = items[-1].split("\n")
+        trail_start: int | None = None
+        had_blank = False
+        fence = False
+        for i, ln in enumerate(last_lines):
+            if _is_fence(ln):
+                fence = not fence
+            if fence:
+                had_blank = False
+                continue
+            if not ln.strip():
+                had_blank = True
+                continue
+            if had_blank and i > 0 and not _ITEM_RE.match(ln):
+                trail_start = i
+                # Walk back to include the blank line(s) as separator.
+                while trail_start > 0 and not last_lines[trail_start - 1].strip():
+                    trail_start -= 1
+                break
+            had_blank = False
+        if trail_start is not None and trail_start > 0:
+            main_part = "\n".join(last_lines[:trail_start]).strip()
+            trail_part = "\n".join(last_lines[trail_start:]).strip()
+            if main_part and trail_part:
+                items[-1] = main_part
+                items.append(trail_part)
+    # Prepend non-heading preamble as its own item.
+    preamble_text = "\n".join(preamble).strip()
+    if preamble_text and not _is_heading(preamble_text):
+        items.insert(0, preamble_text)
+    return items if items else [text]
 
 
 class Unreadable(ValueError):
@@ -125,9 +224,8 @@ def blocks(item: dict[str, str]) -> bool:
 
     Never when the judge labels it ``test``, ``docs`` or ``style`` (a weak assertion or a
     missing edge-case test is a follow-up, even when it touches a correction). Always when
-    it is an unbuilt ``ask`` or a failing ``check``. Otherwise it is a product defect and
-    blocks when it is critical or high, or breaks an ask, a correction the person gave, or
-    the health check. A missing ``kind`` is a defect.
+    it is an unbuilt ``ask`` or a failing ``check``. A product ``defect`` blocks at any
+    severity: a reproduced failure is never a follow-up. A missing ``kind`` is a defect.
 
     A weakened existing test is deliberately NOT blocking. The detector that finds one
     cannot tell a loosened assertion from an expected value updated to match a
@@ -136,9 +234,7 @@ def blocks(item: dict[str, str]) -> bool:
     kind = item.get("kind") or "defect"
     if kind in FOLLOW_UP_KINDS:
         return False
-    if kind in BLOCKING_KINDS:
-        return True
-    return item.get("severity") in BLOCKING_SEVERITIES or item.get("breaks") not in ("none", "")
+    return True
 
 
 @dataclass(frozen=True)
@@ -256,8 +352,11 @@ def parse(text: str, verdicts: tuple[str, ...], *, name: str = "the judge's file
     for item in lists["corrections"]:
         if not isinstance(item, dict):
             raise Unreadable(f"{name}: each corrections entry must be an object")
-        corrections.append({"id": _text(item.get("id")), "met": _met(item.get("met")),
-                            "evidence": _text(item.get("evidence"))})
+        met = _met(item.get("met"))
+        ev = _text(item.get("evidence"))
+        if met is True and not ev:
+            met = None
+        corrections.append({"id": _text(item.get("id")), "met": met, "evidence": ev})
     raw_fixed = data.get("fixed_follow_ups", [])
     if not isinstance(raw_fixed, list):
         raw_fixed = []
@@ -312,19 +411,36 @@ def unavailable(judgment: Judgment) -> str:
     return ""
 
 
+def sets_aside(item: dict[str, Any]) -> bool:
+    """Whether a ``dismissed`` entry sets its finding aside: the judge says it is not a real
+    finding (``not_a_finding`` true) and names the check it re-ran (``rerun``), and it is
+    not a demotion (``demoted_to``). A re-run alone does not: a judge that reproduces a
+    failure and calls it model behaviour has re-run something too."""
+    return (_met(item.get("not_a_finding")) is True
+            and bool(str(item.get("rerun") or "").strip())
+            and not item.get("demoted_to"))
+
+
 def unaccounted(judgment: Judgment, ids: list[str]) -> list[str]:
     """The finding ids (``ids``, `design_ops.design_findings`) the verdict does not account
     for (C62): a finding is accounted for when a must-fix item names it (``finding_id``)
-    and blocks (`blocks`), or a ``dismissed`` entry names it with the check the judge
-    re-ran (``rerun``). ``not_a_finding`` alone does not account for a core finding: only
-    evidence from a re-run does. A dismissal or a demotion without a re-run does not
-    account for it, and a follow-up line never does: the judge may not dismiss or demote
-    a reviewer's core finding on reading alone."""
+    and blocks (`blocks`), or a ``dismissed`` entry names it and sets it aside
+    (`sets_aside`: not a finding, with the check the judge re-ran). A demotion agrees the
+    finding is real and lowers it — it never accounts for a core finding.
+
+    A receipt finding (``L*``, ``S*``, ``E*``) cannot be set aside: the platform's own
+    receipt is evidence the judge cannot override.  An ``S*`` finding may be demoted
+    (non-blocking must_fix with any follow-up kind): visible in Known Issues, never
+    silent.  ``P*`` (platform case) stays dismissable: the judge may re-run the platform
+    case itself (`test_a_platform_case_failed_once_on_the_commit_goes_to_the_judge`)."""
     kept = {item.get("finding_id", "").strip() for item in judgment.must_fix
             if blocks(item)}
     set_aside = {item.get("finding_id", "").strip() for item in judgment.dismissed
-                 if str(item.get("rerun") or "").strip()}
-    return [key for key in ids if key not in kept | set_aside]
+                 if sets_aside(item)}
+    receipt_ids = {fid for fid in ids if fid[:1] in ("L", "S", "E")}
+    demoted_smoke = {item.get("finding_id", "").strip() for item in judgment.must_fix
+                     if not blocks(item)} & {fid for fid in ids if fid[:1] == "S"}
+    return [key for key in ids if key not in kept | (set_aside - receipt_ids) | demoted_smoke]
 
 
 def must_fix_line(item: dict[str, str]) -> str:
@@ -344,7 +460,8 @@ def correction_line(item: dict[str, Any]) -> str:
     """One correction as the overwatch judged it, with its evidence."""
     met = {True: "met", False: "NOT met", None: "not judged"}[item.get("met")]
     evidence = f" — {item['evidence']}" if item.get("evidence") else ""
-    return f"{item.get('id') or '(no id)'}: {met}{evidence}"
+    text = f" ({item['item_text']})" if item.get("item_text") else ""
+    return f"{item.get('id') or '(no id)'}{text}: {met}{evidence}"
 
 
 def feedback(judgment: Judgment, judge: str, *, passed: bool = False) -> str:

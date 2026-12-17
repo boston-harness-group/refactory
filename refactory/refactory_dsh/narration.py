@@ -229,6 +229,28 @@ def self_check_finding(workdir: Path) -> str:
     return ""
 
 
+def _sendback_source(workdir: Path) -> str:
+    """Whether gate_check or gate_judges sent the builder back, from the check's verdict.
+
+    ``check-verdict.json`` records "proceed" when the check passed and "sendback" when
+    gate_check sent the builder back despite the check passing (input damage during the
+    review round).
+    """
+    from refactory_dsh.invocations import CHECK_VERDICT
+
+    verdict_path = workdir / CHECK_VERDICT
+    try:
+        import json
+        data = json.loads(verdict_path.read_text())
+        verdict = data.get("verdict", "")
+        sendback = data.get("sendback", False)
+    except (OSError, ValueError):
+        verdict, sendback = "", False
+    if sendback or (verdict and verdict != "proceed"):
+        return "the check sent it back"
+    return "the reviews sent it back"
+
+
 #: The authoring modes, whose nodes `PHASES` groups; any other mode's steps are its own.
 AUTHORING = frozenset(f"default_pack/{name}" for name in (
     "create", "design", "edit"))
@@ -364,7 +386,7 @@ class Narrator:
         if phase == BUILDING:
             self.attempt += 1
             self._checked = SELF_CHECK in nodes
-            why = " (the reviews sent it back)" if self.phase == REVIEWS else ""
+            why = f" ({_sendback_source(self.workdir)})" if self.phase == REVIEWS else ""
             return self._flush() + [self._change(phase, at, f"now: building, attempt {self.attempt}{why}")]
         if phase == self.phase:
             if phase == REVIEWS and self._pending is not None:

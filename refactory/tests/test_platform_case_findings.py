@@ -129,11 +129,15 @@ def test_a_platform_case_failed_once_on_the_commit_goes_to_the_judge(tmp_path, m
         "why": "the platform's crash case", "severity": "high"}])
     verdict = design_ops.gate_judges(_judged(ctx, upheld))
     assert verdict == "reloop" and "a crash is counted as a catch" in verdict.reason
+    # What the judge sends back is the one send-back whose gate is REVIEW, on its last line.
+    assert verdict.reason.splitlines()[-1] == "Gate: REVIEW"
+    assert verdict.reason.count("Gate: ") == 1
 
     # Set aside with the check the judge re-ran, the run goes on.
     set_aside = overwatch_judgment("pass", dismissed=[{
         "finding_id": "P1", "source": "platform_cases", "finding": "crash",
         "why": "re-ran the crash case: the mode stopped with an error",
+        "not_a_finding": True,
         "rerun": "refactory run plate_pkg/tool --knob repo=<crashing copy>"}])
     assert design_ops.gate_judges(_judged(ctx, set_aside)) == "proceed"
 

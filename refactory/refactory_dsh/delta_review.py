@@ -3,7 +3,7 @@
 Each reviewer gets its own prior findings by id with their evidence, the repair diff,
 and the check result after the repair.  For each prior finding it must answer ``fixed``
 (with evidence), ``not fixed`` (with evidence) or ``rebutted`` (why the repair is right
-differently).  New findings are allowed **only on lines the repair changed**.
+differently).  New findings are allowed on lines the repair changed.
 
 A finding ``not fixed`` twice becomes unresolved: it is carried to the judge or gate
 with full context, with no third loop.
@@ -67,49 +67,6 @@ def is_unresolved(finding_id: str, counts: dict[str, int]) -> bool:
     return counts.get(finding_id, 0) >= MAX_NOT_FIXED
 
 
-def classify_delta_response(findings: list[dict[str, str]],
-                            response: dict[str, Any],
-                            counts: dict[str, int]) -> dict[str, Any]:
-    """Classify a delta reviewer's response against its prior findings.
-
-    Returns a dict with:
-    - ``fixed``: list of finding ids the reviewer confirmed fixed
-    - ``not_fixed``: list of finding ids the reviewer said are not fixed
-    - ``rebutted``: list of finding ids the reviewer rebutted
-    - ``new``: list of new findings (on changed lines only)
-    - ``unresolved``: list of finding ids that hit the two-strike limit
-    - ``updated_counts``: the updated not-fixed counts
-    """
-    fixed: list[str] = []
-    not_fixed: list[str] = []
-    rebutted: list[str] = []
-    unresolved: list[str] = []
-    updated = dict(counts)
-
-    for item in response.get("prior_findings", []):
-        fid = str(item.get("finding_id", ""))
-        status = str(item.get("status", "")).lower()
-        if status == "fixed":
-            fixed.append(fid)
-        elif status == "rebutted":
-            rebutted.append(fid)
-        else:
-            updated[fid] = updated.get(fid, 0) + 1
-            if is_unresolved(fid, updated):
-                unresolved.append(fid)
-            else:
-                not_fixed.append(fid)
-
-    return {
-        "fixed": fixed,
-        "not_fixed": not_fixed,
-        "rebutted": rebutted,
-        "new": response.get("new_findings", []),
-        "unresolved": unresolved,
-        "updated_counts": updated,
-    }
-
-
 def format_prior_findings(findings: list[dict[str, str]]) -> str:
     """Format prior findings for the delta reviewer's prompt."""
     if not findings:
@@ -143,10 +100,10 @@ def delta_reviewer_prompt(full_prompt: str, writes: str) -> str:
         "## Your prior findings to re-check\n{{delta_findings_text}}\n\n"
         "For each prior finding, say:\n"
         "- `fixed` — with the check re-run, command output, or path:line that shows it\n"
-        "- `not_fixed` — with evidence (the same defect persists)\n"
+        "- `not_fixed` — write a BLOCKING line with the evidence (the same defect persists)\n"
         "- `rebutted` — the repair is right differently, with why\n\n"
-        "You may raise NEW findings **only on lines the repair changed** "
-        "(the diff since the last round). A new finding on unchanged lines is refused.\n\n"
+        "A `not_fixed` finding MUST include a BLOCKING line so the gate sees it.\n"
+        "You may also raise new findings on lines the repair changed.\n\n"
         + RISKIEST_FIRST
         + "Write `" + writes + "` with the response.\n"
     )
@@ -169,10 +126,10 @@ def delta_reviewer_prompt_full(name: str, full_prompt: str, writes: str) -> str:
         "## Your prior findings to re-check\n{{delta_findings_text}}\n\n"
         "For each prior finding, say:\n"
         "- `fixed` — with the check re-run, command, or path:line that shows it\n"
-        "- `not_fixed` — with evidence (the same defect persists)\n"
+        "- `not_fixed` — write a BLOCKING line with the evidence (the same defect persists)\n"
         "- `rebutted` — the repair is right differently, with why\n\n"
-        "You may raise NEW findings **only on lines the repair changed**. "
-        "A new finding on unchanged lines is refused.\n\n"
+        "A `not_fixed` finding MUST include a BLOCKING line so the gate sees it.\n"
+        "You may also raise new findings on lines the repair changed.\n\n"
         + RISKIEST_FIRST
         + "Write `" + writes + "` with each finding's result.\n"
     )

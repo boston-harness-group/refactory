@@ -382,7 +382,8 @@ def _write(ctx: Any, receipt: dict[str, Any]) -> dict[str, Any]:
     return receipt
 
 
-def _row(case: dict[str, Any], result: dict[str, Any], outcome: dict[str, Any]) -> dict[str, Any]:
+def _row(case: dict[str, Any], result: dict[str, Any], outcome: dict[str, Any],
+         ) -> dict[str, Any]:
     from refactory_dsh import create_ops
 
     ran = outcome["result"]
@@ -478,7 +479,8 @@ def run(ctx: Any, *, project: Path | None, guard: Path, identifier: str, describ
         shutil.rmtree(copied, ignore_errors=True)
     if ran is None:
         return _write(ctx, {"status": "none", "cases": [], "reason": "nothing to run"})
-    rows = [_row(plan["case"], result, outcome) for plan, result, outcome
+    rows = [_row(plan["case"], result, outcome)
+            for plan, result, outcome
             in zip(ran["planned"], ran["results"], ran["outcomes"])]
     statuses = {row["status"] for row in rows}
     status = ("ran" if "ran" in statuses else "timed_out" if "timed_out" in statuses

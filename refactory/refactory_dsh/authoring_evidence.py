@@ -1718,15 +1718,21 @@ def correction_audit_problems(ctx: Any, *, removed_sites: bool = False,
 
 
 def read_correction_audit(ctx: Any) -> list[str]:
-    """Pure reader for correction-audit.json.  Returns blocking messages."""
+    """Pure reader for correction-audit.json.  Returns blocking messages.
+
+    ``not_measured`` entries are not blocking: they mean the audit could not
+    measure the correction (no sites from the code review), not that it failed.
+    """
     if not ctx.exists("correction-audit.json"):
         return []
     data = ctx.read_json("correction-audit.json", [])
     return [
         f"{item['id']}: {clause.get('status', 'fail')}: "
         f"{', '.join(s.get('site', '?') for s in clause.get('sites', []))}"
-        for item in data if isinstance(item, dict) and item.get("status") != "pass"
-        for clause in item.get("clauses", []) if clause.get("status") not in ("pass", "advisory")
+        for item in data if isinstance(item, dict)
+        and item.get("status") not in ("pass", "not_measured")
+        for clause in item.get("clauses", [])
+        if clause.get("status") not in ("pass", "advisory", "not_measured")
     ]
 
 

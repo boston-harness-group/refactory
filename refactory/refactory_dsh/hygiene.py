@@ -29,6 +29,8 @@ import fnmatch
 from pathlib import Path
 from typing import Any
 
+from refactory_dsh import sandbox as _sandbox
+
 #: Where the package check keeps its advice for the reviewers, in the run directory.
 ADVICE = "package-advice.md"
 
@@ -39,6 +41,11 @@ class Finding(ValueError):
     def __init__(self, receipt: dict[str, Any]):
         self.receipt = receipt
         super().__init__(f"package hygiene check: {receipt.get('reason')}")
+
+
+#: A structural problem that is about safety, not soundness (`sandbox._SafeProblem`): here,
+#: one that would change the platform the package runs on (`platform_patch_problems`).
+SafeProblem = _sandbox._SafeProblem
 
 
 def advise(ctx: Any, lines: list[str]) -> None:
@@ -403,7 +410,7 @@ def platform_patch_problems(root: Path, advice: list[str] | None = None) -> list
             problems.append(
                 f"{path.relative_to(root)}/: a package must not contain its own "
                 f"{path.name}/ folder — it shadows the platform")
-    return problems
+    return [SafeProblem(problem) for problem in problems]
 
 
 def _resolve_aliases(tree: ast.AST) -> dict[str, str]:
