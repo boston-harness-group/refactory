@@ -1294,6 +1294,11 @@ RERUN = "python -c 'import tool; tool.run([])' -> exit 0, prints built"
                  "must_fix": [{"finding_id": "R1", "where": "tool.py:2",
                                "what": "crashes on an empty list"}]}),
      []),
+    # Re-run alone, without not_a_finding: NOT accounted for — the judge re-ran it but
+    # does not say it is not real (a reproduced failure called model behaviour).
+    (json.dumps({"verdict": "pass", "corrections": [],
+                 "dismissed": [{**DISMISSAL, "finding_id": "R1", "rerun": RERUN}]}),
+     ["R1"]),
     # Marked not_a_finding alone: NOT accounted for — a core finding needs evidence.
     (json.dumps({"verdict": "pass", "corrections": [],
                  "dismissed": [{**DISMISSAL, "finding_id": "R1", "not_a_finding": True}]}),
