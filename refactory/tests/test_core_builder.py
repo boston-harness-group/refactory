@@ -382,6 +382,30 @@ def test_draft_delivery_creates_readme_when_missing():
         assert "flaky score" in readme
 
 
+def test_open_repo_strips_stale_known_issues():
+    """open_repo strips a source package's stale known-issues block so the edit
+    repo starts clean.  Asserts the full README to catch heading corruption."""
+    from refactory_dsh.package_delivery import (
+        _add_known_issues, _KNOWN_ISSUES_START, open_repo,
+    )
+
+    import tempfile
+    original = "# my_pkg\n\nDoes things.\n"
+    with tempfile.TemporaryDirectory() as d:
+        source = Path(d) / "my_pkg"
+        source.mkdir()
+        (source / "README.md").write_text(original)
+        _add_known_issues(source, "", [], dismissed=[{"finding": "bug X", "why": "not relevant"}])
+        assert _KNOWN_ISSUES_START in (source / "README.md").read_text()
+
+        workdir = Path(d) / "run"
+        workdir.mkdir()
+        repo, _ = open_repo(workdir, "my_pkg", source)
+        readme = (repo / "README.md").read_text()
+        assert readme == original
+        assert _KNOWN_ISSUES_START not in readme
+
+
 def test_has_safety_findings_detects_probe_failure():
     """Safety findings come from check records: a failing input probe, input damage,
     or reach outside (both runtimes)."""
@@ -840,6 +864,14 @@ def test_built_tool_rules_include_subprocess_cwd():
 
     assert "subprocess" in BUILT_TOOL_RULES.lower()
     assert "cwd" in BUILT_TOOL_RULES.lower()
+
+
+def test_created_agent_instructions_carry_run_folder_constraint():
+    """The compiled create-mode emit prompt tells agents to stay in the run folder."""
+    from refactory_dsh.create import CREATE_EMIT_PROMPT
+
+    assert "work only inside the run folder" in CREATE_EMIT_PROMPT
+    assert "never search other folders" in CREATE_EMIT_PROMPT
 
 
 def test_prompt_sizes_are_bounded():

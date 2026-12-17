@@ -83,6 +83,7 @@ def open_repo(workdir: Path, name: str, source: Path | None) -> tuple[Path, list
         dropped = _copy_package(source, staging) if source is not None else []
         (staging / registry.ORIGIN).unlink(missing_ok=True)
         (staging / CARD_FILE).unlink(missing_ok=True)
+        _strip_known_issues(staging)
         worktree.git(staging, "add", "-A")
         worktree.git(staging, *worktree.NO_HOOKS, "-c", "gc.auto=0",
                      "-c", "maintenance.auto=false", "-c", "commit.gpgsign=false",
@@ -351,6 +352,11 @@ def install_package(ctx: Any) -> dict[str, Any]:
                             "approval not recorded: no access field in the design contract "
                             "(pre-rc7 run or edit without a contract)")
                 (package / registry.ORIGIN).write_text(json.dumps(origin, indent=2, default=str))
+                _dismissed = ctx.facts.get("dismissed_blocking") or []
+                if _dismissed:
+                    _add_known_issues(package, "", [], dismissed=_dismissed)
+                else:
+                    _strip_known_issues(package)
                 swap_in(package, shared)
             finally:
                 shutil.rmtree(built, ignore_errors=True)
@@ -440,10 +446,12 @@ def _deliver_draft(ctx: Any, draft: dict[str, Any], name: str, project: Path,
         shutil.rmtree(package / adversarial.DISPUTES, ignore_errors=True)
         from refactory_dsh import package_env
         package_env.ensure(package)
+    dismissed = ctx.facts.get("dismissed_blocking") or []
     _add_known_issues(package, draft.get("reason", ""), unresolved,
                       workdir=Path(ctx.workdir),
                       check_failure=str(draft.get("check_failure") or "")
-                      if draft.get("check_failing") else "")
+                      if draft.get("check_failing") else "",
+                      dismissed=dismissed)
     origin: dict[str, Any] = {"draft": True, "commit": commit}
     (package / registry.ORIGIN).write_text(json.dumps(origin, indent=2, default=str))
     if found is not None:
@@ -471,18 +479,37 @@ _KNOWN_ISSUES_START = "<!-- known-issues -->"
 _KNOWN_ISSUES_END = "<!-- /known-issues -->"
 
 
+def _strip_known_issues(package: Path) -> None:
+    """Remove a previous run's known-issues block from the README."""
+    readme = package / "README.md"
+    if not readme.exists():
+        return
+    text = readme.read_text()
+    if _KNOWN_ISSUES_START not in text:
+        return
+    start = text.index(_KNOWN_ISSUES_START)
+    end = text.index(_KNOWN_ISSUES_END) + len(_KNOWN_ISSUES_END)
+    before = text[:start].rstrip("\n")
+    after = text[end:].lstrip("\n")
+    cleaned = before + "\n\n" + after if before and after else before + after
+    readme.write_text(cleaned)
+
+
 def _add_known_issues(package: Path, reason: str, unresolved: list[dict[str, Any]],
-                      *, workdir: Path | None = None, check_failure: str = "") -> None:
+                      *, workdir: Path | None = None, check_failure: str = "",
+                      dismissed: list[dict[str, Any]] | None = None) -> None:
     """Add a "Known Issues" section to the package's README.
 
     What the failing check said last (``check_failure``: its cause, not only that the
     attempts ran out), then one plain line per failing stage, with how to reproduce it,
     plus what passed (e.g. "runs on samples A, B").  Unresolved review findings are
-    listed after the check results.
+    listed after the check results.  Dismissed blocking findings from the judge are
+    listed with the judge's stated reason.
     """
     readme = package / "README.md"
-    section_lines = [_KNOWN_ISSUES_START, "", "## Known Issues", "",
-                     f"This package was delivered as a draft: {reason}.", ""]
+    section_lines = [_KNOWN_ISSUES_START, "", "## Known Issues", ""]
+    if reason:
+        section_lines.extend([f"This package was delivered as a draft: {reason}.", ""])
     if check_failure.strip():
         section_lines.append(f"The check failed: {check_failure.strip()}")
         section_lines.append("")
@@ -502,6 +529,16 @@ def _add_known_issues(package: Path, reason: str, unresolved: list[dict[str, Any
         for item in items:
             section_lines.append(f"- {item}")
         section_lines.append("")
+    if dismissed:
+        section_lines.append("Dismissed review findings (the judge set these aside):")
+        section_lines.append("")
+        for item in dismissed:
+            line = f"- {item.get('finding', '')}"
+            why = item.get("why", "")
+            if why:
+                line += f" — judge: {why}"
+            section_lines.append(line)
+        section_lines.append("")
     disputed = adversarial.changed_section(workdir) if workdir is not None else ""
     if disputed:
         section_lines.extend(disputed.strip("\n").replace(
@@ -516,7 +553,11 @@ def _add_known_issues(package: Path, reason: str, unresolved: list[dict[str, Any
             end = text.index(_KNOWN_ISSUES_END) + len(_KNOWN_ISSUES_END)
             text = text[:start] + section.rstrip("\n") + text[end:]
         else:
-            text = section + "\n" + text
+            lines_list = text.split("\n", 1)
+            if lines_list[0].startswith("#"):
+                text = lines_list[0] + "\n\n" + section + (lines_list[1] if len(lines_list) > 1 else "")
+            else:
+                text = section + "\n" + text
         readme.write_text(text)
     else:
         readme.write_text(section)

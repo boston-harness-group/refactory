@@ -3654,7 +3654,17 @@ def _inline_self_check_fixup(ctx: Any, prepass: Any, entry: dict[str, Any], *, b
     detail = "\n".join(parts)
     ctx.write_text("check.txt", detail + "\n")
     _set_validation(ctx, detail)
-    found_lines = [lead, *(f"- {test_id}" for test_id in prepass.failing_ids)]
+    found_lines = [lead]
+    if ctx.facts.get("fix_round") != "review":
+        try:
+            from refactory_dsh.step_errors import block as _step_errors_block
+            _smoke = ctx.read_json("smoke.json", {}) if ctx.exists("smoke.json") else {}
+            _se_block = _step_errors_block(_smoke.get("workdir", "")) if _smoke.get("workdir") else ""
+            if _se_block:
+                found_lines += ["", _se_block]
+        except Exception:
+            pass
+    found_lines += [*(f"- {test_id}" for test_id in prepass.failing_ids)]
     if prepass.digest_text:
         found_lines += ["", prepass.digest_text]
     if not_built:
@@ -3713,7 +3723,17 @@ def _self_check_fixup(ctx: Any, prepass: Any, entry: dict[str, Any], number: int
     ctx.write_text("check.txt", detail + "\n")
     _set_validation(ctx, detail)
     # The builder fixes only what failed, in its own resumed session (C51, `fix_tier`).
-    found_lines = [lead, *(f"- {test_id}" for test_id in prepass.failing_ids)]
+    found_lines = [lead]
+    if ctx.facts.get("fix_round") != "review":
+        try:
+            from refactory_dsh.step_errors import block as _step_errors_block
+            _smoke = ctx.read_json("smoke.json", {}) if ctx.exists("smoke.json") else {}
+            _se_block = _step_errors_block(_smoke.get("workdir", "")) if _smoke.get("workdir") else ""
+            if _se_block:
+                found_lines += ["", _se_block]
+        except Exception:
+            pass
+    found_lines += [*(f"- {test_id}" for test_id in prepass.failing_ids)]
     if prepass.digest_text:
         found_lines += ["", prepass.digest_text]
     if not_built:
@@ -5479,6 +5499,7 @@ def gate_judges(ctx: Any) -> Any:
         fixed = list(ow.fixed_follow_ups) if ow is not None else []
         record_follow_ups(ctx, _JUDGE, follow, fixed_ids=fixed)
         ctx.set_fact("prior_follow_ups", prior_follow_ups_text(ctx, _JUDGE))
+        ctx.set_fact("dismissed_blocking", [])
         if isinstance(ctx.facts.get("draft_delivery"), dict):
             ctx.set_fact("draft_delivery", {**ctx.facts["draft_delivery"],
                                             "unresolved": _unresolved(ctx)})
@@ -5504,6 +5525,14 @@ def gate_judges(ctx: Any) -> Any:
                  for item in (ow.dismissed if ow is not None else ())]
     if dismissed:
         record_follow_ups(ctx, _JUDGE, [*follow, *dismissed], fixed_ids=fixed)
+    dismissed_items = [
+        {"finding": findings_by_id.get(item.get("finding_id", ""), item["finding"]),
+         "why": item["why"],
+         "rerun": item.get("rerun") or ""}
+        for item in (ow.dismissed if ow is not None else ())
+        if item.get("finding_id", "").strip() in findings_by_id
+    ]
+    ctx.set_fact("dismissed_blocking", dismissed_items)
     by_hand = evidence.correction_audit_advisories(ctx)
     audit_note = evidence.advisory_correction_audit(by_hand) + "\n" if by_hand else ""
     # The advisory goes last: delivery reads the repository-question advisory to the end.

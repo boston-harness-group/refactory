@@ -576,6 +576,11 @@ def run_node(
                         ctx.facts.pop(fact, None)
             _write_facts()
             if decl.get("optional") or fell:
+                try:
+                    from refactory_dsh.step_errors import keep as _keep_step_error
+                    _keep_step_error(directory, node_id, retry_exc)
+                except Exception:
+                    pass
                 reviews_dir = directory / "reviews"
                 reviews_dir.mkdir(parents=True, exist_ok=True)
                 (reviews_dir / f"{node_id}-missing.txt").write_text(
@@ -773,6 +778,14 @@ def _run_and_report(target: str, node_id: str) -> int:
         print(format_failure_detail(exc), file=sys.stderr)
         return 3
     except Exception as exc:  # a failing node must fail loudly, and not be a traceback
+        try:
+            from refactory_dsh.step_errors import keep as _keep_step_error
+            _workdir = os.environ.get(WORKDIR_ENV) or ""
+            _nid = node_id or _manifest().get("id") or ""
+            if _workdir and _nid:
+                _keep_step_error(_workdir, _nid, exc)
+        except Exception:
+            pass
         print(f"{type(exc).__name__}: {exc}", file=sys.stderr)
         print(FAILURE_MARKER, file=sys.stderr)
         print(format_failure_detail(exc), file=sys.stderr)

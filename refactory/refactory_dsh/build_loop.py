@@ -802,7 +802,7 @@ def wire_judged_qa(
         writes=("reviews/qa-gate.txt", "reviews/overwatch-gate.txt", "reviews/follow-ups.json",
                 "reviews/follow-ups.md"),
         produces=("qa_gate", "overwatch_review", "draft_delivery", "qa_unresolved",
-                  "overwatch_unresolved", "finish_rounds",
+                  "overwatch_unresolved", "finish_rounds", "dismissed_blocking",
                   OPEN_FINDINGS_FACT, ROUNDS_USED_FACT,
                   *fix_tier.FACTS, *delta_review.FACTS,
                   *delta_review.OVERWATCH_FACTS),
@@ -1075,6 +1075,10 @@ def wire_build_loop(
             "or be rejected, never silently become a different valid request. {% endif %}"
             "Accepted output must match the request; unsupported input must fail "
             "clearly without silently substituting a valid case.\n\n"
+            + ("Try at least one input at the largest size or range the brief states, "
+            "if it runs within a few minutes; if it would take longer, say so as "
+            "untested rather than calling it a failure. Report a silent cap as a "
+            "non-blocking finding.\n\n" if acceptance == "package" else "") +
             "Coverage rule: every core requirement in the brief, and every runtime when the "
             "brief names both, must be covered by at least one probe you actually run, "
             "reported with the exact command and its output. A requirement with no run "

@@ -452,6 +452,11 @@ def _op_child_target(conn: Any, args_dict: dict[str, Any], *, own_session: bool 
             # error diagnosis: an op that prints and then raises is exactly the
             # run whose diagnostics are wanted.
             try:
+                from refactory_dsh.step_errors import keep as _keep_step_error
+                _keep_step_error(args_dict["workdir"], args_dict["node_id"], exc)
+            except Exception:
+                pass
+            try:
                 _err_stderr = _capture_stderr.getvalue()
             except Exception:
                 _err_stderr = ""
