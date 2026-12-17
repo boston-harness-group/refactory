@@ -382,6 +382,49 @@ def test_draft_delivery_creates_readme_when_missing():
         assert "flaky score" in readme
 
 
+def test_strip_known_issues_removes_stale_section():
+    """An edit repo seeded from a package with known issues must NOT carry the
+    stale section: _strip_known_issues removes it, and open_repo calls it."""
+    from refactory_dsh.package_delivery import (
+        _add_known_issues, _strip_known_issues, _KNOWN_ISSUES_START,
+    )
+
+    import tempfile
+    with tempfile.TemporaryDirectory() as d:
+        pkg = Path(d) / "my_pkg"
+        pkg.mkdir()
+        (pkg / "README.md").write_text("# my_pkg\n\nDoes things.\n")
+        _add_known_issues(pkg, "", [], dismissed=[{"finding": "bug X", "why": "not relevant"}])
+        readme = (pkg / "README.md").read_text()
+        assert _KNOWN_ISSUES_START in readme
+        _strip_known_issues(pkg)
+        readme = (pkg / "README.md").read_text()
+        assert _KNOWN_ISSUES_START not in readme
+        assert "bug X" not in readme
+        assert "# my_pkg" in readme
+        assert "Does things." in readme
+
+
+def test_clean_install_strips_stale_known_issues():
+    """When an edit installs cleanly with no dismissed findings, any known-issues
+    block inherited from the previous version must be removed."""
+    from refactory_dsh.package_delivery import (
+        _add_known_issues, _strip_known_issues, _KNOWN_ISSUES_START,
+    )
+
+    import tempfile
+    with tempfile.TemporaryDirectory() as d:
+        pkg = Path(d) / "my_pkg"
+        pkg.mkdir()
+        (pkg / "README.md").write_text("# my_pkg\n\nDoes things.\n")
+        _add_known_issues(pkg, "", [], dismissed=[{"finding": "old bug", "why": "reason"}])
+        assert _KNOWN_ISSUES_START in (pkg / "README.md").read_text()
+        _strip_known_issues(pkg)
+        readme = (pkg / "README.md").read_text()
+        assert _KNOWN_ISSUES_START not in readme
+        assert "old bug" not in readme
+
+
 def test_has_safety_findings_detects_probe_failure():
     """Safety findings come from check records: a failing input probe, input damage,
     or reach outside (both runtimes)."""

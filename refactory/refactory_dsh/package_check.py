@@ -954,9 +954,10 @@ def _run_stages(ctx: Any, view: Path, guard: Path, *, smoke: bool, only: set[str
             adv_receipt = create_ops.judge_adversarial(ctx, outcomes.get("adversarial"),
                                                        smoke_score=smoke_score, kept=kept)
             # Unjudged cases: when every declared case ended inconclusive (platform
-            # failures, timeouts), re-run them once. If still unjudged after the retry,
-            # the receipt status stays "unjudged" and the delivery says it is a draft.
-            if isinstance(adv_receipt, dict) and adv_receipt.get("status") == "unjudged":
+            # failures, timeouts), re-run them once — only when nothing else failed,
+            # since a failed attempt is going back anyway.
+            if (isinstance(adv_receipt, dict) and adv_receipt.get("status") == "unjudged"
+                    and not failures):
                 retry_outcome = create_ops.run_adversarial(
                     ctx, project=view, guard=guard / "adversarial",
                     identifier=identifier or str((ctx.read_json("smoke.json", {})
@@ -980,6 +981,8 @@ def _run_stages(ctx: Any, view: Path, guard: Path, *, smoke: bool, only: set[str
                         # Said by the delivery: these cases were run twice.
                         ctx.write_json(_RECEIPTS["adversarial"], {**again, "rerun": True})
         except Exception as exc:  # noqa: BLE001 - a finding, judged as the smoke gate's
+            if _budget_ran_out(exc):
+                raise
             if isinstance(exc, FINDINGS) or not failures:
                 failures["adversarial"] = exc
     failed = ([stage for stage in STAGES if stage in triggers]

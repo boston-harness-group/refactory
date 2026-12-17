@@ -3228,6 +3228,23 @@ def test_cases_judged_on_their_re_run_pass(tmp_path, project, plates, monkeypatc
     assert package_delivery.unjudged_draft(ctx.workdir) is None
 
 
+def test_unjudged_rerun_skipped_when_another_stage_failed(
+        tmp_path, project, plates, monkeypatch):
+    """When another stage already failed, the unjudged re-run is skipped: the attempt
+    is going back anyway, so doubling the adversarial suite wastes time.
+
+    Mutation: remove ``and not failures`` from the unjudged gate in
+    ``package_check._run_stages`` → two adversarial runs instead of one."""
+    from test_empty_input_check import REPORTS_NONE
+
+    ctx = _run(tmp_path, monkeypatch, plate_files(NAME, REPORTS_NONE), plates)
+    runs = _stopped_cases(monkeypatch)
+    result = package_check.check(ctx, attempt="a1" + package_check.SELF_CHECK)
+    assert not result.ok
+    assert result.payload["stage"] == "empty-input"
+    assert len(runs) == 1, f"expected 1 adversarial run (no re-run), got {len(runs)}"
+
+
 def test_a_package_whose_cases_were_never_judged_is_delivered_as_a_draft(
         tmp_path, project, plates, monkeypatch):
     """The delivery of a package whose trial cases all stayed unjudged: a draft, not

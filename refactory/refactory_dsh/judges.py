@@ -107,7 +107,24 @@ FOLLOW_UP_KINDS = ("test", "docs", "style")
 DISMISSED_KEYS = ("finding_id", "source", "finding", "why", "probe", "conflicts_with", "rerun",
                   "demoted_to", "not_a_finding")
 
-_ITEM_RE = re.compile(r"^(\s*)(\d+[.)]\s|[-*]\s)")
+_ITEM_RE = re.compile(r"^(\s*)(\d+[.)]\s|[-*+]\s)")
+_FENCE_RE = re.compile(r"^(\s*)(`{3,}|~{3,})")
+
+
+def _is_fence(line: str) -> bool:
+    return bool(_FENCE_RE.match(line))
+
+
+def _is_heading(text: str) -> bool:
+    """A short line ending in ':' is a heading (dropped, not kept as an item)."""
+    s = text.strip()
+    return bool(s) and s.endswith(":") and "\n" not in s
+
+
+def starts_with_marker(text: str) -> bool:
+    """Whether ``text`` starts with a list marker (numbered or bulleted)."""
+    first = text.split("\n", 1)[0] if text else ""
+    return bool(_ITEM_RE.match(first))
 
 
 def split_correction_items(text: str) -> list[str]:
@@ -115,34 +132,39 @@ def split_correction_items(text: str) -> list[str]:
 
     The first marker line's indentation is the top level; deeper markers stay
     inside their parent.  Requires at least two top-level markers to split.
-    A lead-in before the first marker stays at note level (not numbered as
-    item #1).  Lines inside fenced code blocks are never treated as markers.
+    A non-heading lead-in before the first marker is kept as its own item so
+    the gate still checks it.  Trailing text after the last top-level item
+    that is separated by a blank line is kept as its own item.
+    Lines inside fenced code blocks (``` or ~~~) are never treated as markers.
     """
     lines = text.splitlines()
-    top_indent: str | None = None
-    top_count = 0
+    # Count markers at each indent level; pick the leftmost with ≥2.
+    indent_counts: dict[str, int] = {}
     in_fence = False
     for line in lines:
-        if line.lstrip().startswith("```"):
+        if _is_fence(line):
             in_fence = not in_fence
             continue
         if in_fence:
             continue
         m = _ITEM_RE.match(line)
         if m:
-            if top_indent is None:
-                top_indent = m.group(1)
-                top_count = 1
-            elif m.group(1) == top_indent:
-                top_count += 1
+            indent_counts[m.group(1)] = indent_counts.get(m.group(1), 0) + 1
+    candidates = [(indent, count) for indent, count in indent_counts.items() if count >= 2]
+    if not candidates:
+        return [text]
+    top_indent = min(candidates, key=lambda x: len(x[0]))[0]
+    top_count = indent_counts[top_indent]
     if top_count < 2:
         return [text]
     assert top_indent is not None
     items: list[str] = []
+    preamble: list[str] = []
     current: list[str] = []
     in_fence = False
+    seen_top = False
     for line in lines:
-        if line.lstrip().startswith("```"):
+        if _is_fence(line):
             in_fence = not in_fence
         m = _ITEM_RE.match(line) if not in_fence else None
         is_top = m is not None and m.group(1) == top_indent
@@ -150,10 +172,46 @@ def split_correction_items(text: str) -> list[str]:
             if current:
                 items.append("\n".join(current).strip())
             current = [line]
-        elif current:
+            seen_top = True
+        elif not seen_top:
+            preamble.append(line)
+        else:
             current.append(line)
     if current:
         items.append("\n".join(current).strip())
+    # Separate trailing non-list text from the last item: text after a blank
+    # line that is not a marker or indented continuation belongs at note level.
+    if items:
+        last_lines = items[-1].split("\n")
+        trail_start: int | None = None
+        had_blank = False
+        fence = False
+        for i, ln in enumerate(last_lines):
+            if _is_fence(ln):
+                fence = not fence
+            if fence:
+                had_blank = False
+                continue
+            if not ln.strip():
+                had_blank = True
+                continue
+            if had_blank and i > 0 and not _ITEM_RE.match(ln):
+                trail_start = i
+                # Walk back to include the blank line(s) as separator.
+                while trail_start > 0 and not last_lines[trail_start - 1].strip():
+                    trail_start -= 1
+                break
+            had_blank = False
+        if trail_start is not None and trail_start > 0:
+            main_part = "\n".join(last_lines[:trail_start]).strip()
+            trail_part = "\n".join(last_lines[trail_start:]).strip()
+            if main_part and trail_part:
+                items[-1] = main_part
+                items.append(trail_part)
+    # Prepend non-heading preamble as its own item.
+    preamble_text = "\n".join(preamble).strip()
+    if preamble_text and not _is_heading(preamble_text):
+        items.insert(0, preamble_text)
     return items if items else [text]
 
 
