@@ -148,9 +148,11 @@ def test_reviews_sending_the_build_back_is_a_new_attempt(tmp_path):
 
 
 def test_a_check_sendback_says_the_check_not_the_reviews(tmp_path):
-    """When gate_check sends back (check.txt newer than reviews/qa-gate.txt), the
+    """When gate_check sends back (check-verdict.json says the check failed), the
     narration says 'the check sent it back', not 'the reviews sent it back'."""
-    (tmp_path / "check.txt").write_text("the check failed\n")
+    import json
+    (tmp_path / "check-verdict.json").write_text(
+        json.dumps({"verdict": "reloop", "reason": "tests failed"}))
     lines = _said(narration.Narrator(_run(tmp_path)), [
         _spine("executing", "emit", minute=0),
         _spine("executing", "fork_qa", minute=5),

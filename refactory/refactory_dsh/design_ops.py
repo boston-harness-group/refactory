@@ -5705,7 +5705,9 @@ def gate_judges(ctx: Any) -> Any:
     dismissed_items = [
         {"finding": findings_by_id.get(item.get("finding_id", ""), item["finding"]),
          "why": item["why"],
-         "rerun": item.get("rerun") or ""}
+         "rerun": item.get("rerun") or "",
+         "not_a_finding": bool(item.get("not_a_finding")),
+         "demoted_to": str(item.get("demoted_to") or "")}
         for item in (ow.dismissed if ow is not None else ())
         if item.get("finding_id", "").strip() in findings_by_id
     ]

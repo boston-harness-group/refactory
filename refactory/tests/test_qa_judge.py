@@ -1431,17 +1431,14 @@ def test_send_back_clears_dismissed_fact(tmp_path, monkeypatch):
     assert ctx.facts.get("dismissed_blocking") == []
 
 
-def test_dismissed_finding_does_not_reach_installed_package_readme(tmp_path, monkeypatch):
-    """A successful install strips Known Issues: dismissed findings belong in the
-    judge's log, not in the installed package's README (#1023)."""
+def _install_with_dismissed(tmp_path, monkeypatch, dismissed_blocking):
+    """Install a package with given dismissed_blocking items; return the installed README."""
     from types import SimpleNamespace
     from refactory_dsh import package_delivery, package_contract, registry
     from refactory_dsh import adversarial, graph_op
 
-    item = {**DISMISSAL, "finding_id": "R1", "rerun": RERUN, "not_a_finding": True}
-    ctx = _dismissed_gate_ctx(tmp_path, [item], monkeypatch)
-    assert design_ops.gate_judges(ctx) == "proceed"
-    assert ctx.facts.get("dismissed_blocking")
+    ctx = _gate_ctx(tmp_path, overwatch_judgment("pass"))
+    ctx.set_fact("dismissed_blocking", dismissed_blocking)
 
     project = tmp_path / "project"
     project.mkdir()
@@ -1513,6 +1510,24 @@ def test_dismissed_finding_does_not_reach_installed_package_readme(tmp_path, mon
     result = package_delivery.install_package(ctx)
     assert result["install_result"] == package_delivery.INSTALLED
     assert captured_pkg, "swap_in was never called"
-    readme = captured_pkg[0]
+    return captured_pkg[0]
+
+
+def test_set_aside_finding_does_not_reach_installed_package_readme(tmp_path, monkeypatch):
+    """A finding set aside (not_a_finding, re-ran) is not open: it does not appear in
+    the installed package's Known Issues (#1023)."""
+    dismissed = [{"finding": CORE, "why": "the list is never empty",
+                  "rerun": RERUN, "not_a_finding": True, "demoted_to": ""}]
+    readme = _install_with_dismissed(tmp_path, monkeypatch, dismissed)
     assert "Known Issues" not in readme, f"README:\n{readme}"
     assert "Dismissed" not in readme, f"README:\n{readme}"
+
+
+def test_demoted_finding_stays_in_installed_package_readme(tmp_path, monkeypatch):
+    """A demoted finding (demoted_to set) is still open: it stays in the installed
+    package's Known Issues (#1023)."""
+    dismissed = [{"finding": CORE, "why": "demoted to follow-up",
+                  "rerun": RERUN, "not_a_finding": False, "demoted_to": "follow-up"}]
+    readme = _install_with_dismissed(tmp_path, monkeypatch, dismissed)
+    assert "Known Issues" in readme, f"README:\n{readme}"
+    assert CORE in readme, f"README:\n{readme}"

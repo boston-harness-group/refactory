@@ -355,6 +355,10 @@ def install_package(ctx: Any) -> dict[str, Any]:
                             "(pre-rc7 run or edit without a contract)")
                 (package / registry.ORIGIN).write_text(json.dumps(origin, indent=2, default=str))
                 _strip_known_issues(package)
+                demoted = [item for item in (ctx.facts.get("dismissed_blocking") or [])
+                           if item.get("demoted_to")]
+                if demoted:
+                    _add_known_issues(package, "", [], dismissed=demoted)
                 swap_in(package, shared)
             finally:
                 shutil.rmtree(built, ignore_errors=True)

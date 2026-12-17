@@ -553,10 +553,13 @@ def test_a_case_swapped_for_a_link_after_ready_runs_as_it_was(tmp_path, shielded
     assert read == {"readme": {"p1.csv": "well,value\n"}}
 
 
-def test_a_prepare_failure_in_row_produces_not_run_status(tmp_path, shielded, monkeypatch):
-    """When the DSH prepare step fails (the mode never ran), _row sets status='not_run'
-    so it is not picked up by _live_run_findings as an L* finding."""
-    def run_prepare_fail(ctx_, **kwargs):
+def test_a_case_missing_a_declared_input_is_not_run(tmp_path, shielded, monkeypatch):
+    """When a QA case does not provide a declared input the mode requires, the case is
+    not_run with a structural reason naming the missing input — no string matching on
+    error text."""
+    from refactory_dsh.input_guard import DeclaredInput
+
+    def run_missing_input(ctx_, **kwargs):
         planned, outcomes, results = [], [], []
         for number, case in enumerate(kwargs["cases"]):
             workdir = Path(kwargs["output_root"]) / f"r{number}"
@@ -567,19 +570,59 @@ def test_a_prepare_failure_in_row_produces_not_run_status(tmp_path, shielded, mo
                 stderr="dsh: prepare exited with code 1: ValueError: "
                        "target 'input' is missing or empty",
                 payload={"exit_ok": False})
-            planned.append({"case": case, "workdir": workdir})
+            planned.append({"case": case, "workdir": workdir,
+                            "inputs": [DeclaredInput("knob", "defect",
+                                                     Path("/tmp/defect"))]})
             outcomes.append({"result": result, "written": []})
             results.append({"name": case["name"], "mode": f"{NAME}/count",
                             "workdir": str(workdir), "elapsed_s": 1.0})
         return {"planned": planned, "outcomes": outcomes, "results": results}
 
     ctx = _ctx(tmp_path)
+    ctx.write_json("brief.json", {"requires_input": ["target", "defect"]})
     _case(ctx.workdir, "sample")
     _ready(ctx)
-    monkeypatch.setattr(create_ops, "run_adversarial", run_prepare_fail)
+    monkeypatch.setattr(create_ops, "run_adversarial", run_missing_input)
     receipt = _job(ctx, _Clock())
     [row] = receipt["cases"]
     assert row["status"] == "not_run", f"expected not_run, got {row['status']}"
+    assert row["score"] is None
+    assert "'target'" in row["error"]
+    assert "re-run with it" in row["error"]
+
+
+def test_a_case_with_all_declared_inputs_that_fails_stays_as_ran(tmp_path, shielded, monkeypatch):
+    """When a QA case provides all declared inputs but the mode still fails, the case
+    stays as 'ran' — a real product failure that becomes an un-dismissable L*."""
+    from refactory_dsh.input_guard import DeclaredInput
+
+    def run_with_all_inputs(ctx_, **kwargs):
+        planned, outcomes, results = [], [], []
+        for number, case in enumerate(kwargs["cases"]):
+            workdir = Path(kwargs["output_root"]) / f"r{number}"
+            (workdir / run_confine.RECORD).parent.mkdir(parents=True)
+            (workdir / run_confine.RECORD).write_text("{}")
+            result = sandbox.SandboxResult(
+                ok=False, returncode=1,
+                stderr="dsh: prepare exited with code 1: ValueError: "
+                       "data_dir input does not exist",
+                payload={"exit_ok": False})
+            planned.append({"case": case, "workdir": workdir,
+                            "inputs": [DeclaredInput("knob", "target", Path("/tmp/t")),
+                                       DeclaredInput("knob", "defect", Path("/tmp/d"))]})
+            outcomes.append({"result": result, "written": []})
+            results.append({"name": case["name"], "mode": f"{NAME}/count",
+                            "workdir": str(workdir), "elapsed_s": 1.0})
+        return {"planned": planned, "outcomes": outcomes, "results": results}
+
+    ctx = _ctx(tmp_path)
+    ctx.write_json("brief.json", {"requires_input": ["target", "defect"]})
+    _case(ctx.workdir, "sample")
+    _ready(ctx)
+    monkeypatch.setattr(create_ops, "run_adversarial", run_with_all_inputs)
+    receipt = _job(ctx, _Clock())
+    [row] = receipt["cases"]
+    assert row["status"] == "ran", f"expected ran, got {row['status']}"
     assert row["ok"] is False
 
 
@@ -646,17 +689,16 @@ def test_without_the_shield_nothing_runs_and_the_receipt_says_refused(tmp_path, 
     assert any("QA's live runs did not happen" in line for line in warned), warned
 
 
-def test_a_prepare_failure_is_not_run_and_produces_no_L_finding(tmp_path):
-    """A QA live run where the mode never ran (DSH prepare failed) must have status
-    'not_run' so it does not become an L* finding the judge cannot dismiss."""
+def test_a_case_with_missing_input_is_not_run_and_produces_no_L_finding(tmp_path):
+    """A QA live run whose case did not provide a declared input has status 'not_run'
+    so it does not become an L* finding the judge cannot dismiss."""
     from refactory_dsh import design_ops
     from tests_support import overwatch_judgment
 
     ctx = _judged(tmp_path, "# QA\nsetup error\n", overwatch_judgment("pass"))
     ctx.write_json(qa_cases.RECEIPT, {"status": "ran", "cases": [{
         "id": "sample", "status": "not_run", "ok": False,
-        "error": "dsh run failed (exit 1): dsh: prepare exited with code 1: "
-                 "ValueError: target 'input' is missing or empty",
+        "error": "the case does not provide 'target' the mode requires; re-run with it",
         "folder": "/runs/r1", "expect": "Score 1.0"}]})
     assert design_ops._live_run_findings(ctx) == []
 

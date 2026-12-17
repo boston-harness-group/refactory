@@ -230,18 +230,20 @@ def self_check_finding(workdir: Path) -> str:
 
 
 def _sendback_source(workdir: Path) -> str:
-    """Whether gate_check or gate_judges sent the builder back, from the files they write."""
-    check = workdir / "check.txt"
-    gate = workdir / "reviews" / "qa-gate.txt"
+    """Whether gate_check or gate_judges sent the builder back, from the check's verdict.
+
+    ``check-verdict.json`` records "proceed" when the check passed (so the reviews sent
+    the builder back) or another verdict when it failed (so the check sent it back).
+    """
+    from refactory_dsh.invocations import CHECK_VERDICT
+
+    verdict_path = workdir / CHECK_VERDICT
     try:
-        ct = check.stat().st_mtime if check.is_file() else 0.0
-    except OSError:
-        ct = 0.0
-    try:
-        gt = gate.stat().st_mtime if gate.is_file() else 0.0
-    except OSError:
-        gt = 0.0
-    return "the check sent it back" if ct > gt else "the reviews sent it back"
+        import json
+        verdict = json.loads(verdict_path.read_text()).get("verdict", "")
+    except (OSError, ValueError):
+        verdict = ""
+    return "the check sent it back" if verdict and verdict != "proceed" else "the reviews sent it back"
 
 
 #: The authoring modes, whose nodes `PHASES` groups; any other mode's steps are its own.
