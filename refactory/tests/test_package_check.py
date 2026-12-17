@@ -332,8 +332,11 @@ COUNTS_ANY_FILE = _READ + """
 
 def summarise(ctx):
     folder = Path(str(ctx.knob("input_dir", "") or "."))
-    tables = _tables(ctx) or (sorted(p for p in folder.iterdir() if p.is_file())
-                              if folder.is_dir() else [])
+    try:
+        any_files = sorted(p for p in folder.iterdir() if p.is_file()) if folder.is_dir() else []
+    except OSError:
+        any_files = []
+    tables = _tables(ctx) or any_files
     if not tables:
         raise ValueError("no input: input_dir is empty")
     rows = _rows(tables) + 1
@@ -409,7 +412,11 @@ NOTES_ITS_INPUT = REFUSES.replace(
     "    if not tables:\n",
     "    if not tables:\n"
     "        folder = Path(str(ctx.knob(\"input_dir\", \"\") or \".\"))\n"
-    "        if folder.is_dir() and any(folder.iterdir()):\n"
+    "        try:\n"
+    "            has_files = folder.is_dir() and any(folder.iterdir())\n"
+    "        except OSError:\n"
+    "            has_files = False\n"
+    "        if has_files:\n"
     "            (folder / \"seen.txt\").write_text(\"no plates\")\n")
 
 
