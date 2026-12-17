@@ -107,6 +107,33 @@ class TestAgentToInstruction:
         result = _agent_to_instruction(node, wf)
         assert "--model haiku" in result
 
+    def test_unpinned_agent_has_no_model_flag(self) -> None:
+        node = _make_agent("builder")
+        wf = _minimal_workflow(nodes={"builder": node}, start="builder")
+        result = _agent_to_instruction(node, wf)
+        assert "--model" not in result
+
+    def test_pinned_agent_gets_quoted_model_flag(self) -> None:
+        node = _make_agent("builder").model_copy(update={"model": "claude-opus-5-5[1m]"})
+        wf = _minimal_workflow(nodes={"builder": node}, start="builder")
+        result = _agent_to_instruction(node, wf)
+        assert "--model 'claude-opus-5-5[1m]'" in result
+
+    def test_pinned_archivist_overrides_haiku(self) -> None:
+        node = _make_agent("archivist", AgentRole.ARCHIVIST).model_copy(update={"model": "sonnet"})
+        wf = _minimal_workflow(nodes={"archivist": node}, start="archivist")
+        result = _agent_to_instruction(node, wf)
+        assert "--model sonnet" in result
+        assert "haiku" not in result
+
+    def test_pinned_nonblocking_agent_keeps_flag_before_ampersand(self) -> None:
+        node = _make_agent("archivist", AgentRole.ARCHIVIST, blocking=False).model_copy(
+            update={"model": "claude-opus-4-6[1m]"}
+        )
+        wf = _minimal_workflow(nodes={"archivist": node}, start="archivist")
+        result = _agent_to_instruction(node, wf)
+        assert "--model 'claude-opus-4-6[1m]' &" in result
+
     def test_reads_and_writes_in_prompt(self) -> None:
         node = _make_agent(
             "builder",
