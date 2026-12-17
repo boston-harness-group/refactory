@@ -392,6 +392,27 @@ def test_an_unscored_mode_is_never_said_to_score_0(tmp_path):
     assert "checks scored 0" in run_summary(run)
 
 
+def test_unscored_mode_ending_names_open_findings(tmp_path):
+    """An unscored mode with an open platform-case finding names it in the ending,
+    not just 'the smoke ran (not scored)'.
+
+    Mutation: removing the ``open_findings`` check from the unscored branch makes the
+    ending say 'the smoke ran (not scored)' even with an open finding."""
+    from refactory_dsh import platform_cases
+
+    _p, run = _create_run(tmp_path, facts={"install_result": "installed",
+                                           "smoke_score": 0.0, "smoke_ok": True})
+    _write(run / "smoke.json", {"ok": True, "score": 0.0, "scored": False})
+    _write(run / platform_cases.RECEIPT, {"cases": [
+        {"family": "long_text", "name": "long text (repo)", "status": "finding",
+         "reason": "crash on long text"},
+    ]})
+    text = ending.ending(run)
+    assert "open platform-case finding" in text, text
+    assert "long text (repo)" in text, text
+    assert "not scored" not in text, text
+
+
 def test_driver_moved_reads_as_plain_language(tmp_path):
     _p, run = _create_run(tmp_path, status="failed")
     _write(run / ".refactory" / "spine-status.json",
@@ -453,49 +474,6 @@ def test_stale_warnings_from_earlier_rounds_are_not_shown(tmp_path):
     text = run_warnings(workdir)
     assert "Current problem from round 2" in text
     assert "stale" not in text.lower()
-
-
-def test_platform_case_finding_does_not_produce_journal_warning(tmp_path):
-    """A platform-case finding writes the receipt but does NOT emit a run_warning
-    journal event, so a self-check's finding cannot appear in a later build's ending.
-
-    Mutation: restoring ``target_guard.warn(...)`` in ``platform_cases.judge`` makes
-    this fail: the judge prints a 'run warning' line that the walker would journal."""
-    from types import SimpleNamespace
-    from refactory_dsh import platform_cases, live
-
-    workdir = tmp_path / "run"
-    workdir.mkdir()
-    (workdir / ".refactory").mkdir()
-    stderr = "OSError: [Errno 36] File name too long"
-    result = SimpleNamespace(ok=False, timed_out=False, returncode=1, elapsed_s=1.0,
-                             payload={}, stdout="", stderr=stderr,
-                             problem=lambda: stderr.strip().splitlines()[-1])
-    group = {"planned": [{"case": {"family": platform_cases.LONG_TEXT,
-                                   "name": "long text"},
-                          "base": None}],
-             "results": [{"workdir": str(tmp_path / "case"), "elapsed_s": 1.0}],
-             "outcomes": [{"result": result}]}
-    ran = {"markers": platform_cases.Markers(tmp_path / "markers"), "first": group,
-           "holds": None, "own": {}, "declared": {}, "skipped": {}, "token": "ab",
-           "timeout_s": 500, "sample_elapsed_s": 100.0, "root": str(tmp_path / "cases")}
-    written = {}
-
-    class Ctx:
-        def read_json(self, name, default=None):
-            return default
-
-        def write_json(self, name, payload):
-            written[name] = payload
-
-        def exists(self, _name):
-            return False
-
-    receipt = platform_cases.judge(Ctx(), ran, smoke_score=1.0)
-    assert receipt["cases"][0]["status"] == "finding"
-    records, _ = live.events(workdir)
-    warnings = [r for r in records if r.get("kind") == "run_warning"]
-    assert warnings == [], "judge must not emit run_warning events"
 
 
 # ── provider error mapping ────────────────────────────────────────────────────

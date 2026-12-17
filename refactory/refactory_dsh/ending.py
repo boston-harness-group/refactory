@@ -401,9 +401,15 @@ def checks_line(workdir: Path, facts: dict[str, Any], created: dict[str, Any]) -
         parts.append("the check passed" if check["status"] == "pass" else f"the check: {check['status']}")
     smoke = facts.get("smoke_score", created.get("smoke_score"))
     if smoke is not None and not smoke_scored(workdir):
-        # An unscored mode's smoke score is a placeholder 0.0, not a result.
-        parts.append("the smoke ran (not scored)" if facts.get("smoke_ok", True)
-                     else "the smoke failed")
+        from refactory_dsh import platform_cases
+
+        found = platform_cases.open_findings(workdir)
+        if found:
+            parts.append(platform_cases.open_line(workdir, found))
+        elif facts.get("smoke_ok", True):
+            parts.append("the smoke ran (not scored)")
+        else:
+            parts.append("the smoke failed")
     elif smoke is not None:
         from refactory_dsh import platform_cases
 

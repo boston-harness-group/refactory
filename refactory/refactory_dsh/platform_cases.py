@@ -651,11 +651,14 @@ _PY_EXCEPTION_LINE = re.compile(
     r"^(?:E\s+|\s*\|\s*)?(?:\w+:\s+)?(?:[\w.]+\.)?(\w+(?:Error|Exception)):\s*(.+)",
     re.MULTILINE)
 
-#: Python exception types that are the mode's own refusal, not an uncaught OS error.
-_REFUSAL_TYPES = frozenset({
-    "ValueError", "RuntimeError", "TypeError", "AttributeError",
-    "KeyError", "IndexError", "AssertionError", "NotImplementedError",
-    "LookupError", "ArithmeticError", "UnicodeError", "StopIteration", "SystemExit",
+#: Python OSError family: the exception types that ARE an uncaught OS error.
+_OSERROR_FAMILY = frozenset({
+    "OSError", "IOError",
+    "FileNotFoundError", "PermissionError", "IsADirectoryError",
+    "NotADirectoryError", "FileExistsError", "InterruptedError",
+    "ProcessLookupError", "TimeoutError", "ChildProcessError",
+    "ConnectionError", "BlockingIOError", "BrokenPipeError",
+    "ConnectionAbortedError", "ConnectionRefusedError", "ConnectionResetError",
 })
 
 #: Name-too-long markers (case-insensitive): errno 36, the POSIX name, the message.
@@ -676,7 +679,10 @@ _OTHER_LANG_NAME_TOO_LONG = re.compile(
     r"^Error:\s*ENAMETOOLONG\b"
     r"|"
     # bash / C: ``program: path: File name too long``
-    r"^[\w./-]+:\s+[^\n:]+:\s+file\s+name\s+too\s+long\s*$",
+    r"^[\w./-]+:\s+[^\n:]+:\s+file\s+name\s+too\s+long\s*$"
+    r"|"
+    # Go log.Fatal / fmt.Fprintln: ``open path: file name too long``
+    r"^\w+\s+[^\n:]+:\s+file\s+name\s+too\s+long\s*$",
     re.MULTILINE | re.IGNORECASE)
 
 
@@ -699,19 +705,23 @@ def _tail_text(error: str, stderr: str) -> str:
 def _uncaught_name_too_long(error: str, stderr: str) -> bool:
     """Whether the last uncaught exception is a name-too-long OS error.
 
-    Judges only the tail (`_tail_text`).  For Python exceptions, the exception type
-    decides: an ``OSError`` (or subclass) with errno 36 is a finding; a ``ValueError``
-    or ``RuntimeError`` that quotes the errno is a refusal.  For other languages
-    (Java, Go, Rust, Node, bash/C), specific crash patterns are matched."""
+    Judges only the tail (`_tail_text`).  For Python exceptions, only OSError-family
+    types (``OSError``, ``IOError``, ``FileNotFoundError``, ...) with a name-too-long
+    marker are a finding.  A mode's own refusal (``ValueError``, ``InputRefusedError``,
+    ...) that quotes the errno in its message is not.  A name whose message starts with
+    ``[Errno 36]`` is treated as an OS error regardless of its class name.  For other
+    languages (Java, Go, Rust, Node, bash/C), specific crash patterns are matched."""
     tail = _tail_text(error, stderr)
     exc_match = None
     for m in _PY_EXCEPTION_LINE.finditer(tail):
         exc_match = m
     if exc_match:
         exc_type, message = exc_match.group(1), exc_match.group(2)
-        if exc_type in _REFUSAL_TYPES:
-            return False
-        return bool(_NAME_TOO_LONG_MARKERS.search(message))
+        if exc_type in _OSERROR_FAMILY:
+            return bool(_NAME_TOO_LONG_MARKERS.search(message))
+        if message.lstrip().startswith("[Errno 36]"):
+            return True
+        return False
     return bool(_OTHER_LANG_NAME_TOO_LONG.search(tail))
 
 
@@ -1059,15 +1069,15 @@ def carry(ctx: Any, earlier: dict[str, Any] | None, attempt: str) -> None:
 
 
 def findings(receipt: dict[str, Any]) -> list[dict[str, Any]]:
-    """Every finding a platform receipt holds, each family once: this check's, then the
-    self-check's on the same commit (`carry`) that this check did not find, each with
-    ``found_in`` saying which check found it."""
+    """Every finding a platform receipt holds, each case once (by name): this check's,
+    then the self-check's on the same commit (`carry`) that this check did not find,
+    each with ``found_in`` saying which check found it."""
     found: list[dict[str, Any]] = []
     for rows, where in ((receipt.get("cases"), "the check beside the reviews"),
                         ((receipt.get(SELF_CHECK) or {}).get("cases"), "the self-check")):
         for row in rows or ():
             if (isinstance(row, dict) and row.get("status") == "finding"
-                    and row.get("family") not in {item.get("family") for item in found}):
+                    and row.get("name") not in {item.get("name") for item in found}):
                 found.append({**row, "found_in": where})
     return found
 
@@ -1085,11 +1095,11 @@ def open_findings(workdir: Path) -> list[dict[str, Any]]:
 
 def open_line(workdir: Path, found: list[dict[str, Any]]) -> str:
     """How open findings are said where "all checks passed" would be: ``an open
-    platform-case finding: crash, see <receipt>``."""
-    families = ", ".join(str(row.get("family") or row.get("name") or "?").replace("_", " ")
-                         for row in found)
+    platform-case finding: long text (bug), see <receipt>``."""
+    names = ", ".join(str(row.get("name") or row.get("family") or "?").replace("_", " ")
+                      for row in found)
     said = "open platform-case findings" if len(found) > 1 else "an open platform-case finding"
-    return f"{said}: {families}, see {Path(workdir) / RECEIPT}"
+    return f"{said}: {names}, see {Path(workdir) / RECEIPT}"
 
 
 def advisory_section(ctx: Any) -> str:

@@ -1270,10 +1270,7 @@ def test_long_text_verdict_finding_on_walker_error_format():
 
 def test_long_text_verdict_pass_on_chained_traceback():
     """A mode that catches OSError and re-raises ValueError passes: the last traceback's
-    exception is ValueError (the mode's refusal), not the original OSError.
-
-    Mutation: searching the whole stderr instead of the last traceback block makes this
-    a finding, because the original OSError appears in the 'During handling' part."""
+    exception is ValueError (the mode's refusal), not the original OSError."""
     error = "ValueError: not a valid path: [Errno 36] File name too long"
     stderr = (
         "Traceback (most recent call last):\n"
@@ -1287,6 +1284,31 @@ def test_long_text_verdict_pass_on_chained_traceback():
         '  File "mode.py", line 5, in prepare\n'
         '    raise ValueError(f"not a valid path: {exc}")\n'
         "ValueError: not a valid path: [Errno 36] File name too long")
+    status, _reason = platform_cases.long_text_verdict(
+        ok=False, timed_out=False, error=error, stderr=stderr)
+    assert status == "pass"
+
+
+def test_long_text_verdict_pass_on_chained_systemexit():
+    """A mode that catches OSError and calls ``sys.exit(1)`` passes: the last block's
+    exception (``SystemExit``) does not match ``_PY_EXCEPTION_LINE`` (no Error/Exception
+    suffix), so the tail has no Python exception and no other-language crash pattern.
+
+    Mutation: removing the chain split (``tail = combined``) makes the OSError from the
+    earlier block the last Python exception found → finding instead of pass."""
+    error = "work: OSError: [Errno 36] File name too long"
+    stderr = (
+        "Traceback (most recent call last):\n"
+        '  File "mode.py", line 3, in work\n'
+        "    Path(target).is_file()\n"
+        "OSError: [Errno 36] File name too long: 'x'\n"
+        "\n"
+        "During handling of the above exception, another exception occurred:\n"
+        "\n"
+        "Traceback (most recent call last):\n"
+        '  File "mode.py", line 5, in work\n'
+        "    sys.exit(1)\n"
+        "SystemExit: 1")
     status, _reason = platform_cases.long_text_verdict(
         ok=False, timed_out=False, error=error, stderr=stderr)
     assert status == "pass"
@@ -1344,6 +1366,59 @@ def test_long_text_verdict_pass_on_java_caused_by_refusal():
     status, _reason = platform_cases.long_text_verdict(
         ok=False, timed_out=False, error="exited with code 1", stderr=stderr)
     assert status == "pass"
+
+
+def test_long_text_verdict_pass_on_custom_refusal_quoting_errno():
+    """A custom exception type (``InputRefusedError``) that quotes ``[Errno 36]`` in its
+    message is the mode's own refusal, not an uncaught OS error.
+
+    Mutation: reverting to ``_REFUSAL_TYPES`` allowlist (which does not contain
+    ``InputRefusedError``) makes this a finding because the message has ``[Errno 36]``."""
+    status, _reason = platform_cases.long_text_verdict(
+        ok=False, timed_out=False,
+        error="InputRefusedError: not a valid path: [Errno 36] File name too long")
+    assert status == "pass"
+
+
+def test_long_text_verdict_finding_on_go_log_fatal():
+    """A Go program that calls ``log.Fatal(err)`` after a failed ``os.Open`` prints the
+    error and exits 1, with no panic.  The ``open path: file name too long`` pattern
+    must be recognised as a name-too-long crash.
+
+    Mutation: removing the Go ``log.Fatal`` pattern from ``_OTHER_LANG_NAME_TOO_LONG``
+    misses this crash."""
+    status, _reason = platform_cases.long_text_verdict(
+        ok=False, timed_out=False, error="exited with code 1",
+        stderr="open /tmp/input text for long-text check xxx: file name too long")
+    assert status == "finding"
+
+
+# ── findings dedupe and open_line ──────────────────────────────────────────────────────
+
+
+def test_findings_dedupes_by_name_not_family():
+    """With per-input long-text cases, two cases of the same family can both be findings.
+    ``findings()`` must keep both (deduped by name, not family).
+
+    Mutation: deduping by ``family`` instead of ``name`` collapses the two findings to one."""
+    receipt = {"cases": [
+        {"family": "long_text", "name": "long text (target)", "status": "finding",
+         "reason": "crash on target"},
+        {"family": "long_text", "name": "long text (bug)", "status": "finding",
+         "reason": "crash on bug"},
+    ]}
+    found = platform_cases.findings(receipt)
+    assert len(found) == 2, f"expected 2 findings, got {len(found)}"
+    names = {f["name"] for f in found}
+    assert names == {"long text (target)", "long text (bug)"}
+
+
+def test_open_line_names_cases(tmp_path):
+    """``open_line`` names the case (e.g. 'long text (bug)'), not just the family."""
+    found = [{"family": "long_text", "name": "long text (bug)"}]
+    line = platform_cases.open_line(tmp_path, found)
+    assert "long text (bug)" in line
+    assert "long_text" not in line
 
 
 # ── Fix 2: judge does not emit stale stderr warnings ─────────────────────────────────
