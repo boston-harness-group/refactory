@@ -2373,6 +2373,7 @@ def _audit_passed(ctx: Any) -> bool:
     without its verdict, the audit's own rows decide."""
     from refactory_dsh import authoring_evidence as evidence
     from refactory_dsh import judges
+    from refactory_dsh.design_ops import _split_correction_map
 
     if ctx.exists(judges.OVERWATCH_VERDICT):
         try:
@@ -2383,6 +2384,19 @@ def _audit_passed(ctx: Any) -> bool:
             return False
         if ow.unmet or ow.unjudged:
             return False
+        # A note-level verdict for a multi-item correction does not count as
+        # judging the individual items — check that every split item was judged.
+        correction_reqs = [
+            item for item in (ctx.read_json(evidence.EVIDENCE, {}) or {}).get("requirements", [])
+            if isinstance(item, dict) and item.get("kind") in ("correction", "constraint")]
+        if correction_reqs:
+            split_items = _split_correction_map(correction_reqs)
+            judged_ids = {item["id"] for item in ow.corrections}
+            for cid in split_items:
+                if "#" not in cid:
+                    continue
+                if cid not in judged_ids:
+                    return False
         return True
     try:
         audit_data = json.loads(ctx.read_text(evidence.AUDIT)) if ctx.exists(evidence.AUDIT) else None
@@ -2396,10 +2410,40 @@ def _audit_passed(ctx: Any) -> bool:
     return evidence.audit_problems(ctx) == [] and evidence.read_correction_audit(ctx) == []
 
 
+def _audit_unjudged_only(ctx: Any) -> bool:
+    """Whether the audit failed solely because a correction was left unjudged."""
+    from refactory_dsh import judges
+    from refactory_dsh.design_ops import _split_correction_map
+    from refactory_dsh import authoring_evidence as evidence
+
+    if not ctx.exists(judges.OVERWATCH_VERDICT):
+        return False
+    try:
+        ow = judges.read(ctx, judges.OVERWATCH_VERDICT, judges.OVERWATCH_VERDICTS)
+    except judges.Unreadable:
+        return False
+    if ow.verdict != "pass" or ow.unmet:
+        return False
+    if ow.unjudged:
+        return True
+    correction_reqs = [
+        item for item in (ctx.read_json(evidence.EVIDENCE, {}) or {}).get("requirements", [])
+        if isinstance(item, dict) and item.get("kind") in ("correction", "constraint")]
+    if correction_reqs:
+        split_items = _split_correction_map(correction_reqs)
+        judged_ids = {item["id"] for item in ow.corrections}
+        for cid in split_items:
+            if "#" in cid and cid not in judged_ids:
+                return True
+    return False
+
+
 def _reviews_line(ctx: Any, check_passed: bool, left: list[str]) -> str:
     """The description's one line on the reviews: how they ended, and how many follow-ups
     there are."""
     if not (check_passed and _audit_passed(ctx)):
+        if check_passed and _audit_unjudged_only(ctx):
+            return "**Reviews:** a correction was left unjudged by the overwatch."
         return "**Reviews:** not all review steps completed."
     if left:
         return ("**Reviews:** the code review, QA and "

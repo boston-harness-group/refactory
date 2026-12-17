@@ -50,7 +50,9 @@ def _normalise(text: str, workdir: str = "") -> str:
             skip_next = False
             continue
         if workdir:
-            line = line.replace(workdir, ".")
+            line = line.replace(workdir + os.sep, "." + os.sep)
+            if line.endswith(workdir):
+                line = line[: -len(workdir)] + "."
         if len(line) > _MAX_LINE_LEN:
             remaining = len(line) - _MAX_LINE_LEN
             line = line[:_MAX_LINE_LEN] + f"\n… ({remaining} more characters)"
@@ -69,11 +71,21 @@ def keep(workdir: str | Path, node_id: str, exc: BaseException | str) -> None:
             text = "".join(traceback_mod.format_exception(exc))
         text = text[-_MAX_TEXT_BYTES:]
         text = mask_shaped(mask(text))
-        body = _normalise(text, str(workdir)) + "\n"
+        body = _normalise(text, str(Path(workdir).resolve())) + "\n"
         folder = Path(workdir) / ".refactory" / "step-errors"
         folder.mkdir(parents=True, exist_ok=True)
         safe_id = re.sub(r"[^\w.-]", "_", node_id)
         (folder / f"{safe_id}.txt").write_text(body)
+    except OSError:
+        pass
+
+
+def clear(workdir: str | Path, node_id: str) -> None:
+    """Remove a step's error file after a successful retry."""
+    try:
+        safe_id = re.sub(r"[^\w.-]", "_", node_id)
+        path = Path(workdir) / ".refactory" / "step-errors" / f"{safe_id}.txt"
+        path.unlink(missing_ok=True)
     except OSError:
         pass
 

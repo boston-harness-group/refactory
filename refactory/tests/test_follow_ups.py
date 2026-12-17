@@ -1,8 +1,8 @@
 """A build is held back only by a core defect; non-core findings become follow-ups.
 
 Reviewers tag each BLOCKING finding `[core]` (an ask, a criterion, a correction or
-constraint, or a regression) or `[non-core]` (extra tests, docs, edge cases beyond the
-asks, refactors, style). An untagged finding is core. A round whose remaining findings
+constraint, or a regression) or `[non-core]` (missing or weakened tests, docs, refactors and
+style). An untagged finding is core. A round whose remaining findings
 are all non-core proceeds without spending a review attempt, and the pull request lists
 them as follow-ups. A round with a core defect sends the build back, and its non-core
 findings ride along in the same feedback.

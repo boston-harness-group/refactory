@@ -1010,6 +1010,34 @@ def test_model_judged_claim_carries_review_marker(tmp_path, project, plates, mon
             ) in ctx.read_text(hygiene.ADVICE).splitlines()
 
 
+def test_model_judged_receipt_does_not_clobber_satisfied_finding(tmp_path, monkeypatch):
+    """When ``run_satisfied`` finishes before ``check_before`` and writes a finding to
+    ``RECEIPT``, ``check_before``'s model-judged write must not overwrite it.
+
+    Mutation: make ``check_before`` write to ``RECEIPT`` instead of ``REVIEW_MARKER`` →
+    the finding receipt is replaced with a "pass"."""
+    from refactory_dsh import nn
+
+    ctx = nn.RunContext(tmp_path / "run")
+    ctx.write_json("brief.json", {"claim": "input_dir"})
+    smoke_dir = tmp_path / "smoke"
+    ctx.write_json("smoke.json", {"workdir": str(smoke_dir)})
+    key = claim_check.new_key()
+    _signed_before(smoke_dir / "item-1", monkeypatch, key,
+                   outcomes.ClaimRun(holds=True, detail="model says the bug shows"))
+    # Simulate run_satisfied finishing first with a finding.
+    finding_receipt = {"mode": "pkg/mode", "claim": "input_dir",
+                       "status": "finding", "reason": "it kept an after-run"}
+    ctx.write_json(claim_check.RECEIPT, finding_receipt)
+    # check_before runs afterward (model-judged: non-deterministic, no invocation).
+    claim_check.check_before(ctx, key=key)
+    receipt = ctx.read_json(claim_check.RECEIPT)
+    assert receipt["status"] == "finding", (
+        "check_before must not overwrite run_satisfied's finding receipt")
+    assert receipt["reason"] == "it kept an after-run"
+    assert ctx.read_json(claim_check.REVIEW_MARKER, {}).get("review") is True
+
+
 @pytest.mark.parametrize("mode", ["create", "edit"])
 @pytest.mark.parametrize("reviewer", ["qa_director", "code_reviewer"])
 def test_review_marker_rendered_in_review_prompt(mode, reviewer):

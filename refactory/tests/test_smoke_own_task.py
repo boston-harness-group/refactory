@@ -443,6 +443,67 @@ def test_the_listing_is_capped(tmp_path, project, shield_env, monkeypatch):
         sandbox._smoke_item_keys(_node(name), workdir)  # noqa: SLF001
 
 
+def test_listing_timeout_capped_by_budget(project, monkeypatch, shield_env, tmp_path):
+    """When a budget is active, the listing's timeout in the generated code is capped by
+    the budget's remaining time, not the full default.
+
+    Mutation: use ``kwargs['timeout_s']`` before the budget cap in
+    ``sandbox.smoke`` → the listing sees the uncapped timeout."""
+    if not sys.platform.startswith("linux"):
+        pytest.skip("the shield is Linux's")
+    from refactory_dsh.budgets import RunBudget
+
+    name = _make_network_package(tmp_path, project)
+    ledger_dir = tmp_path / "budget"
+    ledger_dir.mkdir()
+    budget = RunBudget.create(ledger_dir, {"max_elapsed_s": 60})
+    import time
+    time.sleep(0.1)
+
+    captured: dict[str, Any] = {}
+
+    def spy_run_sandboxed(code, **kwargs):
+        captured["code"] = code
+        return sandbox.SandboxResult(ok=True, payload={
+            "exit_ok": True, "score": 1.0, "iterations": 0, "sample": {}})
+
+    monkeypatch.setattr(sandbox, "run_sandboxed", spy_run_sandboxed)
+    sandbox.smoke(f"{name}/own", tmp_path / "smoke", project=project,
+                  model_context={"budget_ledger": str(budget.path)},
+                  timeout_s=3600)
+    import re as re_mod
+    match = re_mod.search(r"timeout_s=(\d+)", captured["code"])
+    assert match, "timeout_s not found in generated code"
+    listing_timeout = int(match.group(1))
+    assert listing_timeout <= 60, (
+        f"listing timeout {listing_timeout} exceeds budget of 60 s")
+
+
+def test_package_error_in_listing_reported_as_task_error(tmp_path, project, shield_env,
+                                                        monkeypatch):
+    """When ``shielded_package.ask`` raises ``PackageError`` (a NETWORK package without
+    approval), ``_smoke_item_keys`` reports it as a ``TaskError`` naming the refusal,
+    instead of crashing with a bare ValueError traceback.
+
+    Mutation: remove the ``PackageError`` except clause in ``_smoke_item_keys`` →
+    the exception propagates as a bare ValueError."""
+    if not sys.platform.startswith("linux"):
+        pytest.skip("the shield is Linux's")
+    from refactory_dsh.nn.package import PackageError
+
+    name = _make_package(tmp_path, project)
+    workdir = tmp_path / "pkgerr"
+    workdir.mkdir()
+    shielded_package.install_guard()
+
+    def raise_pkg_error(*args, **kwargs):
+        raise PackageError(f"{name} needs approval")
+
+    monkeypatch.setattr(shielded_package, "ask", raise_pkg_error)
+    with pytest.raises(TaskError, match="needs approval"):
+        sandbox._smoke_item_keys(_node(name), workdir)  # noqa: SLF001
+
+
 # ── the model smoke takes the sandboxed path ──────────────────────────────
 
 
@@ -495,6 +556,48 @@ def test_model_smoke_runs_a_model_written_package_through_the_sandboxed_path(
     assert result["item_scores"] == {"i0": 1.0}
 
 
+def test_registry_smoke_passes_network_approval_to_sandbox(
+        tmp_path, project, shield_env, monkeypatch):
+    """registry.smoke passes REFACTORY_RUN_NETWORK through ``env=`` to sandbox.smoke so
+    the approval reaches the sandbox child only on the registry path.
+
+    Mutation: remove the ``env=net_env`` argument in registry.smoke → the env var is
+    absent from sandbox.smoke's kwargs."""
+    if not sys.platform.startswith("linux"):
+        pytest.skip("the shield is Linux's")
+    monkeypatch.setenv(run_confine.NETWORK_ENV, "1")
+    name = _make_package(tmp_path, project, origin={"created_by": "create"})
+    calls: dict[str, Any] = {}
+
+    class Ran:
+        ok = True
+        payload = {"exit_ok": True, "score": 1.0, "iterations": 1,
+                   "sample": {"items": ["i0"], "item_limit": 3,
+                              "per_node": {"data": ["i0"]}}}
+
+        def problem(self):
+            return ""
+
+    def sandboxed(identifier: str, workdir: Path, **kwargs: Any) -> Any:
+        calls.update(identifier=identifier, kwargs=kwargs)
+        (Path(workdir) / "item_records.json").write_text(
+            json.dumps([{"id": "i0", "score": 1.0}]))
+        return Ran()
+
+    class Client:
+        def route(self):
+            return {"provider": "dummy", "model": "dummy"}
+
+        def context(self):
+            return {"provider": "dummy", "model": "dummy"}
+
+    monkeypatch.setattr(sandbox, "smoke", sandboxed)
+    monkeypatch.setattr(nn.Mode, "evaluate", lambda *a, **kw: None)
+    registry.smoke(project, f"{name}/own", model=True, client=Client())
+    env = calls["kwargs"].get("env", {})
+    assert env.get(run_confine.NETWORK_ENV) == "1"
+
+
 # ── network approval reaches the shielded smoke path ─────────────────────
 
 
@@ -529,7 +632,7 @@ def test_network_approval_reaches_shielded_smoke(tmp_path, project, shield_env, 
 def test_network_approval_missing_refuses_shielded_smoke(tmp_path, project, shield_env,
                                                          monkeypatch):
     """A package with NETWORK=True, smoked WITHOUT REFACTORY_RUN_NETWORK=1, is refused
-    with the approval message."""
+    with the approval message as a TaskError."""
     if not sys.platform.startswith("linux"):
         pytest.skip("the shield is Linux's")
     monkeypatch.delenv(run_confine.NETWORK_ENV, raising=False)
@@ -539,8 +642,7 @@ def test_network_approval_missing_refuses_shielded_smoke(tmp_path, project, shie
     workdir = tmp_path / "smoke"
     workdir.mkdir()
     shielded_package.install_guard()
-    from refactory_dsh.nn.package import PackageError
-    with pytest.raises(PackageError, match="needs approval"):
+    with pytest.raises(TaskError, match="needs approval"):
         sandbox.smoke_sample(_mode_for(name), workdir, 2, holdout=0.0)
 
 
@@ -558,13 +660,14 @@ def test_no_network_declaration_unaffected(tmp_path, project, shield_env, monkey
     assert sample["per_node"]["data"] == ["i0", "i1"]
 
 
-def test_smoke_forwards_network_approval_to_sandbox_child(project, monkeypatch, shield_env,
-                                                          tmp_path):
-    """sandbox.smoke forwards REFACTORY_RUN_NETWORK through the forwarded dict so
-    shielded_package.ask inside the sandbox child can see it.
+def test_smoke_does_not_forward_network_on_its_own(project, monkeypatch, shield_env,
+                                                   tmp_path):
+    """sandbox.smoke does not forward REFACTORY_RUN_NETWORK by itself: the caller passes
+    it via ``env=`` when the smoke should have it (registry.smoke does; create's check,
+    the empty-input run, adversarial and claim runs do not).
 
-    Behavioural mutation check: remove the two forwarding lines in sandbox.smoke and
-    REFACTORY_RUN_NETWORK is absent from the forwarded dict."""
+    Mutation: add unconditional forwarding in sandbox.smoke → the env var appears even
+    when the caller did not pass it."""
     if not sys.platform.startswith("linux"):
         pytest.skip("the shield is Linux's")
     monkeypatch.setenv(run_confine.NETWORK_ENV, "1")
@@ -580,13 +683,16 @@ def test_smoke_forwards_network_approval_to_sandbox_child(project, monkeypatch, 
     monkeypatch.setattr(sandbox, "run_sandboxed", spy_run_sandboxed)
     sandbox.smoke(f"{name}/own", tmp_path / "smoke", project=project,
                   model_context={})
-    assert run_confine.NETWORK_ENV in captured["forwarded"]
-    assert captured["forwarded"][run_confine.NETWORK_ENV] == "1"
+    assert run_confine.NETWORK_ENV not in captured["forwarded"]
 
 
-def test_smoke_does_not_forward_network_when_unset(project, monkeypatch, shield_env,
-                                                   tmp_path):
-    """When REFACTORY_RUN_NETWORK is not set, it does not appear in the forwarded dict."""
+def test_smoke_forwards_network_when_caller_passes_env(project, monkeypatch, shield_env,
+                                                       tmp_path):
+    """When the caller passes REFACTORY_RUN_NETWORK via ``env=``, it reaches the sandbox
+    child through the forwarded dict.
+
+    Mutation: drop ``forwarded.update(env or {})`` in sandbox.smoke → the env var is
+    absent from forwarded."""
     if not sys.platform.startswith("linux"):
         pytest.skip("the shield is Linux's")
     monkeypatch.delenv(run_confine.NETWORK_ENV, raising=False)
@@ -601,5 +707,6 @@ def test_smoke_does_not_forward_network_when_unset(project, monkeypatch, shield_
 
     monkeypatch.setattr(sandbox, "run_sandboxed", spy_run_sandboxed)
     sandbox.smoke(f"{name}/own", tmp_path / "smoke", project=project,
-                  model_context={})
-    assert run_confine.NETWORK_ENV not in captured["forwarded"]
+                  model_context={}, env={run_confine.NETWORK_ENV: "1"})
+    assert run_confine.NETWORK_ENV in captured["forwarded"]
+    assert captured["forwarded"][run_confine.NETWORK_ENV] == "1"
