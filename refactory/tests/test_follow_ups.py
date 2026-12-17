@@ -269,7 +269,7 @@ def test_every_post_build_reviewer_is_told_to_tag_its_findings(tmp_path, mode_pa
         assert SEVERITY_RULE in nodes[reviewer].prompt_template, reviewer
     # The spine runs the lowered graph: the rule reaches it in each reviewer's prompt.
     path, _workflow = lowering.write_mode_graph(mode.state_dict(), tmp_path, name="x")
-    assert path.read_text().count("`[non-core]` only for") >= len(reviewers)
+    assert path.read_text().count("`[non-core]` otherwise") >= len(reviewers)
 
 
 @pytest.mark.parametrize("mode_path, reviewers", [
