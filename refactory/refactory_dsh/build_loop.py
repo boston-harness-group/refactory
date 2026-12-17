@@ -451,8 +451,10 @@ DISMISSED_SHAPE = (
 #: (`judges.unproven`, `design_ops.gate_judges`), whether one judge or two.
 DISMISS_RULE = (
     "Set aside a reviewer's core finding only when it is not a real finding "
-    "(`not_a_finding`): a line that quotes a format, an example or a reviewer's tally. "
-    "Re-run a check and record `finding_id`, `not_a_finding` and `rerun`. "
+    "(`not_a_finding`): your re-run shows it does not reproduce, or the line quotes a "
+    "format, an example or a reviewer's tally. "
+    "Re-run a check — the reviewer's own command, a probe, a test — and record "
+    "`finding_id`, `not_a_finding` and `rerun` with what you ran and what it showed. "
     "Receipt findings (L*, S*, E*) cannot be set aside: keep them as must_fix. "
     "A demotion (`demoted_to`) does not account for a real finding: it goes back as "
     "must_fix."

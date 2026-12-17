@@ -5151,17 +5151,18 @@ def _dispute_findings(ctx: Any) -> list[dict[str, str]]:
              "text": (f"BLOCKING: {entry['file']}: the builder {entry['changed']} the "
                       f"adversarial case {name!r}, which found a defect: {entry['why']} "
                       f"(evidence: {entry['evidence']}). ACCEPT the change by setting this "
-                      "aside with the check you re-ran (it stands); REJECT it by keeping it "
-                      "as must-fix (the builder puts the case back and fixes the mode)")}
+                      "aside as `not_a_finding` with the check you re-ran (it stands); "
+                      "REJECT it by keeping it as must-fix (the builder puts the case back "
+                      "and fixes the mode)")}
             for number, (name, entry) in enumerate(sorted(disputed.items()), 1)]
 
 
 def _rule_disputes(ctx: Any, ow: Any) -> tuple[list[dict[str, str]], list[dict[str, str]]]:
     """Record the rulings on the round's disputes (`_dispute_findings`), as the reviews made
-    them and the judge's verdict accounts for them: one the judge sets aside with a re-run
-    is accepted (`adversarial.ACCEPTED`), one it keeps as must-fix is rejected. Returns
-    ``(rejected, unruled)``: the must-fix items of the rejected ones, which always go back to
-    the builder, and the disputes it left without a ruling (`_unruled_draft`)."""
+    them and the judge's verdict accounts for them: one the judge sets aside
+    (`judges.sets_aside`) is accepted (`adversarial.ACCEPTED`), one it keeps as must-fix is
+    rejected. Returns ``(rejected, unruled)``: the must-fix items of the rejected ones, which
+    always go back to the builder, and the disputes it left without a ruling (`_unruled_draft`)."""
     from refactory_dsh import adversarial, judges
 
     disputes = [item for item in _round_findings(ctx) if item.get("case")]
@@ -5171,7 +5172,7 @@ def _rule_disputes(ctx: Any, ow: Any) -> tuple[list[dict[str, str]], list[dict[s
             for item in (ow.must_fix if ow is not None else ()) if judges.blocks(item)}
     set_aside = {str(item.get("finding_id") or "").strip(): item
                  for item in (ow.dismissed if ow is not None else ())
-                 if str(item.get("rerun") or "").strip()}
+                 if judges.sets_aside(item)}
     rejected: list[dict[str, str]] = []
     unruled: list[dict[str, str]] = []
     for item in disputes:
@@ -5348,8 +5349,9 @@ def read_overwatch(ctx: Any) -> Any:
             receipt = {item["id"] for item in left if item["id"][:1] in ("L", "S", "E")}
             ctx.set_fact(prompt_fact, (
                 f"\n## Your last verdict left findings unaccounted for\nThese findings are "
-                f"in no must_fix item, and in no `dismissed` entry with the check you re-ran "
-                f"(or `not_a_finding`). Account for each by its `finding_id`. "
+                f"in no must_fix item, and in no `dismissed` entry that marks it "
+                f"`not_a_finding` with the check you re-ran. Account for each by its "
+                f"`finding_id`. "
                 + ("Receipt findings (" + ", ".join(sorted(receipt))
                    + ") cannot be set aside: keep them as must_fix. "
                    if receipt else "")
