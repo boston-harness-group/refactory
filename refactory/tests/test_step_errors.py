@@ -20,7 +20,7 @@ import pytest
 from refactory_dsh import secrets
 from refactory_dsh.paths import REPO_ROOT
 from refactory_dsh.secrets import mask_shaped
-from refactory_dsh.step_errors import block, keep
+from refactory_dsh.step_errors import block, clear, keep
 
 HERE = Path(__file__).resolve().parent
 SOURCE_ROOT = HERE.parent
@@ -339,6 +339,33 @@ def test_keep_sanitizes_node_id(tmp_path):
     assert len(files) == 1
     assert "/" not in files[0].name
     assert ":" not in files[0].name
+
+
+def test_clear_removes_step_error_file(tmp_path):
+    """clear() removes a step-error file that keep() wrote."""
+    keep(tmp_path, "my_node", RuntimeError("fail"))
+    path = tmp_path / ".refactory" / "step-errors" / "my_node.txt"
+    assert path.exists()
+    clear(tmp_path, "my_node")
+    assert not path.exists()
+
+
+def test_clear_noop_when_no_file(tmp_path):
+    """clear() does not raise when the file does not exist."""
+    clear(tmp_path, "nonexistent_node")
+
+
+def test_keep_workdir_replace_uses_separator(tmp_path):
+    """workdir replacement must use os.sep to avoid partial matches:
+    /x/run should not turn /x/run-old/f.py into .-old/f.py."""
+    from refactory_dsh.step_errors import _normalise
+    workdir = str(tmp_path / "run")
+    text = f'  File "{tmp_path}/run-old/f.py", line 1\nRuntimeError: x\n'
+    result = _normalise(text, workdir)
+    assert "run-old" in result, f"partial workdir match corrupted path: {result}"
+    text2 = f'  File "{tmp_path}/run/f.py", line 1\nRuntimeError: x\n'
+    result2 = _normalise(text2, workdir)
+    assert f".{os.sep}f.py" in result2, f"exact workdir path not made relative: {result2}"
 
 
 def test_keep_fork_branches_do_not_overwrite(tmp_path):
@@ -740,6 +767,30 @@ def test_fixup_non_inline_block_not_in_check_txt(tmp_path):
         "step-errors block missing from fix_now fact"
 
 
+def test_fixup_review_round_skips_stale_smoke_errors(tmp_path):
+    """In a fix_round=='review' self-check (structure only, no smoke run),
+    the fixup must NOT show step-errors from a previous attempt's smoke."""
+    from refactory_dsh.design_ops import _inline_self_check_fixup, _self_check_fixup
+    ctx = _make_fixup_ctx(tmp_path / "inline")
+    ctx._facts["fix_round"] = "review"
+    prepass = _MockPrepass(["test_foo"])
+    entry = {"inherited_filtered": [], "ran": ["test_foo"], "cut": [],
+             "selection": ["test_foo"], "attempt": "a1", "duration_s": 1.0,
+             "failing_ids": ["test_foo"], "not_built": []}
+    verdict = _inline_self_check_fixup(ctx, prepass, entry, base="ok")
+    fix_now = ctx._facts.get("fix_now", "")
+    assert "What the failed step raised" not in fix_now, \
+        "stale step-errors block appeared in review fix_round"
+
+    ctx2 = _make_fixup_ctx(tmp_path / "noninline")
+    ctx2._facts["fix_round"] = "review"
+    verdict2 = _self_check_fixup(ctx2, prepass, entry, number=1, allowed=3,
+                                  run_used=1, base="ok")
+    fix_now2 = ctx2._facts.get("fix_now", "")
+    assert "What the failed step raised" not in fix_now2, \
+        "stale step-errors block appeared in review fix_round (non-inline)"
+
+
 # ── two-runtime equality (real graph executor) ────────────────────────
 
 NODE = shutil.which("node")
@@ -828,6 +879,15 @@ def _graph_optional_fork() -> Any:
     return g
 
 
+def _graph_flaky() -> Any:
+    from refactory_dsh import nn
+    g = nn.Graph()
+    g.add(nn.Node("start", "op", call="se_probe_ops:ok", writes=("ok.txt",)))
+    g.add(nn.Node("flaky", "op", call="se_probe_ops:raise_once", writes=("ok.txt",)))
+    g.connect("start", "flaky")
+    return g
+
+
 def _graph_data() -> Any:
     from refactory_dsh import nn
     g = nn.Graph()
@@ -878,6 +938,24 @@ def test_two_runtime_step_errors_identical(tmp_path):
     wc = (walker_run / ".refactory" / "step-errors" / "bad.txt").read_text()
     sc = (spine_run / ".refactory" / "step-errors" / "bad.txt").read_text()
     assert wc == sc, f"walker vs spine differ:\nWALKER:\n{wc}\nSPINE:\n{sc}"
+
+
+def test_flaky_op_recovery_clears_step_errors(tmp_path):
+    """An op that fails once and succeeds on retry (enable_recovery) must NOT
+    leave a step-error file behind. This was a walker/spine divergence: the
+    child wrote the file on the first exception, but the walker's retry cleared
+    it only after this fix."""
+    from refactory_dsh.nn.executor import execute
+    graph = _graph_flaky()
+    run = tmp_path / "run"
+    execute(graph, run, max_steps=400, enable_recovery=True)
+    se_dir = run / ".refactory" / "step-errors"
+    se_files = list(se_dir.glob("*.txt")) if se_dir.exists() else []
+    assert not se_files, (
+        f"step-error file(s) left behind after successful retry: "
+        f"{[f.name for f in se_files]}"
+    )
+    assert (run / "ok.txt").exists(), "flaky op did not succeed on retry"
 
 
 _WALKER_RUNNER = '''\

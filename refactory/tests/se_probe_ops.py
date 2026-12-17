@@ -26,3 +26,13 @@ def raise_item(ctx):
 
 def raise_optional(ctx):
     raise RuntimeError("optional: " + MSG)
+
+
+def raise_once(ctx):
+    """Raise on the first call, succeed on the second (for recovery tests)."""
+    marker = ctx.workdir / ".refactory" / "_flaky_marker"
+    if not marker.exists():
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.write_text("1")
+        raise RuntimeError("flaky: " + MSG)
+    ctx.write_text("ok.txt", "ok\n")
