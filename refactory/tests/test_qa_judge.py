@@ -1431,9 +1431,9 @@ def test_send_back_clears_dismissed_fact(tmp_path, monkeypatch):
     assert ctx.facts.get("dismissed_blocking") == []
 
 
-def test_dismissed_finding_reaches_installed_package_readme(tmp_path, monkeypatch):
-    """End-to-end through install_package: a dismissed BLOCKING finding reaches
-    the installed package's README via the hook at package_delivery.py ~354-356."""
+def test_dismissed_finding_does_not_reach_installed_package_readme(tmp_path, monkeypatch):
+    """A successful install strips Known Issues: dismissed findings belong in the
+    judge's log, not in the installed package's README (#1023)."""
     from types import SimpleNamespace
     from refactory_dsh import package_delivery, package_contract, registry
     from refactory_dsh import adversarial, graph_op
@@ -1514,5 +1514,5 @@ def test_dismissed_finding_reaches_installed_package_readme(tmp_path, monkeypatc
     assert result["install_result"] == package_delivery.INSTALLED
     assert captured_pkg, "swap_in was never called"
     readme = captured_pkg[0]
-    assert "Dismissed review findings" in readme, f"README:\n{readme}"
-    assert "crashes on an empty list" in readme
+    assert "Known Issues" not in readme, f"README:\n{readme}"
+    assert "Dismissed" not in readme, f"README:\n{readme}"
