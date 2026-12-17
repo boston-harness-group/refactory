@@ -638,12 +638,6 @@ def long_text_inputs(ctx: Any, described: dict[str, Any] | None) -> list[str]:
     return sorted(declared & str_knobs & set(described.get("knobs") or ()))
 
 
-#: Python traceback chain separators: the text between two tracebacks in a chained
-#: exception.  The LAST traceback is the uncaught exception; earlier ones were caught.
-_PY_CHAIN_SEP = re.compile(
-    r"(?:During handling of the above exception, another exception occurred:|"
-    r"The above exception was the direct cause of the following exception:)")
-
 #: A Python exception line at the end of a traceback, optionally prefixed by pytest's
 #: ``E   `` or an exception group's ``  | ``, or the walker's ``node_id: ``.
 #: Group 1: the class name without module.
@@ -667,26 +661,11 @@ _NAME_TOO_LONG_MARKERS = re.compile(
     re.IGNORECASE)
 
 
-def _tail_text(error: str, stderr: str) -> str:
-    """The text the verdict judges: the last traceback block (after Python chain
-    separators), stripped of Java ``Caused by:`` chains, with the dsh prefix removed.
-    A chained traceback where the mode caught the OS error and raised its own exception
-    leaves only the mode's exception in the tail, which is a refusal, not a crash."""
-    combined = f"{error}\n{stderr}" if stderr else error
-    tail = _PY_CHAIN_SEP.split(combined)[-1]
-    tail = re.split(r"\nCaused by:\s+", tail)[0]
-    m = None
-    for match in re.finditer(r"exited with code \d+:\s*", tail):
-        m = match
-    if m:
-        tail = tail[m.end():]
-    return tail
-
-
 def _uncaught_name_too_long(error: str, stderr: str) -> bool:
     """Whether the last uncaught exception is a name-too-long OS error.
 
-    Judges only the tail (`_tail_text`).  Only OSError-family types
+    Judges the last exception line in the output (a chained traceback ends with the
+    exception the mode raised itself).  Only OSError-family types
     (``OSError``, ``IOError``, ``FileNotFoundError``, ...) whose message carries
     errno 36 or "File name too long" are a finding.  A mode's own refusal
     (``ValueError``, ``InputRefusedError``, ...) that quotes the errno in its
@@ -695,9 +674,10 @@ def _uncaught_name_too_long(error: str, stderr: str) -> bool:
     Every mode step is Python (`lowering.py` runs each op as
     ``python -m refactory_dsh.run``), so the run's uncaught failure is always
     a Python exception — cross-language patterns are not needed."""
-    tail = _tail_text(error, stderr)
+    # dsh reports a failed step as "… <node> exited with code N: <Type>: <message>".
+    error = re.split(r"exited with code \d+:\s*", error)[-1]
     exc_match = None
-    for m in _PY_EXCEPTION_LINE.finditer(tail):
+    for m in _PY_EXCEPTION_LINE.finditer(f"{error}\n{stderr}"):
         exc_match = m
     if exc_match:
         exc_type, message = exc_match.group(1), exc_match.group(2)
