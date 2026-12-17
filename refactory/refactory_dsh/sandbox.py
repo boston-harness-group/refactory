@@ -1483,6 +1483,7 @@ def _smoke_item_keys(
     """
     from refactory_dsh import run_confine, shielded_package
     from refactory_dsh.nn.executor.items import declared_items
+    from refactory_dsh.nn.package import PackageError as _PackageError
 
     if not node.task_ref:
         return None
@@ -1504,6 +1505,12 @@ def _smoke_item_keys(
     except run_confine.ConfinementRefused:
         # Nothing here can shield the child: the in-process load keeps today's refusal.
         return None
+    except _PackageError as exc:
+        from refactory_dsh.task import TaskError
+
+        raise TaskError(
+            f"Task {node.task_ref!r} refused behind the shield: {exc}"
+        ) from None
     except RuntimeError as exc:
         from refactory_dsh.task import TaskError
 
@@ -1816,7 +1823,7 @@ def smoke(
         "try:\n"
         f"    sample = smoke_sample(mode, Path({str(Path(workdir))!r}), {int(smoke_items)!r}, "
         f"holdout={holdout!r}, parts_manifest={str(parts_manifest) if parts_manifest else None!r}, "
-        f"timeout_s={int(kwargs['timeout_s'])!r})\n"
+        f"timeout_s=__LISTING_TIMEOUT_S__)\n"
         # Refused before the run: said as the result, so the caller stops rather than
         # repairing code that has nothing wrong with it.
         "except SampleRefused as refused:\n"
@@ -1894,9 +1901,6 @@ def smoke(
     forwarded = toolchain.tool_env(identifier.split("/", 1)[0], project)
     forwarded.update(shield_env)
     forwarded.update(env or {})
-    _net_approval = os.environ.get(run_confine.NETWORK_ENV)
-    if _net_approval is not None:
-        forwarded[run_confine.NETWORK_ENV] = _net_approval
     declaration = toolchain._module_path(identifier.split("/", 1)[0], project)
     if model or (declaration is not None and declaration.is_file()):
         # Two runtimes a smoke may start reserve far more address space than they use,
@@ -1929,6 +1933,7 @@ def smoke(
         # Leave time for the inner runtime to shut down before sandbox termination.
         timeout = kwargs["timeout_s"]
         code = f"smoke_timeout_s={max(1, int(timeout - min(5, timeout / 2)))!r}\n" + code
+    code = code.replace("__LISTING_TIMEOUT_S__", repr(int(kwargs["timeout_s"])))
     kwargs.setdefault("backstop_s", smoke_backstop_s(kwargs["timeout_s"]))
     # The CPU limit every process of the smoke inherits -- its own, the DSH child's, each
     # node command's -- is the backstop on every core, as a command's is (`run_command`,
