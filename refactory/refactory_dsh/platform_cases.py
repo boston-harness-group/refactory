@@ -693,12 +693,13 @@ def long_text_verdict(*, ok: bool, timed_out: bool, error: str,
     OS error is a finding; a refusal the mode raised itself (even one quoting the errno)
     or a result is a pass.
 
-    The verdict judges only the LAST uncaught Python exception: the final exception line
-    of the last traceback (after chain separators), or the tail of ``error`` after the
-    last ``exited with code N:``.  A mode that catches ``OSError`` and raises
-    ``ValueError`` passes, because the last exception is the mode's own refusal.
-    Every mode step is Python, so the run's uncaught failure is always a Python
-    exception."""
+    The verdict judges only the LAST Python exception line in the output (``error``
+    after its last ``exited with code N:``, then stderr).  A mode that catches
+    ``OSError`` and raises ``ValueError`` passes, because the last exception is the
+    mode's own refusal.  Every mode step is Python, so the run's uncaught failure is a
+    Python exception; a tool in another language counts only when its Python wrapper
+    lets the ``OSError`` escape, and a custom ``OSError`` subclass outside
+    ``_OSERROR_FAMILY`` is not recognised (it reads like the mode's own refusal)."""
     unjudged = _unjudged(ok=ok, timed_out=timed_out, error=error, returncode=returncode)
     if unjudged[0]:
         return unjudged
@@ -1054,6 +1055,15 @@ def open_findings(workdir: Path) -> list[dict[str, Any]]:
     except (OSError, ValueError):
         return []
     return findings(receipt) if isinstance(receipt, dict) else []
+
+
+def could_not_run_line(workdir: Path) -> str:
+    """"N platform case(s) could not run", or "" when every case ran: said in an ending
+    so that it never claims "all checks passed" over cases that did not run."""
+    count = inconclusive_count(workdir)
+    if not count:
+        return ""
+    return f"{count} platform case{'s' if count != 1 else ''} could not run"
 
 
 def inconclusive_count(workdir: Path) -> int:

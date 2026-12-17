@@ -410,6 +410,8 @@ def checks_line(workdir: Path, facts: dict[str, Any], created: dict[str, Any]) -
             parts.append("the smoke ran (not scored)")
         else:
             parts.append("the smoke failed")
+        if not found and platform_cases.could_not_run_line(workdir):
+            parts.append(platform_cases.could_not_run_line(workdir))
     elif smoke is not None:
         from refactory_dsh import platform_cases
 
@@ -420,12 +422,7 @@ def checks_line(workdir: Path, facts: dict[str, Any], created: dict[str, Any]) -
             parts.append(platform_cases.open_line(workdir, found)
                          + (f" (checks scored {smoke})" if smoke != 1.0 else ""))
         elif smoke == 1.0 and facts.get("smoke_ok", True):
-            n_inc = platform_cases.inconclusive_count(workdir)
-            if n_inc:
-                label = "platform case" if n_inc == 1 else "platform cases"
-                parts.append(f"{n_inc} {label} could not run")
-            else:
-                parts.append("all checks passed")
+            parts.append(platform_cases.could_not_run_line(workdir) or "all checks passed")
         elif facts.get("smoke_ok", True):
             parts.append(f"checks scored {plain_score(smoke)}")
         else:

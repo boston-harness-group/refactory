@@ -434,6 +434,29 @@ def test_ending_does_not_say_all_checks_passed_with_inconclusive_cases(tmp_path)
     assert "1 platform case could not run" in text, text
 
 
+def test_run_summary_does_not_say_all_checks_passed_with_inconclusive_cases(tmp_path):
+    """The interactive summary line also says a platform case could not run instead of
+    "all checks passed", scored or not.
+
+    Mutation: dropping ``could_not_run_line`` from ``run_summary`` makes it say
+    "all checks passed"."""
+    from refactory_dsh import platform_cases
+    from refactory_dsh.interactive import run_summary
+
+    workdir = tmp_path / "run"
+    workdir.mkdir()
+    (workdir / "facts.json").write_text(json.dumps({
+        "name": "my_tool", "install_result": "installed", "files": ["a.py"],
+        "smoke_score": 1.0, "smoke_ok": True, "package_path": "/tmp/pkg/my_tool"}))
+    _write(workdir / "smoke.json", {"ok": True, "score": 1.0, "scored": True})
+    _write(workdir / platform_cases.RECEIPT, {"cases": [
+        {"family": "long_text", "name": "long text (repo)", "status": "inconclusive",
+         "reason": "the case was stopped before it ended"}]})
+    text = run_summary(workdir)
+    assert "all checks passed" not in text, text
+    assert "1 platform case could not run" in text, text
+
+
 def test_driver_moved_reads_as_plain_language(tmp_path):
     _p, run = _create_run(tmp_path, status="failed")
     _write(run / ".refactory" / "spine-status.json",

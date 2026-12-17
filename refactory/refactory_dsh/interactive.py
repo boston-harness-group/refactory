@@ -920,11 +920,14 @@ def run_summary(workdir: Path) -> str:
     # A platform case the mode failed on this commit, upheld or set aside by the judge
     # (`platform_cases.findings`): said where "all checks passed" would be.
     found = platform_cases.open_findings(Path(workdir))
+    not_run = "" if found else platform_cases.could_not_run_line(Path(workdir))
     if smoke is not None and not smoke_scored(workdir):
         parts.append("not scored")
+        if not_run:
+            parts.append(not_run)
     elif smoke is not None:
         if smoke == 1.0 and not found:
-            parts.append("all checks passed")
+            parts.append(not_run or "all checks passed")
         elif smoke != 1.0:
             from refactory_dsh.ending import plain_score
             parts.append(f"checks scored {plain_score(smoke)}")
