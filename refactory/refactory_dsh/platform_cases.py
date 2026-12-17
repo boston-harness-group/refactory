@@ -777,8 +777,13 @@ def run(ctx: Any, *, project: Path | None, guard: Path, identifier: str, describ
     def group(cases: list[dict[str, Any]], window: str) -> dict[str, Any] | None:
         if not cases:
             return None
+        # Long-text cases use a text value, not a real file input; their
+        # input-guard window must not sit under the check's guard directory,
+        # or it interferes with the check's window-damage detection.
+        lt_only = all(c.get("family") == LONG_TEXT for c in cases)
+        case_guard = Path(root) / window if lt_only else guard / window
         return create_ops.run_adversarial(
-            ctx, project=project, guard=guard / window, identifier=identifier,
+            ctx, project=project, guard=case_guard, identifier=identifier,
             described=described, check_input=False, agent_nodes=agent_nodes, cases=cases,
             prepare=lambda entry, copies: prepare_case(entry, copies, markers),
             output_root=root / window, receipt_name=RECEIPT, timeout_s=bound)
