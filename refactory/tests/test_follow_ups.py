@@ -1,8 +1,8 @@
 """A build is held back only by a core defect; non-core findings become follow-ups.
 
 Reviewers tag each BLOCKING finding `[core]` (an ask, a criterion, a correction or
-constraint, or a regression) or `[non-core]` (extra tests, docs, edge cases beyond the
-asks, refactors, style). An untagged finding is core. A round whose remaining findings
+constraint, or a regression) or `[non-core]` (missing or weakened tests, docs, refactors and
+style). An untagged finding is core. A round whose remaining findings
 are all non-core proceeds without spending a review attempt, and the pull request lists
 them as follow-ups. A round with a core defect sends the build back, and its non-core
 findings ride along in the same feedback.
@@ -269,7 +269,7 @@ def test_every_post_build_reviewer_is_told_to_tag_its_findings(tmp_path, mode_pa
         assert SEVERITY_RULE in nodes[reviewer].prompt_template, reviewer
     # The spine runs the lowered graph: the rule reaches it in each reviewer's prompt.
     path, _workflow = lowering.write_mode_graph(mode.state_dict(), tmp_path, name="x")
-    assert path.read_text().count("`[non-core]` otherwise") >= len(reviewers)
+    assert path.read_text().count("`[non-core]` only for") >= len(reviewers)
 
 
 @pytest.mark.parametrize("mode_path, reviewers", [
