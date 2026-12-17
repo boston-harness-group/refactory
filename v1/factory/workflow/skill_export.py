@@ -191,13 +191,19 @@ def _agent_to_instruction(
     *,
     is_parallel: bool = False,
 ) -> str:
-    """Convert an AgentNode to a CLI invocation instruction with template slots."""
+    """Convert an AgentNode to a CLI invocation instruction with template slots.
+
+    Model selection: a node with an explicit ``model`` gets ``--model <model>``. The
+    skill engine does not read ``DEFAULT_AGENT_POOL[role].model`` (the pool is used for
+    the timeout only), so role models never reach these agents; pin the node instead.
+    """
     role = node.role.value
     pool_entry = DEFAULT_AGENT_POOL.get(role)
     default_timeout = node.timeout or (pool_entry.timeout if pool_entry else 600)
-    # An explicit node model is emitted as --model so the CEO's `factory agent` call honors it;
-    # without the flag the agent inherits FACTORY_MODEL (the CEO's own model). Unpinned nodes
-    # keep that inheritance; the archivist keeps its haiku default unless pinned.
+    # An explicit node model is emitted as --model so the CEO's `factory agent` call honors it.
+    # Without a flag the model is up to the CEO: usually FACTORY_MODEL (the CEO's own model),
+    # but the CEO may add --model itself. Only a pin is predictable. The archivist keeps its
+    # haiku default unless pinned.
     model = node.model or ("haiku" if role == "archivist" else "")
     model_flag = f" --model {shlex.quote(model)}" if model else ""
 
