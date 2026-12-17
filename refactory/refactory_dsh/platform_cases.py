@@ -653,7 +653,7 @@ _PY_EXCEPTION_LINE = re.compile(
 
 #: Python OSError family: the exception types that ARE an uncaught OS error.
 _OSERROR_FAMILY = frozenset({
-    "OSError", "IOError",
+    "OSError", "IOError", "EnvironmentError",
     "FileNotFoundError", "PermissionError", "IsADirectoryError",
     "NotADirectoryError", "FileExistsError", "InterruptedError",
     "ProcessLookupError", "TimeoutError", "ChildProcessError",
@@ -665,25 +665,6 @@ _OSERROR_FAMILY = frozenset({
 _NAME_TOO_LONG_MARKERS = re.compile(
     r"\[Errno\s+(?:36|ENAMETOOLONG)\]|\bENAMETOOLONG\b|\bfile\s+name\s+too\s+long\b",
     re.IGNORECASE)
-
-#: Non-Python crash patterns that ARE the name-too-long error (applied to the tail only).
-_OTHER_LANG_NAME_TOO_LONG = re.compile(
-    # Java file-system exceptions
-    r"(?:java\.(?:nio\.file|io)\.)?(?:FileSystemException|IOException|FileNotFoundException)"
-    r":[^\n]*(?:file\s+name\s+too\s+long)"
-    r"|"
-    # Go / Rust panic
-    r"(?:panic|panicked\s+at)[^\n]*(?:file\s+name\s+too\s+long|code:\s*36\b)"
-    r"|"
-    # Node ENAMETOOLONG
-    r"^Error:\s*ENAMETOOLONG\b"
-    r"|"
-    # bash / C: ``program: path: File name too long``
-    r"^[\w./-]+:\s+[^\n:]+:\s+file\s+name\s+too\s+long\s*$"
-    r"|"
-    # Go log.Fatal / fmt.Fprintln: ``open path: file name too long``
-    r"^\w+\s+[^\n:]+:\s+file\s+name\s+too\s+long\s*$",
-    re.MULTILINE | re.IGNORECASE)
 
 
 def _tail_text(error: str, stderr: str) -> str:
@@ -705,12 +686,15 @@ def _tail_text(error: str, stderr: str) -> str:
 def _uncaught_name_too_long(error: str, stderr: str) -> bool:
     """Whether the last uncaught exception is a name-too-long OS error.
 
-    Judges only the tail (`_tail_text`).  For Python exceptions, only OSError-family
-    types (``OSError``, ``IOError``, ``FileNotFoundError``, ...) with a name-too-long
-    marker are a finding.  A mode's own refusal (``ValueError``, ``InputRefusedError``,
-    ...) that quotes the errno in its message is not.  A name whose message starts with
-    ``[Errno 36]`` is treated as an OS error regardless of its class name.  For other
-    languages (Java, Go, Rust, Node, bash/C), specific crash patterns are matched."""
+    Judges only the tail (`_tail_text`).  Only OSError-family types
+    (``OSError``, ``IOError``, ``FileNotFoundError``, ...) whose message carries
+    errno 36 or "File name too long" are a finding.  A mode's own refusal
+    (``ValueError``, ``InputRefusedError``, ...) that quotes the errno in its
+    message is not.
+
+    Every mode step is Python (`lowering.py` runs each op as
+    ``python -m refactory_dsh.run``), so the run's uncaught failure is always
+    a Python exception — cross-language patterns are not needed."""
     tail = _tail_text(error, stderr)
     exc_match = None
     for m in _PY_EXCEPTION_LINE.finditer(tail):
@@ -719,23 +703,22 @@ def _uncaught_name_too_long(error: str, stderr: str) -> bool:
         exc_type, message = exc_match.group(1), exc_match.group(2)
         if exc_type in _OSERROR_FAMILY:
             return bool(_NAME_TOO_LONG_MARKERS.search(message))
-        if message.lstrip().startswith("[Errno 36]"):
-            return True
-        return False
-    return bool(_OTHER_LANG_NAME_TOO_LONG.search(tail))
+    return False
 
 
 def long_text_verdict(*, ok: bool, timed_out: bool, error: str,
                       returncode: int | None = None,
                       stderr: str = "") -> tuple[str, str]:
-    """``(status, reason)`` for the long-text case: an uncaught name-too-long OS error
-    is a finding; a refusal the mode raised itself (even one quoting the errno) or a
-    result is a pass.
+    """``(status, reason)`` for the long-text case: an uncaught name-too-long Python
+    OS error is a finding; a refusal the mode raised itself (even one quoting the errno)
+    or a result is a pass.
 
-    The verdict judges only the LAST uncaught exception: the final exception line of the
-    last traceback (after Python chain separators), or the tail of ``error`` after the
+    The verdict judges only the LAST uncaught Python exception: the final exception line
+    of the last traceback (after chain separators), or the tail of ``error`` after the
     last ``exited with code N:``.  A mode that catches ``OSError`` and raises
-    ``ValueError`` passes, because the last exception is the mode's own refusal."""
+    ``ValueError`` passes, because the last exception is the mode's own refusal.
+    Every mode step is Python, so the run's uncaught failure is always a Python
+    exception."""
     unjudged = _unjudged(ok=ok, timed_out=timed_out, error=error, returncode=returncode)
     if unjudged[0]:
         return unjudged
@@ -1091,6 +1074,20 @@ def open_findings(workdir: Path) -> list[dict[str, Any]]:
     except (OSError, ValueError):
         return []
     return findings(receipt) if isinstance(receipt, dict) else []
+
+
+def inconclusive_count(workdir: Path) -> int:
+    """How many platform cases in the run's last receipt have status ``inconclusive``:
+    cases the platform could not run (timeout before they started, platform failure).
+    Used by the ending to avoid a false "all checks passed"."""
+    try:
+        receipt = json.loads((Path(workdir) / RECEIPT).read_text())
+    except (OSError, ValueError):
+        return 0
+    if not isinstance(receipt, dict):
+        return 0
+    return sum(1 for row in (receipt.get("cases") or ())
+               if isinstance(row, dict) and row.get("status") == "inconclusive")
 
 
 def open_line(workdir: Path, found: list[dict[str, Any]]) -> str:
