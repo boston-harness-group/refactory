@@ -368,6 +368,27 @@ def test_keep_workdir_replace_uses_separator(tmp_path):
     assert f".{os.sep}f.py" in result2, f"exact workdir path not made relative: {result2}"
 
 
+def test_keep_replaces_symlinked_workdir(tmp_path):
+    """keep() must relativise both the raw and the resolved workdir.
+    On macOS /var/folders → /private/var/folders; traceback lines using the
+    raw (unresolved) path must still become relative."""
+    real = tmp_path / "real" / "run"
+    real.mkdir(parents=True)
+    link = tmp_path / "link"
+    link.symlink_to(tmp_path / "real")
+    raw_workdir = link / "run"
+    text = (
+        f'  File "{raw_workdir}/src/ops.py", line 5, in my_op\n'
+        f"    raise RuntimeError('boom')\n"
+        f"RuntimeError: boom\n"
+    )
+    keep(raw_workdir, "node1", text)
+    content = (raw_workdir / ".refactory" / "step-errors" / "node1.txt").read_text()
+    assert str(raw_workdir) not in content, "raw workdir path not relativised"
+    assert str(raw_workdir.resolve()) not in content, "resolved workdir path not relativised"
+    assert f".{os.sep}src{os.sep}ops.py" in content
+
+
 def test_keep_fork_branches_do_not_overwrite(tmp_path):
     """Each fork branch gets its own file keyed by its own node id."""
     keep(tmp_path, "fork_branch_a", RuntimeError("error a"))
