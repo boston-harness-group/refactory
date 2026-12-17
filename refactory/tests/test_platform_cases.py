@@ -1054,6 +1054,36 @@ def work(ctx):
     return {"score": 1 if caught else 0}
 '''
 
+#: A tool that catches OSError from Path.is_file() and refuses with FileNotFoundError
+#: (an OSError subclass): a clean refusal, not a name-too-long crash.
+_LONG_TEXT_FILENOTFOUND = _COMMON + '''
+
+def work(ctx):
+    value = str(ctx.knob("repo", "") or ".")
+    p = Path(value).expanduser()
+    try:
+        is_file = p.is_file()
+    except OSError:
+        is_file = False
+    if is_file:
+        ctx.write_json("verdict.json", {"source": "file"})
+        return {"score": 1}
+    try:
+        is_dir = p.is_dir()
+    except OSError:
+        is_dir = False
+    if not is_dir:
+        raise FileNotFoundError(f"input is not an existing file or directory: {value[:80]!r}")
+    repo = p
+    if not any(repo.rglob("*.py")):
+        raise ValueError(f"no input: {repo} holds no Python")
+    done = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
+                           str(repo)], cwd=repo, capture_output=True, text=True, env=ENV)
+    caught = done.returncode != 0
+    ctx.write_json("verdict.json", {"caught": caught})
+    return {"score": 1 if caught else 0}
+'''
+
 #: The same tool with the fix: catch OSError from Path.is_file().
 _LONG_TEXT_FIXED = _COMMON + '''
 
@@ -1106,6 +1136,37 @@ def test_long_text_fixed_package_passes(tmp_path, monkeypatch, cases_root):
     assert statuses[platform_cases.LONG_TEXT] == "pass"
 
 
+def test_long_text_filenotfound_refusal_passes(tmp_path, monkeypatch, cases_root):
+    """A mode that catches OSError from Path ops and refuses with FileNotFoundError
+    (an OSError subclass) passes the long-text case: it is a clean refusal, not an
+    ENAMETOOLONG crash.
+
+    Mutation: change the verdict check back to 'OSError' in combined → this test fails
+    (FileNotFoundError is an OSError subclass, and the traceback may mention OSError)."""
+    ctx, result = _check(tmp_path, monkeypatch, _LONG_TEXT_FILENOTFOUND, BUGGY, FIXED)
+    assert result.ok, result.stdout
+    statuses = _statuses(ctx)
+    assert statuses[platform_cases.LONG_TEXT] == "pass"
+
+
+def test_long_text_declared_not_applicable(tmp_path, monkeypatch, cases_root):
+    """A package that declares LONG_TEXT does not fit: the case is not run, and the
+    receipt shows it as declared_not_applicable.
+
+    Mutation: remove LONG_TEXT from declared()'s families tuple → it is ignored, and
+    the case runs anyway (finding, not declared_not_applicable)."""
+    why = "this tool accepts only file paths, not inline text"
+    ctx, result = _check(tmp_path, monkeypatch, _LONG_TEXT_CRASHES, BUGGY, FIXED,
+                         extra={platform_cases.DECLARATION: json.dumps(
+                             {"long_text": why})})
+    assert result.ok, result.stdout
+    receipt = ctx.read_json(platform_cases.RECEIPT)
+    row = next(c for c in receipt["cases"] if c["family"] == platform_cases.LONG_TEXT)
+    assert row["status"] == "declared_not_applicable"
+    assert row["reason"] == why
+    assert row["ran"] is False
+
+
 def test_long_text_verdict_pass_on_success():
     """Exit 0: the mode handled the text, pass."""
     status, _reason = platform_cases.long_text_verdict(
@@ -1113,14 +1174,37 @@ def test_long_text_verdict_pass_on_success():
     assert status == "pass"
 
 
-def test_long_text_verdict_finding_on_oserror():
-    """Non-zero exit with OSError in the output: a finding."""
+def test_long_text_verdict_finding_on_errno_36():
+    """Non-zero exit with errno 36 (ENAMETOOLONG) in the output: a finding."""
     status, reason = platform_cases.long_text_verdict(
         ok=False, timed_out=False,
         error="OSError: [Errno 36] File name too long",
         stderr="Traceback (most recent call last):\n  File ...\nOSError: [Errno 36] ...")
     assert status == "finding"
     assert "NAME_MAX" in reason
+
+
+def test_long_text_verdict_pass_on_filenotfounderror():
+    """FileNotFoundError is an OSError subclass, but refusing a non-existent path is
+    a clean refusal, not an ENAMETOOLONG crash."""
+    status, _reason = platform_cases.long_text_verdict(
+        ok=False, timed_out=False,
+        error="FileNotFoundError: [Errno 2] No such file or directory",
+        stderr="Traceback ...\nFileNotFoundError: [Errno 2] No such file or directory")
+    assert status == "pass"
+
+
+def test_long_text_verdict_pass_on_oserror_in_refusal_message():
+    """A mode that catches the name-too-long error and raises a clean refusal
+    mentioning 'OSError' in the message is a pass: the string 'OSError' alone is
+    not the ENAMETOOLONG defect.
+
+    Mutation: change the verdict check to 'OSError' in combined → this test fails."""
+    status, _reason = platform_cases.long_text_verdict(
+        ok=False, timed_out=False,
+        error="ValueError: caught OSError; input is not a valid path",
+        stderr="Traceback ...\nValueError: caught OSError; input is not a valid path")
+    assert status == "pass"
 
 
 def test_long_text_verdict_pass_on_clean_refusal():

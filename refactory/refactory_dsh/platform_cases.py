@@ -211,7 +211,7 @@ def declared(root: Path) -> dict[str, str]:
         loaded = json.loads((Path(root) / DECLARATION).read_text())
     except (OSError, ValueError):
         return {}
-    families = (CRASH, NOISY, HOLDS, NOISY_HOLDS)
+    families = (CRASH, NOISY, HOLDS, NOISY_HOLDS, LONG_TEXT)
     return {str(k): str(v).strip() for k, v in (loaded.items() if isinstance(loaded, dict) else ())
             if k in families and str(v).strip()}
 
@@ -646,7 +646,7 @@ def long_text_verdict(*, ok: bool, timed_out: bool, error: str,
     if ok:
         return "pass", "the mode handled long multi-line text without crashing"
     combined = f"{error}\n{stderr}"
-    if "OSError" in combined or "File name too long" in combined:
+    if "Errno 36" in combined or "File name too long" in combined:
         return "finding", (
             "with a declared input set to long multi-line text (a line exceeding "
             f"the file system's NAME_MAX), the mode crashed: {error}. "
@@ -805,7 +805,7 @@ def run(ctx: Any, *, project: Path | None, guard: Path, identifier: str, describ
     families = [family for family in families if family not in said]
     lt_inputs = long_text_inputs(ctx, described)
     lt_case = ([{**_case(LONG_TEXT), "knobs": {name: _LONG_TEXT_VALUE for name in lt_inputs}}]
-               if lt_inputs else [])
+               if lt_inputs and LONG_TEXT not in said else [])
     with ThreadPoolExecutor(max_workers=1) as pool:
         first = pool.submit(contextvars.copy_context().run, safe_group,
                             [_case(family) for family in families] + lt_case, WINDOWS[0])
@@ -827,7 +827,7 @@ def run(ctx: Any, *, project: Path | None, guard: Path, identifier: str, describ
                  for family in pair], WINDOWS[1])
         first_ran, first_reached, first_exc = first.result()
         reached = [*first_reached, *holds_reached]
-        lt_skip = {} if lt_inputs else {LONG_TEXT: "no declared input is a str knob of the mode"}
+        lt_skip = {} if lt_inputs or LONG_TEXT in said else {LONG_TEXT: "no declared input is a str knob of the mode"}
         ran = {"token": markers.joined, "markers": markers, "root": str(root),
                "first": first_ran, "holds": holds,
                "own": written_lines(patch.read_text(errors="replace")) if patch else {},
