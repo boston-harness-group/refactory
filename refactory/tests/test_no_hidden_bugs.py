@@ -27,6 +27,19 @@ def test_follow_ups_appear_in_known_issues(tmp_path):
     assert "Follow-ups" in readme
 
 
+def test_known_issues_appear_after_the_package_description(tmp_path):
+    """Known Issues must come after the README's body, not between the title and the
+    package description."""
+    package = tmp_path / "my_tool"
+    package.mkdir()
+    (package / "README.md").write_text("# My Tool\n\nDoes useful things.\n")
+    _add_known_issues(package, "draft", [], follow_ups=["minor nit"])
+    readme = (package / "README.md").read_text()
+    desc_pos = readme.index("Does useful things")
+    ki_pos = readme.index("Known Issues")
+    assert ki_pos > desc_pos, f"Known Issues ({ki_pos}) before description ({desc_pos})"
+
+
 # ── item 2: delta not_fixed prompt says BLOCKING ─────────────────────────
 
 def test_delta_prompt_tells_reviewer_to_write_blocking_line():

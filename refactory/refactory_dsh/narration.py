@@ -229,6 +229,21 @@ def self_check_finding(workdir: Path) -> str:
     return ""
 
 
+def _sendback_source(workdir: Path) -> str:
+    """Whether gate_check or gate_judges sent the builder back, from the files they write."""
+    check = workdir / "check.txt"
+    gate = workdir / "reviews" / "qa-gate.txt"
+    try:
+        ct = check.stat().st_mtime if check.is_file() else 0.0
+    except OSError:
+        ct = 0.0
+    try:
+        gt = gate.stat().st_mtime if gate.is_file() else 0.0
+    except OSError:
+        gt = 0.0
+    return "the check sent it back" if ct > gt else "the reviews sent it back"
+
+
 #: The authoring modes, whose nodes `PHASES` groups; any other mode's steps are its own.
 AUTHORING = frozenset(f"default_pack/{name}" for name in (
     "create", "design", "edit"))
@@ -364,7 +379,7 @@ class Narrator:
         if phase == BUILDING:
             self.attempt += 1
             self._checked = SELF_CHECK in nodes
-            why = " (the reviews sent it back)" if self.phase == REVIEWS else ""
+            why = f" ({_sendback_source(self.workdir)})" if self.phase == REVIEWS else ""
             return self._flush() + [self._change(phase, at, f"now: building, attempt {self.attempt}{why}")]
         if phase == self.phase:
             if phase == REVIEWS and self._pending is not None:

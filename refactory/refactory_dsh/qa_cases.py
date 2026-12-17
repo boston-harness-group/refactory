@@ -382,6 +382,10 @@ def _write(ctx: Any, receipt: dict[str, Any]) -> dict[str, Any]:
     return receipt
 
 
+def _is_prepare_failure(error: str) -> bool:
+    return "prepare exited with code" in error
+
+
 def _row(case: dict[str, Any], result: dict[str, Any], outcome: dict[str, Any]) -> dict[str, Any]:
     from refactory_dsh import create_ops
 
@@ -391,7 +395,10 @@ def _row(case: dict[str, Any], result: dict[str, Any], outcome: dict[str, Any]) 
         status, ok, error, score = "not_run", False, ran.stdout, None
     else:
         ok, error, score = create_ops.case_outcome(ran, folder)
-        status = "timed_out" if ran.timed_out else "ran"
+        if not ok and _is_prepare_failure(error):
+            status, score = "not_run", None
+        else:
+            status = "timed_out" if ran.timed_out else "ran"
     from refactory_dsh.run_confine import RECORD
 
     return {"id": case["name"], "expect": case["expect"], "mode": result.get("mode"),

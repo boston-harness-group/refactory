@@ -128,6 +128,9 @@ def test_the_self_check_line_says_what_the_platform_receipt_says(tmp_path):
 
 
 def test_reviews_sending_the_build_back_is_a_new_attempt(tmp_path):
+    # Write reviews/qa-gate.txt so the narration sees a reviews send-back.
+    (tmp_path / "reviews").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "reviews" / "qa-gate.txt").write_text("the judge sent it back\n")
     lines = _said(narration.Narrator(_run(tmp_path)), [
         _spine("executing", "emit", minute=0),
         _spine("executing", "fork_qa", minute=5),
@@ -142,6 +145,21 @@ def test_reviews_sending_the_build_back_is_a_new_attempt(tmp_path):
         "refactory: building done (5 min) · now: reviews, 2 running",
         "refactory: reviews done (4 min) · now: building, attempt 2 (the reviews sent it back)",
     ]
+
+
+def test_a_check_sendback_says_the_check_not_the_reviews(tmp_path):
+    """When gate_check sends back (check.txt newer than reviews/qa-gate.txt), the
+    narration says 'the check sent it back', not 'the reviews sent it back'."""
+    (tmp_path / "check.txt").write_text("the check failed\n")
+    lines = _said(narration.Narrator(_run(tmp_path)), [
+        _spine("executing", "emit", minute=0),
+        _spine("executing", "fork_qa", minute=5),
+        _spine("executing", "check", "code_reviewer", minute=5),
+        _spine("executing", "gate_check", minute=9),
+        _spine("executing", "pick_corrections", minute=9),
+        _spine("executing", "emit", minute=10),
+    ])
+    assert lines[-1].endswith("(the check sent it back)")
 
 
 @pytest.mark.parametrize("record, runtime", [

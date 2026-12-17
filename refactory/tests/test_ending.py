@@ -353,12 +353,25 @@ def test_the_self_check_line_counts_every_build_and_fix_up(tmp_path):
     _write(run / SELF_CHECK_RECORD, json.dumps({"attempt": 2, "outcome": "pass"}) + "\n")
     line = ending.checks_line(run, json.loads((run / "facts.json").read_text()), {})
     assert line.startswith("self-check passed after 1 build ·"), line
-    # An emission that changed nothing was sent back, but built nothing.
+    # An emission that changed nothing counts as a build; fix-ups exclude it.
     _write(run / SELF_CHECK_RECORD, "\n".join(json.dumps(entry) for entry in (
         {"attempt": 1, "outcome": "empty_diff_fixup"}, {"attempt": 1, "outcome": "fixup"},
         {"attempt": 1, "outcome": "pass"})) + "\n")
     line = ending.checks_line(run, json.loads((run / "facts.json").read_text()), {})
-    assert line.startswith("self-check passed after 2 builds (2 fix-ups) ·"), line
+    assert line.startswith("self-check passed after 3 builds (1 fix-up) ·"), line
+
+
+def test_empty_diff_fixup_counts_as_a_build(tmp_path):
+    """An empty_diff_fixup emitted code (the builder ran), so it is a build, matching the
+    narration's attempt count. It is not a fix-up: nothing was actually fixed."""
+    _p, run = _create_run(tmp_path, facts={"install_result": "installed",
+                                           "smoke_score": 1.0, "smoke_ok": True})
+    _write(run / SELF_CHECK_RECORD, "\n".join(json.dumps(entry) for entry in (
+        {"attempt": 1, "outcome": "empty_diff_fixup"},
+        {"attempt": 1, "outcome": "pass"})) + "\n")
+    line = ending.checks_line(run, json.loads((run / "facts.json").read_text()), {})
+    assert "after 2 builds" in line, line
+    assert "fix-up" not in line, line
 
 
 def test_an_unscored_mode_is_never_said_to_score_0(tmp_path):
@@ -420,6 +433,26 @@ def test_run_warnings_no_node_id_or_advisory(tmp_path):
     assert "advisory:" not in text
     assert "run warning:" not in text
     assert "A problem happened" in text
+
+
+def test_stale_warnings_from_earlier_rounds_are_not_shown(tmp_path):
+    """When a later build contradicts an earlier warning, only the final round's
+    warnings appear in the ending."""
+    from refactory_dsh.interactive import run_warnings
+    from refactory_dsh import live
+
+    workdir = tmp_path / "run"
+    workdir.mkdir()
+    (workdir / ".refactory").mkdir()
+    live.emit(workdir, "node_started", node_id="emit", state="running", summary="attempt 1")
+    live.emit(workdir, "run_warning", node_id="overwatch",
+              state="warning", summary="refactory: run warning: stale problem from round 1")
+    live.emit(workdir, "node_started", node_id="emit", state="running", summary="attempt 2")
+    live.emit(workdir, "run_warning", node_id="overwatch",
+              state="warning", summary="refactory: run warning: current problem from round 2")
+    text = run_warnings(workdir)
+    assert "Current problem from round 2" in text
+    assert "stale" not in text.lower()
 
 
 # ── provider error mapping ────────────────────────────────────────────────────

@@ -354,11 +354,7 @@ def install_package(ctx: Any) -> dict[str, Any]:
                             "approval not recorded: no access field in the design contract "
                             "(pre-rc7 run or edit without a contract)")
                 (package / registry.ORIGIN).write_text(json.dumps(origin, indent=2, default=str))
-                _dismissed = ctx.facts.get("dismissed_blocking") or []
-                if _dismissed:
-                    _add_known_issues(package, "", [], dismissed=_dismissed)
-                else:
-                    _strip_known_issues(package)
+                _strip_known_issues(package)
                 swap_in(package, shared)
             finally:
                 shutil.rmtree(built, ignore_errors=True)
@@ -582,11 +578,7 @@ def _add_known_issues(package: Path, reason: str, unresolved: list[dict[str, Any
             end = text.index(_KNOWN_ISSUES_END) + len(_KNOWN_ISSUES_END)
             text = text[:start] + section.rstrip("\n") + text[end:]
         else:
-            lines_list = text.split("\n", 1)
-            if lines_list[0].startswith("#"):
-                text = lines_list[0] + "\n\n" + section + (lines_list[1] if len(lines_list) > 1 else "")
-            else:
-                text = section + "\n" + text
+            text = text.rstrip("\n") + "\n\n" + section
         readme.write_text(text)
     else:
         readme.write_text(section)

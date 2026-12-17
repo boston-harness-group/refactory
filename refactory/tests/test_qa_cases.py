@@ -553,6 +553,36 @@ def test_a_case_swapped_for_a_link_after_ready_runs_as_it_was(tmp_path, shielded
     assert read == {"readme": {"p1.csv": "well,value\n"}}
 
 
+def test_a_prepare_failure_in_row_produces_not_run_status(tmp_path, shielded, monkeypatch):
+    """When the DSH prepare step fails (the mode never ran), _row sets status='not_run'
+    so it is not picked up by _live_run_findings as an L* finding."""
+    def run_prepare_fail(ctx_, **kwargs):
+        planned, outcomes, results = [], [], []
+        for number, case in enumerate(kwargs["cases"]):
+            workdir = Path(kwargs["output_root"]) / f"r{number}"
+            (workdir / run_confine.RECORD).parent.mkdir(parents=True)
+            (workdir / run_confine.RECORD).write_text("{}")
+            result = sandbox.SandboxResult(
+                ok=False, returncode=1,
+                stderr="dsh: prepare exited with code 1: ValueError: "
+                       "target 'input' is missing or empty",
+                payload={"exit_ok": False})
+            planned.append({"case": case, "workdir": workdir})
+            outcomes.append({"result": result, "written": []})
+            results.append({"name": case["name"], "mode": f"{NAME}/count",
+                            "workdir": str(workdir), "elapsed_s": 1.0})
+        return {"planned": planned, "outcomes": outcomes, "results": results}
+
+    ctx = _ctx(tmp_path)
+    _case(ctx.workdir, "sample")
+    _ready(ctx)
+    monkeypatch.setattr(create_ops, "run_adversarial", run_prepare_fail)
+    receipt = _job(ctx, _Clock())
+    [row] = receipt["cases"]
+    assert row["status"] == "not_run", f"expected not_run, got {row['status']}"
+    assert row["ok"] is False
+
+
 def test_a_live_run_that_failed_is_recorded_and_goes_back_through_the_judge(
         tmp_path, shielded, monkeypatch):
     """A genuine failure of the built mode on QA's own input (ok false) is a finding QA
@@ -614,6 +644,21 @@ def test_without_the_shield_nothing_runs_and_the_receipt_says_refused(tmp_path, 
     assert "no bubblewrap and no Landlock here" in receipt["reason"]
     # Said to the person too, at once: C62 skipped is never silent.
     assert any("QA's live runs did not happen" in line for line in warned), warned
+
+
+def test_a_prepare_failure_is_not_run_and_produces_no_L_finding(tmp_path):
+    """A QA live run where the mode never ran (DSH prepare failed) must have status
+    'not_run' so it does not become an L* finding the judge cannot dismiss."""
+    from refactory_dsh import design_ops
+    from tests_support import overwatch_judgment
+
+    ctx = _judged(tmp_path, "# QA\nsetup error\n", overwatch_judgment("pass"))
+    ctx.write_json(qa_cases.RECEIPT, {"status": "ran", "cases": [{
+        "id": "sample", "status": "not_run", "ok": False,
+        "error": "dsh run failed (exit 1): dsh: prepare exited with code 1: "
+                 "ValueError: target 'input' is missing or empty",
+        "folder": "/runs/r1", "expect": "Score 1.0"}]})
+    assert design_ops._live_run_findings(ctx) == []
 
 
 def test_a_failed_live_run_with_a_passing_judge_goes_back(tmp_path):

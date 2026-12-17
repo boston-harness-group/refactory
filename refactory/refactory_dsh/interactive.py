@@ -965,9 +965,15 @@ def run_warnings(workdir: Path) -> str:
     from refactory_dsh import live
 
     records, _ = live.events(Path(workdir))
+    last_emit = -1
+    for i, record in enumerate(records):
+        if record.get("kind") == "node_started" and record.get("node_id") == "emit":
+            last_emit = i
     lines = list(dict.fromkeys(
-        _warning_line(_clean_warning(record['summary'])) for record in records
+        _warning_line(_clean_warning(record['summary']))
+        for i, record in enumerate(records)
         if record.get("kind") == "run_warning" and record.get("summary")
+        and i > last_emit
     ))
     if not lines:
         return ""
