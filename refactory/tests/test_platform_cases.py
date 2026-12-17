@@ -1207,6 +1207,37 @@ def test_long_text_verdict_pass_on_oserror_in_refusal_message():
     assert status == "pass"
 
 
+def test_long_text_verdict_pass_on_refusal_quoting_errno_36():
+    """A mode that catches the name-too-long OSError and refuses with its own error that
+    quotes it is a pass (gate_lt D2: three builds sent back for exactly this message).
+
+    Mutation: match "Errno 36" anywhere in the output → this test fails."""
+    error = ("dsh run failed (exit 1): dsh: prepare exited with code 1: ValueError: "
+             "write_check needs a directory with code in it; target is not a valid path: "
+             "[Errno 36] File name too long: 'input text'")
+    status, _reason = platform_cases.long_text_verdict(
+        ok=False, timed_out=False, error=error, stderr=error)
+    assert status == "pass"
+
+
+def test_long_text_verdict_finding_on_uncaught_oserror_after_dsh_prefix():
+    """The uncaught OSError as dsh reports it (after its own prefix) is a finding."""
+    error = ("dsh run failed (exit 1): dsh: prepare exited with code 1: OSError: "
+             "[Errno 36] File name too long: 'input text'")
+    status, _reason = platform_cases.long_text_verdict(
+        ok=False, timed_out=False, error=error, stderr="")
+    assert status == "finding"
+
+
+def test_long_text_verdict_finding_on_java_file_system_exception():
+    """An uncaught Java name-too-long error is a finding."""
+    stderr = ('Exception in thread "main" java.nio.file.FileSystemException: '
+              "input text: File name too long\n\tat sun.nio.fs.UnixException.translate")
+    status, _reason = platform_cases.long_text_verdict(
+        ok=False, timed_out=False, error="prepare exited with code 1", stderr=stderr)
+    assert status == "finding"
+
+
 def test_long_text_verdict_pass_on_clean_refusal():
     """Non-zero exit with ValueError (no OSError): a clean refusal, pass."""
     status, _reason = platform_cases.long_text_verdict(

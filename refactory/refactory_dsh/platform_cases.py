@@ -635,18 +635,28 @@ def long_text_inputs(ctx: Any, described: dict[str, Any] | None) -> list[str]:
     return sorted(declared & str_knobs & set(described.get("knobs") or ()))
 
 
+#: The exception report of an uncaught name-too-long error (Python ``OSError: [Errno 36]``,
+#: Java ``FileSystemException: …: File name too long``). A refusal the mode raised itself
+#: (``ValueError: target is not a valid path: [Errno 36] …``) quotes the errno after its own
+#: message, so it does not match.
+_UNCAUGHT_NAME_TOO_LONG = re.compile(
+    r"(?:^|[\s:])(?:[\w.]+\.)?OSError: \[Errno 36\]"
+    r"|(?:^|[\s:])(?:[\w.]+\.)?FileSystemException: [^\n]*File name too long",
+    re.MULTILINE)
+
+
 def long_text_verdict(*, ok: bool, timed_out: bool, error: str,
                       returncode: int | None = None,
                       stderr: str = "") -> tuple[str, str]:
     """``(status, reason)`` for the long-text case: an ``OSError`` from a Path operation
-    the mode's code did not catch is a finding; a clean refusal or a result is a pass."""
+    the mode's code did not catch is a finding; a refusal the mode raised itself (even one
+    quoting the errno) or a result is a pass."""
     unjudged = _unjudged(ok=ok, timed_out=timed_out, error=error, returncode=returncode)
     if unjudged[0]:
         return unjudged
     if ok:
         return "pass", "the mode handled long multi-line text without crashing"
-    combined = f"{error}\n{stderr}"
-    if "Errno 36" in combined or "File name too long" in combined:
+    if _UNCAUGHT_NAME_TOO_LONG.search(f"{error}\n{stderr}"):
         return "finding", (
             "with a declared input set to long multi-line text (a line exceeding "
             f"the file system's NAME_MAX), the mode crashed: {error}. "
