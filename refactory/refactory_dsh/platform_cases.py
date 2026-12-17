@@ -106,6 +106,9 @@ WHY = {
 SAMPLE_MULTIPLE = 5
 MIN_CASE_TIMEOUT_S = 300
 
+#: At most this many long-text cases run per check (one per declared str input).
+_MAX_LONG_TEXT_CASES = 5
+
 
 def case_timeout(sample_elapsed_s: Any, limit: int) -> int:
     """One platform case's limit: ``max(SAMPLE_MULTIPLE x the mode's measured sample-run
@@ -635,28 +638,100 @@ def long_text_inputs(ctx: Any, described: dict[str, Any] | None) -> list[str]:
     return sorted(declared & str_knobs & set(described.get("knobs") or ()))
 
 
-#: The exception report of an uncaught name-too-long error (Python ``OSError: [Errno 36]``,
-#: Java ``FileSystemException: …: File name too long``). A refusal the mode raised itself
-#: (``ValueError: target is not a valid path: [Errno 36] …``) quotes the errno after its own
-#: message, so it does not match.
-_UNCAUGHT_NAME_TOO_LONG = re.compile(
-    r"(?:^|[\s:])(?:[\w.]+\.)?OSError: \[Errno 36\]"
-    r"|(?:^|[\s:])(?:[\w.]+\.)?FileSystemException: [^\n]*File name too long",
+#: Python traceback chain separators: the text between two tracebacks in a chained
+#: exception.  The LAST traceback is the uncaught exception; earlier ones were caught.
+_PY_CHAIN_SEP = re.compile(
+    r"(?:During handling of the above exception, another exception occurred:|"
+    r"The above exception was the direct cause of the following exception:)")
+
+#: A Python exception line at the end of a traceback, optionally prefixed by pytest's
+#: ``E   `` or an exception group's ``  | ``, or the walker's ``node_id: ``.
+#: Group 1: the class name without module.
+_PY_EXCEPTION_LINE = re.compile(
+    r"^(?:E\s+|\s*\|\s*)?(?:\w+:\s+)?(?:[\w.]+\.)?(\w+(?:Error|Exception)):\s*(.+)",
     re.MULTILINE)
+
+#: Python exception types that are the mode's own refusal, not an uncaught OS error.
+_REFUSAL_TYPES = frozenset({
+    "ValueError", "RuntimeError", "TypeError", "AttributeError",
+    "KeyError", "IndexError", "AssertionError", "NotImplementedError",
+    "LookupError", "ArithmeticError", "UnicodeError", "StopIteration", "SystemExit",
+})
+
+#: Name-too-long markers (case-insensitive): errno 36, the POSIX name, the message.
+_NAME_TOO_LONG_MARKERS = re.compile(
+    r"\[Errno\s+(?:36|ENAMETOOLONG)\]|\bENAMETOOLONG\b|\bfile\s+name\s+too\s+long\b",
+    re.IGNORECASE)
+
+#: Non-Python crash patterns that ARE the name-too-long error (applied to the tail only).
+_OTHER_LANG_NAME_TOO_LONG = re.compile(
+    # Java file-system exceptions
+    r"(?:java\.(?:nio\.file|io)\.)?(?:FileSystemException|IOException|FileNotFoundException)"
+    r":[^\n]*(?:file\s+name\s+too\s+long)"
+    r"|"
+    # Go / Rust panic
+    r"(?:panic|panicked\s+at)[^\n]*(?:file\s+name\s+too\s+long|code:\s*36\b)"
+    r"|"
+    # Node ENAMETOOLONG
+    r"^Error:\s*ENAMETOOLONG\b"
+    r"|"
+    # bash / C: ``program: path: File name too long``
+    r"^[\w./-]+:\s+[^\n:]+:\s+file\s+name\s+too\s+long\s*$",
+    re.MULTILINE | re.IGNORECASE)
+
+
+def _tail_text(error: str, stderr: str) -> str:
+    """The text the verdict judges: the last traceback block (after Python chain
+    separators), stripped of Java ``Caused by:`` chains, with the dsh prefix removed.
+    A chained traceback where the mode caught the OS error and raised its own exception
+    leaves only the mode's exception in the tail, which is a refusal, not a crash."""
+    combined = f"{error}\n{stderr}" if stderr else error
+    tail = _PY_CHAIN_SEP.split(combined)[-1]
+    tail = re.split(r"\nCaused by:\s+", tail)[0]
+    m = None
+    for match in re.finditer(r"exited with code \d+:\s*", tail):
+        m = match
+    if m:
+        tail = tail[m.end():]
+    return tail
+
+
+def _uncaught_name_too_long(error: str, stderr: str) -> bool:
+    """Whether the last uncaught exception is a name-too-long OS error.
+
+    Judges only the tail (`_tail_text`).  For Python exceptions, the exception type
+    decides: an ``OSError`` (or subclass) with errno 36 is a finding; a ``ValueError``
+    or ``RuntimeError`` that quotes the errno is a refusal.  For other languages
+    (Java, Go, Rust, Node, bash/C), specific crash patterns are matched."""
+    tail = _tail_text(error, stderr)
+    exc_match = None
+    for m in _PY_EXCEPTION_LINE.finditer(tail):
+        exc_match = m
+    if exc_match:
+        exc_type, message = exc_match.group(1), exc_match.group(2)
+        if exc_type in _REFUSAL_TYPES:
+            return False
+        return bool(_NAME_TOO_LONG_MARKERS.search(message))
+    return bool(_OTHER_LANG_NAME_TOO_LONG.search(tail))
 
 
 def long_text_verdict(*, ok: bool, timed_out: bool, error: str,
                       returncode: int | None = None,
                       stderr: str = "") -> tuple[str, str]:
-    """``(status, reason)`` for the long-text case: an ``OSError`` from a Path operation
-    the mode's code did not catch is a finding; a refusal the mode raised itself (even one
-    quoting the errno) or a result is a pass."""
+    """``(status, reason)`` for the long-text case: an uncaught name-too-long OS error
+    is a finding; a refusal the mode raised itself (even one quoting the errno) or a
+    result is a pass.
+
+    The verdict judges only the LAST uncaught exception: the final exception line of the
+    last traceback (after Python chain separators), or the tail of ``error`` after the
+    last ``exited with code N:``.  A mode that catches ``OSError`` and raises
+    ``ValueError`` passes, because the last exception is the mode's own refusal."""
     unjudged = _unjudged(ok=ok, timed_out=timed_out, error=error, returncode=returncode)
     if unjudged[0]:
         return unjudged
     if ok:
         return "pass", "the mode handled long multi-line text without crashing"
-    if _UNCAUGHT_NAME_TOO_LONG.search(f"{error}\n{stderr}"):
+    if _uncaught_name_too_long(error, stderr):
         return "finding", (
             "with a declared input set to long multi-line text (a line exceeding "
             f"the file system's NAME_MAX), the mode crashed: {error}. "
@@ -814,11 +889,13 @@ def run(ctx: Any, *, project: Path | None, guard: Path, identifier: str, describ
     families, skipped_first = first_plan(samples)
     families = [family for family in families if family not in said]
     lt_inputs = long_text_inputs(ctx, described)
-    lt_case = ([{**_case(LONG_TEXT), "knobs": {name: _LONG_TEXT_VALUE for name in lt_inputs}}]
-               if lt_inputs and LONG_TEXT not in said else [])
+    lt_cases = ([{**_case(LONG_TEXT), "knobs": {name: _LONG_TEXT_VALUE},
+                  "name": f"long text ({name})"}
+                 for name in lt_inputs[:_MAX_LONG_TEXT_CASES]]
+                if lt_inputs and LONG_TEXT not in said else [])
     with ThreadPoolExecutor(max_workers=1) as pool:
         first = pool.submit(contextvars.copy_context().run, safe_group,
-                            [_case(family) for family in families] + lt_case, WINDOWS[0])
+                            [_case(family) for family in families] + lt_cases, WINDOWS[0])
         holds: dict[str, Any] | None = None
         holds_reached: list[str] = []
         holds_exc: BaseException | None = None
@@ -860,12 +937,12 @@ WINDOWS = ("platform", "platform-holds")
 
 def judge(ctx: Any, ran: dict[str, Any] | None, *, smoke_score: Any,
           reached: list[str] | None = None) -> dict[str, Any]:
-    """The verdicts on `run`'s cases, advisory: writes `RECEIPT`, warns of a finding and of
-    an inconclusive case, never fails the check. A case that timed out is a finding, and
-    the receipt says the bound and the sample run's time. ``reached`` (a reach finding on
-    the same runs) is kept in the receipt beside them, so a false success is still a second
-    finding. Removes the attempt's case folder once recorded. ``{}`` when nothing ran."""
-    from refactory_dsh import create_ops, target_guard
+    """The verdicts on `run`'s cases, advisory: writes `RECEIPT`, never fails the check.
+    A case that timed out is a finding, and the receipt says the bound and the sample
+    run's time. ``reached`` (a reach finding on the same runs) is kept in the receipt
+    beside them, so a false success is still a second finding. Removes the attempt's case
+    folder once recorded. ``{}`` when nothing ran."""
+    from refactory_dsh import create_ops
 
     if ran is None:
         if not enabled(ctx):
@@ -925,13 +1002,13 @@ def judge(ctx: Any, ran: dict[str, Any] | None, *, smoke_score: Any,
                 # A mode that runs past a bound relative to its own sample run is looping or
                 # hunting on a broken input, not stopping: a finding, not a pass.
                 status, reason = "finding", timeout_message(bound, measured)
-            cases.append({**entry, "family": family, "status": status, "reason": reason,
+            case_name = plan["case"].get("name") or family.replace("_", " ")
+            cases.append({**entry, "family": family, "name": case_name,
+                          "status": status, "reason": reason,
                           "exit_ok": ok, "score": score, "changed": changed,
                           "timed_out": bool(result.timed_out),
                           **({"injected": len(plan["injected"])} if "injected" in plan else {}),
                           **({"sentinel": sentinel} if sentinel else {})})
-            if status in ("inconclusive", "finding"):
-                target_guard.warn(f"a platform case ({family}) was {status}: {reason}")
     cases += [{"family": family, "name": family.replace("_", " "), "status": "not_applicable",
                "reason": why, "ran": False} for family, why in (ran.get("skipped") or {}).items()
               if family not in (ran.get("declared") or {})]
