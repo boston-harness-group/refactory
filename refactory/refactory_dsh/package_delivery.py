@@ -355,10 +355,6 @@ def install_package(ctx: Any) -> dict[str, Any]:
                             "(pre-rc7 run or edit without a contract)")
                 (package / registry.ORIGIN).write_text(json.dumps(origin, indent=2, default=str))
                 _strip_known_issues(package)
-                demoted = [item for item in (ctx.facts.get("dismissed_blocking") or [])
-                           if item.get("demoted_to")]
-                if demoted:
-                    _add_known_issues(package, "", [], dismissed=demoted)
                 swap_in(package, shared)
             finally:
                 shutil.rmtree(built, ignore_errors=True)
@@ -470,7 +466,9 @@ def _deliver_draft(ctx: Any, draft: dict[str, Any], name: str, project: Path,
         shutil.rmtree(package / adversarial.DISPUTES, ignore_errors=True)
         from refactory_dsh import package_env
         package_env.ensure(package)
-    dismissed = ctx.facts.get("dismissed_blocking") or []
+    from refactory_dsh import judges
+    dismissed = [item for item in (ctx.facts.get("dismissed_blocking") or [])
+                 if not judges.sets_aside(item)]
     _add_known_issues(package, draft.get("reason", ""), unresolved,
                       workdir=Path(ctx.workdir),
                       check_failure=str(draft.get("check_failure") or "")

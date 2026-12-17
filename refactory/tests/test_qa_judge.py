@@ -1390,8 +1390,9 @@ def test_nit_dismissal_not_recorded(tmp_path, monkeypatch):
     assert "crashes on an empty list" in dismissed[0]["finding"]
 
 
-def test_dismissed_finding_reaches_delivery_readme(tmp_path, monkeypatch):
-    """End-to-end: gate_judges sets the fact, _deliver_draft writes it to the README."""
+def test_set_aside_finding_excluded_from_draft_readme(tmp_path, monkeypatch):
+    """A set-aside finding (not_a_finding, re-ran) is not still open: it does not appear
+    in the draft delivery's Known Issues (#1023)."""
     from refactory_dsh import package_delivery
 
     item = {**DISMISSAL, "finding_id": "R1", "rerun": RERUN, "not_a_finding": True}
@@ -1408,9 +1409,7 @@ def test_dismissed_finding_reaches_delivery_readme(tmp_path, monkeypatch):
         found=None, commit="abc123", kept="kept",
         shared=tmp_path / "shared")
     readme = (package / "README.md").read_text()
-    assert "Dismissed review findings" in readme
-    assert "crashes on an empty list" in readme
-    assert "the list is never empty" in readme
+    assert "Dismissed review findings" not in readme, f"set-aside appeared:\n{readme}"
     assert readme.startswith("# pkg")
 
 
@@ -1523,11 +1522,10 @@ def test_set_aside_finding_does_not_reach_installed_package_readme(tmp_path, mon
     assert "Dismissed" not in readme, f"README:\n{readme}"
 
 
-def test_demoted_finding_stays_in_installed_package_readme(tmp_path, monkeypatch):
-    """A demoted finding (demoted_to set) is still open: it stays in the installed
-    package's Known Issues (#1023)."""
+def test_install_strips_known_issues_regardless_of_dismissed(tmp_path, monkeypatch):
+    """The install path strips Known Issues — dismissed_blocking items do not add them
+    back because only setup_failed evidence produces not_run."""
     dismissed = [{"finding": CORE, "why": "demoted to follow-up",
                   "rerun": RERUN, "not_a_finding": False, "demoted_to": "follow-up"}]
     readme = _install_with_dismissed(tmp_path, monkeypatch, dismissed)
-    assert "Known Issues" in readme, f"README:\n{readme}"
-    assert CORE in readme, f"README:\n{readme}"
+    assert "Known Issues" not in readme, f"README:\n{readme}"

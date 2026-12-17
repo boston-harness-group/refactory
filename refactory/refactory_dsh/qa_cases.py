@@ -382,16 +382,8 @@ def _write(ctx: Any, receipt: dict[str, Any]) -> dict[str, Any]:
     return receipt
 
 
-def _missing_inputs(declared: tuple[str, ...],
-                    resolved: list[Any]) -> list[str]:
-    """Declared input names the case did not provide a value for."""
-    resolved_names = {inp.name for inp in resolved if inp.kind == "knob"}
-    return [name for name in declared if name not in resolved_names]
-
-
 def _row(case: dict[str, Any], result: dict[str, Any], outcome: dict[str, Any],
-         *, declared: tuple[str, ...] = (),
-         resolved_inputs: list[Any] | None = None) -> dict[str, Any]:
+         ) -> dict[str, Any]:
     from refactory_dsh import create_ops
 
     ran = outcome["result"]
@@ -400,17 +392,7 @@ def _row(case: dict[str, Any], result: dict[str, Any], outcome: dict[str, Any],
         status, ok, error, score = "not_run", False, ran.stdout, None
     else:
         ok, error, score = create_ops.case_outcome(ran, folder)
-        if not ok and resolved_inputs is not None:
-            missing = _missing_inputs(declared, resolved_inputs)
-            if missing:
-                status, score = "not_run", None
-                error = (f"the case does not provide {', '.join(repr(n) for n in missing)} "
-                         f"the mode requires; re-run with "
-                         f"{'it' if len(missing) == 1 else 'them'}")
-            else:
-                status = "timed_out" if ran.timed_out else "ran"
-        else:
-            status = "timed_out" if ran.timed_out else "ran"
+        status = "timed_out" if ran.timed_out else "ran"
     from refactory_dsh.run_confine import RECORD
 
     return {"id": case["name"], "expect": case["expect"], "mode": result.get("mode"),
@@ -497,11 +479,7 @@ def run(ctx: Any, *, project: Path | None, guard: Path, identifier: str, describ
         shutil.rmtree(copied, ignore_errors=True)
     if ran is None:
         return _write(ctx, {"status": "none", "cases": [], "reason": "nothing to run"})
-    brief_data = ctx.read_json("brief.json", {}) or {}
-    declared = tuple(brief_data.get("requires_input")
-                     or create_ops.declared_inputs(ctx.knob("requires_input", "")))
-    rows = [_row(plan["case"], result, outcome,
-                 declared=declared, resolved_inputs=plan.get("inputs"))
+    rows = [_row(plan["case"], result, outcome)
             for plan, result, outcome
             in zip(ran["planned"], ran["results"], ran["outcomes"])]
     statuses = {row["status"] for row in rows}
