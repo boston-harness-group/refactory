@@ -163,6 +163,9 @@ uv run refactory optimize my_pack/solver --profile within-budget
   the bounds.
 - An infeasible candidate is still recorded with its score, marked with the limit it
   broke, and may still be edited: the search may bring it back within the limits.
+- Under `checkpoint`, a candidate that breaks a limit on validation is not applied and
+  the next one by train score is tried: each such candidate costs one extra validation
+  rollout.
 - The winner is the best candidate within the limits, under every selection rule. A
   starting mode that breaks a limit is replaced by the first candidate within them,
   whatever either scored.

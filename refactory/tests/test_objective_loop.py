@@ -954,3 +954,125 @@ def test_no_objective_flag_the_setting_lives_in_a_profile():
     with pytest.raises(SystemExit):
         parser.parse_args(["--objective", '{"limits": {"time": 30}}'])
     assert profiles.normalize({"objective": _limits(time=30)})["objective"] == _limits(time=30)
+
+
+# ── the mismatch stop, on the real spine ───────────────────────────────────
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+SPINE = REPO_ROOT / "packages/workflow/workflow-spine"
+MISNAMED_REF = f"{__name__}:MisnamedLevelTask"
+
+
+class MisnamedLevelTask(LevelTask):
+    """Its grader reports ``accuracy`` where the Task declares ``acc``. Named by
+    ``module:Class`` so the spine's own item commands can load it."""
+
+    name = "objective_loop_misnamed"
+
+    def verify(self, instance: TaskInstance, workspace: Path, **_: Any) -> VerifyResult:
+        return VerifyResult(passed=True, metrics={"accuracy": 1.0, "err": 0.0},
+                            components={"exact": 1.0})
+
+
+class MisnamedMode(LevelMode):
+    name = "objective_misnamed"
+    PARALLELISM = 1
+
+    def build(self) -> nn.Graph:
+        graph = super().build()
+        graph.nodes["data"] = (graph.nodes["data"].with_field("task_ref", MISNAMED_REF)
+                               .with_field("parallelism", type(self).PARALLELISM))
+        return graph
+
+
+def _real_spine(graphs: Path, runs: list[Path]) -> Any:
+    """``dsh_runtime.run_on_dsh`` through the real TS spine drain, in the folder the loop
+    hands it: the state lowered there, the drain driven to its end, its facts read back.
+    The item commands run this checkout's code."""
+    import os
+    import shutil
+    import subprocess
+
+    from refactory_dsh import lowering
+    from refactory_dsh.dsh_runtime import FACTS, DshRun
+
+    here = Path(__file__).resolve().parent
+    python_bin = REPO_ROOT / ".venv/bin"
+
+    def run_on_dsh(state: Any, workdir: Any, *, name: str = "mode", **_kwargs: Any) -> Any:
+        workdir = Path(workdir)
+        workdir.mkdir(parents=True, exist_ok=True)
+        runs.append(workdir)
+        lowering.write_declarations(state, workdir)
+        graph_path, _ = lowering.write_mode_graph(state, graphs / str(len(runs)), name="misnamed")
+        responses = graphs / f"responses-{len(runs)}.json"
+        responses.write_text("{}")
+        env = {**os.environ, "REFACTORY_WORKDIR": str(workdir),
+               "PYTHONPATH": f"{here}{os.pathsep}{here.parent}",
+               **lowering.knob_environment(state)}
+        env["PATH"] = f"{python_bin}:{env.get('PATH', '')}"
+        done = subprocess.run(
+            [str(shutil.which("node")), "--import", "tsx/esm",
+             str(SPINE / "tests/fixtures/data-drain-agent.mts"), str(graph_path), str(workdir),
+             f"{python_bin}/python", "30000", str(responses)],
+            capture_output=True, text=True, cwd=str(REPO_ROOT), timeout=180, env=env)
+        facts_path = workdir / FACTS
+        facts = json.loads(facts_path.read_text()) if facts_path.exists() else {}
+        return DshRun(facts=facts, workdir=workdir, returncode=done.returncode,
+                      stdout=done.stdout, stderr=done.stderr)
+
+    return run_on_dsh
+
+
+@pytest.mark.skipif(
+    __import__("shutil").which("node") is None
+    or not (SPINE / "node_modules/@deepseek-ai/cordis").exists(),
+    reason="the spine drain needs Node and the installed workspace (pnpm install)")
+@pytest.mark.parametrize("parallelism", [1, 3])
+def test_spine_a_misnamed_metric_stops_the_loop_from_its_own_trial_folder(
+        tmp_path, monkeypatch, parallelism):
+    """[spine] The real spine runs a mode whose Task misnames a metric, one item at a
+    time and three at once. Its ``end`` refuses, and so does the ``end --failed`` the
+    spine falls back to, so the node fails: the run ends failed with the message, no
+    item record is kept, and the record of the mismatch lies in the loop's own trial
+    folder, where the loop reads it and stops."""
+    import sys
+
+    from refactory_dsh import dsh_runtime
+
+    runs: list[Path] = []
+    monkeypatch.setattr(dsh_runtime, "run_on_dsh", _real_spine(tmp_path / "graphs", runs))
+    # The spine evaluator names its run after a package mode's dotted module.
+    dotted = f"tests.{__name__}"
+    monkeypatch.setitem(sys.modules, dotted, sys.modules[__name__])
+    monkeypatch.setattr(MisnamedMode, "__module__", dotted)
+    monkeypatch.setattr(MisnamedMode, "PARALLELISM", parallelism)
+    monkeypatch.setattr(Loop, "_seed_population", lambda self, seed: None)
+    with _patch_mode(MisnamedMode):
+        loop = Loop(MODE_ID, _config(tmp_path, val=False, epochs=1, evaluator="dsh"),
+                    project=Path("."))
+        with pytest.raises(LoopError) as stopped:
+            loop.run()
+    assert "ObjectiveMismatch: " in str(stopped.value)
+    assert "not declared accuracy" in str(stopped.value)
+    # The spine ran once, in the loop's trial folder for the seed, and the record of the
+    # mismatch is there: the folder the item commands wrote to is the one the loop reads.
+    trial = loop.root / "runs" / loop.population[0].id
+    assert runs == [trial]
+    found = objective.recorded_mismatch(trial)
+    assert found is not None and found["node"] == "data"
+    assert "not declared accuracy" in found["error"]
+    # The spine's run did not finish: its data node failed, with what the grader did
+    # (the spine records a failed node as the run's ``last_failure``).
+    status = json.loads((trial / ".refactory/spine-status.json").read_text())
+    assert status["status"] != "done"
+    failure = status["last_failure"]
+    assert failure["node"] == "data"
+    assert "exited with code 8: ObjectiveMismatch: " in failure["error"]
+    assert "not declared accuracy" in failure["error"]
+    # No item was recorded: not as graded, and not as merely failed.
+    assert not status.get("item_records")
+    records = trial / "item_records.json"
+    assert not records.exists() or json.loads(records.read_text()) == []
+    facts = trial / "facts.json"
+    assert not facts.exists() or not json.loads(facts.read_text()).get("item_scores")
