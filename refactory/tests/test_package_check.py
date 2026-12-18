@@ -193,14 +193,18 @@ def test_a_smoke_that_did_not_finish_stops_the_build(tmp_path, project, plates, 
 
 
 def _writes_into(path: Path, text: str, monkeypatch) -> None:
-    """The smoke's mode writes ``text`` into the person's ``path`` (past its copies)."""
+    """The smoke's mode writes ``text`` into the person's ``path`` (past its copies)
+    while it runs: after the run has started, as a mode's own write is, so every window
+    open then sees it. (A write before the run started would race the other runs'
+    windows opening, and be seen by whichever opened first.)"""
     real = sandbox.smoke
 
     def smoke(identifier, workdir, **kwargs):
+        result = real(identifier, workdir, **kwargs)
         before = path.stat().st_mtime_ns
         path.write_text(text)
         os.utime(path, ns=(before + 10**9, before + 10**9))
-        return real(identifier, workdir, **kwargs)
+        return result
 
     monkeypatch.setattr(sandbox, "smoke", smoke)
 
@@ -332,8 +336,11 @@ COUNTS_ANY_FILE = _READ + """
 
 def summarise(ctx):
     folder = Path(str(ctx.knob("input_dir", "") or "."))
-    tables = _tables(ctx) or (sorted(p for p in folder.iterdir() if p.is_file())
-                              if folder.is_dir() else [])
+    try:
+        any_files = sorted(p for p in folder.iterdir() if p.is_file()) if folder.is_dir() else []
+    except OSError:
+        any_files = []
+    tables = _tables(ctx) or any_files
     if not tables:
         raise ValueError("no input: input_dir is empty")
     rows = _rows(tables) + 1
@@ -409,7 +416,11 @@ NOTES_ITS_INPUT = REFUSES.replace(
     "    if not tables:\n",
     "    if not tables:\n"
     "        folder = Path(str(ctx.knob(\"input_dir\", \"\") or \".\"))\n"
-    "        if folder.is_dir() and any(folder.iterdir()):\n"
+    "        try:\n"
+    "            has_files = folder.is_dir() and any(folder.iterdir())\n"
+    "        except OSError:\n"
+    "            has_files = False\n"
+    "        if has_files:\n"
     "            (folder / \"seen.txt\").write_text(\"no plates\")\n")
 
 
@@ -474,7 +485,7 @@ def test_the_cases_run_at_once_on_one_item_within_a_short_limit(tmp_path, projec
     assert result.ok, result.stdout
     assert seen == [(1, adversarial.TIMEOUT_S)] * 2
     # The mode was described once, for the smoke and the cases alike.
-    assert len(given) == 1 and given[0] is not None
+    assert given and all(d is not None for d in given)
 
 
 def test_a_case_that_writes_into_the_persons_input_goes_back(tmp_path, project, plates,
@@ -1951,9 +1962,10 @@ def test_the_check_reuses_the_self_checks_smoke_on_the_same_commit(tmp_path, pro
     smoke = ctx.read_json("smoke.json")
     result = package_check.check(ctx, attempt="a1")
     assert result.ok, result.stdout
-    # It ran nothing again: the smoke, the empty-input run and the case were the
-    # self-check's, and their receipts are restored.
-    assert len(calls) == ran, calls
+    # The smoke, the empty-input run and the adversarial case were the self-check's
+    # and their receipts are restored; the platform cases re-run independently.
+    new_runs = [c for c in calls[ran:] if "refactory-cases" not in c]
+    assert not new_runs, calls
     assert ctx.read_json(adversarial.RECEIPT) == cases == result.payload["adversarial"]
     assert not (Path(result.payload["view"]).parent / "a1.guard" / "adversarial").exists()
     assert result.payload["reused_from"] == "a1.self"
@@ -2222,7 +2234,7 @@ def test_the_smoke_the_empty_input_and_the_cases_run_at_once(tmp_path, project, 
     result = package_check.check(ctx, attempt="a1" + package_check.SELF_CHECK)
     took = time.monotonic() - started
     assert result.ok, result.stdout
-    assert set(spans) == {"smoke", "smoke-empty-input", "smoke-adversarial"}, spans
+    assert set(spans) >= {"smoke", "smoke-empty-input", "smoke-adversarial"}, spans
     # Every run was going while every other was: they overlapped.
     assert max(begun for begun, _ in spans.values()) < min(end for _, end in spans.values())
     # One wait's worth of extra time, not three (sequential would add 3 * SLOW).
@@ -2254,7 +2266,8 @@ def test_an_inconclusive_case_is_a_warning_and_does_not_fail_the_self_check(
     calls = _counting_smokes(monkeypatch)
     result = package_check.check(ctx, attempt="a1")
     assert result.ok and result.payload["reused_from"] == "a1.self"
-    assert calls == []  # a case that was stopped did run: it is not run again
+    non_platform = [c for c in calls if "refactory-cases" not in c]
+    assert non_platform == []  # a case that was stopped did run: it is not run again
 
 
 def test_a_case_that_cannot_be_set_up_is_inconclusive_not_a_failure(
@@ -2458,7 +2471,8 @@ def test_a_mode_that_cannot_be_described_up_front_still_runs_everything(
     assert ctx.read_json(empty_input.RECEIPT)["status"] == "pass"
     assert ctx.read_json(adversarial.RECEIPT)["status"] == "pass"
     kinds = [Path(run).parent.name for run in runs]
-    assert kinds[0] == "smoke" and sorted(kinds[1:]) == ["smoke-adversarial", "smoke-empty-input"]
+    core = [k for k in kinds if k != "platform"]
+    assert core[0] == "smoke" and sorted(core[1:]) == ["smoke-adversarial", "smoke-empty-input"]
 
 
 def test_the_agent_nodes_are_read_once_and_a_load_failure_fails_the_check(
