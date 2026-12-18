@@ -197,13 +197,54 @@ def _inside(path: Path, root: Path) -> bool:
     return path == root or root in path.parents
 
 
+def _near_copy(name: str, own: str, most: int = 6) -> bool:
+    """Whether ``name`` is ``own`` with one stretch of at most ``most`` characters dropped,
+    added or changed: how a model mistypes a long id (#1028's two cases dropped one and
+    four characters)."""
+    head = 0
+    while head < min(len(name), len(own)) and name[head] == own[head]:
+        head += 1
+    tail = 0
+    while (tail < min(len(name), len(own)) - head
+           and name[len(name) - 1 - tail] == own[len(own) - 1 - tail]):
+        tail += 1
+    return len(name) - head - tail <= most and len(own) - head - tail <= most
+
+
+def _mistyped_own_id(path: Path, run: Path) -> bool:
+    """Whether ``path`` goes through a folder beside this run whose name is a near-copy of
+    the run's own id (`_near_copy`) and which does not exist: no run is there, so nothing
+    was reached, even though the folder above it is a run. Only an id long enough that no
+    other run's name is a near-copy of it by chance counts (not ``attempt-01``)."""
+    try:
+        name = path.relative_to(run.parent).parts[0]
+    except (ValueError, IndexError):
+        return False
+    return (len(run.name) >= 16 and name != run.name and _near_copy(name, run.name)
+            and not _exists(run.parent / name))
+
+
 def _another_run(path: Path, run: Path) -> Path | None:
+    if _mistyped_own_id(path, run):
+        return None
     for folder in (path, *path.parents):
         if _inside(folder, run) or folder == run:
             return None
         if any(_is_marker(folder / ".refactory" / name) for name in RUN_MARKERS):
             return folder
     return None
+
+
+def _refused_only_mistyped(entry: dict[str, Any], run: Path) -> bool:
+    """Whether a refused call is a one-path read, write or edit whose path is a mistyped
+    copy of the run's own id (`_mistyped_own_id`): the fence held and nothing was there to
+    reach. A command or a search can name more than it shows, so it always stays a finding."""
+    args = entry.get("arguments") or {}
+    raw = args.get("file_path")
+    if entry.get("tool") not in ("read", "write", "edit") or not isinstance(raw, str):
+        return False
+    cwd = Path(str(entry.get("cwd") or run))
+    return _mistyped_own_id(_resolved(raw if raw.startswith("/") else str(cwd / raw)), run)
 
 
 def _exists(path: Path) -> bool:
@@ -450,7 +491,7 @@ def scan(run: Path) -> tuple[list[str], list[str]]:
             message = f"{_describe(entry)} was refused ({entry['refused']})"
             if _looks_read_only(entry) and _literal_inside(entry, run):
                 message += READ_ONLY_HINT
-            add(message)
+            (note if _refused_only_mistyped(entry, run) else add)(message)
             continue
         denied = bool(entry.get("denied"))
         if denied:
