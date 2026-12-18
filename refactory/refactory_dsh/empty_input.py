@@ -193,6 +193,8 @@ def describe(identifier: str, project: Path, *, timeout_s: int = DESCRIBE_TIMEOU
         "                               for nid in graph.data_body(n.id)}),\n"
         "    'str_knobs': sorted(name for name, entry in knobs.items()\n"
         "                       if (entry or {}).get('spec', {}).get('kind') == 'str'),\n"
+        "    'inputs': list(__import__('refactory_dsh.run_inputs', fromlist=['declared'])\n"
+        "                   .declared(mode) or ()),\n"
         "}, default=str))\n"
     )
     result = sandbox.run_sandboxed(code, workdir=Path(project), env=dict(os.environ),

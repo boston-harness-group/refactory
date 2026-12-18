@@ -97,7 +97,7 @@ WHY = {
            "must change nothing and report nothing to do",
     NOISY_HOLDS: "the tool's own change is already made and an unrelated test fails: the "
                  "failing test must not make it change anything",
-    LONG_TEXT: "a declared input is set to long multi-line text (a line exceeding the file "
+    LONG_TEXT: "an input is set to long multi-line text (a line exceeding the file "
               "system's NAME_MAX): a crash is a defect, a clean refusal or a result is fine",
 }
 
@@ -625,22 +625,21 @@ _LONG_TEXT_VALUE = ("input text for long-text check " + "x" * 230 + "\n"
 
 
 def long_text_inputs(ctx: Any, described: dict[str, Any] | None) -> list[str]:
-    """The inputs a person gives that are text settings (knobs of kind ``str``): those the
-    brief declares and, optional ones too, those the approved contract says a mode takes.
-    Their code must handle a value that is not a valid file path without crashing. The
-    platform's own text settings (prompts, commands) are not inputs and are left out.
+    """The person's inputs that are text settings (knobs of kind ``str``): those the brief
+    declares and, optional ones too, those the package names in ``INPUTS``
+    (`run_inputs.declared`). Their code must handle a value that is not a valid file path
+    without crashing. The platform's own text settings (prompts, commands) are not inputs.
     Declared inputs come first, so the case cap never drops one for an optional one."""
     if not described:
         return []
-    from refactory_dsh import create_ops, package_contract
+    from refactory_dsh import create_ops
 
     brief = ctx.read_json("brief.json", {}) or {}
     declared = set(brief.get("requires_input")
                    or create_ops.declared_inputs(ctx.knob("requires_input", "")))
-    modes, _ = package_contract.parse(ctx.read_json(package_contract.DRAFT, {}) or {})
-    taken = {take["name"] for mode in modes for take in mode["takes"]}
+    package = set(described.get("inputs") or ())
     text = set(described.get("str_knobs") or ()) & set(described.get("knobs") or ())
-    return sorted(text & declared) + sorted((text & taken) - declared)
+    return sorted(text & declared) + sorted((text & package) - declared)
 
 
 #: A Python exception line at the end of a traceback, optionally prefixed by pytest's
@@ -712,7 +711,7 @@ def long_text_verdict(*, ok: bool, timed_out: bool, error: str,
         return "pass", "the mode handled long multi-line text without crashing"
     if _uncaught_name_too_long(error, stderr):
         return "finding", (
-            "with a declared input set to long multi-line text (a line exceeding "
+            "with an input set to long multi-line text (a line exceeding "
             f"the file system's NAME_MAX), the mode crashed: {error}. "
             "Code that receives a value as a file path or inline text must catch "
             "OSError from Path operations on names that exceed the file system's "

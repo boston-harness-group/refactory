@@ -1115,19 +1115,15 @@ def work(ctx):
 
 
 def test_long_text_inputs_cover_optional_inputs_but_not_platform_settings():
-    """An optional text input the approved contract says the mode takes (not in
-    ``requires_input``) gets a long-text case; the platform's own text settings (a system
-    prompt, a shell command) do not; declared inputs come first so the cap keeps them.
+    """An optional text input the package names in ``INPUTS`` (not in ``requires_input``)
+    gets a long-text case; the platform's own text settings (a system prompt, a shell
+    command) do not; declared inputs come first so the cap keeps them.
 
     Mutation: intersect with the declared inputs only → ``fix_patch`` is missing → fails.
     Mutation: take every text setting → ``emit__system_prompt`` appears → fails."""
-    files = {"brief.json": {"requires_input": ["target", "bug"]},
-             "design-contract.json": {"modes": [{"mode": "fix", "takes": [
-                 {"name": "bug"}, {"name": "fix_patch"}, {"name": "notes.md"}]}]}}
-
     class Ctx:
         def read_json(self, name, default=None):
-            return files.get(name, default)
+            return {"requires_input": ["target", "bug"]} if name == "brief.json" else default
 
         def knob(self, name, default=""):
             return default
@@ -1135,10 +1131,46 @@ def test_long_text_inputs_cover_optional_inputs_but_not_platform_settings():
     described = {"knobs": ["base", "bug", "emit__system_prompt", "fix_patch", "generate",
                            "rounds", "target"],
                  "str_knobs": ["base", "bug", "emit__system_prompt", "fix_patch", "generate",
-                               "target", "stale"]}
+                               "target", "stale"],
+                 "inputs": ["target", "fix_patch", "rounds"]}
     assert platform_cases.long_text_inputs(Ctx(), described) == ["bug", "target", "fix_patch"]
-    del files["design-contract.json"]
-    assert platform_cases.long_text_inputs(Ctx(), described) == ["bug", "target"]
+
+
+_OPTIONAL_PATCH_INIT = _INIT.replace('INPUTS = ("repo",)', 'INPUTS = ("repo", "patch")')
+_OPTIONAL_PATCH_MODE = _MODE.replace(
+    '{{"repo": nn.Knob("", "str", description="the repository folder")}}',
+    '{{"repo": nn.Knob("", "str", description="the repository folder"),\n'
+    '                "patch": nn.Knob("", "str", description="an optional fix, a path or inline")}}'
+).replace('knobs=("repo",)', 'knobs=("repo", "patch")')
+#: A tool whose optional ``patch`` input (in INPUTS, not in the brief's declared inputs) is
+#: read as a file whatever it holds: long inline text crashes it.
+_OPTIONAL_PATCH_CRASHES = _COMMON + '''
+
+def work(ctx):
+    patch = str(ctx.knob("patch", "") or "")
+    fix = Path(patch).expanduser().read_text() if patch else ""
+    repo = _repo(ctx)
+    done = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
+                           str(repo)], cwd=repo, capture_output=True, text=True, env=ENV)
+    caught = done.returncode != 0
+    ctx.write_json("verdict.json", {"caught": caught, "fix": bool(fix)})
+    return {"score": 1 if caught else 0}
+'''
+
+
+def test_long_text_case_reaches_an_optional_input_the_package_declares(tmp_path, monkeypatch,
+                                                                       cases_root):
+    """#1030: an optional text input the package names in ``INPUTS`` but the brief does not
+    declare gets its own long-text case, which finds the unguarded read.
+
+    Mutation: drop ``inputs`` from `empty_input.describe` → no ``long text (patch)`` row."""
+    ctx, _ = _check(tmp_path, monkeypatch, _OPTIONAL_PATCH_CRASHES, BUGGY, FIXED,
+                    extra={"__init__.py": _OPTIONAL_PATCH_INIT.format(name=NAME),
+                           "mode.py": _OPTIONAL_PATCH_MODE.format(name=NAME)})
+    rows = {c.get("name"): c for c in ctx.read_json(platform_cases.RECEIPT)["cases"]
+            if c["family"] == platform_cases.LONG_TEXT}
+    assert "long text (patch)" in rows, rows
+    assert rows["long text (patch)"]["status"] == "finding", rows["long text (patch)"]
 
 
 def test_long_text_crashes_package_is_a_finding(tmp_path, monkeypatch, cases_root):
