@@ -20,7 +20,7 @@
     "objective": {
       "metrics": {
         "exact_match": {
-          "description": "1 when the choice label read from the reply is the correct choice's, else 0 (an empty reply, or one no label can be read from, is 0)",
+          "description": "1 when the choice read from the reply (by its label, or by its text) is the correct one, else 0 (an empty reply, or one no choice can be read from, is 0)",
           "direction": "maximize"
         }
       },

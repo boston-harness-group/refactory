@@ -46,11 +46,11 @@
     "objective": {
       "metrics": {
         "accuracy": {
-          "description": "1 when every answer cell matches the gold workbook after recalculation, the cells the task changes and the cells it must leave alone alike, else 0",
+          "description": "1 when the output matches the gold workbook on every answer cell the task changes and on at least 99.8% of those it must leave alone (two numbers match within 1%), else 0; with no cell of either kind it is 0; an output LibreOffice cannot recalculate is graded as written",
           "direction": "maximize",
           "components": {
-            "modification": "share of the answer cells where the gold differs from the input that the output matches",
-            "regression": "share of the answer cells where the gold equals the input that the output still matches (0.998 or more counts as 1)"
+            "modification": "share of the answer cells whose gold value differs from the input's that the output matches, to 4 places; 0 when there are none",
+            "regression": "share of the answer cells whose gold value equals the input's that the output matches, to 4 places; 0.998 or more is 1; 0 when there are none"
           }
         }
       },

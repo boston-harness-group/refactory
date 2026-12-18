@@ -385,3 +385,52 @@ def test_the_create_guidance_says_to_declare_and_report_metrics():
                 "explicitly asks for a custom one",
                 "for a custom scoring function"):
         assert old not in guidance and old not in said, old
+
+
+# ── a description says what its grader does ────────────────────────────────
+
+
+def test_the_spreadsheet_descriptions_state_their_graders_rules():
+    """Each rule a description names, checked against the grading code it describes."""
+    from refactory_packages.spreadsheetbench import skillopt_port
+    from refactory_packages.spreadsheetbench.tasks import SpreadsheetBenchTask
+    from refactory_packages.spreadsheetbench_v2 import evaluation_port
+    from refactory_packages.spreadsheetbench_v2.tasks import SpreadsheetBenchV2Task
+
+    v2 = objective.declaration(SpreadsheetBenchV2Task).metrics["accuracy"]
+    for said in ("at least 99.8% of those it must leave alone", "two numbers match within 1%",
+                 "with no cell of either kind it is 0",
+                 "cannot recalculate is graded as written"):
+        assert said in v2.description, said
+    assert "0.998 or more is 1" in v2.components["regression"]
+    assert "0 when there are none" in v2.components["modification"]
+    assert "0 when there are none" in v2.components["regression"]
+    assert evaluation_port.compare_cell_value(100, 100.9)
+    assert not evaluation_port.compare_cell_value(100, 102)
+    full, none = {"correct": 2, "total": 2}, {"correct": 0, "total": 0}
+    assert evaluation_port.score({"correct": 998, "total": 1000}, full) == (1.0, 1.0, 1.0)
+    assert evaluation_port.score({"correct": 997, "total": 1000}, full) == (0.997, 1.0, 0.0)
+    assert evaluation_port.score(none, full) == (0.0, 1.0, 0.0)
+    assert evaluation_port.score(full, none) == (1.0, 0.0, 0.0)
+
+    v1 = objective.declaration(SpreadsheetBenchTask).metrics["solved"]
+    assert "rounded to 2 places" in v1.description and "the same type" in v1.description
+    assert skillopt_port.compare_cell_value(1.004, 1.0)
+    assert skillopt_port.compare_cell_value("1.004", 1.0)
+    assert not skillopt_port.compare_cell_value(1.006, 1.0)
+    assert not skillopt_port.compare_cell_value("a", 1.0)
+
+
+def test_the_c2_and_example_descriptions_state_their_graders_rules():
+    from refactory_packages.discovery_math import tasks
+
+    valid = objective.declaration(tasks.C2Task).constraints["valid"]
+    assert "at least one positive once negatives are clipped to 0" in valid
+    assert not tasks.score_c2({"values": [-1e-7, 0.0], "length": 2}).passed, "none positive"
+    assert tasks.score_c2({"values": [-1e-7, 0.5], "length": 2}).passed
+    said = (EXAMPLES / "fix_repro" / "mode.py").read_text()
+    assert "after the fix, it and the \"\n        \"rest of the suite pass" in said
+    ops = (EXAMPLES / "fix_repro" / "ops.py").read_text()
+    assert "if target.all_passed and rest.all_passed and not after.holds:" in ops
+    report = (EXAMPLES / "input_report" / "mode.py").read_text()
+    assert "quotes every line that matches the pattern" in report

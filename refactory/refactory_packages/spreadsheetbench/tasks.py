@@ -180,15 +180,16 @@ class SpreadsheetBenchTask(Task):
     """
 
     name = "spreadsheetbench"
-    # As graded by `verify`: 1.0 when `recalc.evaluate` (SkillOpt's `compare_workbooks`;
-    # under the ``recalc`` grader a failing formula answer is compared again after
-    # LibreOffice recalculates it) finds the answer position equal to the gold
-    # workbook's, else 0.0; 0.0 too when the pass ended with a fail reason, without a
-    # comparison.
+    # As graded by `verify`: 1.0 when `recalc.evaluate` finds every cell of the answer
+    # position equal to the gold workbook's (`skillopt_port.compare_cell_value`: numbers
+    # and numeric text rounded to 2 places, dates to the day, and the two must be of one
+    # type); under the ``recalc`` grader a failing formula answer is compared again after
+    # LibreOffice recalculates it. 0.0 otherwise, and without a comparison when the pass
+    # ended with a fail reason or the item has no gold workbook.
     metrics = {"solved": Metric(
         "1 when every cell of the item's answer position in the output workbook equals "
-        "the gold workbook's, else 0; an item whose code never ran cleanly is 0",
-        "maximize")}
+        "the gold workbook's (numbers and numeric text rounded to 2 places, the same "
+        "type), else 0; an item whose code never ran cleanly is 0", "maximize")}
     item_fields = ("instruction", "instruction_type", "answer_position",
                    "answer_sheet", "data_position",
                    "spreadsheet_path", "answer_position_eval", "task_type",
@@ -301,8 +302,6 @@ class SpreadsheetBenchAgentTask(SpreadsheetBenchTask):
     see it for an exec rollout (rollout.py:697-721: its ``spreadsheet_preview.txt``, also
     inside its target user prompt). The solver's call already carries it in its prompt."""
 
-    # Graded by `SpreadsheetBenchTask.verify`, unchanged: the same ``solved`` metric.
-    metrics = SpreadsheetBenchTask.metrics
     item_context = ("spreadsheet_preview",)
     grader_fields = ("gold_path", "input_path", "exclude")
 

@@ -239,12 +239,13 @@ def game24_scorer(item: dict[str, Any], output: ScorerOutput) -> Verdict:
 
 class Game24Task(Task):
     name = "game24"
-    # As graded by `game24_scorer`: 1.0 when the reply holds one arithmetic expression
-    # that evaluates, uses exactly the item's four numbers and equals 24; else 0.0.
+    # As graded by `game24_scorer`: 1.0 when the last line of the reply that parses as an
+    # arithmetic expression (`_try_extract`) uses exactly the item's four numbers and
+    # equals 24; else 0.0.
     metrics = {"solved": Metric(
-        "1 when the reply's expression uses exactly the four given numbers and "
-        "evaluates to 24, else 0 (an empty reply or one that cannot be evaluated is 0)",
-        "maximize")}
+        "1 when the last arithmetic expression in the reply uses exactly the four given "
+        "numbers and evaluates to 24, else 0 (an empty reply or one with no expression "
+        "that evaluates is 0)", "maximize")}
     item_fields = ("numbers", "numbers_str")
     graded_files = ("answer.txt",)
 

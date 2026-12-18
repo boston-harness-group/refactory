@@ -429,7 +429,8 @@ class C2Task(Task):
         "known value (0.96359); 1.0 matches it", "maximize")}
     constraints = {"valid": (
         "construction.json holds a nonempty values list of finite numbers, none below "
-        "-1e-6 and not all zero, with length equal to its count")}
+        "-1e-6 and at least one positive once negatives are clipped to 0, with an "
+        "integer length equal to its count")}
     item_fields = ("problem", "starting_program")
     graded_files = ("construction.json",)
     grader_fields: tuple[str, ...] = ()

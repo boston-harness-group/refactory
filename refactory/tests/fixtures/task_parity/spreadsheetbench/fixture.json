@@ -40,7 +40,7 @@
     "objective": {
       "metrics": {
         "solved": {
-          "description": "1 when every cell of the item's answer position in the output workbook equals the gold workbook's, else 0; an item whose code never ran cleanly is 0",
+          "description": "1 when every cell of the item's answer position in the output workbook equals the gold workbook's (numbers and numeric text rounded to 2 places, the same type), else 0; an item whose code never ran cleanly is 0",
           "direction": "maximize"
         }
       },

@@ -185,20 +185,26 @@ class SpreadsheetBenchV2Task(Task):
     """SpreadsheetBench 2's 277 file-graded tasks, graded by V2's pipeline."""
 
     name = "spreadsheetbench_v2"
-    # As graded by `verify`, from `evaluation_port.Grade` (`evaluation_port.compare`
-    # counts the cells, `evaluation_port.score` turns them into V2's three numbers):
-    # ``accuracy`` is 1.0 only when ``modification_accuracy`` and ``regression_accuracy``
-    # are both 1.0, regression at or above 0.998 counting as 1.0, and a part with no
-    # cells counting as 0.0. An item with no gradable output (its code never ran
-    # cleanly, or the output cannot be opened or recalculated) is 0.0 on all three.
+    # As graded by `verify`, from `evaluation_port.Grade`. `evaluation_port.compare` sorts
+    # the answer cells by whether the gold differs from the input and counts the output's
+    # matches (`compare_cell_value`: two numbers match within 1%, other values after V2's
+    # normalising). `evaluation_port.score` rounds each ratio to four places, counts a
+    # regression ratio of 0.998 or more as 1.0 and a part with no cells as 0.0, and gives
+    # accuracy 1.0 only when both are 1.0. `grade` recalculates the output first; one
+    # LibreOffice cannot open is graded as written, one that hangs it twice is 0.0, as is
+    # an item whose code never ran cleanly or whose output cannot be read.
     metrics = {"accuracy": Metric(
-        "1 when every answer cell matches the gold workbook after recalculation, the "
-        "cells the task changes and the cells it must leave alone alike, else 0",
+        "1 when the output matches the gold workbook on every answer cell the task "
+        "changes and on at least 99.8% of those it must leave alone (two numbers match "
+        "within 1%), else 0; with no cell of either kind it is 0; an output LibreOffice "
+        "cannot recalculate is graded as written",
         "maximize",
-        {"modification": "share of the answer cells where the gold differs from the "
-                         "input that the output matches",
-         "regression": "share of the answer cells where the gold equals the input that "
-                       "the output still matches (0.998 or more counts as 1)"})}
+        {"modification": "share of the answer cells whose gold value differs from the "
+                         "input's that the output matches, to 4 places; 0 when there "
+                         "are none",
+         "regression": "share of the answer cells whose gold value equals the input's "
+                       "that the output matches, to 4 places; 0.998 or more is 1; 0 "
+                       "when there are none"})}
     item_fields = ("instruction", "category", "answer_position", "input_name", "input_rel")
     graded_files = (PRED, FINAL)
     item_files = MappingProxyType({"input": INPUT})
@@ -313,9 +319,6 @@ class SpreadsheetBenchV2SweTask(SpreadsheetBenchV2Task):
     """The same items and grade, for the swe mode: its sessions' commands also find
     ``view_xlsx`` and LibreOffice, and a /tmp of their own (`swe_port`, deviation 8)."""
 
-    # Graded by `SpreadsheetBenchV2Task.verify`; this `verify` only adds a note to its
-    # text, so the metric and its components are the parent's.
-    metrics = SpreadsheetBenchV2Task.metrics
     tool_environment = ToolEnvironment(summary=SWE_SUMMARY, python=interpreter.interpreter,
                                        hidden=tool_hidden, commands=swe_commands,
                                        reads=swe_reads, private_tmp=True,
@@ -356,10 +359,6 @@ class SpreadsheetBenchV2StepsTask(SpreadsheetBenchV2SweTask):
     environment; the verdict names each step stopped at its turn cap (`tasks.FINAL`'s
     ``turn_limits``), each hand-off a step ran without (``missing_inputs``) and each step
     the adapter left no facts of (``session_facts_missing``, `steps_ops.finalize`)."""
-
-    # Graded by `SpreadsheetBenchV2Task.verify` through `SpreadsheetBenchV2SweTask.verify`;
-    # only `session_note` differs, so the metric and its components are the parent's.
-    metrics = SpreadsheetBenchV2Task.metrics
 
     def session_note(self, final: dict[str, Any]) -> str:
         step_turns = final.get("step_turns") or {}

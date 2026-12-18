@@ -281,8 +281,9 @@ class LiveMathTask(Task):
     # label `parse_choice_label` reads from the reply is the correct choice's, else 0.0;
     # an empty reply is 0.0.
     metrics = {"exact_match": Metric(
-        "1 when the choice label read from the reply is the correct choice's, else 0 "
-        "(an empty reply, or one no label can be read from, is 0)", "maximize")}
+        "1 when the choice read from the reply (by its label, or by its text) is the "
+        "correct one, else 0 (an empty reply, or one no choice can be read from, is 0)",
+        "maximize")}
     item_fields = ("question", "choices", "theorem_type")
     graded_files = ("answer.txt",)
     grader_fields = ("correct_choice", "label", "label_text", "theorem", "sketch")
