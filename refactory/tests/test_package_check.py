@@ -193,14 +193,18 @@ def test_a_smoke_that_did_not_finish_stops_the_build(tmp_path, project, plates, 
 
 
 def _writes_into(path: Path, text: str, monkeypatch) -> None:
-    """The smoke's mode writes ``text`` into the person's ``path`` (past its copies)."""
+    """The smoke's mode writes ``text`` into the person's ``path`` (past its copies)
+    while it runs: after the run has started, as a mode's own write is, so every window
+    open then sees it. (A write before the run started would race the other runs'
+    windows opening, and be seen by whichever opened first.)"""
     real = sandbox.smoke
 
     def smoke(identifier, workdir, **kwargs):
+        result = real(identifier, workdir, **kwargs)
         before = path.stat().st_mtime_ns
         path.write_text(text)
         os.utime(path, ns=(before + 10**9, before + 10**9))
-        return real(identifier, workdir, **kwargs)
+        return result
 
     monkeypatch.setattr(sandbox, "smoke", smoke)
 
