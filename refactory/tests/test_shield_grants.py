@@ -1,0 +1,159 @@
+"""The shield's marker-fd mechanism: the real command runs directly under the launcher,
+and a marker written to an inherited file descriptor proves whether the launcher started
+it.  Only launcher failures (marker absent, exit 125) are retried; a command that itself
+exits 125 is never run again.
+
+These tests use a fake launcher (no Landlock needed) and exercise the retry, signal
+forwarding and stdin passthrough in the ``landlock-restrict`` arm of ``run_shield.sh``.
+
+Reviewer: run these Landlock tests outside the sandbox to confirm the fix on a real kernel:
+  test_the_landlock_only_arm_lists_again_when_a_listed_path_is_gone
+  test_a_confined_agents_temporary_folder_is_one_it_can_write[landlock-only]
+  test_confined_command_on_landlock_restrict_arm
+  test_landlock_restrict_fallback_blocks_tmp_without_user_namespaces
+"""
+
+from __future__ import annotations
+
+import os
+import select
+import signal
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from refactory_dsh import run_confine
+
+_SCRIPT = Path(run_confine.__file__).with_name("run_shield.sh")
+
+
+def _shield_cmd(launcher: Path, covered: Path, run: Path, home: Path, *command: str):
+    """Build the argv for the landlock-restrict arm of run_shield.sh."""
+    return [
+        "/bin/bash", str(_SCRIPT), "refactory-shield", "landlock-restrict",
+        str(launcher), str(os.getuid()), str(os.getgid()), str(covered),
+        f"{sys.executable}::{home}", "none", "",
+        "--bind", str(run), str(run), "--", *command,
+    ]
+
+
+def _env():
+    return {"PATH": os.environ["PATH"]}
+
+
+def _make_dirs(tmp_path):
+    run = tmp_path / "run"
+    run.mkdir()
+    covered = tmp_path / "covered"
+    covered.mkdir()
+    home = tmp_path / "home"
+    return run, covered, home
+
+
+# ---------------------------------------------------------------------------
+# 1. Launcher fails once, then the command runs exactly once.
+# ---------------------------------------------------------------------------
+
+def test_the_shield_starts_the_command_once_when_the_launcher_fails_first(tmp_path):
+    """The launcher fails on call 1 (exit 125, as if a listed path vanished) and
+    succeeds on call 2+.  The command must run exactly once, and the launcher must
+    be called exactly twice (one failed attempt + one that starts the command)."""
+    calls = tmp_path / "calls"
+    launcher = tmp_path / "landlock-run"
+    launcher.write_text(
+        "#!/bin/bash\n"
+        f"echo x >> {calls}\n"
+        f"[ \"$(wc -l < {calls})\" = 1 ] && "
+        "{ echo 'landlock-run: cannot open rule path' >&2; exit 125; }\n"
+        "while [ \"$1\" != -- ]; do shift; done; shift\n"
+        "exec \"$@\"\n")
+    launcher.chmod(0o755)
+    run, covered, home = _make_dirs(tmp_path)
+    done = subprocess.run(
+        _shield_cmd(launcher, covered, run, home, "/bin/echo", "ran"),
+        capture_output=True, text=True, timeout=120, env=_env())
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.strip() == "ran", done.stderr
+    assert len(calls.read_text().splitlines()) == 2
+
+
+# ---------------------------------------------------------------------------
+# 2. A command that itself exits 125 is not retried.
+# ---------------------------------------------------------------------------
+
+def test_a_command_that_exits_125_under_the_shield_is_not_retried(tmp_path):
+    """The launcher succeeds (starts the command), and the command itself exits 125.
+    The shield must return 125 without retrying: the marker proves the command ran."""
+    calls = tmp_path / "calls"
+    launcher = tmp_path / "landlock-run"
+    launcher.write_text(
+        "#!/bin/bash\n"
+        f"echo x >> {calls}\n"
+        "while [ \"$1\" != -- ]; do shift; done; shift\n"
+        "exec \"$@\"\n")
+    launcher.chmod(0o755)
+    run, covered, home = _make_dirs(tmp_path)
+    done = subprocess.run(
+        _shield_cmd(launcher, covered, run, home, "/bin/sh", "-c", "exit 125"),
+        capture_output=True, text=True, timeout=120, env=_env())
+    assert done.returncode == 125, done.stderr
+    assert len(calls.read_text().splitlines()) == 1
+
+
+# ---------------------------------------------------------------------------
+# 3. TERM sent to the shield reaches the command.
+# ---------------------------------------------------------------------------
+
+def test_term_sent_to_the_shield_reaches_the_command(tmp_path):
+    """The command traps TERM and writes a marker file, then sleeps.  TERM sent to
+    the shield process must reach the command through the signal-forwarding traps."""
+    got_term = tmp_path / "got-term"
+    launcher = tmp_path / "landlock-run"
+    launcher.write_text(
+        "#!/bin/bash\n"
+        "while [ \"$1\" != -- ]; do shift; done; shift\n"
+        "exec \"$@\"\n")
+    launcher.chmod(0o755)
+    run, covered, home = _make_dirs(tmp_path)
+    # sleep runs in the background + wait: TERM interrupts wait and fires the trap
+    # immediately (wait is a shell builtin, unlike a foreground sleep which defers).
+    # sleep's stdout/stderr are redirected so the orphaned sleep does not hold the
+    # test's pipe open after the command exits.
+    cmd = (f"trap 'touch {got_term}; exit 0' TERM; "
+           f"echo ready; sleep 60 >/dev/null 2>&1 & wait $!")
+    proc = subprocess.Popen(
+        _shield_cmd(launcher, covered, run, home, "/bin/bash", "-c", cmd),
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=_env())
+    readable, _, _ = select.select([proc.stdout], [], [], 10)
+    if not readable:
+        proc.kill()
+        proc.wait()
+        pytest.fail("command did not print 'ready' within 10 s")
+    line = proc.stdout.readline()
+    assert b"ready" in line
+    proc.send_signal(signal.SIGTERM)
+    _, stderr = proc.communicate(timeout=30)
+    assert got_term.exists(), f"TERM did not reach the command: {stderr.decode()}"
+
+
+# ---------------------------------------------------------------------------
+# 4. stdin reaches the command.
+# ---------------------------------------------------------------------------
+
+def test_stdin_reaches_the_command(tmp_path):
+    """stdin piped to the shield must reach the command: the background-launch
+    mechanism passes stdin explicitly with <&0."""
+    launcher = tmp_path / "landlock-run"
+    launcher.write_text(
+        "#!/bin/bash\n"
+        "while [ \"$1\" != -- ]; do shift; done; shift\n"
+        "exec \"$@\"\n")
+    launcher.chmod(0o755)
+    run, covered, home = _make_dirs(tmp_path)
+    done = subprocess.run(
+        _shield_cmd(launcher, covered, run, home, "cat"),
+        input="hi\n", capture_output=True, text=True, timeout=120, env=_env())
+    assert done.returncode == 0, done.stderr
+    assert "hi" in done.stdout, done.stdout

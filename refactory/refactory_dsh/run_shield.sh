@@ -333,8 +333,14 @@ case "$kind" in
             [ -x "${asks[0]:-}" ] || fail "nothing to list what may be read with"
             # A listed path may be gone before the launcher opens it (another program's
             # temporary folder, in a shared /tmp), and the launcher then starts nothing.
-            # The list is tried on a command that does nothing first, and made again if
-            # the launcher will not take it; then the real command starts with it.
+            # The real command runs directly under the launcher; a marker written to an
+            # inherited file descriptor proves whether it started.  Only launcher failures
+            # (marker absent) are retried; a command that itself exits 125 is not.
+            marker="$(mktemp "${TMPDIR:-/tmp}/refactory-shield-marker.XXXXXX")" \
+                || fail "cannot create a marker file"
+            cleanup() { rm -f "$marker"; }
+            trap cleanup EXIT
+            exec {marker_fd}>"$marker" || fail "cannot open the marker file"
             base=("${ll_args[@]}")
             for attempt in 1 2 3 4; do
                 ll_args=("${base[@]}")
@@ -343,7 +349,17 @@ case "$kind" in
                 while IFS= read -r g; do
                     [ -n "$g" ] && [ -e "$g" ] && ll_args+=(--ro "$g")
                 done <<< "$listed"
-                "$landlock" "${ll_args[@]}" -- /bin/true 2>/dev/null && break
+                "$landlock" "${ll_args[@]}" -- /bin/sh -c 'echo s >&'"${marker_fd}"'; exec "$@"' _ "$@" <&0 &
+                launcher_pid=$!
+                trap 'kill -TERM $launcher_pid 2>/dev/null' TERM
+                trap 'kill -INT $launcher_pid 2>/dev/null' INT
+                trap 'kill -HUP $launcher_pid 2>/dev/null' HUP
+                wait $launcher_pid 2>/dev/null; rc=$?
+                while kill -0 $launcher_pid 2>/dev/null; do wait $launcher_pid 2>/dev/null; rc=$?; done
+                if [ -s "$marker" ]; then
+                    exit "$rc"
+                fi
+                : > "$marker"
                 [ "$attempt" = 4 ] && fail "the Landlock launcher will not take what may be read here"
             done
         fi
