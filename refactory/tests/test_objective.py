@@ -1,0 +1,397 @@
+"""Task objectives: the declaration, what a grader reports, and the item record
+(docs/objectives.md). The loop's side is in ``test_objective_loop.py``."""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from refactory_dsh import items, lowering, nn, objective
+from refactory_dsh import task as task_module
+from refactory_dsh import tasks as tasks_module
+from refactory_dsh.nn.executor import CURRENT_ITEM, execute
+from refactory_dsh.objective import (
+    Metric,
+    Objective,
+    ObjectiveError,
+    ObjectiveMismatch,
+    declaration,
+)
+from refactory_dsh.task import Task, TaskError, TaskInstance, VerifyResult
+
+ACC = Metric("share of answers that are right", "maximize",
+             {"format": "1 when the answer parses", "value": "1 when the value is right"})
+ERR = Metric("absolute error", "minimize")
+
+
+def _owner(**fields):
+    return type("Owner", (), fields)
+
+
+# ── the declaration ────────────────────────────────────────────────────────
+
+def test_one_maximize_metric_is_the_default_objective():
+    declared = declaration(_owner(metrics={"acc": ACC, "err": ERR}))
+    assert declared.objective == Objective("acc")
+    assert declared.primary == "acc" and declared.components() == ("format", "value")
+
+
+def test_nothing_declared_is_none():
+    assert declaration(_owner()) is None
+    assert declaration(Task()) is None
+
+
+@pytest.mark.parametrize("fields, said", [
+    (lambda: {"metrics": {"acc": Metric("x", "up")}}, "direction"),
+    (lambda: {"metrics": {"acc": Metric("line one\nline two", "maximize")}}, "one printable line"),
+    (lambda: {"metrics": {"acc": Metric("x" * 301, "maximize")}}, "one printable line"),
+    (lambda: {"metrics": {"acc": Metric("x", "maximize", {"part": "a\tb"})}}, "one printable line"),
+    (lambda: {"metrics": {"acc": "share right"}}, "must be a Metric"),
+    (lambda: {"metrics": {"time": Metric("x", "maximize")}}, "built-in"),
+    (lambda: {"metrics": {"cost": Metric("x", "minimize"), "acc": ACC}}, "built-in"),
+    (lambda: {"metrics": {"a b": ACC}}, "identifier"),
+    (lambda: {"metrics": {"err": ERR}}, "maximize metric to optimize"),
+    (lambda: {"metrics": {"acc": ACC, "f1": ACC}}, "maximize metric to optimize"),
+    (lambda: {"metrics": {"acc": ACC}, "objective": Objective("f1")}, "not a declared metric"),
+    (lambda: {"metrics": {"acc": ACC, "err": ERR}, "objective": Objective("err")}, "must be maximize"),
+    (lambda: {"metrics": {"acc": ACC}, "objective": Objective("acc", {"speed": 1})}, "names no declared"),
+    (lambda: {"metrics": {"acc": ACC}, "objective": Objective("acc", {"acc": 0.5})}, "primary metric itself"),
+    (lambda: {"metrics": {"acc": ACC}, "objective": {"primary": "acc"}}, "must be an Objective"),
+    (lambda: {"metrics": {"acc": ACC}, "constraints": {"valid": "a\nb"}}, "one printable line"),
+])
+def test_a_declaration_that_cannot_be_used_is_refused_with_the_fix(fields, said):
+    with pytest.raises(ObjectiveError, match=said):
+        declaration(_owner(**fields()))
+
+
+def test_a_limit_must_be_a_number():
+    with pytest.raises(ObjectiveError, match="must be a number"):
+        Objective("acc", {"time": "fast"})
+    with pytest.raises(ObjectiveError, match="must be a number"):
+        Objective("acc", {"time": True})
+
+
+def test_limits_take_declared_metrics_and_the_built_ins():
+    declared = declaration(_owner(metrics={"acc": ACC, "err": ERR},
+                                  objective=Objective("acc", {"err": 0.5, "time": 30, "cost": 0.1})))
+    assert dict(declared.objective.limits) == {"err": 0.5, "time": 30, "cost": 0.1}
+    assert [declared.direction(n) for n in ("acc", "err", "time", "cost")] == [
+        "maximize", "minimize", "minimize", "minimize"]
+
+
+def test_a_runs_limits_replace_the_tasks_and_never_its_primary():
+    declared = declaration(_owner(metrics={"acc": ACC, "err": ERR},
+                                  objective=Objective("acc", {"err": 0.5})))
+    assert declared.with_limits(None) is declared
+    assert dict(declared.with_limits({"time": 9}).objective.limits) == {"time": 9}
+    assert declared.with_limits({"time": 9}).primary == "acc"
+    assert dict(declared.with_limits({}).objective.limits) == {}
+    with pytest.raises(ObjectiveError, match="names no declared"):
+        declared.with_limits({"speed": 1})
+
+
+def test_a_stored_declaration_reads_back_the_same():
+    declared = declaration(_owner(metrics={"acc": ACC, "err": ERR}, constraints={"valid": "parses"},
+                                  objective=Objective("acc", {"time": 3})))
+    assert objective.from_dict(json.loads(json.dumps(declared.to_dict()))) == declared
+    assert objective.from_dict(None) is None
+    with pytest.raises(ObjectiveError):
+        objective.from_dict({"metrics": {"acc": {"description": "x", "direction": "sideways"}},
+                             "objective": {"primary": "acc"}})
+
+
+# ── checked where a Task or a Mode is loaded ───────────────────────────────
+
+class _BadTask(Task):
+    name = "objective_bad_task"
+    metrics = {"err": ERR}
+
+
+task_module.register_task(_BadTask.name, _BadTask)
+
+
+def test_load_task_refuses_a_declaration_that_cannot_be_used():
+    with pytest.raises(TaskError, match="objective_bad_task.*maximize metric to optimize"):
+        task_module.load_task(_BadTask.name)
+    with pytest.raises(TaskError, match="maximize metric to optimize"):
+        task_module.load_task(f"{__name__}:_BadTask")
+
+
+def test_a_mode_with_an_unusable_declaration_is_refused_where_it_is_defined():
+    with pytest.raises(ObjectiveError, match="must be maximize"):
+        class _Bad(nn.Mode):  # noqa: F841
+            metrics = {"err": ERR}
+            objective = Objective("err")
+
+
+# ── what a grader reports ──────────────────────────────────────────────────
+
+class _Graded(Task):
+    metrics = {"acc": ACC, "err": ERR}
+    constraints = {"valid": "the answer parses"}
+
+
+class _Single(Task):
+    metrics = {"acc": Metric("1 when right", "maximize")}
+    constraints = {"valid": "the answer parses"}
+
+
+def _full(**changes):
+    said = {"passed": True, "metrics": {"acc": 0.5, "err": 2.0},
+            "components": {"format": 1.0, "value": 0.0}}
+    return VerifyResult(**{**said, **changes})
+
+
+def test_the_items_score_is_its_primary_metric():
+    grade = objective.graded(_Graded(), _full())
+    assert grade == {"passed": True, "score": 0.5, "metrics": {"acc": 0.5, "err": 2.0},
+                     "components": {"format": 1.0, "value": 0.0}, "constraints_broken": []}
+    assert objective.graded(_Graded(), _full(score=0.5))["score"] == 0.5
+
+
+def test_a_score_that_is_not_the_primary_is_refused():
+    with pytest.raises(ObjectiveMismatch, match="is not its primary metric 'acc'"):
+        objective.graded(_Graded(), _full(score=0.9))
+
+
+def test_a_single_metric_task_may_give_the_score_alone():
+    grade = objective.graded(_Single(), VerifyResult(passed=True, score=1.0))
+    assert grade["metrics"] == {"acc": 1.0} and grade["score"] == 1.0
+    # With several metrics the score alone does not say the others.
+    with pytest.raises(ObjectiveMismatch, match="missing acc, err"):
+        objective.graded(_Graded(), VerifyResult(passed=True, score=1.0))
+
+
+def test_a_broken_constraint_fails_the_item_and_changes_no_other_value():
+    grade = objective.graded(_Graded(), _full(constraints_broken=("valid",)))
+    assert grade["passed"] is False and grade["score"] == 0.0
+    assert grade["constraints_broken"] == ["valid"]
+    assert grade["metrics"] == {"acc": 0.0, "err": 2.0}
+    assert grade["components"] == {"format": 1.0, "value": 0.0}
+    # A grader that already scored it 0 is not a mismatch.
+    assert objective.graded(_Graded(), _full(score=0.0, passed=False,
+                                             constraints_broken=("valid",)))["score"] == 0.0
+
+
+@pytest.mark.parametrize("changes, said", [
+    ({"metrics": {"acc": 0.5}}, "other metrics.*missing err"),
+    ({"metrics": {"acc": 0.5, "err": 1.0, "f1": 0.2}}, "other metrics.*not declared f1"),
+    ({"components": {"format": 1.0}}, "other components.*missing value"),
+    ({"components": {"format": 1.0, "value": 1.0, "extra": 0.0}}, "not declared extra"),
+    ({"constraints_broken": ("tidy",)}, "constraints its Task does not declare: tidy"),
+    ({"metrics": {"acc": float("nan"), "err": 1.0}}, "not a number"),
+    ({"metrics": {"acc": "high", "err": 1.0}}, "not a number"),
+    ({"metrics": {"acc": True, "err": 1.0}}, "not a number"),
+    ({"metrics": {"acc": -0.1, "err": 1.0}}, "at least 0"),
+])
+def test_names_and_values_other_than_declared_are_a_mismatch(changes, said):
+    with pytest.raises(ObjectiveMismatch, match=said):
+        objective.graded(_Graded(), _full(**changes))
+
+
+def test_a_task_that_declares_nothing_keeps_its_score_and_may_report_no_names():
+    assert objective.graded(Task(), VerifyResult(passed=True, score=0.7)) == {
+        "passed": True, "score": 0.7}
+    assert objective.graded(None, VerifyResult(passed=False, score=0.0)) == {
+        "passed": False, "score": 0.0}
+    with pytest.raises(ObjectiveMismatch, match="declares no metrics"):
+        objective.graded(Task(), VerifyResult(passed=True, score=0.7, metrics={"acc": 0.7}))
+    with pytest.raises(ObjectiveMismatch, match="gave no score"):
+        objective.graded(Task(), VerifyResult(passed=True))
+
+
+def test_a_dataset_scorers_verdict_carries_its_metrics():
+    class Rows(tasks_module.Dataset):
+        inputs = ("q",)
+        answer = "answer"
+
+        def __len__(self):
+            return 1
+
+        def __getitem__(self, index):
+            return {"id": "a", "q": "1+1", "answer": "2"}
+
+    class Scored(tasks_module.Task):
+        metrics = {"acc": ACC}
+
+    def scorer(item, output):
+        return tasks_module.Verdict(passed=True, metrics={"acc": 1.0},
+                                    components={"format": 1.0, "value": 1.0})
+
+    task = Scored(Rows(), scorer=scorer)
+    verdict = task.verify(task.instances()[0], Path("."))
+    assert objective.graded(task, verdict)["components"] == {"format": 1.0, "value": 1.0}
+
+
+# ── limits ─────────────────────────────────────────────────────────────────
+
+def _limited(**limits):
+    return declaration(_owner(metrics={"acc": ACC, "err": ERR, "recall": Metric("r", "maximize")},
+                              objective=Objective("acc", limits)))
+
+
+def test_means_are_per_item_over_the_graded_items_only():
+    declared = _limited()
+    records = [
+        {"id": "a", "metrics": {"acc": 1.0, "err": 1.0, "recall": 0.5}, "duration_s": 2.0},
+        {"id": "b", "metrics": {"acc": 0.0, "err": 3.0, "recall": 1.0}, "duration_s": 4.0},
+        {"id": "c", "error_text": "boom", "score": 0.0},  # no verdict: no metrics, no time
+    ]
+    assert objective.means(declared, records, 0.6) == {
+        "acc": 0.5, "err": 2.0, "recall": 0.75, "time": 3.0, "cost": pytest.approx(0.2)}
+    assert objective.means(declared, records, None)["cost"] is None
+    assert objective.means(declared, [], 1.0) == {
+        "acc": None, "err": None, "recall": None, "time": None, "cost": None}
+
+
+def test_a_limit_is_broken_in_its_metrics_direction():
+    measured = {"err": 2.0, "recall": 0.75, "time": 3.0, "cost": 0.2}
+    assert objective.breaks(_limited(err=2.0, recall=0.75, time=3.0, cost=0.2), measured) == []
+    assert objective.breaks(_limited(err=1.9, recall=0.8, time=2.5), measured) == [
+        {"limit": "err", "value": 2.0, "bound": 1.9},
+        {"limit": "recall", "value": 0.75, "bound": 0.8},
+        {"limit": "time", "value": 3.0, "bound": 2.5},
+    ]
+
+
+@pytest.mark.parametrize("name", ["time", "cost", "err"])
+def test_a_limit_nothing_measured_is_never_passed(name):
+    with pytest.raises(objective.LimitUnmeasurable, match=f"limits '{name}'"):
+        objective.breaks(_limited(**{name: 1.0}), {name: None})
+
+
+# ── the item record, on both runtimes ──────────────────────────────────────
+
+NAMES = ("alpha", "beta", "gamma")
+
+
+class ObjectiveCounting(Task):
+    """Three items: one right, one half right, one that breaks the constraint."""
+
+    name = "objective_counting"
+    metrics = {"acc": ACC, "err": ERR}
+    constraints = {"valid": "the answer parses"}
+
+    def instances(self, **_):
+        return [TaskInstance(id=name) for name in NAMES]
+
+    def verify(self, instance, workspace, **_):
+        said = {"alpha": (1.0, 0.0, ()), "beta": (0.5, 2.0, ()), "gamma": (0.5, 4.0, ("valid",))}
+        acc, err, broken = said[instance.id]
+        return VerifyResult(passed=acc == 1.0, metrics={"acc": acc, "err": err},
+                            components={"format": 1.0, "value": acc},
+                            constraints_broken=broken)
+
+
+class ObjectiveMisnamed(ObjectiveCounting):
+    """Its grader reports a metric under another name than it declares."""
+
+    name = "objective_misnamed"
+
+    def verify(self, instance, workspace, **_):
+        return VerifyResult(passed=True, metrics={"accuracy": 1.0, "err": 0.0},
+                            components={"format": 1.0, "value": 1.0})
+
+
+for _cls in (ObjectiveCounting, ObjectiveMisnamed):
+    task_module.register_task(_cls.name, _cls)
+
+
+def _graph(task_ref: str, parallelism: int = 1) -> nn.Graph:
+    graph = nn.Graph()
+    graph.add(nn.Node(
+        "data", "data", subgraph_entry="work", subgraph_exit="work", task_ref=task_ref,
+        writes=(CURRENT_ITEM,), produces=("item_scores",), parallelism=parallelism,
+    ))
+    graph.add(nn.Node("work", "op", call="loop_ops:record_item",
+                      reads=(CURRENT_ITEM,), writes=("seen.json",), produces=("seen",)))
+    graph.add(nn.Node("finish", "op", call="loop_ops:write_best",
+                      writes=("best.json",), produces=("best",)))
+    graph.connect("data", "finish")
+    return graph
+
+
+EXPECTED = {
+    "alpha": {"passed": True, "score": 1.0, "metrics": {"acc": 1.0, "err": 0.0},
+              "components": {"format": 1.0, "value": 1.0}, "constraints_broken": []},
+    "beta": {"passed": False, "score": 0.5, "metrics": {"acc": 0.5, "err": 2.0},
+             "components": {"format": 1.0, "value": 0.5}, "constraints_broken": []},
+    "gamma": {"passed": False, "score": 0.0, "metrics": {"acc": 0.0, "err": 4.0},
+              "components": {"format": 1.0, "value": 0.5}, "constraints_broken": ["valid"]},
+}
+
+
+def _objective_fields(records):
+    return {r["id"]: {key: r[key] for key in EXPECTED["alpha"]} for r in records}
+
+
+def _spine_workdir(graph: nn.Graph, workdir: Path) -> nn.Node:
+    """A run directory as the spine lays it, and its data node as `items` reads it."""
+    workdir.mkdir(parents=True, exist_ok=True)
+    task_module.write_subset(workdir, "train", 0.0)
+    task_module.make_manifest(workdir, train_ids=list(NAMES))
+    lowering.write_declarations({"graph": graph.to_state()}, workdir)
+    return items.data_node(workdir, "data")
+
+
+@pytest.mark.parametrize("parallelism", [1, 3])
+def test_walker_item_records_carry_metrics_and_components(tmp_path, parallelism):
+    result = execute(_graph(ObjectiveCounting.name, parallelism), workdir=tmp_path)
+    assert result.error is None
+    assert _objective_fields(result.item_records) == EXPECTED
+    gamma = next(r for r in result.item_records if r["id"] == "gamma")
+    assert gamma["fail_reason"] == "broke constraint: valid"
+
+
+def test_spine_item_records_carry_metrics_and_components(tmp_path):
+    node = _spine_workdir(_graph(ObjectiveCounting.name), tmp_path)
+    records = []
+    for index in range(len(NAMES)):
+        items.command_begin(node, tmp_path, index)
+        records.append(items.command_end(node, tmp_path, index))
+    assert _objective_fields(records) == EXPECTED
+
+
+@pytest.mark.parametrize("parallelism", [1, 3])
+def test_walker_a_misnamed_metric_is_the_runs_error_not_a_failed_item(tmp_path, parallelism):
+    result = execute(_graph(ObjectiveMisnamed.name, parallelism), workdir=tmp_path)
+    assert result.error is not None and result.error.startswith("data: ObjectiveMismatch: ")
+    assert "missing acc" in result.error and "not declared accuracy" in result.error
+    assert result.item_records == []
+
+
+def test_spine_a_misnamed_metric_fails_the_node_not_the_item(tmp_path, monkeypatch, capsys):
+    """The spine records an ``end`` that failed as a failed item through ``end --failed``,
+    except on the all-fail exit code, which fails the node: a mismatch takes that code,
+    and its ``end --failed`` fallback (the concurrent drain's) refuses again."""
+    _spine_workdir(_graph(ObjectiveMisnamed.name), tmp_path)
+    monkeypatch.setenv(items.WORKDIR_ENV, str(tmp_path))
+    assert items.main(["begin", "--node", "data", "--index", "0"]) == 0
+    capsys.readouterr()
+    assert items.main(["end", "--node", "data", "--index", "0"]) == items.ALL_FAIL_EXIT_CODE
+    said = capsys.readouterr().err
+    assert said.startswith("ObjectiveMismatch: ") and "not declared accuracy" in said
+    assert items.main(["end", "--node", "data", "--index", "0", "--failed", said,
+                       "--concurrent"]) == items.ALL_FAIL_EXIT_CODE
+    assert "not declared accuracy" in capsys.readouterr().err
+    # No record was written for the item on either call.
+    facts = tmp_path / "facts.json"
+    assert not facts.exists() or not json.loads(facts.read_text()).get("item_scores")
+
+
+def test_gold_feedback_zeroes_the_primary_with_the_score(tmp_path, monkeypatch):
+    monkeypatch.setattr(items, "told_wrong", lambda pass_dir: 1)
+    record = items.make_item_record(
+        "a", VerifyResult(passed=True, metrics={"acc": 1.0, "err": 0.5},
+                          components={"format": 1.0, "value": 1.0}),
+        pass_dir=tmp_path, task=_Graded())
+    assert record["passed"] is False and record["score"] == 0.0
+    assert record["metrics"] == {"acc": 0.0, "err": 0.5}
+    assert record["gold_feedback"] == {"told_wrong": 1, "passed_after": True, "score_after": 1.0}
+
+
+def test_a_record_with_no_verdict_carries_no_metrics():
+    failed = items.make_item_record("a", None, error=RuntimeError("boom"), task=_Graded())
+    assert failed["score"] == 0.0 and "metrics" not in failed and "components" not in failed
+    assert items.make_item_record("a", None, task=_Graded()) is None

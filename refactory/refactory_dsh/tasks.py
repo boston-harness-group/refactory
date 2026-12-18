@@ -26,7 +26,7 @@ from __future__ import annotations
 import csv as _csv
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
@@ -127,11 +127,18 @@ class Dataset:
 
 @dataclass(frozen=True)
 class Verdict:
-    """What one item's pass was worth."""
+    """What one item's pass was worth.
 
-    score: float
-    passed: bool
+    A scorer of a Task that declares ``metrics`` reports each value, and each declared
+    component's, under exactly the declared names; ``score`` is then the primary metric's
+    value and may be left unset (`refactory_dsh.objective`)."""
+
+    score: float | None = None
+    passed: bool = False
     prediction: str = ""
+    metrics: Mapping[str, float] = field(default_factory=dict)
+    components: Mapping[str, float] = field(default_factory=dict)
+    constraints_broken: tuple[str, ...] = ()
 
 
 # ── Scorer output ────────────────────────────────────────────────────────
@@ -576,6 +583,8 @@ class Task(_BaseTask):
             return VerifyResult(
                 passed=result.passed, score=result.score,
                 prediction=result.prediction,
+                metrics=result.metrics, components=result.components,
+                constraints_broken=result.constraints_broken,
             )
         return None
 

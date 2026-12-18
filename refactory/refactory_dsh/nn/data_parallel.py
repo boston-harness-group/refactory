@@ -250,6 +250,7 @@ def run_data_concurrent(
         pass_read_through,
         prepare_pass_dir,
     )
+    from refactory_dsh.objective import ObjectiveMismatch
     from refactory_dsh.task import instance_of
 
     passthrough = (BudgetExhausted, KeyboardInterrupt, SystemExit)
@@ -400,14 +401,23 @@ def run_data_concurrent(
                         prediction = verdict.details
                     else:
                         prediction = ""
-                record = make_item_record(
-                    item_id, verdict,
-                    exchanges=list(child._item_exchanges),  # noqa: SLF001
-                    prediction=prediction,
-                    fail_reason=verdict.details if verdict is not None and not verdict.passed and verdict.details else None,
-                    pass_dir=pass_dir,
-                    **fields,
-                )
+                try:
+                    record = make_item_record(
+                        item_id, verdict,
+                        exchanges=list(child._item_exchanges),  # noqa: SLF001
+                        prediction=prediction,
+                        fail_reason=verdict.details if verdict is not None and not verdict.passed and verdict.details else None,
+                        pass_dir=pass_dir,
+                        task=item_task,
+                        **fields,
+                    )
+                except ObjectiveMismatch as exc:
+                    # The Task's grader reported other names than it declares: the
+                    # run's error, as in the sequential loop, never a failed item.
+                    result.stop = "failed"
+                    result.error = f"{node.id}: {type(exc).__name__}: {exc}"
+                    cancelled.set()
+                    return result
                 finished = True
             finally:
                 if live is not None:
