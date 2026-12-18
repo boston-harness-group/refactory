@@ -106,7 +106,7 @@ WHY = {
 SAMPLE_MULTIPLE = 5
 MIN_CASE_TIMEOUT_S = 300
 
-#: At most this many long-text cases run per check (one per declared str input).
+#: At most this many long-text cases run per check (one per text input).
 _MAX_LONG_TEXT_CASES = 5
 
 
@@ -625,18 +625,22 @@ _LONG_TEXT_VALUE = ("input text for long-text check " + "x" * 230 + "\n"
 
 
 def long_text_inputs(ctx: Any, described: dict[str, Any] | None) -> list[str]:
-    """Every text setting (knob of kind ``str``) a person can set, optional ones too: its
-    code must handle a value that is not a valid file path without crashing. The declared
-    inputs come first, so the case cap never drops one of them for another setting."""
+    """The inputs a person gives that are text settings (knobs of kind ``str``): those the
+    brief declares and, optional ones too, those the approved contract says a mode takes.
+    Their code must handle a value that is not a valid file path without crashing. The
+    platform's own text settings (prompts, commands) are not inputs and are left out.
+    Declared inputs come first, so the case cap never drops one for an optional one."""
     if not described:
         return []
-    from refactory_dsh import create_ops
+    from refactory_dsh import create_ops, package_contract
 
     brief = ctx.read_json("brief.json", {}) or {}
     declared = set(brief.get("requires_input")
                    or create_ops.declared_inputs(ctx.knob("requires_input", "")))
+    modes, _ = package_contract.parse(ctx.read_json(package_contract.DRAFT, {}) or {})
+    taken = {take["name"] for mode in modes for take in mode["takes"]}
     text = set(described.get("str_knobs") or ()) & set(described.get("knobs") or ())
-    return sorted(text & declared) + sorted(text - declared)
+    return sorted(text & declared) + sorted((text & taken) - declared)
 
 
 #: A Python exception line at the end of a traceback, optionally prefixed by pytest's
@@ -889,7 +893,7 @@ def run(ctx: Any, *, project: Path | None, guard: Path, identifier: str, describ
                  for family in pair], WINDOWS[1])
         first_ran, first_reached, first_exc = first.result()
         reached = [*first_reached, *holds_reached]
-        lt_skip = {} if lt_inputs or LONG_TEXT in said else {LONG_TEXT: "no declared input is a str knob of the mode"}
+        lt_skip = {} if lt_inputs or LONG_TEXT in said else {LONG_TEXT: "no input the mode takes is a text setting"}
         ran = {"token": markers.joined, "markers": markers, "root": str(root),
                "first": first_ran, "holds": holds,
                "own": written_lines(patch.read_text(errors="replace")) if patch else {},

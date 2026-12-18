@@ -1114,22 +1114,31 @@ def work(ctx):
 '''
 
 
-def test_long_text_inputs_cover_optional_text_settings_declared_first():
-    """An optional text setting (not in ``requires_input``) gets a long-text case too, and
-    the declared inputs come first so the case cap cannot drop one of them.
+def test_long_text_inputs_cover_optional_inputs_but_not_platform_settings():
+    """An optional text input the approved contract says the mode takes (not in
+    ``requires_input``) gets a long-text case; the platform's own text settings (a system
+    prompt, a shell command) do not; declared inputs come first so the cap keeps them.
 
-    Mutation: intersect with the declared inputs again → ``fix_patch`` is missing → fails."""
+    Mutation: intersect with the declared inputs only → ``fix_patch`` is missing → fails.
+    Mutation: take every text setting → ``emit__system_prompt`` appears → fails."""
+    files = {"brief.json": {"requires_input": ["target", "bug"]},
+             "design-contract.json": {"modes": [{"mode": "fix", "takes": [
+                 {"name": "bug"}, {"name": "fix_patch"}, {"name": "notes.md"}]}]}}
+
     class Ctx:
         def read_json(self, name, default=None):
-            return {"requires_input": ["target", "bug"]} if name == "brief.json" else default
+            return files.get(name, default)
 
         def knob(self, name, default=""):
             return default
 
-    described = {"knobs": ["bug", "fix_patch", "model", "rounds", "target"],
-                 "str_knobs": ["bug", "fix_patch", "model", "target", "stale"]}
-    assert platform_cases.long_text_inputs(Ctx(), described) == [
-        "bug", "target", "fix_patch", "model"]
+    described = {"knobs": ["base", "bug", "emit__system_prompt", "fix_patch", "generate",
+                           "rounds", "target"],
+                 "str_knobs": ["base", "bug", "emit__system_prompt", "fix_patch", "generate",
+                               "target", "stale"]}
+    assert platform_cases.long_text_inputs(Ctx(), described) == ["bug", "target", "fix_patch"]
+    del files["design-contract.json"]
+    assert platform_cases.long_text_inputs(Ctx(), described) == ["bug", "target"]
 
 
 def test_long_text_crashes_package_is_a_finding(tmp_path, monkeypatch, cases_root):
