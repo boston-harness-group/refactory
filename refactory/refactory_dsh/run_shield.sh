@@ -340,7 +340,8 @@ case "$kind" in
                 || fail "cannot create a marker file"
             cleanup() { rm -f "$marker"; }
             trap cleanup EXIT
-            exec {marker_fd}>"$marker" || fail "cannot open the marker file"
+            # Descriptor 9: a POSIX sh (dash on Debian and Ubuntu) takes only 0-9 in ">&N".
+            exec 9>"$marker" || fail "cannot open the marker file"
             base=("${ll_args[@]}")
             for attempt in 1 2 3 4; do
                 ll_args=("${base[@]}")
@@ -349,7 +350,7 @@ case "$kind" in
                 while IFS= read -r g; do
                     [ -n "$g" ] && [ -e "$g" ] && ll_args+=(--ro "$g")
                 done <<< "$listed"
-                "$landlock" "${ll_args[@]}" -- /bin/sh -c 'echo s >&'"${marker_fd}"'; exec "$@"' _ "$@" <&0 &
+                "$landlock" "${ll_args[@]}" -- /bin/sh -c 'echo s >&9; exec 9>&-; exec "$@"' _ "$@" <&0 &
                 launcher_pid=$!
                 trap 'kill -TERM $launcher_pid 2>/dev/null' TERM
                 trap 'kill -INT $launcher_pid 2>/dev/null' INT

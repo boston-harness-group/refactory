@@ -80,6 +80,39 @@ def test_the_shield_starts_the_command_once_when_the_launcher_fails_first(tmp_pa
 
 
 # ---------------------------------------------------------------------------
+# 1b. The race itself: a rule path vanishes after a dry run would have passed.
+# ---------------------------------------------------------------------------
+
+def test_a_rule_path_that_vanishes_before_the_real_start_does_not_fail_the_command(tmp_path):
+    """The flake's own shape: the launcher takes a do-nothing command (``/bin/true``)
+    but refuses the first real start (exit 125, nothing started), as when a listed
+    temporary folder is deleted between a dry run and the start. The command must still
+    run, exactly once.
+
+    Fails before the fix: the dry run passes, the real start is refused, and the shield
+    returns 125 without running the command."""
+    starts = tmp_path / "starts"
+    ran = tmp_path / "ran"
+    launcher = tmp_path / "landlock-run"
+    launcher.write_text(
+        "#!/bin/bash\n"
+        "args=(\"$@\"); while [ \"$1\" != -- ]; do shift; done; shift\n"
+        "[ \"$1\" = /bin/true ] && exec \"$@\"\n"
+        f"echo x >> {starts}\n"
+        f"[ \"$(wc -l < {starts})\" = 1 ] && "
+        "{ echo 'landlock-run: cannot open rule path: /tmp/gone: No such file' >&2; exit 125; }\n"
+        "exec \"$@\"\n")
+    launcher.chmod(0o755)
+    run, covered, home = _make_dirs(tmp_path)
+    done = subprocess.run(
+        _shield_cmd(launcher, covered, run, home, "/bin/sh", "-c", f"echo r >> {ran}; echo ran"),
+        capture_output=True, text=True, timeout=120, env=_env())
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.strip() == "ran", done.stderr
+    assert ran.read_text().splitlines() == ["r"], "the command runs exactly once"
+
+
+# ---------------------------------------------------------------------------
 # 2. A command that itself exits 125 is not retried.
 # ---------------------------------------------------------------------------
 
