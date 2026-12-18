@@ -656,3 +656,121 @@ def test_a_cached_rollout_with_no_recorded_cost_is_not_used_under_a_cost_limit(
         free.init()
         Run(_loop=free).evaluate(free.population[0], part="val")
     assert [e["part"] for e in _events(free, "seed_cache_hit")] == ["val"]
+
+
+# ── what the optimizer is told ─────────────────────────────────────────────
+
+
+def test_the_proposer_analyst_and_memory_requests_all_carry_the_objective(tmp_path, monkeypatch):
+    """A Task with a component, a constraint and a limit: the proposal request, an analyst
+    request built from it and the memory pass's request state the same block."""
+    from refactory_dsh.optim import analysts
+    from test_optimizer_memory import Remembering
+
+    scores = {0: (0.5, 1.0), 1: (0.75, 1.5), 2: (0.75, 1.5)}
+    _script(monkeypatch, scores, scores)
+    monkeypatch.setattr(Loop, "_seed_population", lambda self, seed: None)
+    proposer = Remembering([[(0, 1)], [(1, 2)], []])
+    with _patch_mode(LevelMode):
+        loop = Loop(MODE_ID, _config(tmp_path, epochs=3, selection="single", objective=LIMIT),
+                    project=Path("."))
+        loop.optimizer = proposer
+        loop.run()
+    said = objective.said(loop.declared)
+    assert said == [
+        "- The score is `acc`: 1 when the answer is right",
+        "- The run's score is its mean over the items; higher is better.",
+        "- Component `exact`, reported per item, not optimized: 1 when the answer matches exactly",
+        "- Constraint `parses`: the answer parses. An item that breaks it scores 0.",
+        "- Limit: `err` at most 2, as the run's mean per item (how far the answer is off). "
+        "A candidate that breaks it is never kept, whatever it scores.",
+        "- `err` (minimize, limited above, not optimized): how far the answer is off",
+        "- Winners are picked by the score among the candidates within the limits; "
+        "nothing else counts.",
+    ]
+    block = "## What the score measures\n" + "\n".join(said)
+    ctx = proposer.contexts[-1]
+    request = ctx.render()
+    record = loop._train_item_records[loop.population[0].id][0]
+    asked = analysts.analyst_prompt(ctx, "failure", 1, 1, [record], "PIPE")
+    assert proposer.asked, "the memory pass ran"
+    for text in (request, asked, proposer.asked[0]["prompt"]):
+        assert text.count(block) == 1
+    assert "Time per item" not in request and "Compute policy" not in request
+
+
+def test_where_points_are_lost_counts_what_the_grader_reported():
+    from refactory_dsh.optim import request_summary
+
+    declared = objective.declaration(type("Graded", (), {
+        "metrics": {"acc": Metric("right", "maximize", {"exact": "matches", "format": "parses"}),
+                    "err": Metric("off by", "minimize"), "recall": Metric("found", "maximize")},
+        "constraints": {"safe": "names no person", "short": "under 100 words"},
+        "objective": Objective("acc", {"err": 2.0, "recall": 0.5, "time": 30.0, "cost": 1.0})}))
+
+    def record(item: str, passed: bool, exact: float, fmt: float, broken=()) -> dict[str, Any]:
+        return {"id": item, "passed": passed, "score": exact, "metrics": {"acc": exact},
+                "components": {"exact": exact, "format": fmt}, "constraints_broken": list(broken)}
+
+    # ``a`` passes though its format is short of 1: only failing items are counted short.
+    records = [record("a", True, 1.0, 0.5), record("b", False, 0.0, 1.0),
+               record("c", False, 0.5, 0.0, ("safe",)), record("d", False, 0.0, 0.0, ("safe",)),
+               {"id": "e", "passed": False, "score": 0.0, "error_text": "boom"}]  # no verdict
+    lost = request_summary.build_points_lost(
+        records, declared.to_dict(), {"err": 3.0, "recall": 0.75, "time": 12.0, "cost": None})
+    assert (lost["items"], lost["failing"]) == (4, 3), "the item with no verdict is not counted"
+    assert lost["components"] == [
+        {"component": "exact", "short": 3, "mean": 0.375},
+        {"component": "format", "short": 2, "mean": 0.375}]
+    assert lost["constraints"] == [{"constraint": "safe", "items": 2},
+                                   {"constraint": "short", "items": 0}]
+    assert lost["limits"] == [
+        {"limit": "err", "bound": 2.0, "value": 3.0, "within": False},
+        {"limit": "recall", "bound": 0.5, "value": 0.75, "within": True},
+        {"limit": "time", "bound": 30.0, "value": 12.0, "within": True},
+        {"limit": "cost", "bound": 1.0, "value": None, "within": None}]
+    text = "\n".join(request_summary.section_lines({"points_lost": lost}))
+    assert "### Where points are lost" in text
+    assert "the 4 graded train item(s) of the candidate being edited (3 failing)" in text
+    assert "| `exact` | 3 | 0.375 |" in text and "| `safe` | 2 |" in text
+    assert "| `err` | 2 | 3 | no |" in text and "| `cost` | 1 | n/a | n/a |" in text
+    # Nothing declared, or nothing graded: no section.
+    assert request_summary.build_points_lost(records, None) is None
+    assert request_summary.build_points_lost(records[-1:], declared.to_dict()) is None
+    assert "Where points are lost" not in "\n".join(
+        request_summary.section_lines({"points_lost": None, "by_group": None}))
+
+
+def test_the_request_shows_where_points_are_lost_and_each_items_components(tmp_path, monkeypatch):
+    from test_gate_aware_context import Recording
+
+    _script(monkeypatch, {0: (0.5, 1.0), 1: (0.75, 3.0)}, {0: (0.5, 1.0), 1: (0.75, 3.0)})
+    monkeypatch.setattr(Loop, "_seed_population", lambda self, seed: None)
+    proposer = Recording([[(0, 1)], []])
+    with _patch_mode(LevelMode):
+        loop = Loop(MODE_ID, _config(tmp_path, objective=LIMIT), project=Path("."))
+        loop.optimizer = proposer
+        loop.run()
+    request = proposer.contexts[-1].render()
+    lost = request.split("### Where points are lost\n", 1)[1].split("\n###", 1)[0]
+    assert f"the {len(TRAIN_IDS)} graded train item(s) of the candidate being edited" in lost
+    assert f"| `exact` | {len(TRAIN_IDS)} | 0.5 |" in lost
+    assert "| `parses` | 0 |" in lost and "| `err` | 2 | 1 | yes |" in lost
+
+
+def test_the_every_item_table_shows_each_items_components():
+    from test_request_order import FINDINGS, _ctx as request_ctx, _many
+
+    records = [{**r, "components": {"exact": 0.5, "format": 1.0},
+                "constraints_broken": ["parses"] if index == 0 else []}
+               for index, r in enumerate(_many())]
+    # With the analysts' findings (no items in full) and without them: the same column.
+    for ctx in (request_ctx(records, findings=FINDINGS), request_ctx(records)):
+        table = ctx.render().split("### Every item\n", 1)[1]
+        header, _rule, first, second = table.split("\n")[:4]
+        assert "| predicted | components |" in header
+        assert "| exact 0.5, format 1, broke parses |" in first
+        assert "| exact 0.5, format 1 |" in second
+    # A Task that reports no components adds no column.
+    bare = request_ctx(_many(), findings=FINDINGS).render().split("### Every item\n", 1)[1]
+    assert "components" not in bare.split("\n")[0]

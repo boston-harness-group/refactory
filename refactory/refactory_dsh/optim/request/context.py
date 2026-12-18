@@ -470,10 +470,10 @@ class ProposalContext:
     #: What a new agent step may choose for its own route, field by field
     #: (`workers.StepRoutes.offered`); empty offers no route, and the request says none.
     step_routes: dict[str, list[str]] = field(default_factory=dict)
-    #: Time, in numbers, for "Time per item" (`time_lines`): ``per_item_median_s``/
-    #: ``per_item_p90_s``/``per_item_max_s`` (the edited candidate's items' own times,
-    #: `loop.item_time_spread`); empty says nothing.
-    time_facts: dict[str, Any] = field(default_factory=dict)
+    #: The run's objective, in the lines "What the score measures" states
+    #: (`refactory_dsh.objective.said`, from what the run's Tasks declare); empty says
+    #: nothing.
+    objective: list[str] = field(default_factory=list)
     #: Proposals already made earlier in this round (each: ``{"edits", "rationale",
     #: "parent"}``), so the model does not duplicate them. Shown as facts, not
     #: instructions.
@@ -612,7 +612,7 @@ class ProposalContext:
             "## Evidence from the traces",
             _table(["what", "value"], _evidence_rows(_trace_rows(
                 self.traces, omit=UNSCORED_TRACE_KEYS
-                if self.score_is_item_mean else (),
+                if self.objective or self.score_is_item_mean else (),
                 current={k.get("name"): k.get("value") for k in self.knobs},
                 seed=self.seed_knob_values),
                 [] if self.history_truncated else self.history)),
@@ -708,7 +708,7 @@ class ProposalContext:
         from .composition import REFERENCE_HEADING, REFERENCE_POINTER, _blocks_section, _fit_state, _item_count, composition_section, operation_lines, pipeline_view_lines
         from .edits import _available_section
         from .items import _item_evidence, _trajectories
-        from .objective import _rules_text, _table, answer_instructions, bundle_instructions, fmt_score, generalisation_lines, objective_lines, time_lines
+        from .objective import _rules_text, _table, answer_instructions, bundle_instructions, fmt_score, generalisation_lines, objective_lines
         self.omissions.clear()
         self.fit_sizes.clear()
         sections = [
@@ -726,10 +726,8 @@ class ProposalContext:
                f"{fmt_score(self.mean_score)}."
              if self.mean_over else f"Mean score so far: {fmt_score(self.mean_score)}."),
             "",
-            *objective_lines(self.parsimony, item_mean=self.score_is_item_mean,
-                             gated=self.selection),
+            *objective_lines(self.objective, gated=self.selection),
             *generalisation_lines(gated=self.selection),
-            *time_lines(self.time_facts),
             *([self.steering, ""] if self.steering.strip() else []),
             *_summary_section(self.summary),
             *_strategy_section(self.strategy, self.strategy_name),

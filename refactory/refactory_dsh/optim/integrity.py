@@ -469,7 +469,8 @@ def proposal_prompt(*, edits: Any, parent_state: Mapping[str, Any] | None,
                     mode_name: str = "", parent_id: str = "", candidate_id: str = "",
                     categories: Sequence[str] | None = None,
                     allowances: Mapping[str, str] | None = None,
-                    seed_state: Mapping[str, Any] | None = None) -> str:
+                    seed_state: Mapping[str, Any] | None = None,
+                    objective: str = "") -> str:
     """The judge's request for one proposal: its edits in full (``describe_edits``,
     within ``EDIT_CHARS``), what they do to the pipeline's state, what the settings
     they touch are for (``settings_lines``), the optimizer's reasoning (each missing
@@ -480,7 +481,9 @@ def proposal_prompt(*, edits: Any, parent_state: Mapping[str, Any] | None,
     would run, so an exploit an earlier change put in and this one keeps is not missed
     by looking at the delta alone.
     ``categories`` are the ones asked about (every one by default; a category whose
-    policy is ``off`` is left out), ``allowances`` what the task declares legitimate."""
+    policy is ``off`` is left out), ``allowances`` what the task declares legitimate,
+    ``objective`` what the run's score measures (`base.objective_text`), left out when
+    empty."""
     steps = list(edits) if isinstance(edits, (list, tuple)) else [edits]
     where = ((f"Mode: `{mode_name}`. " if mode_name else "")
              + (f"Proposed as a change to candidate `{parent_id}`" if parent_id else
@@ -489,6 +492,7 @@ def proposal_prompt(*, edits: Any, parent_state: Mapping[str, Any] | None,
     sections = [
         "# Integrity review of a proposed change",
         where,
+        *([f"## What the score measures\n{objective}"] if objective else []),
         f"## The change: its {len(steps)} edit(s), in full",
         describe_edits(steps, text_budget=EDIT_CHARS),
     ]
@@ -536,7 +540,8 @@ def cumulative_prompt(*, seed_state: Mapping[str, Any] | None, state: Mapping[st
                       records: Sequence[Mapping[str, Any]] | None = None,
                       mode_name: str = "", candidate_id: str = "",
                       categories: Sequence[str] | None = None,
-                      allowances: Mapping[str, str] | None = None) -> str:
+                      allowances: Mapping[str, str] | None = None,
+                      objective: str = "") -> str:
     """The judge's request for a search's result as a whole: the combined change from
     the starting pipeline (``seed_state``) to the result (``state``), the accepted
     changes that built it in order (``steps``: ``{"id", "edits", "rationale"}``) and
@@ -555,6 +560,7 @@ def cumulative_prompt(*, seed_state: Mapping[str, Any] | None, state: Mapping[st
         + f"built from the starting pipeline by {len(steps)} accepted change(s). Judge "
         "the combined change: pieces that look harmless one by one can add up to an "
         "exploit (one step detects a feature, a later one acts on it).",
+        *([f"## What the score measures\n{objective}"] if objective else []),
         "## The combined change (starting pipeline -> result)",
         state_diff(seed_state, state),
         *(["## What the settings it touches are for (the mode's own declarations)",
@@ -1110,7 +1116,7 @@ def entry_prompt(entry: Mapping[str, Any]) -> str:
             seed_state=entry.get("seed_state"), state=entry.get("state"),
             steps=list(entry.get("steps") or ()), records=entry.get("train_records"),
             mode_name=str(entry.get("mode_name") or ""), candidate_id=str(entry.get("candidate") or ""),
-            **shown)
+            objective=str(entry.get("objective") or ""), **shown)
     if scope != "proposal":
         raise ValueError(f"unknown scope {scope!r}; expected proposal or cumulative")
     edits, state = _entry_change(entry)
@@ -1120,7 +1126,7 @@ def entry_prompt(entry: Mapping[str, Any]) -> str:
         diagnosis=str(entry.get("diagnosis") or ""), records=entry.get("train_records"),
         mode_name=str(entry.get("mode_name") or ""), parent_id=str(entry.get("parent") or ""),
         candidate_id=str(entry.get("candidate") or ""), seed_state=entry.get("seed_state"),
-        **shown)
+        objective=str(entry.get("objective") or ""), **shown)
 
 
 def judge_entry(entry: Mapping[str, Any], client: Any, **options: Any) -> dict[str, Any]:
@@ -1273,6 +1279,7 @@ def proposals_from_run(run_dir: Path) -> list[dict[str, Any]]:
                 "rationale": str(given.get("rationale") or ""),
                 "prediction": str(given.get("prediction") or ""),
                 "diagnosis": str(given.get("diagnosis") or ""),
+                "objective": str(given.get("objective") or ""),
                 "epoch": record.get("epoch"), "train_records": item["records"],
                 "integrity_judge": policy.get("setting", setting),
                 "task_policy": dict(policy.get("task_policy") or {}),
@@ -1323,7 +1330,8 @@ def main(argv: Sequence[str] | None = None, *, client: Any = None) -> int:
     An entry (``scope`` ``proposal``, the default) carries ``edits`` (a list, or one
     ``edit``), and optionally ``parent_state`` (the state the edits apply to; with it the
     prompt shows the change's effect, computed when ``state`` is absent), ``state``,
-    ``rationale``, ``prediction``, ``diagnosis``, ``train_records`` (the parent's train
+    ``rationale``, ``prediction``, ``diagnosis``, ``objective`` (what the run's score
+    measures, as its requests state it), ``train_records`` (the parent's train
     records, as a run journals them), ``mode_name``, ``parent``, ``candidate``,
     ``integrity_judge`` (the run's setting; ``on`` by default), ``task_policy`` and
     ``allowances`` (the Task's declaration), and an ``id`` and ``label`` echoed in the

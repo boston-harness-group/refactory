@@ -335,13 +335,12 @@ def _memory_text(ctx: Any) -> str:
 
 
 def _objective_text(ctx: Any) -> str:
-    """"What the score measures" and the compute policy (`base.objective_with_policy`),
-    from the run's settings the request carries; empty when they are not known."""
-    from .base import objective_with_policy
+    """"What the score measures" (`base.objective_text`), from the run's objective the
+    request carries; empty without one."""
+    from .base import objective_text
 
-    text = objective_with_policy(getattr(ctx, "parsimony", None),
-                                 item_mean=bool(getattr(ctx, "score_is_item_mean", False)),
-                                 gated=getattr(ctx, "selection", "") or False)
+    text = objective_text(getattr(ctx, "objective", None),
+                          gated=getattr(ctx, "selection", "") or False)
     return f"## What the score measures\n{text}\n\n" if text else ""
 
 

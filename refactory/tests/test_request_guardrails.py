@@ -454,15 +454,15 @@ def test_no_sentence_of_100_characters_is_said_twice(kind, requests):
 
 
 @pytest.mark.parametrize("kind", KINDS)
-def test_the_compute_policy_sentence_appears_at_most_once(kind, requests):
-    """compute_policy() is now shorter than the REPEAT_SENTENCE threshold, so
-    test_no_sentence_of_100_characters_is_said_twice no longer guards it.
-    Check the actual sentence at any length."""
-    from refactory_dsh.optim.request.objective import compute_policy
+def test_each_line_of_the_objective_appears_at_most_once(kind, requests):
+    """The objective's lines are shorter than the REPEAT_SENTENCE threshold, so
+    test_no_sentence_of_100_characters_is_said_twice does not guard them.
+    Check each actual line at any length."""
+    from refactory_dsh import objective, registry
 
-    policy = compute_policy(0.0).rstrip(".")
-    if not policy:
-        pytest.skip("compute_policy returned empty")
+    _package, mode = registry.resolve(Path("."), "livemath/solver")
+    said = objective.said(objective.of_mode(mode, mode().state_dict()))
+    assert said, "the mode's Task declares its metrics"
     for text, _records in requests[kind]:
-        count = text.count(policy)
-        assert count <= 1, f"{kind}: compute_policy appears {count} times"
+        for line in said:
+            assert text.count(line) <= 1, f"{kind}: {line!r} appears {text.count(line)} times"

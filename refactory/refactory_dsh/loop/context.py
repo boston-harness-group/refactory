@@ -54,7 +54,7 @@ from refactory_dsh.outerloop import (
 from refactory_dsh.paths import project_for_nodes, project_root
 from refactory_dsh.workers import StepRoutes
 
-from refactory_dsh.loop.config import NOT_APPLIED, _new_steps, _train_key, _values_before, item_time_spread
+from refactory_dsh.loop.config import NOT_APPLIED, _new_steps, _train_key, _values_before
 from refactory_dsh.loop.evaluate import _new_wiring_warnings, _wiring_warnings
 
 
@@ -158,7 +158,7 @@ class _ContextMixin:
             new_node_tools=self._tools_offered(),
             step_routes=(self.optimizer.step_routes.offered()
                          if getattr(self.optimizer, "step_routes", None) is not None else {}),
-            time_facts=self._time_facts(board),
+            objective=self._objective_said(),
             summary=self._summary_data(board),
             flip_items=self._flip_items() if self.config.analysts else [],
             proposal_targets=self._proposal_targets() if self.config.analysts else [],
@@ -178,21 +178,13 @@ class _ContextMixin:
         current = [c for c in held if c.id == gate.current_id]
         return (current + [c for c in reversed(held) if c.id != gate.current_id])[:n]
 
-    def _time_facts(self, board: list[Candidate]) -> dict[str, Any]:
-        """Time in numbers for the request (`optim.base.time_lines`): for the candidate
-        being edited, how long its
-        train items took each, from each item's own record (`items.item_duration`): median,
-        90th percentile and longest, over the items the harness did not time out (those
-        are said once, in "Item results"). Never its wall time over its items: that is set by
-        its slowest item."""
-        facts: dict[str, Any] = {}
-        _owner, records = self._train_records_owner(board)
-        if not records:
-            return facts
-        from refactory_dsh.optim.base import harness_timeout
+    def _objective_said(self) -> list[str]:
+        """The run's objective in the lines every optimizer request states under "What
+        the score measures" (`objective.said`); none for a run resumed from before modes
+        declared metrics."""
+        from refactory_dsh import objective
 
-        facts.update(item_time_spread([r for r in records if not harness_timeout(r)]))
-        return facts
+        return objective.said(self.declared) if self.declared is not None else []
 
     def _request_order(self, board: list[Candidate]) -> list[Candidate]:
         """The request's "Recent results" rows in an order no val score decides.
@@ -363,6 +355,11 @@ class _ContextMixin:
                 self._records_by_epoch, self._train_item_records),
             "item_stability": request_summary.build_item_stability(
                 self._train_item_records),
+            "points_lost": request_summary.build_points_lost(
+                edited_records,
+                self.declared.to_dict() if self.declared is not None else None,
+                (by_id[edited_id].measurements or {}).get("metric_means")
+                if edited_id in by_id else None),
             "by_group": request_summary.build_by_group(edited_records, best_records),
             "by_step": request_summary.build_by_step(edited_records, findings),
             "change_history": request_summary.build_change_history(history_with_parents),
@@ -959,14 +956,11 @@ class _ContextMixin:
                                          if not note else {})}, note)
 
     def _objective(self) -> str:
-        """What the score measures and the compute policy
-        (`optim.base.objective_with_policy`), from this run's settings, as every
-        optimizer request says it."""
-        from refactory_dsh.optim.base import objective_with_policy
+        """What the score measures (`optim.base.objective_text`), from the objective
+        this run's Tasks declare, as every optimizer request says it."""
+        from refactory_dsh.optim.base import objective_text
 
-        return objective_with_policy(0.0,
-                                     item_mean=bool(self._score_is_item_mean),
-                                     gated=self.selection_mode() or False)
+        return objective_text(self._objective_said(), gated=self.selection_mode() or False)
 
     def _tried_in_round(self, round_: int) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
         """Every change the optimizer proposed in epoch ``round_``'s proposal round, for

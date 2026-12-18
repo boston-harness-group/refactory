@@ -48,11 +48,12 @@ def test_with_fenced_a_sentence_in_a_fence_and_an_indented_fence_is_found():
     assert repeated_sentences(text) == []
 
 
-def test_the_compute_policy_is_said_once():
-    """The compute policy is said once, at the top: twice is a repeat like any other."""
-    from refactory_dsh.optim.base import compute_policy
+def test_the_objective_is_said_once():
+    """What the score measures is said once, at the top: twice is a repeat like any other."""
+    from refactory_dsh.optim.base import objective_text
 
-    policy = compute_policy(0.01).rstrip(".")
-    assert len(policy) >= 50
-    assert repeated_sentences(f"{policy}.", shortest=len(policy)) == []
-    assert repeated_sentences(f"{policy}.\n\n{policy}.", shortest=len(policy)) == [policy]
+    said = objective_text(["Winners are picked by the score among the candidates within "
+                           "the limits and nothing else counts"])
+    assert len(said) >= 50
+    assert repeated_sentences(f"{said}.", shortest=len(said)) == []
+    assert repeated_sentences(f"{said}.\n\n{said}.", shortest=len(said)) == [said]

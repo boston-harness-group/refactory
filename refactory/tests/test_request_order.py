@@ -250,6 +250,7 @@ def test_each_fact_of_the_request_is_said_once():
              "exit_ok": True, "edits": [], "own": 0, "epoch": 1, "gate": "current"}]
     records = _many()  # not all shown whole: the "Every item" table is there
     ctx = _ctx(records, findings=FINDINGS, parsimony=0.0, selection="single",
+               objective=["- The score is `accuracy`: 1 when the answer is right"],
                leaderboard=rows, history=rows, best_score=score, mean_score=score, mean_over=1)
     text = ctx.render()
     assert text.count("a tie with the current candidate is rejected") == 1

@@ -949,8 +949,8 @@ def review_prompt(entry: Mapping[str, Any], mode_name: str = "",
     texts share the rest (`fit_samples`). When the instructions leave the items less
     than ``STEP_REVIEW_FLOOR`` characters each, the instructions are cut too (head and
     tail, the cut said), so a smaller ``room`` makes a shorter prompt. A decision step
-    (``entry["decision"]``) is asked about instead (`decision_prompt`). ``policy`` is the
-    run's compute policy (`base.compute_policy`), said after the step's instructions."""
+    (``entry["decision"]``) is asked about instead (`decision_prompt`). ``policy`` is what
+    the run's score measures (`base.objective_text`), said after the step's instructions."""
     if policy:
         entry = {**entry, "policy": policy}
     build = decision_prompt if entry.get("decision") else _review_text

@@ -967,18 +967,14 @@ def test_what_the_last_edit_changed_shows_the_wiring_and_the_prediction_check():
 # ── time and cost, in numbers ─────────────────────────────────────────────
 
 
-def test_time_per_item_is_said_in_numbers():
-    lines = base_mod.time_lines({"per_item_median_s": 120, "per_item_p90_s": 300,
-                                 "per_item_max_s": 1500})
-    text = " ".join(lines)
-    assert "120 s per item at the median" in text
-    # A session ends on inactivity: no step time limit is stated.
-    assert "may run for up to" not in text and "limit" not in text
-    assert "300 s at the 90th percentile, 1500 s the longest" in text
-    # A timed-out item is said once, in "Item results": not here, and not as a target.
-    assert "timed out" not in text and "as a timeout" not in text
-    assert "wall time" not in text and "at once" not in text
-    assert base_mod.time_lines({}) == []
+def test_the_request_states_no_time_per_item_and_no_compute_policy():
+    """The request says what the objective names and no other measurement: the "Time per
+    item" section and the compute-policy sentence are gone, with what rendered them."""
+    text = _context("fuzz_draft_review", parsimony=0.0).render()
+    assert "## Time per item" not in text and "s per item at the median" not in text
+    assert "Compute policy" not in text and "cost is not a reason" not in text
+    for gone in ("time_lines", "compute_policy", "objective_with_policy", "_UNSCORED"):
+        assert not hasattr(base_mod, gone), gone
 
 
 def test_one_timeout_moves_the_longest_never_the_median():
@@ -997,40 +993,6 @@ def test_one_timeout_moves_the_longest_never_the_median():
     # The 90th percentile is the 9th of 10, not the longest.
     spread = item_time_spread([{"id": str(i), "duration_s": float(i)} for i in range(1, 11)])
     assert (spread["per_item_p90_s"], spread["per_item_max_s"]) == (9, 10)
-
-
-def test_cost_is_plainly_no_reason_without_a_cost_term():
-    zero = _context("fuzz_draft_review", parsimony=0.0).render()
-    assert "cost is not a reason for or against a change in this run." in zero
-    assert "cost per item" not in zero
-
-
-def test_the_time_facts_are_of_one_candidate_when_no_parent_was_selected():
-    """With no parent selected, the records stand for the latest candidate's parent; its
-    items' times are that candidate's too, not the leaderboard best's."""
-    from types import SimpleNamespace
-
-    from refactory_dsh.loop import Loop
-
-    state = sf.seeds()["fuzz_dataflow"].state()
-    bred_from = SimpleNamespace(id="p", parent=None, duration_s=40.0, state=state)
-    best = SimpleNamespace(id="best", parent=None, duration_s=4000.0, state=state)
-    child = SimpleNamespace(id="c", parent="p", duration_s=None, state=state)
-    loop = SimpleNamespace(model=SimpleNamespace(timeout_s=600), strategy_decision={},
-                           _editing_parent=None, population=[best, bred_from, child],
-                           _train_item_records={"p": [{"id": "a", "duration_s": 10.0},
-                                                      {"id": "b", "repeat": 1,
-                                                       "duration_s": 12.0},
-                                                      {"id": "b", "repeat": 2,
-                                                       "error_kind": "timeout",
-                                                       "duration_s": 600.0}],
-                                                "best": [{"id": "x", "duration_s": 999.0}]})
-    loop._train_records_owner = lambda board: Loop._train_records_owner(loop, board)
-    facts = Loop._time_facts(loop, [best])
-    # The timed-out run is not among the times: it is said once, in "Item results".
-    assert (facts["per_item_median_s"], facts["per_item_max_s"]) == (11, 12)
-    assert facts["timed_items"] == 2
-    assert "per_item_s" not in facts
 
 
 def test_a_harness_timeout_is_read_from_structured_fields_only():

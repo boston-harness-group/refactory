@@ -46,13 +46,14 @@ def _isolate_refactory_home(tmp_path_factory: pytest.TempPathFactory, monkeypatc
 
 
 @pytest.fixture(autouse=True)
-def _test_modes_measure_score(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+def _test_modes_measure_score(request: pytest.FixtureRequest) -> Iterator[None]:
     """The outer loop refuses a mode that declares no metrics (docs/objectives.md). The
     small modes and Tasks these tests define to exercise the loop declare none, so a run
     of one here is taken as measuring one metric, its ``score()``. A mode that does
     declare (every packaged one) is read as it is. A test of the refusal itself opts out
     with ``@pytest.mark.undeclared_refused``."""
     if request.node.get_closest_marker("undeclared_refused"):
+        yield
         return
     from refactory_dsh import objective
 
@@ -67,7 +68,10 @@ def _test_modes_measure_score(request: pytest.FixtureRequest, monkeypatch: pytes
         except objective.Undeclared:
             return stand_in.with_limits(objective.run_limits(setting))
 
-    monkeypatch.setattr(objective, "for_run", for_run)
+    # Its own patch, not the test's: a test that undoes its own keeps this one.
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(objective, "for_run", for_run)
+        yield
 
 
 def _isolate_home(patch: pytest.MonkeyPatch, home: Path) -> None:

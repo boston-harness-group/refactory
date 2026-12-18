@@ -1230,7 +1230,8 @@ class _EvaluateMixin:
         # What the judge reads, journaled with its verdict so a past run's proposals,
         # vetoed ones included, can be judged again offline with the same prompt.
         given = {"edits": candidate.own_edits(), "rationale": str(proposal.rationale or ""),
-                 "prediction": str(proposal.prediction or ""), "diagnosis": diagnosis}
+                 "prediction": str(proposal.prediction or ""), "diagnosis": diagnosis,
+                 "objective": self._objective()}
         if not any(c.id == parent.id for c in self.population):
             # A parent the journal does not hold (a strategy's in-between candidate,
             # SkillOpt's per-knob patches): its state goes with the record.
@@ -1244,7 +1245,7 @@ class _EvaluateMixin:
                 records=list(self._train_item_records.get(parent.id) or ()),
                 mode_name=self.mode_id, parent_id=parent.id, candidate_id=candidate.id,
                 categories=integrity.asked(policy), allowances=allowances,
-                seed_state=self._seed_state())
+                seed_state=self._seed_state(), objective=given["objective"])
         except Exception as exc:  # a prompt that cannot be built is a failed judgement
             error = f"{type(exc).__name__}: {exc}"
             self._say_judge_error(error)
@@ -1619,7 +1620,8 @@ class _EvaluateMixin:
             seed_state=seed.state, state=best.state, steps=steps,
             records=list(self._train_item_records.get(best.id) or ()),
             mode_name=self.mode_id, candidate_id=best.id,
-            categories=integrity.asked(policy), allowances=allowances)
+            categories=integrity.asked(policy), allowances=allowances,
+            objective=self._objective())
         done = next((r for r in reversed(self._integrity) if r.get("scope") == "final"
                      and r.get("candidate") == best.id and r.get("key") == integrity.key(prompt)
                      and r.get("verdict")), None)
