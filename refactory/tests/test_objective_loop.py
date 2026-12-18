@@ -494,6 +494,26 @@ def test_without_a_val_part_the_train_ranking_puts_the_infeasible_last(tmp_path,
     assert adopt.best(loop.root)["candidate"] == _by_level(loop)[0].id
 
 
+def test_a_strategys_own_ranking_puts_the_infeasible_last_too(tmp_path, monkeypatch):
+    """A strategy other than the default ranks by train score alone: feasible first."""
+    _script(monkeypatch, OVER)
+    loop, _ = _run(tmp_path, monkeypatch, [[(0, 1)]], epochs=1, val=False, objective=LIMIT)
+    monkeypatch.setattr(loop.config, "strategy", "another")
+    assert [_level(c) for c in loop.leaderboard()] == [0, 1]
+    assert pick(loop.leaderboard()) is _by_level(loop)[0]
+
+
+def test_a_task_that_cannot_be_loaded_is_said_as_such(tmp_path, monkeypatch):
+    class Unbound(LevelMode):
+        def build(self) -> nn.Graph:
+            graph = super().build()
+            graph.nodes["data"] = graph.nodes["data"].with_field("task_ref", "objective_no_such_task")
+            return graph
+
+    with _patch_mode(Unbound), pytest.raises(LoopError, match="cannot load task: no Task named"):
+        Loop(MODE_ID, _config(tmp_path, val=False), project=Path(".")).init()
+
+
 @pytest.mark.parametrize("val", [True, False])
 def test_when_no_candidate_met_the_limits_the_report_says_so_and_adopt_refuses(
         tmp_path, monkeypatch, val):

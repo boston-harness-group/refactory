@@ -540,7 +540,7 @@ class _ReportMixin:
                 key=lambda c: _candidate_rank_key(c, order[c.id], records.get(c.id)),
             )
         else:
-            ordered = sorted(evaluated, key=lambda c: (-(c.score or 0.0), c.id))
+            ordered = sorted(evaluated, key=lambda c: (not feasible(c), -(c.score or 0.0), c.id))
         return ordered[:limit] if limit else ordered
 
     def _evaluated(self) -> list[Candidate]:

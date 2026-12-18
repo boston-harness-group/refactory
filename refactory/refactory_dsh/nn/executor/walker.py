@@ -603,6 +603,8 @@ class Executor:
                                 pass_dir=_pass_dir,
                                 task=task,
                             )
+                            from refactory_dsh.items import score_component_tasks
+                            _component_records = score_component_tasks(node, _pass_dir, item)
                         except ObjectiveMismatch as exc:
                             # The Task's grader reported other names than it declares:
                             # the run's error, never a failed item.
@@ -613,10 +615,7 @@ class Executor:
                         if record is not None:
                             scores.append(record)
                             self._item_records.append(record)
-                        from refactory_dsh.items import score_component_tasks
-                        for _cn, _cr in score_component_tasks(
-                            node, _pass_dir, item,
-                        ).items():
+                        for _cn, _cr in _component_records.items():
                             _comp_scores.setdefault(_cn, []).append(_cr)
                         _pass_completed = True
                       finally:

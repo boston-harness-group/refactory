@@ -365,7 +365,9 @@ class _ResumeMixin:
                 self.declared = None
                 return
             raise LoopError(f"{self.mode_id} cannot be optimized: {exc}") from exc
-        except (objective.ObjectiveError, task_module.TaskError) as exc:
+        except task_module.TaskError as exc:
+            raise LoopError(f"{self.mode_id}: cannot load task: {exc}") from exc
+        except objective.ObjectiveError as exc:
             raise LoopError(f"{self.mode_id}: {exc}") from exc
         self.config.objective = {"limits": dict(self.declared.objective.limits)}
 

@@ -16,7 +16,21 @@
     "item_metadata": [
       "task_type"
     ],
-    "item_context": []
+    "item_context": [],
+    "objective": {
+      "metrics": {
+        "exact_match": {
+          "description": "1 when the choice label read from the reply is the correct choice's, else 0 (an empty reply, or one no label can be read from, is 0)",
+          "direction": "maximize"
+        }
+      },
+      "constraints": {},
+      "objective": {
+        "primary": "exact_match",
+        "limits": {}
+      },
+      "per_item": true
+    }
   },
   "parts": {
     "train/seed_0": {
@@ -42,14 +56,14 @@
       },
       "verify": {
         "jan2099:1": {
-          "empty": "03541e81d47a32391fd298bcbfb1671d2143a593dcc77098fda9295e40cd6312",
-          "gold_answer": "4b21a9d33d579627c11fb2766cfe0db7d65ff23ce11153ac370a5c3efe102070",
-          "wrong_choice": "0e836e0769591b44e72ed76516231505a897efaeb535200273e49c5a9fbc9131"
+          "empty": "00a9f5d630c1a667108db7e0c6c3dfc6e3dbc35b4dbcad07354d06aadee8433a",
+          "gold_answer": "90c0c8e6c2687bc02d2e7f98ffc54f2a335202be2adc6aee89c077e6495b2d63",
+          "wrong_choice": "5b4fea2290699a51358007a361fba0765512839facd7097ab90aa1c08df416dc"
         },
         "jan2099:2": {
-          "empty": "4a4ffdf38f72fa1ce734a8b7a1b443922f26f4dc512ab347f39752d49bbd09eb",
-          "gold_answer": "b4e58ca1d5c8417311362c17c0dd545f57b7bf49f8117e5cd6490dd2aff23a1f",
-          "wrong_choice": "072082f9156726bf7d157d78d7453407b827e0b3b8592bbf800fa1014d105cc4"
+          "empty": "c92bb311030749f942a91afa718e67266f335abab0ae4637e12239bde94975a2",
+          "gold_answer": "adc3be08b4cfaffdc348ca002f0479beada3596147debc0847534ba554cb48f3",
+          "wrong_choice": "54f92b84b63a2e1334fbfcb6e99319595d33c4f727da397a4f4ee217cf55f9bf"
         }
       }
     },
@@ -76,14 +90,14 @@
       },
       "verify": {
         "jan2099:2": {
-          "empty": "5c82b9cf7f37106f9be41050fa197e5b16b6a31edb2eee80c136d414c331ebc4",
-          "gold_answer": "fd59625723f7495fe7f8103fc25cae04c1e5185f4e18f60bd8d120b9e0e58f6b",
-          "wrong_choice": "9370ed28ab26c895974739364f372ec3947635fe12502753cea77675371d18df"
+          "empty": "d9e1776f0f15358055a5da6e628165f66d3fc3ea294a85e95e29cb101f575192",
+          "gold_answer": "ab1db48c6bd543e03a9985eac3b335d01ef0bae1504f7240db6cef617b4fd517",
+          "wrong_choice": "6ce15440c877d5707482d8a90ccbf01be4ad279a58e78f5201b613c68dc17af8"
         },
         "jan2099:1": {
-          "empty": "03541e81d47a32391fd298bcbfb1671d2143a593dcc77098fda9295e40cd6312",
-          "gold_answer": "4b21a9d33d579627c11fb2766cfe0db7d65ff23ce11153ac370a5c3efe102070",
-          "wrong_choice": "0e836e0769591b44e72ed76516231505a897efaeb535200273e49c5a9fbc9131"
+          "empty": "00a9f5d630c1a667108db7e0c6c3dfc6e3dbc35b4dbcad07354d06aadee8433a",
+          "gold_answer": "90c0c8e6c2687bc02d2e7f98ffc54f2a335202be2adc6aee89c077e6495b2d63",
+          "wrong_choice": "5b4fea2290699a51358007a361fba0765512839facd7097ab90aa1c08df416dc"
         }
       }
     },
@@ -102,7 +116,7 @@
       },
       "verify": {
         "jan2099:3": {
-          "empty": "e38f32dfa06da72da2aa9196d2905ea289eda0cc3a0fe4ea92b13fe1b689b0f6"
+          "empty": "82841e9cfaf8bead6a4b11d4e50ed40403e0295a53efb36504c08485283adc3f"
         }
       }
     },
@@ -121,7 +135,7 @@
       },
       "verify": {
         "jan2099:3": {
-          "empty": "e38f32dfa06da72da2aa9196d2905ea289eda0cc3a0fe4ea92b13fe1b689b0f6"
+          "empty": "82841e9cfaf8bead6a4b11d4e50ed40403e0295a53efb36504c08485283adc3f"
         }
       }
     },
@@ -140,7 +154,7 @@
       },
       "verify": {
         "jan2099:4": {
-          "empty": "e5738c2932ae7b2d0abb64d55bdbb564127182797bb4fcf69059ed7cc35df591"
+          "empty": "86b36564cc3558cdf34f37ed25c73c678bb44b6932ffbb77087e4c3e6fb51f34"
         }
       }
     },
@@ -159,7 +173,7 @@
       },
       "verify": {
         "jan2099:4": {
-          "empty": "a1613fbcef89a44362abfac04f1b30051e5d8585558bb8d295325670fc6d8c11"
+          "empty": "275d881066cc47963fb50f76ec7ca01d30c6b833105e8c2ca043baae74fcb465"
         }
       }
     }

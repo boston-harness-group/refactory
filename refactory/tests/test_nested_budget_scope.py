@@ -27,6 +27,8 @@ MODULE = 'test_nested_budget_scope'
 
 class MeteredControl(nn.Mode):
     name = 'metered'
+    # The loop's ops run in child processes, which take the mode as it is declared.
+    metrics = {'score': nn.Metric('what score() returns', 'maximize')}
     def build(self):
         graph = nn.Graph()
         graph.add(nn.Node('work', 'op', call=f'{MODULE}:spend', writes=('proof.txt',)))

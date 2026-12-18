@@ -37,7 +37,25 @@
     ],
     "item_context": [
       "spreadsheet_preview"
-    ]
+    ],
+    "objective": {
+      "metrics": {
+        "accuracy": {
+          "description": "1 when every answer cell matches the gold workbook after recalculation, the cells the task changes and the cells it must leave alone alike, else 0",
+          "direction": "maximize",
+          "components": {
+            "modification": "share of the answer cells where the gold differs from the input that the output matches",
+            "regression": "share of the answer cells where the gold equals the input that the output still matches (0.998 or more counts as 1)"
+          }
+        }
+      },
+      "constraints": {},
+      "objective": {
+        "primary": "accuracy",
+        "limits": {}
+      },
+      "per_item": true
+    }
   },
   "parts": {
     "train/seed_0": {
@@ -67,12 +85,12 @@
       },
       "verify": {
         "sb2-synth-001": {
-          "empty": "2aa1cbc4b5c5183034f24a69e642cda2445b47b238c257d9b3c22d143e0cf994",
-          "gold_pred": "3b56001f31b67133f240ed590262f535734adab47a91cc916ac38b0460457a93",
-          "wrong_pred": "a0ded37969977fb75c06ba1d4f6558290f99c1913faafc9708762e1bffa23192"
+          "empty": "358112c437a5f9d1f23d02c52c5985f218f380be8694f50f6b6bba292738a9e1",
+          "gold_pred": "26ad3e040873b6d3be389e572f061d251936226835c1c8b95a2189c67dbe17da",
+          "wrong_pred": "3ea859f8d2a760aa1fe9d62edbd99c97844d63856c9efbe3a4712b0276e10201"
         },
         "sb2-synth-002": {
-          "empty": "3d3e0fad6548094a7bc88f78d7d053f439c11e896551f609adcc1ab83dcc46ec"
+          "empty": "02800a75421207f0411b3bff541b6632577222002ba9652d070f25b419302410"
         }
       }
     },
@@ -103,12 +121,12 @@
       },
       "verify": {
         "sb2-synth-002": {
-          "empty": "3d3e0fad6548094a7bc88f78d7d053f439c11e896551f609adcc1ab83dcc46ec"
+          "empty": "02800a75421207f0411b3bff541b6632577222002ba9652d070f25b419302410"
         },
         "sb2-synth-001": {
-          "empty": "2aa1cbc4b5c5183034f24a69e642cda2445b47b238c257d9b3c22d143e0cf994",
-          "gold_pred": "3b56001f31b67133f240ed590262f535734adab47a91cc916ac38b0460457a93",
-          "wrong_pred": "a0ded37969977fb75c06ba1d4f6558290f99c1913faafc9708762e1bffa23192"
+          "empty": "358112c437a5f9d1f23d02c52c5985f218f380be8694f50f6b6bba292738a9e1",
+          "gold_pred": "26ad3e040873b6d3be389e572f061d251936226835c1c8b95a2189c67dbe17da",
+          "wrong_pred": "3ea859f8d2a760aa1fe9d62edbd99c97844d63856c9efbe3a4712b0276e10201"
         }
       }
     },
@@ -129,7 +147,7 @@
       },
       "verify": {
         "sb2-synth-003": {
-          "empty": "1ee84a9b89af2b34135269f70faae85427c2d1fed7217acc7e864bf23bf8bb29"
+          "empty": "5e7370028408266f34a3deaddd84599db702f83c1133f8bec084a98ddcef67d2"
         }
       }
     },
@@ -150,7 +168,7 @@
       },
       "verify": {
         "sb2-synth-003": {
-          "empty": "1ee84a9b89af2b34135269f70faae85427c2d1fed7217acc7e864bf23bf8bb29"
+          "empty": "5e7370028408266f34a3deaddd84599db702f83c1133f8bec084a98ddcef67d2"
         }
       }
     },
@@ -171,7 +189,7 @@
       },
       "verify": {
         "sb2-synth-004": {
-          "empty": "6528822383519a117036a70c7cb5ebda8d5523734a9b302be50be4e2ce0d8a13"
+          "empty": "d92f68423c34c585e201ed46038cef46423e269d54978aee6750761b7143d646"
         }
       }
     },
@@ -192,7 +210,7 @@
       },
       "verify": {
         "sb2-synth-004": {
-          "empty": "6528822383519a117036a70c7cb5ebda8d5523734a9b302be50be4e2ce0d8a13"
+          "empty": "d92f68423c34c585e201ed46038cef46423e269d54978aee6750761b7143d646"
         }
       }
     }

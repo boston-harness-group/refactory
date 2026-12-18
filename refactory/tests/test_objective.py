@@ -561,3 +561,17 @@ def test_a_scorer_of_your_own_may_declare_and_a_tasks_own_declaration_wins():
         metrics = {"acc": ACC}
 
     assert declaration(Own(_OneRow(), scorer=tasks_module.exact_match)).primary == "acc"
+
+
+def test_a_fused_nodes_component_tasks_are_graded_the_same_way(tmp_path):
+    """Each component Task of a fused data node grades its own folder of the pass: its
+    record carries its metrics, and a mismatch is raised, not skipped."""
+    node = nn.Node("data", "data", subgraph_entry="work", subgraph_exit="work",
+                   provenance={"component_task_refs": {"first": ObjectiveCounting.name}})
+    (tmp_path / "first").mkdir()
+    found = items.score_component_tasks(node, tmp_path, {"id": "beta"})
+    assert found == {"first": {"id": "beta", **EXPECTED["beta"]}}
+    wrong = nn.Node("data", "data", subgraph_entry="work", subgraph_exit="work",
+                    provenance={"component_task_refs": {"first": ObjectiveMisnamed.name}})
+    with pytest.raises(ObjectiveMismatch, match="not declared accuracy"):
+        items.score_component_tasks(wrong, tmp_path, {"id": "beta"})

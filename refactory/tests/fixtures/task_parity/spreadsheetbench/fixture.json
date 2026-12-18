@@ -36,7 +36,21 @@
     "item_metadata": [
       "task_type"
     ],
-    "item_context": []
+    "item_context": [],
+    "objective": {
+      "metrics": {
+        "solved": {
+          "description": "1 when every cell of the item's answer position in the output workbook equals the gold workbook's, else 0; an item whose code never ran cleanly is 0",
+          "direction": "maximize"
+        }
+      },
+      "constraints": {},
+      "objective": {
+        "primary": "solved",
+        "limits": {}
+      },
+      "per_item": true
+    }
   },
   "parts": {
     "train/seed_0": {
@@ -66,12 +80,12 @@
       },
       "verify": {
         "90001": {
-          "empty": "1a5f3daad33bd1e2191b1d640237f22e13f98899ca0449e67111c1e2afe6bff6",
-          "gold_pred": "acc9349508f2e835a51449b23596cbc8cc09b408cf453ee64a18b93017777883",
-          "wrong_pred": "f76a392a4e0e7226ba939cd8563cd6f27831fbf53ec0e1faf2a97a825a76bac0"
+          "empty": "ddf8440dcc169704a374797b1cbffabea8ad7e95053afef3db80db58e5f33e17",
+          "gold_pred": "1e5aea4be14cd66b981a7cf4d27139d4d21f61efe4cc7f02baf0561cb780f7d2",
+          "wrong_pred": "7c5f7efad9f85640895854f278d5b2092a16c103c91e728545646dffbebce69f"
         },
         "90002": {
-          "empty": "e3d41e789f166a7c42e8fa78c86358a65d0f7c9fdc0d6fa293cc6479655e9654"
+          "empty": "5d9b72be2a4d44a6772cf6b4709bf1817456be9e31d220d24fe479d2d10e221d"
         }
       }
     },
@@ -102,12 +116,12 @@
       },
       "verify": {
         "90002": {
-          "empty": "e3d41e789f166a7c42e8fa78c86358a65d0f7c9fdc0d6fa293cc6479655e9654"
+          "empty": "5d9b72be2a4d44a6772cf6b4709bf1817456be9e31d220d24fe479d2d10e221d"
         },
         "90001": {
-          "empty": "1a5f3daad33bd1e2191b1d640237f22e13f98899ca0449e67111c1e2afe6bff6",
-          "gold_pred": "acc9349508f2e835a51449b23596cbc8cc09b408cf453ee64a18b93017777883",
-          "wrong_pred": "f76a392a4e0e7226ba939cd8563cd6f27831fbf53ec0e1faf2a97a825a76bac0"
+          "empty": "ddf8440dcc169704a374797b1cbffabea8ad7e95053afef3db80db58e5f33e17",
+          "gold_pred": "1e5aea4be14cd66b981a7cf4d27139d4d21f61efe4cc7f02baf0561cb780f7d2",
+          "wrong_pred": "7c5f7efad9f85640895854f278d5b2092a16c103c91e728545646dffbebce69f"
         }
       }
     },
@@ -128,7 +142,7 @@
       },
       "verify": {
         "90003": {
-          "empty": "721df877a40c43b49eb6062dca1760c63f6c48bd1f1ffe5ffde21d1551578163"
+          "empty": "5ce46c24f7298b5db32a9ff572b02299f11902b5b6878243aee6f4fb8377bb9e"
         }
       }
     },
@@ -149,7 +163,7 @@
       },
       "verify": {
         "90003": {
-          "empty": "721df877a40c43b49eb6062dca1760c63f6c48bd1f1ffe5ffde21d1551578163"
+          "empty": "5ce46c24f7298b5db32a9ff572b02299f11902b5b6878243aee6f4fb8377bb9e"
         }
       }
     },
@@ -170,7 +184,7 @@
       },
       "verify": {
         "90004": {
-          "empty": "3489b0a7258cb243c09139a76750e17aed88a7071a9a448e5a8f381116ddbc3a"
+          "empty": "cad9a79f0cb19980778c984a57f0660bf683334c22eef84476fa9c9c3f852349"
         }
       }
     },
@@ -191,7 +205,7 @@
       },
       "verify": {
         "90004": {
-          "empty": "3489b0a7258cb243c09139a76750e17aed88a7071a9a448e5a8f381116ddbc3a"
+          "empty": "cad9a79f0cb19980778c984a57f0660bf683334c22eef84476fa9c9c3f852349"
         }
       }
     }

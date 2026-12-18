@@ -102,6 +102,8 @@ def requests(tmp_path_factory, sealed_environment) -> dict[str, list[tuple[str, 
                 loop = strategies.create("default", mode_name, LoopConfig(
                     epochs=1, batch_size=1, optimizer="random", seed=1,
                     runs_root=tmp_path / name / "run", edit_preset="broad"), project=Path("."))
+                # As `init` settles it: the requests state the mode's declared objective.
+                loop._resolve_objective(loop.mode.state_dict())
                 seed = seed_candidate(loop.mode)
                 seed.evaluated, seed.score = True, 0.5
                 loop.population.append(seed)
