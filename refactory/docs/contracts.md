@@ -40,7 +40,16 @@ Needs:
 
 Scored: yes
 
-Version: contract 1, e3d02dde2961
+Metrics:
+  solved: maximize
+
+Constraints:
+  (none)
+
+Objective:
+  maximize solved; no limits
+
+Version: contract 1, 42999cd3847d
 ```
 
 Add `--json` for the same card as JSON, for a script or another tool:
@@ -73,7 +82,7 @@ it (`refactory trust <folder>`), or in the project `REFACTORY_PROJECT` names, el
 in this checkout. A name that does not resolve exits with code 2 and says to run
 `refactory list`.
 
-## The six fields
+## The fields
 
 | Field | What it says |
 |---|---|
@@ -82,7 +91,15 @@ in this checkout. A name that does not resolve exits with code 2 and says to run
 | **item** | The item fields the mode reads when it runs once per item of a task. `(no data pass)` means it runs once, not per item. `undeclared` means its task does not list its item fields yet. Answer fields (the task's `grader_fields`) are never shown. |
 | **needs** | What the mode requires to run: `model` (it has agent steps), `tools` and `roles` for its agents, `network` (its package sets `NETWORK = True`), `secrets` (the keys its package asks for), and `writes_outside_workdir` (it changes a repository). Empty when it needs nothing. |
 | **scored** | `yes` when the mode has its own `score()`, so the outer loop can optimize it. Authoring modes such as create are not scored. |
+| **metrics** | For a scored mode: what its score measures, as its task declares it. Each metric is listed with its direction (`maximize` or `minimize`) and the names of its components. `undeclared` means nothing is declared, and the outer loop refuses the mode until it is. See [Objectives](objectives.md). |
+| **constraints** | The names of the constraints the task declares. An item that breaks one fails and scores 0. `(none)` when it declares none. |
+| **objective** | What a run optimizes: the primary metric it maximizes, and the task's default limits on other metrics, on `time` or on `cost`. |
 | **version** | The card format (`contract 1`) and a hash of everything above. Two cards with the same hash say the same thing. |
+
+A mode that is not scored has no metrics, constraints or objective, and its card
+leaves the three sections out. With `--json` they are the keys `metrics`,
+`constraints` and `objective`. A card for a package behind the wall carries them too,
+read there with the item fields.
 
 For a mode create built, the inputs you pass with `--knob` (for example `target` or `bug`) are listed in its README; its contract card does not list them yet.
 
@@ -105,11 +122,12 @@ change is one of three kinds:
 - **Same**: nothing on the card changed.
 - **Compatible**: anything that used the mode still works. Examples: a new
   optional input, a new output, an input that became optional, a need that went
-  away, or a mode that became scored.
+  away, a mode that became scored, or a change to its declared metrics,
+  constraints or limits that keeps the primary metric.
 - **Breaking**: something that used the mode may stop working. Examples: an input
   removed or made required, a new required input, an output removed or renamed,
-  a format changed, a new need (for example, it now needs the network), or a
-  mode that is no longer scored.
+  a format changed, a new need (for example, it now needs the network), a
+  mode that is no longer scored, or a different primary metric.
 
 In this release the comparison exists in the library
 (`refactory_dsh.nn.contract.classify`), but no command shows it for you yet, and
