@@ -294,7 +294,8 @@ def _knob(case_dir: Path, knob: str, value: Any) -> str:
         if not target.exists():
             raise CaseError(f"knob {knob!r}: {text} does not exist in the case folder")
         return str(target)
-    if "/" in text or text.startswith(("~", ".")):
+    if text.startswith(("~/", "./", "../")) or text == "~" \
+            or (text.startswith("/") and not text.startswith("//")):
         raise CaseError(f"knob {knob!r}: {text!r} is a path outside the case's {INPUT}/ "
                         f"folder; copy what the run needs into {INPUT}/ and name it there")
     return text

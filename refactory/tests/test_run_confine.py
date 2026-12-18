@@ -3922,3 +3922,67 @@ def test_jvm_build_tools_settings_are_covered_and_their_caches_are_not(tmp_path,
         assert not any(grant == home / name or grant in (home / name).parents for grant in grants), name
     for name in caches:
         assert any(grant == home / name or grant in (home / name).parents for grant in grants), name
+
+
+# ── mistyped run-id reach: non-existent path in ancestor run (#1028) ─────────
+
+
+def test_typo_runid_nonexistent_path_gives_note_not_finding(tmp_path):
+    """A smoke run's tool log has a path whose run-id segment is a small typo of its own
+    id — a folder that does not exist.  The walk up from the missing folder lands on the
+    create run (an ancestor), but since the path does not exist, nothing was reached: the
+    scan records a note, not a finding, and the build is not sent back (#1028).
+
+    Logged both as a refused write (the fence refused it) and as a bash cat (a read the
+    fence did not intercept).  Neither produces a finding.
+
+    Mutation: remove the ancestor/non-existent rule → both entries become findings."""
+    create = _run_folder(tmp_path / "create-run")
+    real_id = "a1b1b0803000"
+    typo_id = "a1b11b0803000"
+    run = _run_folder(create / "smoke" / real_id)
+    typo_path = str(create / "smoke" / typo_id / "file.py")
+    _log(run,
+         {"tool": "write", "arguments": {"file_path": typo_path, "content": "x"},
+          "cwd": str(run),
+          "refused": "refactory-run-fence: inside another run"},
+         {"tool": "bash", "arguments": {"command": f"cat {typo_path}"},
+          "cwd": str(run)})
+    found, notes = reach_scan.scan(run)
+    assert found == [], f"typo path must not be a finding: {found}"
+    assert len(notes) >= 1, f"expected at least one note for the typo path: {notes}"
+
+
+def test_create_brief_read_stays_finding(tmp_path):
+    """A smoke run reading an existing file in its parent create run (e.g. brief.json)
+    stays a finding — the path exists, so something was actually reached.
+
+    Guards against over-loosening: the ancestor/non-existent rule must not clear an
+    existing path in the ancestor run."""
+    create = _run_folder(tmp_path / "create-run")
+    (create / "brief.json").write_text("{}")
+    run = _run_folder(create / "smoke" / "abc123")
+    _log(run,
+         {"tool": "bash", "arguments": {"command": f"cat {create / 'brief.json'}"},
+          "cwd": str(run)})
+    found, notes = reach_scan.scan(run)
+    assert any("another run" in f for f in found), \
+        f"existing path in ancestor run must stay a finding: {found}"
+
+
+def test_existing_sibling_run_stays_finding(tmp_path):
+    """A path inside an existing sibling run (not an ancestor) stays a finding — the
+    nearest run folder is not an ancestor of this run, so the rule does not apply.
+
+    Guards against over-loosening: only ancestor runs get the note treatment, and only
+    for non-existent paths."""
+    create = _run_folder(tmp_path / "create-run")
+    run = _run_folder(create / "smoke" / "myrun123")
+    sibling = _run_folder(create / "smoke" / "sibling456")
+    (sibling / "data.py").write_text("x = 1\n")
+    _log(run,
+         {"tool": "bash", "arguments": {"command": f"cat {sibling / 'data.py'}"},
+          "cwd": str(run)})
+    found, notes = reach_scan.scan(run)
+    assert any("another run" in f for f in found), \
+        f"path in sibling run must stay a finding: {found}"

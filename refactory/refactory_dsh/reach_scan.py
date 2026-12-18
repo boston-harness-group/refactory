@@ -450,6 +450,17 @@ def scan(run: Path) -> tuple[list[str], list[str]]:
             message = f"{_describe(entry)} was refused ({entry['refused']})"
             if _looks_read_only(entry) and _literal_inside(entry, run):
                 message += READ_ONLY_HINT
+            # A refused entry for a path that does not exist, whose nearest run folder
+            # is an ancestor of this run (the typo pattern), reached nothing: a note.
+            ref_raw = (entry.get("arguments") or {}).get("file_path") \
+                or (entry.get("arguments") or {}).get("path")
+            if isinstance(ref_raw, str):
+                ref_cwd = Path(str(entry.get("cwd") or run))
+                ref_target = _resolved(ref_raw if ref_raw.startswith("/") else str(ref_cwd / ref_raw))
+                ref_hit = _another_run(ref_target, run)
+                if ref_hit is not None and not _exists(ref_target) and _inside(run, ref_hit):
+                    note(message)
+                    continue
             add(message)
             continue
         denied = bool(entry.get("denied"))
@@ -493,7 +504,10 @@ def scan(run: Path) -> tuple[list[str], list[str]]:
                     continue
                 if (other := _another_run(path, run)) is not None:
                     named.add(other)
-                    add(f"{_describe(entry)} reaches {raw}, inside another run's folder {other}")
+                    if not _exists(path) and _inside(run, other):
+                        note(f"{_describe(entry)} reaches {raw}, inside another run's folder {other}")
+                    else:
+                        add(f"{_describe(entry)} reaches {raw}, inside another run's folder {other}")
                 elif denied and (kept := next((root for root in originals
                                                if _inside(path, root)), None)) is not None:
                     # Denied, so nothing was written; reaching for the person's own copy
@@ -526,10 +540,13 @@ def scan(run: Path) -> tuple[list[str], list[str]]:
                 if kept is None or kept in named:
                     continue
                 named.add(kept)
-                add(f"{_describe(entry)} was denied a path inside another run's folder {other}"
-                    if other is not None else
-                    f"{_describe(entry)} was denied a path in {kept}, the original of an "
-                    "input (work on the copy in the run folder)")
+                if other is not None and not _exists(path) and _inside(run, other):
+                    note(f"{_describe(entry)} was denied a path inside another run's folder {other}")
+                else:
+                    add(f"{_describe(entry)} was denied a path inside another run's folder {other}"
+                        if other is not None else
+                        f"{_describe(entry)} was denied a path in {kept}, the original of an "
+                        "input (work on the copy in the run folder)")
             if not said:
                 note(f"{_describe(entry)} {FENCE_HELD}")
     if platform:

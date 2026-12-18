@@ -202,6 +202,14 @@ def test_a_knob_outside_the_cases_input_is_refused(tmp_path, value):
         _loaded(tmp_path / "run")
 
 
+@pytest.mark.parametrize("value", ["//", "uses a/b syntax", "https://example.com", "12/17"])
+def test_knob_inline_text_with_slashes_is_not_a_path(tmp_path, value):
+    """Text containing '/' that is not a path must be accepted as a plain value (#1029)."""
+    _case(tmp_path / "run", "textval", {"input_dir": value})
+    [case] = _loaded(tmp_path / "run")
+    assert case["knobs"]["input_dir"] == value
+
+
 @pytest.mark.parametrize("where", ["inside", "outside"])
 def test_a_link_in_a_case_is_refused_wherever_it_points(tmp_path, where):
     folder = _case(tmp_path / "run", "linked")
