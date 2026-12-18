@@ -51,7 +51,7 @@ from refactory_dsh.outerloop import (
 from refactory_dsh.paths import project_for_nodes, project_root
 from refactory_dsh.workers import StepRoutes
 
-from refactory_dsh.loop.config import EpochSummary, NOT_APPLIED, NO_VALIDATION, _candidate_rank_key, _item_sources, _train_key
+from refactory_dsh.loop.config import EpochSummary, NOT_APPLIED, NO_VALIDATION, _candidate_rank_key, _item_sources, _train_key, feasible
 from refactory_dsh.loop.report import _codes, _edit_record, _yield
 
 
@@ -99,7 +99,9 @@ class _Selector:
 
 
 class _LatestSelector(_Selector):
-    """``checkpoint``: apply the highest-train, always make it current."""
+    """``checkpoint``: apply the highest-train, always make it current. A candidate
+    that broke a limit of the run's objective, on train or on the val rollout its
+    application takes, is not applied (``ValidationGate.eligible``)."""
 
     def start(self, loop: Any, run: Run, gate: ValidationGate,
               seed: Candidate) -> None:
@@ -111,7 +113,8 @@ class _LatestSelector(_Selector):
         parent = gate.current_id
         order = {c.id: index for index, c in enumerate(pending)}
         records = getattr(loop, "_train_item_records", {})
-        trained = [c for c in pending if c.exit_ok and c.score is not None]
+        trained = [c for c in pending
+                   if c.exit_ok and c.score is not None and gate.eligible(c)]
         chosen = (min(trained, key=lambda c: _candidate_rank_key(
                       c, order[c.id], records.get(c.id)))
                   if trained else None)
@@ -119,8 +122,11 @@ class _LatestSelector(_Selector):
         if chosen is not None:
             loop._journaled_val(run, gate, chosen)
             score, _cached = gate.score(run, chosen)
-            gate.current_id, gate.current_score = chosen.id, score
-            best = gate.offer_best(chosen.id, score, run=run)
+            if gate.eligible(chosen):
+                gate.current_id, gate.current_score = chosen.id, score
+                best = gate.offer_best(chosen, score, run=run)
+            else:
+                chosen = None  # it broke a limit on val
         applied = [chosen] if chosen is not None else []
         others = [c for c in pending if c is not chosen]
         loop._journal("checkpoint", epoch=loop.epoch, parent=parent,
@@ -725,8 +731,12 @@ class _GatingMixin:
         gate = self._gate()
         size = max(1, int(self.config.pool_size))
         if len(ranked) > size:
-            edge = gate.cache[ranked[size - 1].id]
-            ranked = [c for c in ranked if gate.cache[c.id] >= edge]
+            # ``ranked`` holds the feasible candidates first, so a tie with the last
+            # one in is a tie among candidates as feasible as it is.
+            last = ranked[size - 1]
+            ranked = ranked[:size] + [
+                c for c in ranked[size:]
+                if gate.cache[c.id] == gate.cache[last.id] and feasible(c) == feasible(last)]
         return ranked
 
     def _pool_entered(self) -> set[str]:

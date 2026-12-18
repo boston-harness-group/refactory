@@ -885,3 +885,11 @@ class SmokeTask(Task):
     def verify(self, instance: TaskInstance, workspace: Any, **kw: Any) -> VerifyResult:
         passed = instance.id in self.PASSED
         return VerifyResult(passed=passed, score=1.0 if passed else 0.0)
+
+
+def record_level(ctx: Any) -> dict[str, Any]:
+    """Write the pass's ``level`` knob beside the item, so a Task's ``verify`` can grade
+    by the candidate it is grading."""
+    level = int(ctx.knob("level", 0))
+    ctx.write_json("level.json", {"level": level})
+    return {"level": level}

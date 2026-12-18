@@ -229,6 +229,11 @@ def normalize(settings: dict[str, Any], project: Path | None = None) -> dict[str
         parse_setting(judge)
     except ValueError as error:
         raise ProfileError(str(error)) from error
+    from refactory_dsh.objective import ObjectiveError, run_limits
+    try:
+        run_limits(result.get("objective"))
+    except ObjectiveError as error:
+        raise ProfileError(str(error)) from error
     minibatch = result.get("train_minibatch")
     if isinstance(minibatch, bool) or not isinstance(minibatch, int) or minibatch < 0:
         raise ProfileError("train_minibatch must be a nonnegative integer (0 is the whole train part)")
@@ -461,7 +466,10 @@ def _evaluation_fields(settings: dict[str, Any]) -> dict[str, Any]:
         # How many drafts the proposer writes per call; it scores nothing.
         "proposal_drafts",
         # Which ranker picks among drafts; it scores nothing.
-        "proposal_ranker")}
+        "proposal_ranker",
+        # Limits decide which candidates may be kept; no item scores differently
+        # (the primary metric is the Task's own).
+        "objective")}
     # A run that sets no settings sources digests as it did before the field existed,
     # so a run started then still resumes; one that sets them binds its evidence to them.
     if not fields.get("setting_sources"):
@@ -661,6 +669,12 @@ SETTING_HELP = {
                  "same-round per-item val scores beats the incumbent at --paired-alpha, "
                  "with Holm-Bonferroni correction across siblings (default: checkpoint "
                  "for the default loop with a single-parent optimizer, pool otherwise)",
+    "objective": "the run's limits for the objective its Task declares, a JSON object "
+                 "'{\"limits\": {\"time\": 30, \"cost\": 0.05}}': each names a declared "
+                 "metric or the built-in time (seconds per item) or cost (dollars per "
+                 "item) and bounds the run's mean per item; a candidate that breaks one "
+                 "is never applied, accepted, adopted or picked (default: the Task's own "
+                 "limits; the primary metric is the Task's and cannot be set)",
     "paired_alpha": "with --selection paired: the family-wise error rate for the paired "
                     "test, after Holm-Bonferroni correction (default: 0.10)",
     "pool_size": "with --selection pool: how many candidates the pool keeps by val score, "

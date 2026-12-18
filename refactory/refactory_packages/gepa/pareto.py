@@ -10,7 +10,7 @@ too: one copy.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Sequence
 
 from refactory_dsh.optim import pareto
 
@@ -57,11 +57,11 @@ class ProgramPool:
     def aggregates(self) -> list[float]:
         return [self.aggregate(i) for i in range(len(self.candidate_ids))]
 
-    def best(self) -> int:
+    def best(self, among: Sequence[int] | None = None) -> int:
         """``GEPAResult.best_idx``: the highest aggregate, the first on a tie
-        (``core/result.py:76-78``)."""
+        (``core/result.py:76-78``); with ``among``, of those programs only."""
         aggs = self.aggregates()
-        return max(range(len(aggs)), key=lambda i: aggs[i])
+        return max(among if among else range(len(aggs)), key=lambda i: aggs[i])
 
     def index(self, candidate_id: str) -> int | None:
         try:

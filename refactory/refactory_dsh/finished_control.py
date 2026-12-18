@@ -29,6 +29,7 @@ def recover_selection(root: Path, *, project: Path | None = None) -> dict[str, A
     """
     from refactory_dsh.control import Control, ControlError, TARGETED, search_finished
     from refactory_dsh.loop import Loop, LoopConfig
+    from refactory_dsh.loop.config import pick
 
     root = Path(root)
     control = Control(root)
@@ -50,7 +51,7 @@ def recover_selection(root: Path, *, project: Path | None = None) -> dict[str, A
     # measurements. Its old audit is deliberately retained and may now mismatch.
     report = _read(root / 'report.json')
     board = loop.leaderboard()
-    winner = board[0] if board else None
+    winner = pick(board)
     audit = report.get('holdout') or {}
     audited = winner is not None and audit.get('winner') == winner.id and audit.get('status') in ('measured', 'not_applicable')
     report.update(kept=loop.kept, rejected=loop.rejected,

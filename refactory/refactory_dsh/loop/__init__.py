@@ -760,6 +760,10 @@ class Loop(_ResumeMixin, _PartsMixin, _ForwardMixin, _EvaluateMixin, _IncidentsM
         #: (``None`` until one did or did not): only then is one item worth 1/N of the
         #: score, which the proposal request may then say.
         self._score_is_item_mean: bool | None = None
+        #: What the run optimizes (`objective.Declaration`): its Tasks' metrics and
+        #: objective, with the run's own limits. Resolved by ``init``; None only for a
+        #: resumed run that was started before modes declared metrics.
+        self.declared: Any = None
         #: A pure OuterLoop subclass whose hooks this Loop drives.  When set,
         #: ``strategy()``, ``strategy_state_dict()``, and
         #: ``load_strategy_state()`` delegate to this object.

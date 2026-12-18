@@ -90,7 +90,7 @@ SEARCH_ONLY_FIELDS = {
          "early_stop_at_full_val", "selection", "pool_size", "paired_alpha",
          "run_ledger", "lessons", "step_review", "structure_guidance",
          "analysts", "analyst_group_size", "analyst_merge_batch_size", "analyst_max_batches",
-         "integrity_judge", "proposal_drafts", "proposal_ranker"),
+         "integrity_judge", "proposal_drafts", "proposal_ranker", "objective"),
         "decides what is proposed, re-scored or kept, not what the seed scores"),
     "val_gate": ("decides what is kept; the train rollout seed it implies is checked "
                  "per part instead (the cached part's seed against the rollout's)"),
@@ -253,6 +253,8 @@ def _trials(records: list[dict[str, Any]], measurements: dict[str, Any] | None) 
             return None
         result.append({"score": trial.get("score"), "duration_s": trial.get("duration_s") or 0.0,
                        "model_calls": trial.get("model_calls") or 0, "workdir": trial.get("workdir"),
+                       # What the trial cost, for a run whose objective limits cost.
+                       "cost": trial.get("cost"),
                        "item_records": by_trial[number]})
     return result
 

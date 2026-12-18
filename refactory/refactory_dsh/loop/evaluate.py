@@ -175,6 +175,8 @@ class _EvaluateMixin:
             # when it equals the mean of the item scores, every time.
             mean = math.isclose(sum(item_scores) / len(item_scores), float(result.score),
                                 rel_tol=1e-9, abs_tol=1e-9)
+            if not mean and self.declared is not None and self.declared.per_item:
+                self._refuse_other_score(result)
             with self._state_lock:
                 self._score_is_item_mean = mean and self._score_is_item_mean is not False
         candidate.score = result.score if result.exit_ok else None
@@ -186,6 +188,7 @@ class _EvaluateMixin:
         candidate.duration_s = result.duration_s
         candidate.model_calls = result.model_calls
         candidate.evaluated = True
+        self._settle_feasibility(candidate)
         with self._state_lock:
             self._train_item_records[candidate.id] = list(result.item_records)
             if not _budget_reserved:
@@ -212,6 +215,66 @@ class _EvaluateMixin:
                 measurements=measurements,
             )
             self._write_candidate(candidate, workdir, mode=mode)
+
+    def _refuse_other_score(self, result: Any) -> None:
+        """A mode whose Tasks declare metrics is scored by the mean over its items of
+        their primary metric, which is what the objective says is optimized: a
+        ``score()`` that returns anything else is refused (each trial's score against
+        the mean of that trial's item scores). Only a mode with no Task-bound data pass
+        computes its own score."""
+        by_trial: dict[int, list[float]] = {}
+        for record in result.item_records or ():
+            score = record.get("score")
+            if isinstance(score, (int, float)) and not isinstance(score, bool):
+                by_trial.setdefault(int(record.get("repeat") or 1), []).append(float(score))
+        means = [sum(scores) / len(scores) for scores in by_trial.values()]
+        expected = sum(means) / len(means)
+        if math.isclose(expected, float(result.score), rel_tol=1e-9, abs_tol=1e-9):
+            return
+        raise LoopError(
+            f"{self.mode_id}'s score() returned {float(result.score):.6g} for a run whose "
+            f"items' {self.declared.primary!r} values average {expected:.6g}: its Task "
+            f"declares that metric as what is optimized, so score() must return the mean "
+            "of the item scores (statistics.mean of item_scores' \"score\"); keep any "
+            "other number as a metric the Task reports (docs/objectives.md)")
+
+    def _val_results(self, candidate_id: str) -> list[dict[str, Any]]:
+        """The candidate's finished val rollouts (one a budget stopped is none)."""
+        return [s for s in (self._part_results.get(candidate_id) or {}).get(task_module.VAL) or ()
+                if not s.get("budget_stopped")]
+
+    def _settle_feasibility(self, candidate: Candidate) -> None:
+        """Set ``candidate.infeasible``: the limits its latest finished val rollout
+        broke, or, before it has one, the limits its train evaluation broke
+        (`_limits_broken`). After every evaluation, and after a journal is replayed."""
+        val = self._val_results(candidate.id)
+        measured = val[-1] if val else (candidate.measurements or {})
+        candidate.infeasible = list(measured.get("infeasible") or ())
+
+    def _limits_broken(self, summary: dict[str, Any], records: Sequence[Mapping[str, Any]],
+                       part: str) -> None:
+        """Add to one evaluation's ``summary`` each metric's mean per item
+        (``metric_means``: the Task's metrics, and the built-in ``time`` and ``cost``,
+        `objective.means`) and, for a complete train or val evaluation, the limits of the
+        run's objective those means break (``infeasible``, `objective.breaks`). Test
+        values are only reported: no limit is applied there. A limit this run cannot
+        measure stops the run here, at its first evaluation."""
+        from refactory_dsh import objective
+
+        declared = self.declared
+        if declared is None:
+            return
+        summary["metric_means"] = objective.means(declared, records, summary.get("cost"))
+        if not summary.get("complete") or part == task_module.TEST:
+            return
+        try:
+            broken = objective.breaks(declared, summary["metric_means"])
+        except objective.LimitUnmeasurable as exc:
+            raise LoopError(
+                f"{exc}; take the limit out of the run's objective, or run where it is "
+                "measured (docs/objectives.md)") from exc
+        if broken:
+            summary["infeasible"] = broken
 
     def _budget_stopped(self, candidate: Candidate, part: str, result: Any,
                         measurements: dict[str, Any]) -> None:
@@ -412,11 +475,18 @@ class _EvaluateMixin:
                             for r in result.item_records or ()
                             if isinstance(r.get("score"), (int, float))
                             and not isinstance(r.get("score"), bool)],
+            # Each metric's mean per item on this part, and the limits of the run's
+            # objective they break (`_limits_broken`; never on test).
+            **({"metric_means": measurements["metric_means"]}
+               if measurements.get("metric_means") else {}),
+            **({"infeasible": measurements["infeasible"]}
+               if measurements.get("infeasible") else {}),
         }
         with self._state_lock:
             self._part_results.setdefault(candidate.id, {}).setdefault(part, []).append(
                 occasion_public
             )
+            self._settle_feasibility(candidate)
             self._journal("part_result", id=candidate.id, part=part, seed=seed,
                           result=occasion_public)
             if not measurements.get("cached_from"):
@@ -507,6 +577,12 @@ class _EvaluateMixin:
                             self.mode_class(state=candidate.state), candidate.state,
                             trial_dir, **eval_kwargs,
                         )
+                    if result.error and "ObjectiveMismatch: " in str(result.error):
+                        # The Task's grader reported other names than the Task declares
+                        # (`objective.ObjectiveMismatch`, the inner run's error on both
+                        # runtimes): every candidate would fail the same way, so the
+                        # run stops on it.
+                        raise LoopError(f"{self.mode_id}: {result.error} (docs/objectives.md)")
                 except BudgetExhausted as exc:
                     last = RunResult(exit_ok=False, error=str(exc))
                     self.bound = str(exc)
@@ -594,6 +670,7 @@ class _EvaluateMixin:
         # per occasion (brief ask 1: "every trial's items count toward
         # rollouts and the records of every repeat are kept per occasion").
         last.item_records = all_item_records
+        self._limits_broken(summary, all_item_records, part)
         workdir.mkdir(parents=True, exist_ok=True)
         (workdir / "measurements.json").write_text(json.dumps(summary, indent=2))
         if traces:
@@ -873,8 +950,14 @@ class _EvaluateMixin:
         cached_records = [record for trial in trials for record in trial.get("item_records") or ()]
         killed = any(interrupted_item(record) for record in cached_records)
         died = killed or any(harness_incident(record) for record in cached_records)
+        # A run whose objective limits cost needs what the cached rollout cost: an entry
+        # that recorded none cannot say whether the seed is within the limit.
+        costs = [trial.get("cost") for trial in trials]
+        costed = all(isinstance(c, (int, float)) and not isinstance(c, bool) for c in costs)
+        uncosted = (not costed and self.declared is not None
+                    and "cost" in self.declared.objective.limits)
         if (set(entry.get("items") or ()) != expected_ids or other_seed or other_feedback
-                or len(trials) != self.config.repeats or died):
+                or len(trials) != self.config.repeats or died or uncosted):
             # The cache's own candidate on a part it covers, measured on other items
             # (a train minibatch), with another rollout seed, or with items that died:
             # said once per part, so the run shows why the cache was not used.
@@ -888,7 +971,9 @@ class _EvaluateMixin:
                               else f"{len(trials)} cached trial(s), {self.config.repeats} requested"
                               if len(trials) != self.config.repeats
                               else "cached items died with their run's processes" if killed
-                              else "cached items had a harness incident")
+                              else "cached items had a harness incident" if died
+                              else "the objective limits cost and the cached result "
+                                   "recorded none")
                     self._journal("seed_cache_miss", id=candidate.id, part=part, reason=reason,
                                   cached_items=len(entry.get("items") or ()), items=len(expected_ids))
             return None
@@ -927,13 +1012,14 @@ class _EvaluateMixin:
                                "duration_s": float(trial.get("duration_s") or 0.0),
                                "model_calls": int(trial.get("model_calls") or 0),
                                "required_contract": {"passed": True, "missing_artifacts": []},
-                               "tokens": None, "cost": None,
+                               "tokens": None, "cost": trial.get("cost"),
                                "workdir": str(workdir if number == 1 else workdir / "trials" / str(number)),
                                "workers": [], "cached_from": origin}
                               for number, (trial, score) in enumerate(zip(trials, scores), start=1)],
                    "context_hash": self.config.resolved_profile.get("context_hash"),
-                   "tokens": None, "cost": None, "cached_from": origin,
+                   "tokens": None, "cost": sum(costs) if costed else None, "cached_from": origin,
                    "interpretation": "recorded by an earlier run under the same score context"}
+        self._limits_broken(summary, records, part)
         workdir.mkdir(parents=True, exist_ok=True)
         (workdir / "measurements.json").write_text(json.dumps(summary, indent=2))
         with self._state_lock:

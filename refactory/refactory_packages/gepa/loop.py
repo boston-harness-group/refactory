@@ -643,7 +643,11 @@ class GepaLoop(OuterLoop):
         if self.finished or not self.pool.candidate_ids:
             return
         self.search_rollouts = run.rollouts_spent()
-        best = self.pool.candidate_ids[self.pool.best()]
+        # A program that broke a limit of the run's objective is never the result
+        # (``ValidationGate.eligible``); with none within the limits the report says so.
+        within = [index for index, cid in enumerate(self.pool.candidate_ids)
+                  if self.gate.eligible(run.candidate(cid) or cid)]
+        best = self.pool.candidate_ids[self.pool.best(within)]
         if self.pareto_set == "train" and best != self.pool.candidate_ids[0]:
             candidate = _held(run, best)
             try:

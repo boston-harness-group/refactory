@@ -1,0 +1,658 @@
+"""Task objectives in the outer loop (docs/objectives.md): the declaration a run resolves,
+limits and feasibility at every place a candidate is chosen, and the report. Each test
+fails when the rule it names is removed."""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from refactory_dsh import adopt, nn, objective, profiles
+from refactory_dsh import task as task_module
+from refactory_dsh.loop import Loop, LoopConfig, LoopError
+from refactory_dsh.loop.config import _candidate_rank_key, feasible, pick
+from refactory_dsh.objective import Metric, Objective
+from refactory_dsh.objective import for_run as REAL_FOR_RUN  # before conftest's stand-in
+from refactory_dsh.optim import Candidate
+from refactory_dsh.outerloop import ValidationGate
+from refactory_dsh.task import Task, TaskInstance, VerifyResult
+
+from test_skillopt import MODE_ID, TEST_IDS, TRAIN_IDS, VAL_IDS, _patch_mode, _write_parts
+from test_validation_selection import Scripted, _level
+
+TASK_REF = "objective_loop_task"
+
+
+class LevelTask(Task):
+    """Grades every item of a part the same, by the candidate's level: ``SCRIPT[part]
+    [level]`` is ``(acc, err)``; a level a part does not list scores ``(0.0, 0.0)``."""
+
+    name = TASK_REF
+    metrics = {
+        "acc": Metric("1 when the answer is right", "maximize",
+                      {"exact": "1 when the answer matches exactly"}),
+        "err": Metric("how far the answer is off", "minimize"),
+    }
+    constraints = {"parses": "the answer parses"}
+    SCRIPT: dict[str, dict[int, tuple[float, float]]] = {}
+    #: Levels whose every item breaks the ``parses`` constraint.
+    BROKEN: set[int] = set()
+
+    def instances(self, **_: Any) -> list[TaskInstance]:
+        return [TaskInstance(id=item) for item in TRAIN_IDS + VAL_IDS + TEST_IDS]
+
+    def verify(self, instance: TaskInstance, workspace: Path, *, part: str | None = None,
+               seed: int | None = None) -> VerifyResult:
+        level = int(json.loads((Path(workspace) / "level.json").read_text())["level"])
+        acc, err = LevelTask.SCRIPT.get(part or "train", {}).get(level, (0.0, 0.0))
+        return VerifyResult(passed=acc >= 1.0, metrics={"acc": acc, "err": err},
+                            components={"exact": acc},
+                            constraints_broken=("parses",) if level in LevelTask.BROKEN else ())
+
+
+task_module.register_task(TASK_REF, LevelTask)
+
+
+class LevelMode(nn.Mode):
+    """One data pass bound to `LevelTask`; the ``level`` knob names the candidate."""
+
+    name = "objective_level"
+
+    @classmethod
+    def declare(cls) -> dict[str, nn.Knob]:
+        return {"level": nn.Knob(0, "int", lo=0, hi=99, description="a level")}
+
+    def build(self) -> nn.Graph:
+        graph = nn.Graph()
+        graph.add(nn.Node("data", "data", subgraph_entry="work", subgraph_exit="work",
+                          task_ref=TASK_REF, writes=("current_item.json",),
+                          produces=("item_scores",)))
+        graph.add(nn.Node("work", "op", call="loop_ops:record_level",
+                          reads=("current_item.json",), writes=("level.json",),
+                          produces=("level",), knobs=("level",)))
+        graph.add(nn.Node("finish", "op", call="loop_ops:write_best",
+                          writes=("best.json",), produces=("best",)))
+        graph.connect("data", "finish")
+        return graph
+
+    def score(self, run: nn.RunResult) -> float:
+        scores = [entry["score"] for entry in run.facts.get("item_scores", [])]
+        return sum(scores) / len(scores) if scores else 0.0
+
+
+def _script(monkeypatch: Any, train: dict[int, tuple[float, float]],
+            val: dict[int, tuple[float, float]] | None = None,
+            test: dict[int, tuple[float, float]] | None = None) -> None:
+    monkeypatch.setattr(LevelTask, "SCRIPT", {"train": train, "val": val or {}, "test": test or {}})
+
+
+def _config(tmp_path: Path, *, val: bool = True, test: bool = False, **overrides: Any) -> LoopConfig:
+    settings: dict[str, Any] = dict(
+        epochs=2, batch_size=1, optimizer="random", seed=7, runs_root=tmp_path / "run",
+        allowed_ops=("set_knob",), max_evaluations=200, holdout=0.0)
+    if val:
+        settings["parts_manifest"] = str(_write_parts(tmp_path, test=test))
+    settings.update(overrides)
+    return LoopConfig(**settings)
+
+
+def _run(tmp_path: Path, monkeypatch: Any, plan: list[list[tuple[int, int]]], *,
+         mode: type[nn.Mode] = LevelMode, **overrides: Any):
+    """The default loop on the toy mode, one scripted round of ``(parent level, child
+    level)`` moves per epoch."""
+    monkeypatch.setattr(Loop, "_seed_population", lambda self, seed: None)
+    with _patch_mode(mode):
+        loop = Loop(MODE_ID, _config(tmp_path, **overrides), project=Path("."))
+        loop.optimizer = Scripted(plan)
+        report = loop.run()
+    return loop, report
+
+
+def _events(loop: Loop, name: str) -> list[dict[str, Any]]:
+    rows = [json.loads(line) for line in (loop.root / "journal.jsonl").read_text().splitlines()
+            if line.strip()]
+    return [row for row in rows if row.get("event") == name]
+
+
+def _by_level(loop: Loop) -> dict[int, Candidate]:
+    return {_level(c): c for c in loop.population}
+
+
+def _limits(**limits: float) -> dict[str, Any]:
+    return {"limits": dict(limits)}
+
+
+
+# ── the run's objective: resolved, refused, recorded, kept ─────────────────
+
+
+class Undeclared(nn.Mode):
+    """A scored mode that declares nothing about what its score measures."""
+
+    name = "objective_undeclared"
+
+    def build(self) -> nn.Graph:
+        graph = nn.Graph()
+        graph.add(nn.Node("finish", "op", call="loop_ops:write_best",
+                          writes=("best.json",), produces=("best",)))
+        return graph
+
+    def score(self, run: nn.RunResult) -> float:
+        return 1.0
+
+
+class Declared(Undeclared):
+    name = "objective_declared"
+    metrics = {"best": Metric("the best value the run found", "maximize")}
+
+
+@pytest.mark.undeclared_refused
+def test_the_loop_refuses_a_mode_that_declares_no_metrics(tmp_path, monkeypatch):
+    with _patch_mode(Undeclared), pytest.raises(LoopError) as refused:
+        Loop(MODE_ID, _config(tmp_path, val=False), project=Path(".")).init()
+    assert "declares no metrics" in str(refused.value)
+    assert 'metrics = {"<name>": Metric(' in str(refused.value), "the refusal says what to add"
+    assert "docs/objectives.md" in str(refused.value)
+
+
+@pytest.mark.undeclared_refused
+def test_a_mode_with_no_data_pass_declares_on_itself(tmp_path, monkeypatch):
+    with _patch_mode(Declared):
+        loop = Loop(MODE_ID, _config(tmp_path, val=False), project=Path("."))
+        loop.init()
+    assert loop.declared.primary == "best" and loop.declared.per_item is False
+
+
+@pytest.mark.undeclared_refused
+def test_a_task_bound_mode_takes_its_tasks_declaration(tmp_path, monkeypatch):
+    with _patch_mode(LevelMode):
+        loop = Loop(MODE_ID, _config(tmp_path), project=Path("."))
+        loop.init()
+    assert loop.declared.primary == "acc" and loop.declared.per_item is True
+    assert set(loop.declared.metrics) == {"acc", "err"}
+    assert dict(loop.declared.constraints) == {"parses": "the answer parses"}
+
+
+def test_tasks_of_one_mode_declare_the_same_metrics_and_objective():
+    class Other(LevelTask):
+        name = "objective_loop_other"
+        metrics = {"f1": Metric("f1", "maximize")}
+
+    class Bare(Task):
+        name = "objective_loop_bare"
+
+    for cls in (Other, Bare):
+        task_module.register_task(cls.name, cls)
+
+    def state(*refs: str) -> dict[str, Any]:
+        graph = nn.Graph()
+        for index, ref in enumerate(refs):
+            graph.add(nn.Node(f"data{index}", "data", subgraph_entry=f"w{index}",
+                              subgraph_exit=f"w{index}", task_ref=ref))
+            graph.add(nn.Node(f"w{index}", "op", call="loop_ops:noop"))
+        return {"graph": graph.to_state()}
+
+    assert objective.of_mode(nn.Mode, state(TASK_REF, TASK_REF)).primary == "acc"
+    with pytest.raises(objective.ObjectiveError, match="different metrics or objectives"):
+        objective.of_mode(nn.Mode, state(TASK_REF, Other.name))
+    with pytest.raises(objective.ObjectiveError, match="objective_loop_bare.*declares no metrics"):
+        objective.of_mode(nn.Mode, state(TASK_REF, Bare.name))
+    assert objective.of_mode(nn.Mode, state(Bare.name)) is None
+
+
+def test_a_run_sets_limits_only_and_records_them_resolved(tmp_path, monkeypatch):
+    _script(monkeypatch, {0: (0.5, 1.0)}, {0: (0.5, 1.0)})
+    loop, _ = _run(tmp_path, monkeypatch, [], epochs=1, objective=_limits(err=2.0))
+    assert dict(loop.declared.objective.limits) == {"err": 2.0}
+    assert loop.declared.primary == "acc", "the primary stays the Task's"
+    assert json.loads((loop.root / "config.json").read_text())["objective"] == _limits(err=2.0)
+    # With none set, the Task's own limits (none here) are what is recorded.
+    other, _ = _run(tmp_path / "plain", monkeypatch, [], epochs=1)
+    assert json.loads((other.root / "config.json").read_text())["objective"] == _limits()
+
+
+@pytest.mark.parametrize("setting, said", [
+    ({"primary": "err"}, "primary metric is its Task's"),
+    ({"limits": {"err": 1}, "primary": "acc"}, "primary metric is its Task's"),
+    ({"limits": ["err"]}, "primary metric is its Task's"),
+    ({"limits": {"err": "low"}}, "must be a number"),
+])
+def test_a_profile_objective_other_than_limits_is_refused(setting, said):
+    with pytest.raises(profiles.ProfileError, match=said):
+        profiles.normalize({"objective": setting})
+    assert profiles.normalize({"objective": _limits(time=30)})["objective"] == _limits(time=30)
+
+
+def test_a_limit_on_a_metric_the_task_does_not_declare_is_refused(tmp_path, monkeypatch):
+    with _patch_mode(LevelMode), pytest.raises(LoopError, match="'speed' names no declared"):
+        Loop(MODE_ID, _config(tmp_path, objective=_limits(speed=1)), project=Path(".")).init()
+
+
+def test_a_resume_keeps_the_recorded_objective_and_refuses_another(tmp_path, monkeypatch):
+    _script(monkeypatch, {0: (0.5, 1.0), 1: (0.6, 1.0)}, {0: (0.5, 1.0), 1: (0.6, 1.0)})
+    _run(tmp_path, monkeypatch, [], epochs=1, objective=_limits(err=2.0))
+    # Left out: the recorded limits hold, whatever the Task's defaults now are.
+    kept, _ = _run(tmp_path, monkeypatch, [[(0, 1)]], epochs=2, resume=True)
+    assert kept.config.objective == _limits(err=2.0)
+    assert dict(kept.declared.objective.limits) == {"err": 2.0}
+    with pytest.raises(LoopError, match="started with objective .*resume asks for objective"):
+        _run(tmp_path, monkeypatch, [], epochs=2, resume=True, objective=_limits(err=9.0))
+    with pytest.raises(LoopError, match="started with objective"):
+        _run(tmp_path, monkeypatch, [], epochs=2, resume=True, objective=_limits(time=1.0))
+
+
+def test_a_run_started_before_modes_declared_metrics_resumes_as_it_ran(tmp_path, monkeypatch):
+    """Its ``config.json`` records no objective: it is not refused for declaring none."""
+    _run(tmp_path, monkeypatch, [], mode=Undeclared, val=False, epochs=1)
+    saved = tmp_path / "run" / "config.json"
+    config = json.loads(saved.read_text())
+    config.pop("objective")
+    saved.write_text(json.dumps(config))
+    monkeypatch.setattr(objective, "for_run", REAL_FOR_RUN)
+    loop, report = _run(tmp_path, monkeypatch, [], mode=Undeclared, val=False, epochs=1,
+                        resume=True)
+    assert loop.declared is None and "objective" not in report
+    # A new run of the same mode is refused.
+    with pytest.raises(LoopError, match="declares no metrics"):
+        _run(tmp_path / "new", monkeypatch, [], mode=Undeclared, val=False, epochs=1)
+
+
+# ── what an evaluation records, and what stops the run ─────────────────────
+
+
+def test_every_evaluation_records_each_metrics_mean_per_item(tmp_path, monkeypatch):
+    _script(monkeypatch, {0: (0.5, 1.0)}, {0: (0.75, 3.0)}, {0: (1.0, 5.0)})
+    loop, _ = _run(tmp_path, monkeypatch, [], epochs=1, test=True)
+    train = _events(loop, "score")[0]["measurements"]["metric_means"]
+    assert (train["acc"], train["err"], train["cost"]) == (0.5, 1.0, None)
+    assert isinstance(train["time"], float)
+    by_part = {r["part"]: r["result"]["metric_means"] for r in _events(loop, "part_result")}
+    assert (by_part["val"]["acc"], by_part["val"]["err"]) == (0.75, 3.0)
+    assert (by_part["test"]["acc"], by_part["test"]["err"]) == (1.0, 5.0)
+
+
+def test_a_broken_constraint_scores_the_item_zero_in_the_run(tmp_path, monkeypatch):
+    _script(monkeypatch, {0: (1.0, 0.0)}, {0: (1.0, 0.0)})
+    monkeypatch.setattr(LevelTask, "BROKEN", {0})
+    loop, _ = _run(tmp_path, monkeypatch, [], epochs=1)
+    seed = loop.population[0]
+    assert seed.score == 0.0
+    records = loop._train_item_records[seed.id]
+    assert all(r["constraints_broken"] == ["parses"] and not r["passed"] for r in records)
+
+
+@pytest.mark.parametrize("limit", ["cost", "time"])
+def test_a_limit_the_run_cannot_measure_stops_it_at_the_first_evaluation(
+        tmp_path, monkeypatch, limit):
+    """The walker here reports no cost; with no item reporting its time there is none."""
+    from refactory_dsh import items
+
+    _script(monkeypatch, {0: (0.5, 1.0)}, {0: (0.5, 1.0)})
+    monkeypatch.setattr(items, "item_duration", lambda pass_dir: None)
+    with pytest.raises(LoopError, match=f"limits '{limit}', which this run cannot measure"):
+        _run(tmp_path, monkeypatch, [], epochs=1, objective=_limits(**{limit: 100.0}))
+
+
+def test_a_time_limit_is_measured_from_the_items_own_times(tmp_path, monkeypatch):
+    from refactory_dsh import items
+
+    _script(monkeypatch, {0: (0.5, 1.0)}, {0: (0.5, 1.0)})
+    monkeypatch.setattr(items, "item_duration", lambda pass_dir: 4.0)
+    loop, report = _run(tmp_path, monkeypatch, [], epochs=1, objective=_limits(time=3.0))
+    assert loop.population[0].infeasible == [{"limit": "time", "value": 4.0, "bound": 3.0}]
+    assert report["no_feasible_candidate"] is True
+
+
+def test_a_score_that_is_not_the_items_mean_is_refused_for_a_task_bound_mode(
+        tmp_path, monkeypatch):
+    class Padded(LevelMode):
+        def score(self, run: nn.RunResult) -> float:
+            return super().score(run) + 0.1
+
+    _script(monkeypatch, {0: (0.5, 1.0)}, {0: (0.5, 1.0)})
+    with pytest.raises(LoopError, match=r"score\(\) returned 0.6 .*'acc' values average 0.5"):
+        _run(tmp_path, monkeypatch, [], mode=Padded, epochs=1)
+
+
+def test_a_grader_that_reports_other_names_stops_the_whole_run(tmp_path, monkeypatch):
+    monkeypatch.setattr(LevelTask, "verify", lambda self, instance, workspace, **_: VerifyResult(
+        passed=True, metrics={"accuracy": 1.0, "err": 0.0}, components={"exact": 1.0}))
+    with pytest.raises(LoopError, match="ObjectiveMismatch: .*not declared accuracy"):
+        _run(tmp_path, monkeypatch, [], epochs=1)
+
+
+# ── feasibility, in one place ──────────────────────────────────────────────
+
+
+def _cand(name: str, *, score: float = 0.5, infeasible: bool = False) -> Candidate:
+    candidate = Candidate.from_state({"graph": {"nodes": {}}, "knobs": {"n": {"value": name}}})
+    candidate.score, candidate.evaluated = score, True
+    if infeasible:
+        candidate.infeasible = [{"limit": "err", "value": 3.0, "bound": 2.0}]
+    return candidate
+
+
+def test_the_rank_key_puts_every_feasible_candidate_first():
+    low, high = _cand("low", score=0.1), _cand("high", score=0.9, infeasible=True)
+    assert feasible(low) and not feasible(high)
+    ranked = sorted([high, low], key=lambda c: _candidate_rank_key(c, 0, None, val_score=c.score))
+    assert ranked == [low, high], "a feasible 0.1 ranks before an infeasible 0.9"
+    assert sorted([high, low], key=lambda c: _candidate_rank_key(c, 0, None)) == [low, high]
+    assert pick([low, high]) is low
+    assert pick([high]) is None and pick([]) is None, "an infeasible first means none is feasible"
+    assert "infeasible" not in low.describe()
+    assert high.describe()["infeasible"] == [["err", 3.0, 2.0]]
+
+
+class _ValRun:
+    """The two Run methods the gate calls, each candidate's val score given."""
+
+    def __init__(self, scores: dict[str, float]) -> None:
+        self.scores = scores
+
+    def evaluate(self, candidate: Candidate, *, part: str = "train", seed: Any = None) -> Candidate:
+        return candidate
+
+    def val_scores(self, candidate: Candidate) -> list[dict[str, Any]]:
+        return [{"score": self.scores[candidate.id]}]
+
+    def log(self, message: str) -> None:
+        pass
+
+
+def test_the_gate_never_accepts_an_infeasible_candidate():
+    seed, bad, good = _cand("seed"), _cand("bad", infeasible=True), _cand("good")
+    run = _ValRun({seed.id: 0.5, bad.id: 0.9, good.id: 0.6})
+    gate = ValidationGate()
+    gate.start(run, seed)
+    verdict = gate.judge(run, bad)
+    assert not verdict.accepted and verdict.score == 0.9
+    assert (gate.current_id, gate.best_id) == (seed.id, seed.id)
+    assert not gate.eligible(bad) and not gate.eligible(bad.id) and gate.eligible(good)
+    assert gate.judge(run, good).accepted and gate.best_id == good.id
+
+
+def test_a_round_never_picks_an_infeasible_winner():
+    seed, bad, good = _cand("seed"), _cand("bad", infeasible=True), _cand("good")
+    run = _ValRun({seed.id: 0.5, bad.id: 0.9, good.id: 0.6})
+    gate = ValidationGate()
+    gate.start(run, seed)
+    accepted, rejected = gate.judge_round(run, [bad, good])
+    assert accepted == [good] and rejected == [bad]
+    assert (gate.current_id, gate.best_id) == (good.id, good.id)
+    # With only the infeasible one beating the bar, nothing is accepted.
+    lone = ValidationGate()
+    lone.start(run, seed)
+    assert lone.judge_round(run, [bad]) == ([], [bad]) and lone.current_id == seed.id
+
+
+def test_an_infeasible_start_is_the_bar_and_is_flagged_never_the_best():
+    seed, lower, higher = _cand("seed", infeasible=True), _cand("lower"), _cand("higher")
+    run = _ValRun({seed.id: 0.5, lower.id: 0.4, higher.id: 0.6})
+    gate = ValidationGate()
+    assert gate.start(run, seed) == 0.5
+    assert gate.current_id == seed.id and not gate.eligible(seed.id), "the bar, flagged"
+    assert not gate.judge(run, lower).accepted, "it still has to beat the start's score"
+    # The first eligible candidate offered replaces a best that is not, whatever it scored.
+    assert gate.offer_best(lower, 0.4) and gate.best_id == lower.id
+    assert not gate.offer_best(seed, 0.5) and gate.best_id == lower.id
+    assert gate.offer_best(higher, 0.6) and gate.best_id == higher.id
+
+
+def test_offer_carry_and_adopt_refuse_an_infeasible_candidate():
+    seed, bad = _cand("seed"), _cand("bad", infeasible=True)
+    run = _ValRun({seed.id: 0.5, bad.id: 0.9})
+    gate = ValidationGate()
+    gate.start(run, seed)
+    assert not gate.offer_best(bad, 0.9) and gate.best_id == seed.id
+    gate.carry(bad, remember=True)
+    assert gate.current_id == seed.id and bad.id not in gate.cache
+    gate.adopt(bad, 0.9)
+    gate.adopt(bad.id, 0.9)  # by id: the gate remembers what it refused
+    assert (gate.current_id, gate.best_id, gate.best_score) == (seed.id, seed.id, 0.5)
+    restored = ValidationGate()
+    restored.load_state_dict(json.loads(json.dumps(gate.state_dict())))
+    assert not restored.eligible(bad.id) and restored.eligible(seed.id)
+
+
+# ── every place a candidate is chosen ──────────────────────────────────────
+
+#: Seed (level 0) within the limit; level 1 scores higher and breaks it.
+OVER = {0: (0.5, 1.0), 1: (0.9, 3.0), 2: (0.6, 1.0)}
+LIMIT = {"limits": {"err": 2.0}}
+
+
+def test_checkpoint_does_not_apply_a_candidate_that_broke_a_limit_on_train(tmp_path, monkeypatch):
+    _script(monkeypatch, OVER, OVER)
+    loop, report = _run(tmp_path, monkeypatch, [[(0, 1)], [(0, 2)]], objective=LIMIT)
+    by_level = _by_level(loop)
+    assert by_level[1].infeasible == [{"limit": "err", "value": 3.0, "bound": 2.0}]
+    assert [e["applied"] for e in _events(loop, "checkpoint")] == [None, by_level[2].id]
+    assert by_level[1].id not in loop._gate().cache, "it was never rolled out on val"
+    assert report["best"]["id"] == by_level[2].id and report["best_score"] == pytest.approx(0.6)
+
+
+def test_checkpoint_does_not_apply_a_candidate_that_broke_a_limit_on_val(tmp_path, monkeypatch):
+    """Of two children the one with the higher train score is chosen and rolled out on
+    val, where it is over the limit: not applied, not the best."""
+    _script(monkeypatch, {0: (0.5, 1.0), 1: (0.9, 1.0), 2: (0.6, 1.0)},
+            {0: (0.5, 1.0), 1: (0.9, 3.0), 2: (0.6, 1.0)})
+    loop, report = _run(tmp_path, monkeypatch, [[(0, 1), (0, 2)]], epochs=1, batch_size=2,
+                        objective=LIMIT)
+    seed, child = _by_level(loop)[0], _by_level(loop)[1]
+    assert child.infeasible == [{"limit": "err", "value": 3.0, "bound": 2.0}]
+    assert child.id in loop._gate().cache, "it was chosen on train and rolled out on val"
+    gate = loop._gate()
+    assert (gate.current_id, gate.best_id) == (seed.id, seed.id)
+    assert _events(loop, "checkpoint")[0]["applied"] is None
+    assert report["best"]["id"] == seed.id
+
+
+def test_without_the_limit_the_same_candidate_wins(tmp_path, monkeypatch):
+    """No limits is today's behaviour: the higher score is applied and is the best."""
+    _script(monkeypatch, OVER, OVER)
+    loop, report = _run(tmp_path, monkeypatch, [[(0, 1)]], epochs=1)
+    assert report["best"]["id"] == _by_level(loop)[1].id and not _by_level(loop)[1].infeasible
+    assert "no_feasible_candidate" not in report and "limits" not in report
+
+
+@pytest.mark.parametrize("selection", ["single", "pool", "paired"])
+def test_the_val_gate_rejects_a_higher_scoring_candidate_that_broke_a_limit(
+        tmp_path, monkeypatch, selection):
+    _script(monkeypatch, {0: (0.0, 1.0), 1: (1.0, 1.0)}, {0: (0.0, 1.0), 1: (1.0, 3.0)})
+    loop, report = _run(tmp_path, monkeypatch, [[(0, 1)]], epochs=1, selection=selection,
+                        objective=LIMIT)
+    seed, child = _by_level(loop)[0], _by_level(loop)[1]
+    assert child.infeasible and child.id in loop._gate_rejected
+    assert loop._gate().best_id == seed.id and report["best"]["id"] == seed.id
+    # The same candidate within the limit is accepted, so the limit is what refused it.
+    _script(monkeypatch, {0: (0.0, 1.0), 1: (1.0, 1.0)}, {0: (0.0, 1.0), 1: (1.0, 1.0)})
+    free, report = _run(tmp_path / "free", monkeypatch, [[(0, 1)]], epochs=1,
+                        selection=selection, objective=LIMIT)
+    assert report["best"]["id"] == _by_level(free)[1].id
+
+
+def test_the_pool_cut_never_lets_an_infeasible_tie_in(tmp_path, monkeypatch):
+    """Pool of one: the seed (val 0.5, feasible) holds it; a candidate over the limit
+    with a higher val score ranks after it and is not tied in at the edge."""
+    _script(monkeypatch, {0: (0.5, 1.0), 1: (0.9, 1.0)}, {0: (0.5, 1.0), 1: (0.9, 3.0)})
+    loop, _ = _run(tmp_path, monkeypatch, [[(0, 1)]], epochs=1, selection="pool", pool_size=1,
+                   objective=LIMIT)
+    assert [_level(c) for c in loop._judged_ranked()] == [0, 1], "feasible first"
+    assert [_level(c) for c in loop._pool()] == [0]
+
+
+def test_without_a_val_part_the_train_ranking_puts_the_infeasible_last(tmp_path, monkeypatch):
+    _script(monkeypatch, OVER)
+    loop, report = _run(tmp_path, monkeypatch, [[(0, 1)]], epochs=1, val=False, objective=LIMIT)
+    assert [_level(c) for c in loop.leaderboard()] == [0, 1]
+    assert report["best"]["id"] == _by_level(loop)[0].id
+    assert [row.get("infeasible") for row in report["leaderboard"]] == [None, [["err", 3.0, 2.0]]]
+    assert "| limits broken |" in (loop.root / "report.md").read_text()
+    assert adopt.best(loop.root)["candidate"] == _by_level(loop)[0].id
+
+
+@pytest.mark.parametrize("val", [True, False])
+def test_when_no_candidate_met_the_limits_the_report_says_so_and_adopt_refuses(
+        tmp_path, monkeypatch, val):
+    _script(monkeypatch, {0: (0.5, 3.0), 1: (0.9, 4.0)}, {0: (0.5, 3.0), 1: (0.9, 4.0)})
+    loop, report = _run(tmp_path, monkeypatch, [[(0, 1)]], epochs=1, val=val, objective=LIMIT)
+    assert report["no_feasible_candidate"] is True and report["best"] is None
+    assert report["exit_ok"] is False and report["error"] == "no candidate met the limits"
+    assert "**No candidate met the limits**" in (loop.root / "report.md").read_text()
+    with pytest.raises(adopt.AdoptionError, match="no candidate met the limits"):
+        adopt.best(loop.root)
+
+
+def test_limits_are_not_applied_on_test_whose_values_are_reported(tmp_path, monkeypatch):
+    _script(monkeypatch, {0: (0.5, 1.0)}, {0: (0.5, 1.5)}, {0: (0.5, 9.0)})
+    loop, report = _run(tmp_path, monkeypatch, [], epochs=1, test=True, objective=LIMIT)
+    seed = loop.population[0]
+    assert not seed.infeasible and report["best"]["id"] == seed.id
+    (on_test,) = [r["result"] for r in _events(loop, "part_result") if r["part"] == "test"]
+    assert on_test["metric_means"]["err"] == 9.0 and "infeasible" not in on_test
+    assert report["limits"] == [{"limit": "err", "bound": 2.0, "train": 1.0, "val": 1.5,
+                                 "test": 9.0}]
+    assert "| err | 2 | 1 | 1.5 | 9 |" in (loop.root / "report.md").read_text()
+
+
+def test_the_report_header_states_the_objective(tmp_path, monkeypatch):
+    _script(monkeypatch, {0: (0.5, 1.0)}, {0: (0.5, 1.0)})
+    loop, report = _run(tmp_path, monkeypatch, [], epochs=1, objective=LIMIT)
+    assert report["objective"] == {"primary": "acc", "description": "1 when the answer is right",
+                                   "limits": {"err": 2.0}}
+    head = (loop.root / "report.md").read_text().split("## Held-out audit")[0]
+    assert "Objective: maximize `acc` (1 when the answer is right); limits: `err` 2." in head
+    plain, _ = _run(tmp_path / "plain", monkeypatch, [], epochs=1)
+    assert "Objective: maximize `acc` (1 when the answer is right); no limits." in (
+        plain.root / "report.md").read_text()
+
+
+def test_a_replayed_run_flags_the_same_candidates(tmp_path, monkeypatch):
+    """Level 1 is within the limit on train and over it on val; level 2 the other way
+    round, so it is feasible: where a candidate was scored on val, val decides."""
+    _script(monkeypatch, {0: (0.5, 1.0), 1: (0.9, 1.0), 2: (0.4, 3.0)},
+            {0: (0.5, 1.0), 1: (0.9, 3.0), 2: (0.4, 1.0)})
+    loop, _ = _run(tmp_path, monkeypatch, [[(0, 1)], [(0, 2)]], objective=LIMIT)
+    flagged = {level: c.infeasible for level, c in _by_level(loop).items()}
+    assert flagged == {0: [], 1: [{"limit": "err", "value": 3.0, "bound": 2.0}], 2: []}
+    assert _events(loop, "score")[2]["measurements"]["infeasible"], "level 2 broke it on train"
+    with _patch_mode(LevelMode):
+        again = Loop(MODE_ID, _config(tmp_path, objective=LIMIT, resume=True), project=Path("."))
+        again.init()
+    assert {level: c.infeasible for level, c in _by_level(again).items()} == flagged
+    assert again._gate().infeasible == loop._gate().infeasible != set()
+
+
+def test_gepa_never_names_a_program_over_a_limit_as_its_result():
+    from refactory_packages.gepa.pareto import ProgramPool
+
+    pool = ProgramPool()
+    pool.add("seed", [None], {"a": 0.5}, discovered_at=0)
+    pool.add("over", [0], {"a": 0.9}, discovered_at=1)
+    assert pool.best() == 1
+    assert pool.best([0]) == 0, "of the programs within the limits only"
+    assert pool.best([]) == 1, "none within them: the report says so, not the pool"
+
+
+def test_gepa_result_is_the_best_program_within_the_limits(tmp_path, monkeypatch):
+    """Every program but the seed is over a limit: GEPA's result is the seed, though
+    another program has the highest Pareto mean."""
+    import gepa_ops
+    from test_gepa import _run as run_gepa
+
+    def over_unless_seed(self: Loop, candidate: Candidate) -> None:
+        candidate.infeasible = ([{"limit": "err", "value": 3.0, "bound": 2.0}]
+                                if candidate.parent is not None else [])
+
+    monkeypatch.setattr(Loop, "_settle_feasibility", over_unless_seed)
+    parts = {"train": gepa_ops.TRAIN_IDS, "val": gepa_ops.VAL_IDS, "test": gepa_ops.TEST_IDS}
+    strategy, report, _client, loop = run_gepa(tmp_path, parts=parts, max_rollouts=160,
+                                               options={"max_metric_calls": 120})
+    seed = loop.population[0]
+    assert strategy.pool.candidate_ids[strategy.pool.best()] != seed.id
+    assert strategy.best_candidate(loop.population).id == seed.id
+    assert report["best"]["id"] == seed.id and strategy.gate.best_id == seed.id
+
+
+def test_adopt_refuses_a_strategys_own_winner_that_broke_a_limit(tmp_path):
+    (tmp_path / "config.json").write_text(json.dumps({"strategy": "custom"}))
+    entries = [
+        {"event": "candidate", "id": "w", "state": {"graph": {}, "knobs": {}}},
+        {"event": "score", "id": "w", "score": 0.9, "measurements": {}},
+        {"event": "strategy_state", "state": {"best_candidate_id": "w", "val_cache": {"w": 0.9}}},
+    ]
+    assert adopt._strategy_winner(tmp_path, entries)["candidate"] == "w"
+    over = {"event": "part_result", "id": "w", "part": "val",
+            "result": {"score": 0.9, "infeasible": [{"limit": "err", "value": 3.0, "bound": 2.0}]}}
+    with pytest.raises(adopt.AdoptionError, match="no candidate met the limits.*err 3 against 2"):
+        adopt._strategy_winner(tmp_path, [*entries, over])
+    # A val rollout a budget stopped says nothing; a later one within the limits clears it.
+    stopped = {**over, "result": {**over["result"], "budget_stopped": True}}
+    assert adopt._infeasible_ids([*entries, stopped]) == {}
+    within = {"event": "part_result", "id": "w", "part": "val", "result": {"score": 0.9}}
+    assert adopt._infeasible_ids([*entries, over, within]) == {}
+
+
+# ── a cached rollout and a cost limit ──────────────────────────────────────
+
+
+def _cached_seed(tmp_path: Path, monkeypatch: Any, *, cost: float | None) -> Path:
+    """A seed-results file from a run of the toy mode, its val trial costing ``cost``."""
+    from refactory_dsh import seed_cache
+    from refactory_dsh.outerloop import Run
+
+    with _patch_mode(LevelMode):
+        source = Loop(MODE_ID, _config(tmp_path / "source", epochs=1), project=Path("."))
+        source.init()
+        Run(_loop=source).evaluate(source.population[0], part="val")
+        cache = seed_cache.export(source.root, project=Path("."))
+    assert cache["parts"]["val"]["trials"][0]["cost"] is None, "the walker recorded no cost"
+    cache["parts"]["val"]["trials"][0]["cost"] = cost
+    path = tmp_path / "seed-results.json"
+    path.write_text(json.dumps(cache))
+    return path
+
+
+def test_a_cached_val_rollout_carries_its_recorded_cost(tmp_path, monkeypatch):
+    from refactory_dsh.outerloop import Run
+
+    _script(monkeypatch, {0: (0.5, 1.0)}, {0: (0.5, 1.0)})
+    cache = _cached_seed(tmp_path, monkeypatch, cost=2.0)
+    with _patch_mode(LevelMode):
+        loop = Loop(MODE_ID, _config(tmp_path / "reuse", epochs=1, seed_results=str(cache),
+                                     objective=_limits(cost=0.25)), project=Path("."))
+        loop.init()
+        seed = loop.population[0]
+        Run(_loop=loop).evaluate(seed, part="val")
+    assert [e["part"] for e in _events(loop, "seed_cache_hit")] == ["val"]
+    result = loop._part_results[seed.id]["val"][0]
+    assert result["metric_means"]["cost"] == pytest.approx(2.0 / len(VAL_IDS))
+    assert seed.infeasible == [{"limit": "cost", "value": 0.5, "bound": 0.25}]
+
+
+def test_a_cached_rollout_with_no_recorded_cost_is_not_used_under_a_cost_limit(
+        tmp_path, monkeypatch):
+    from refactory_dsh.outerloop import Run
+
+    _script(monkeypatch, {0: (0.5, 1.0)}, {0: (0.5, 1.0)})
+    cache = _cached_seed(tmp_path, monkeypatch, cost=None)
+    with _patch_mode(LevelMode):
+        loop = Loop(MODE_ID, _config(tmp_path / "reuse", epochs=1, seed_results=str(cache),
+                                     objective=_limits(cost=0.25)), project=Path("."))
+        loop.init()
+        # Measured here instead, where the walker reports no cost either: the run stops.
+        with pytest.raises(LoopError, match="limits 'cost', which this run cannot measure"):
+            Run(_loop=loop).evaluate(loop.population[0], part="val")
+    assert not _events(loop, "seed_cache_hit")
+    assert [e["reason"] for e in _events(loop, "seed_cache_miss")] == [
+        "the objective limits cost and the cached result recorded none"]
+    # Without a cost limit the same entry is used.
+    with _patch_mode(LevelMode):
+        free = Loop(MODE_ID, _config(tmp_path / "free", epochs=1, seed_results=str(cache)),
+                    project=Path("."))
+        free.init()
+        Run(_loop=free).evaluate(free.population[0], part="val")
+    assert [e["part"] for e in _events(free, "seed_cache_hit")] == ["val"]

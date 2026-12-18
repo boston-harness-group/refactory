@@ -204,6 +204,11 @@ class Candidate:
     repairs: list[str] = field(default_factory=list)
     #: What the attempt path could not check, and why (a code dry run skipped).
     notes: list[str] = field(default_factory=list)
+    #: The limits of the run's objective this candidate broke, ``[{"limit", "value",
+    #: "bound"}]``, on val when it was scored there, else on train (`objective.breaks`);
+    #: empty when it is feasible. Set by the loop. An infeasible candidate is ranked
+    #: after every feasible one and is never applied, accepted, adopted or picked.
+    infeasible: list[dict[str, Any]] = field(default_factory=list)
 
     @classmethod
     def from_state(
@@ -256,6 +261,8 @@ class Candidate:
             "measurements": self.measurements,
             **({"repairs": list(self.repairs)} if self.repairs else {}),
             **({"notes": list(self.notes)} if self.notes else {}),
+            **({"infeasible": [[b["limit"], b["value"], b["bound"]] for b in self.infeasible]}
+               if self.infeasible else {}),
         }
         if include_reports:
             d["edit_reports"] = self.edit_reports

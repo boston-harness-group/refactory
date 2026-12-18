@@ -39,6 +39,10 @@ class ObjectiveError(ValueError):
     """A declaration that cannot be used, said with what to change."""
 
 
+class Undeclared(ObjectiveError):
+    """A mode asked what it optimizes declares no metrics."""
+
+
 class ObjectiveMismatch(RuntimeError):
     """A grader that reported other names than its Task declares: a bug in the Task, so
     the run stops (never a failed item, never a harness incident to rerun)."""
@@ -236,6 +240,35 @@ def from_dict(data: Any) -> Declaration | None:
                           dict(data["objective"].get("limits") or {}))
     return _declared(metrics, data.get("constraints"), objective,
                      bool(data.get("per_item", True)))
+
+
+def run_limits(setting: Any) -> dict[str, float] | None:
+    """The limits a run's own ``objective`` setting gives (``LoopConfig.objective``):
+    ``{"limits": {metric: bound}}``. ``None`` when the run sets none (the Task's own
+    hold). A run sets limits only: the primary is fixed by the Task, whose ``verify``
+    reports it, so any other key is refused."""
+    if not setting:
+        return None
+    if not isinstance(setting, Mapping) or set(setting) - {"limits"} \
+            or not isinstance(setting.get("limits", {}), Mapping):
+        raise ObjectiveError(
+            'a run\'s objective is {"limits": {metric: bound}}; the primary metric is its '
+            f"Task's and cannot be set for a run ({DOC})")
+    return dict(Objective("primary", dict(setting.get("limits") or {})).limits)
+
+
+def for_run(mode_cls: Any, state: Mapping[str, Any], setting: Any = None) -> Declaration:
+    """What a run of the mode optimizes: `of_mode` with the run's own limits
+    (`run_limits`). Refuses (`ObjectiveError`) a mode that declares no metrics, saying
+    what to add."""
+    declared = of_mode(mode_cls, state)
+    if declared is None:
+        raise Undeclared(
+            "it declares no metrics, so the outer loop does not know what its score "
+            "measures: on its Task (or on the Mode, when it has no Task-bound data pass) "
+            'declare metrics = {"<name>": Metric("<what verify computes>", "maximize")}, '
+            f"and report that value from verify ({DOC})")
+    return declared.with_limits(run_limits(setting))
 
 
 def of_mode(mode_cls: Any, state: Mapping[str, Any]) -> Declaration | None:
