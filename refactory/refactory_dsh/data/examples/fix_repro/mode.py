@@ -20,6 +20,10 @@ class Fix(nn.Mode):
 
     name = "fix"
     description = "reproduce a failing test in a copy of the repository, then fix the code until it passes"
+    # As computed by `score`: 1 for the claim verdict ``resolved``, else 0.
+    metrics = {"resolved": nn.Metric(
+        "1 when the test failed on the code as it was and passes after the fix; 0 "
+        "otherwise, the honest \"nothing to fix\" included", "maximize")}
     #: Source files only: tests, conftest.py and pytest's configuration are refused by the
     #: judge (`ops.protected`), so a fix cannot pass by changing what checks it.
     output_scope = ("*.py",)

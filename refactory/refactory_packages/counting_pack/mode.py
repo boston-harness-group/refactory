@@ -116,6 +116,10 @@ class RandomWalk(nn.Mode):
 
     name = "random_walk"
     description = "count up to a target in reproducible random steps, one draw per step"
+    # As computed by `score`: the ``closeness`` fact (`ops.finish`).
+    metrics = {"closeness": nn.Metric(
+        "1 / (1 + |the count the run reached - the target|): 1 on the target, falling "
+        "with the distance on either side", "maximize")}
 
     @classmethod
     def declare(cls) -> dict[str, nn.Knob]:
@@ -156,6 +160,10 @@ class FixedStep(nn.Mode):
 
     name = "fixed_step"
     description = "count up to a target in fixed steps; no RNG, so no seed knob"
+    # As computed by `score`: the ``closeness`` fact (`ops.finish`).
+    metrics = {"closeness": nn.Metric(
+        "1 / (1 + |the count the run reached - the target|): 1 on the target, falling "
+        "with the distance on either side", "maximize")}
 
     @classmethod
     def declare(cls) -> dict[str, nn.Knob]:

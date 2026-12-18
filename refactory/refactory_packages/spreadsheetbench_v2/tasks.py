@@ -32,7 +32,7 @@ from typing import Any
 
 from refactory_dsh.model import HARNESS_INCIDENT_TEXT
 from refactory_dsh.task import TaskError, TaskInstance, ToolEnvironment, VerifyResult
-from refactory_dsh.tasks import Dataset, Task
+from refactory_dsh.tasks import Dataset, Metric, Task
 
 from refactory_packages.spreadsheetbench import interpreter, recalc
 from refactory_packages.spreadsheetbench import sandbox  # noqa: F401 - SandboxFailed known
@@ -177,11 +177,28 @@ class SpreadsheetBenchV2Dataset(Dataset):
 
 # ── Task ─────────────────────────────────────────────────────────────────
 
+#: The components of an item with no gradable output: no cell of either kind matched.
+NOTHING_GRADED = MappingProxyType({"modification": 0.0, "regression": 0.0})
+
 
 class SpreadsheetBenchV2Task(Task):
     """SpreadsheetBench 2's 277 file-graded tasks, graded by V2's pipeline."""
 
     name = "spreadsheetbench_v2"
+    # As graded by `verify`, from `evaluation_port.Grade` (`evaluation_port.compare`
+    # counts the cells, `evaluation_port.score` turns them into V2's three numbers):
+    # ``accuracy`` is 1.0 only when ``modification_accuracy`` and ``regression_accuracy``
+    # are both 1.0, regression at or above 0.998 counting as 1.0, and a part with no
+    # cells counting as 0.0. An item with no gradable output (its code never ran
+    # cleanly, or the output cannot be opened or recalculated) is 0.0 on all three.
+    metrics = {"accuracy": Metric(
+        "1 when every answer cell matches the gold workbook after recalculation, the "
+        "cells the task changes and the cells it must leave alone alike, else 0",
+        "maximize",
+        {"modification": "share of the answer cells where the gold differs from the "
+                         "input that the output matches",
+         "regression": "share of the answer cells where the gold equals the input that "
+                       "the output still matches (0.998 or more counts as 1)"})}
     item_fields = ("instruction", "category", "answer_position", "input_name", "input_rel")
     graded_files = (PRED, FINAL)
     item_files = MappingProxyType({"input": INPUT})
@@ -268,29 +285,37 @@ class SpreadsheetBenchV2Task(Task):
         if reason:
             error = final.get("exec_error")
             return VerifyResult(passed=False, score=0.0, details=reason, prediction=(
-                f"## Execution (case 1)\nERROR: {error}" if error is not None else None))
+                f"## Execution (case 1)\nERROR: {error}" if error is not None else None),
+                components=NOTHING_GRADED)
         try:
             g, note = self.grade(instance, Path(workspace) / PRED)
         except OutputUnrecalculable as exc:
             text = f"recalc-failed: {exc}"
             return VerifyResult(passed=False, score=0.0, details=text[:300],
-                                prediction=f"## Eval Result: FAIL\n{text[:500]}")
+                                prediction=f"## Eval Result: FAIL\n{text[:500]}",
+                                components=NOTHING_GRADED)
         except evaluation_port.OutputUnreadable as exc:
             text = f"output-unreadable: {exc}"
             return VerifyResult(passed=False, score=0.0, details=text[:300],
-                                prediction=f"## Eval Result: FAIL\n{text[:500]}")
+                                prediction=f"## Eval Result: FAIL\n{text[:500]}",
+                                components=NOTHING_GRADED)
         report = evaluation_port.feedback(g)
         if note:
             report = f"{report}\n({note})"
         return VerifyResult(passed=g.passed, score=g.accuracy,
                             details="" if g.passed else f"eval-mismatch: {g.error_message[:200]}",
-                            prediction=report)
+                            prediction=report,
+                            components={"modification": g.modification_accuracy,
+                                        "regression": g.regression_accuracy})
 
 
 class SpreadsheetBenchV2SweTask(SpreadsheetBenchV2Task):
     """The same items and grade, for the swe mode: its sessions' commands also find
     ``view_xlsx`` and LibreOffice, and a /tmp of their own (`swe_port`, deviation 8)."""
 
+    # Graded by `SpreadsheetBenchV2Task.verify`; this `verify` only adds a note to its
+    # text, so the metric and its components are the parent's.
+    metrics = SpreadsheetBenchV2Task.metrics
     tool_environment = ToolEnvironment(summary=SWE_SUMMARY, python=interpreter.interpreter,
                                        hidden=tool_hidden, commands=swe_commands,
                                        reads=swe_reads, private_tmp=True,
@@ -331,6 +356,10 @@ class SpreadsheetBenchV2StepsTask(SpreadsheetBenchV2SweTask):
     environment; the verdict names each step stopped at its turn cap (`tasks.FINAL`'s
     ``turn_limits``), each hand-off a step ran without (``missing_inputs``) and each step
     the adapter left no facts of (``session_facts_missing``, `steps_ops.finalize`)."""
+
+    # Graded by `SpreadsheetBenchV2Task.verify` through `SpreadsheetBenchV2SweTask.verify`;
+    # only `session_note` differs, so the metric and its components are the parent's.
+    metrics = SpreadsheetBenchV2Task.metrics
 
     def session_note(self, final: dict[str, Any]) -> str:
         step_turns = final.get("step_turns") or {}

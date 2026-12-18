@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from refactory_dsh.task import VerifyResult
-from refactory_dsh.tasks import Dataset, ScorerOutput, Task, Verdict
+from refactory_dsh.tasks import Dataset, Metric, ScorerOutput, Task, Verdict
 
 from .grading import evaluate, normalize_label as _normalize_label, parse_choice_label
 from .shuffling import shuffle_item_choices
@@ -277,6 +277,12 @@ class LiveMathTask(Task):
     """
 
     name = "livemath"
+    # As graded by `_livemath_score`: `grading.evaluate`'s ``em``, 1.0 when the choice
+    # label `parse_choice_label` reads from the reply is the correct choice's, else 0.0;
+    # an empty reply is 0.0.
+    metrics = {"exact_match": Metric(
+        "1 when the choice label read from the reply is the correct choice's, else 0 "
+        "(an empty reply, or one no label can be read from, is 0)", "maximize")}
     item_fields = ("question", "choices", "theorem_type")
     graded_files = ("answer.txt",)
     grader_fields = ("correct_choice", "label", "label_text", "theorem", "sketch")

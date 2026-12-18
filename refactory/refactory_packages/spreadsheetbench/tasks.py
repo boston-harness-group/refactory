@@ -36,7 +36,7 @@ from types import MappingProxyType
 from typing import Any
 
 from refactory_dsh.task import TaskError, TaskInstance, ToolEnvironment, VerifyResult
-from refactory_dsh.tasks import Dataset, Task
+from refactory_dsh.tasks import Dataset, Metric, Task
 
 from . import interpreter, recalc
 # SandboxFailed, like RecalcFailed, must be known as a harness incident wherever a record
@@ -180,6 +180,15 @@ class SpreadsheetBenchTask(Task):
     """
 
     name = "spreadsheetbench"
+    # As graded by `verify`: 1.0 when `recalc.evaluate` (SkillOpt's `compare_workbooks`;
+    # under the ``recalc`` grader a failing formula answer is compared again after
+    # LibreOffice recalculates it) finds the answer position equal to the gold
+    # workbook's, else 0.0; 0.0 too when the pass ended with a fail reason, without a
+    # comparison.
+    metrics = {"solved": Metric(
+        "1 when every cell of the item's answer position in the output workbook equals "
+        "the gold workbook's, else 0; an item whose code never ran cleanly is 0",
+        "maximize")}
     item_fields = ("instruction", "instruction_type", "answer_position",
                    "answer_sheet", "data_position",
                    "spreadsheet_path", "answer_position_eval", "task_type",
@@ -292,6 +301,8 @@ class SpreadsheetBenchAgentTask(SpreadsheetBenchTask):
     see it for an exec rollout (rollout.py:697-721: its ``spreadsheet_preview.txt``, also
     inside its target user prompt). The solver's call already carries it in its prompt."""
 
+    # Graded by `SpreadsheetBenchTask.verify`, unchanged: the same ``solved`` metric.
+    metrics = SpreadsheetBenchTask.metrics
     item_context = ("spreadsheet_preview",)
     grader_fields = ("gold_path", "input_path", "exclude")
 

@@ -35,6 +35,11 @@ class Prover(nn.Mode):
 
     name = "prover"
     description = "prove a theorem in Lean and score what the Lean checker accepted"
+    # As computed by `score`: not a pure "proved" metric. It folds the attempts in, so
+    # candidates that all prove the theorem do not tie.
+    metrics = {"proof_within_attempts": nn.Metric(
+        "0 when Lean did not accept the proof; when it did, 1 minus 0.1 for each "
+        "attempt after the first", "maximize")}
 
     @classmethod
     def declare(cls) -> dict[str, nn.Knob]:

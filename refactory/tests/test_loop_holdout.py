@@ -349,7 +349,13 @@ def _overfit_run(tmp_path: Path) -> Path:
     )
     (source / "mode.py").write_text(
         "from refactory_dsh import nn\n"
-        "from refactory_packages.dataset_probe.mode import Dataset\n\n\n"
+        "from refactory_packages.dataset_probe.mode import Dataset\n"
+        "from refactory_packages.dataset_probe.tasks import CountingTask\n\n\n"
+        # The mode's score adds a bonus to its items' mean on purpose (the overfit this
+        # test is about), which a Task that declares its metric does not allow: its
+        # Task declares none.
+        "class Ungraded(CountingTask):\n"
+        "    metrics = {}\n\n\n"
         "class Overfit(Dataset):\n"
         "    name = 'overfit'\n\n"
         "    @classmethod\n"
@@ -360,6 +366,8 @@ def _overfit_run(tmp_path: Path) -> Path:
         "        graph = super().build()\n"
         "        work = graph.nodes['work']\n"
         "        graph.nodes['work'] = work.with_field('knobs', (*work.knobs, 'bonus'))\n"
+        "        graph.nodes['data'] = graph.nodes['data'].with_field(\n"
+        "            'task_ref', 'refactory_packages.overfit_pack.mode:Ungraded')\n"
         "        return graph\n\n"
         "    def score(self, run):\n"
         "        return super().score(run) + int(self.values()['bonus']) / 1000\n"

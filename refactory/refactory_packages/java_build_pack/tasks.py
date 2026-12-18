@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from refactory_dsh.task import TaskInstance, VerifyResult
-from refactory_dsh.tasks import Dataset, Task
+from refactory_dsh.tasks import Dataset, Metric, Task
 
 #: The item directory a checkout ships, beside this module.
 ITEMS = Path(__file__).resolve().parent / "items"
@@ -120,6 +120,12 @@ class JavaBuildTask(Task):
     """Small Java source trees, each with its entry point and the output it must print."""
 
     name = "java_build"
+    # As graded by `verify`: 1.0 when ``sh build.sh`` exits 0 within the time limit and
+    # prints exactly the tree's ``expected.txt``; else 0.0 (no script, a non-zero exit,
+    # a timeout, other output).
+    metrics = {"built": Metric(
+        "1 when the pass's build.sh exits 0 and the program prints exactly the output "
+        "recorded beside the sources, else 0", "maximize")}
     item_fields = ("main_class", "main_args")
     graded_files = ("build.sh",)
     grader_fields: tuple[str, ...] = ()

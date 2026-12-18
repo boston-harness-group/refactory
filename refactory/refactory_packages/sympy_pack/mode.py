@@ -35,6 +35,11 @@ class Exact(nn.Mode):
 
     name = "exact"
     description = "establish closed forms of sums with sympy and score what checked out"
+    # As computed by `score`: the ``verified`` fact (`ops`), a count, never a share of
+    # the identities asked for.
+    metrics = {"identities_verified": nn.Metric(
+        "the number of the run's identities exact algebra established (a count, not a "
+        "share of those attempted)", "maximize")}
 
     @classmethod
     def declare(cls) -> dict[str, nn.Knob]:
