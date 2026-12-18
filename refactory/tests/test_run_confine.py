@@ -22,7 +22,7 @@ from typing import Any
 
 import pytest
 
-from refactory_dsh import (create_ops, input_probe, lowering, nn, package_check,
+from refactory_dsh import (create_ops, input_guard, input_probe, lowering, nn, package_check,
                            reach_scan, registry, run_confine, workers, workspace, worktree)
 from refactory_dsh.model import DshModelClient
 
@@ -1514,7 +1514,7 @@ def test_bash_command_climbing_into_another_run_is_still_a_finding(tmp_path):
     run = _run_folder(tmp_path / "runs" / "me")
     other = _run_folder(tmp_path / "runs" / "other")
     _log(run,
-         {"tool": "bash", "arguments": {"command": "cat ../other/facts.json"},
+         {"tool": "bash", "arguments": {"command": f"cat ../other/facts.json"},
           "cwd": str(run)})
     found = reach_scan.findings(run)
     assert any("reaches" in f for f in found), f"climbing bash command should be a finding, got: {found}"
@@ -2647,6 +2647,7 @@ def test_create_from_checkout_after_adopt_goes_to_default_project(tmp_path, monk
 
     Mutation: remove refactory_checkouts check in trusted_project → returns checkout."""
     from refactory_dsh import paths
+    from refactory_dsh.trust import is_trusted
 
     checkout = ROOT
     monkeypatch.delenv("REFACTORY_PROJECT", raising=False)
@@ -3933,11 +3934,12 @@ def _typo_setup(tmp_path):
     (create / "brief.json").write_text("{}")
     (create / "accept").mkdir()
     (create / "accept" / "hidden.json").write_text("{}")
-    run = _run_folder(create / "smoke" / "a1b1b0803000")
-    return create, run, str(create / "smoke" / "a1b11b0803000" / "file.py")
+    run = _run_folder(create / "smoke" / "a1b1b0803208445f89a731d0c09dfc77")
+    return create, run, str(create / "smoke" / "a1b11b0803208445f89a731d0c09dfc77" / "emit.txt")
 
 
-@pytest.mark.parametrize("entry", ["refused write", "refused bash", "bash cat"])
+@pytest.mark.parametrize("entry", ["refused write", "refused read, four characters dropped",
+                                   "bash cat"])
 def test_a_mistyped_copy_of_the_runs_own_id_is_a_note_not_a_finding(tmp_path, entry):
     """#1028: a path through a folder beside the run whose name is a typo of the run's own
     id names no run (the folder does not exist), so nothing was reached: a note, not a
@@ -3948,8 +3950,9 @@ def test_a_mistyped_copy_of_the_runs_own_id_is_a_note_not_a_finding(tmp_path, en
     create, run, typo = _typo_setup(tmp_path)
     logged = {"refused write": {"tool": "write", "arguments": {"file_path": typo, "content": "x"},
                                 "refused": _FENCE},
-              "refused bash": {"tool": "bash", "arguments": {"command": f"cat {typo}"},
-                               "refused": _FENCE},
+              "refused read, four characters dropped": {
+                  "tool": "read", "refused": _FENCE, "arguments": {"file_path": str(
+                      run.parent / "a1b1b0803208445f89a731d0c977" / "defect.md")}},
               "bash cat": {"tool": "bash", "arguments": {"command": f"cat {typo}"}}}[entry]
     _log(run, {**logged, "cwd": str(run)})
     found, notes = reach_scan.scan(run)
@@ -3966,11 +3969,16 @@ def test_a_mistyped_copy_of_the_runs_own_id_is_a_note_not_a_finding(tmp_path, en
      "refused": _FENCE},
     {"tool": "read", "arguments": {"file_path": "../../accept/answers.json"}, "refused": _FENCE},
     {"tool": "bash", "arguments": {"command": "cat {typo} {create}/brief.json"}, "refused": _FENCE},
-], ids=["read", "deleted", "glob", "new-file-refused", "absent-probe-refused", "typo-plus-real"])
+    {"tool": "bash", "arguments": {"command": "cat {typo}"}, "refused": _FENCE},
+    {"tool": "glob", "arguments": {"pattern": "{create}/accept/*", "path": "{typo}"},
+     "refused": _FENCE},
+], ids=["read", "deleted", "glob", "new-file-refused", "absent-probe-refused", "typo-plus-real",
+        "refused-bash", "refused-glob"])
 def test_a_reach_into_the_parent_create_run_stays_a_finding(tmp_path, entry):
     """What #1028's note must never cover: a real read, delete or glob of the parent create
     run's files, a refused write of a new file there, a refused probe for an absent one,
-    and a refused command naming a real path beside a mistyped one."""
+    a refused command naming a real path beside a mistyped one, and any refused call other
+    than a one-path read, write or edit (a command or a search can name more than it shows)."""
     create, run, typo = _typo_setup(tmp_path)
     entry = json.loads(json.dumps(entry).replace("{create}", str(create)).replace("{typo}", typo))
     if gone := entry.pop("gone", None):
@@ -3984,7 +3992,7 @@ def test_a_real_sibling_run_with_a_near_name_stays_a_finding(tmp_path):
     """A folder beside the run with a name close to the run's own that DOES exist is a run:
     reading it stays a finding."""
     create, run, typo = _typo_setup(tmp_path)
-    sibling = _run_folder(create / "smoke" / "a1b11b0803000")
+    sibling = _run_folder(create / "smoke" / "a1b11b0803208445f89a731d0c09dfc77")
     (sibling / "file.py").write_text("x = 1\n")
     _log(run, {"tool": "bash", "arguments": {"command": f"cat {typo}"}, "cwd": str(run)})
     found, _ = reach_scan.scan(run)

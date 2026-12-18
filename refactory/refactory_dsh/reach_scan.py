@@ -197,28 +197,30 @@ def _inside(path: Path, root: Path) -> bool:
     return path == root or root in path.parents
 
 
-def _near(a: str, b: str, most: int = 2) -> bool:
-    """Whether ``a`` is at most ``most`` single-character edits from ``b``."""
-    if abs(len(a) - len(b)) > most:
-        return False
-    row = list(range(len(b) + 1))
-    for i, ca in enumerate(a, 1):
-        prev, row[0] = row[0], i
-        for j, cb in enumerate(b, 1):
-            prev, row[j] = row[j], min(row[j] + 1, row[j - 1] + 1, prev + (ca != cb))
-    return row[-1] <= most
+def _near_copy(name: str, own: str, most: int = 6) -> bool:
+    """Whether ``name`` is ``own`` with one stretch of at most ``most`` characters dropped,
+    added or changed: how a model mistypes a long id (#1028's two cases dropped one and
+    four characters)."""
+    head = 0
+    while head < min(len(name), len(own)) and name[head] == own[head]:
+        head += 1
+    tail = 0
+    while (tail < min(len(name), len(own)) - head
+           and name[len(name) - 1 - tail] == own[len(own) - 1 - tail]):
+        tail += 1
+    return len(name) - head - tail <= most and len(own) - head - tail <= most
 
 
 def _mistyped_own_id(path: Path, run: Path) -> bool:
     """Whether ``path`` goes through a folder beside this run whose name is a near-copy of
-    the run's own (a mistyped run id, #1028) and which does not exist: no run is there, so
-    nothing was reached, even though the folder above it is a run."""
+    the run's own id (`_near_copy`) and which does not exist: no run is there, so nothing
+    was reached, even though the folder above it is a run. Only an id long enough that no
+    other run's name is a near-copy of it by chance counts (not ``attempt-01``)."""
     try:
         name = path.relative_to(run.parent).parts[0]
     except (ValueError, IndexError):
         return False
-    # A short name is not an id: two edits turn "me" into almost anything.
-    return (len(run.name) >= 8 and name != run.name and _near(name, run.name)
+    return (len(run.name) >= 16 and name != run.name and _near_copy(name, run.name)
             and not _exists(run.parent / name))
 
 
@@ -234,17 +236,15 @@ def _another_run(path: Path, run: Path) -> Path | None:
 
 
 def _refused_only_mistyped(entry: dict[str, Any], run: Path) -> bool:
-    """Whether every path outside the run that a refused call names is a mistyped copy of
-    the run's own id (`_mistyped_own_id`): the fence held and nothing was there to reach."""
+    """Whether a refused call is a one-path read, write or edit whose path is a mistyped
+    copy of the run's own id (`_mistyped_own_id`): the fence held and nothing was there to
+    reach. A command or a search can name more than it shows, so it always stays a finding."""
     args = entry.get("arguments") or {}
-    raws = [value for key in ("file_path", "path") if isinstance(value := args.get(key), str)]
-    if entry.get("tool") == "bash":
-        command = str(args.get("command") or "")
-        raws += [*_ABSOLUTE.findall(command), *_CLIMBS.findall(command)]
+    raw = args.get("file_path")
+    if entry.get("tool") not in ("read", "write", "edit") or not isinstance(raw, str):
+        return False
     cwd = Path(str(entry.get("cwd") or run))
-    outside = [path for path in (_resolved(raw if raw.startswith("/") else str(cwd / raw))
-                                 for raw in raws) if not _inside(path, run)]
-    return bool(outside) and all(_mistyped_own_id(path, run) for path in outside)
+    return _mistyped_own_id(_resolved(raw if raw.startswith("/") else str(cwd / raw)), run)
 
 
 def _exists(path: Path) -> bool:

@@ -294,11 +294,11 @@ def _knob(case_dir: Path, knob: str, value: Any) -> str:
         if not target.exists():
             raise CaseError(f"knob {knob!r}: {text} does not exist in the case folder")
         return str(target)
-    # A value is a path when it is one word that starts like one (/, ~, ., $) or climbs
-    # (a ".." step); text with "/" inside a sentence, a URL or a date stays text (#1029).
-    word = text.strip()
-    if not any(char.isspace() for char in word) and (
-            word.startswith(("/", "~", ".", "$")) or ".." in word.split("/")):
+    # A value is a path when its first word starts like one (/, ~, ., $NAME) or any word
+    # climbs (a ".." step); "/" inside a sentence, a URL or a date stays text (#1029).
+    words = [word.strip("'\"") for word in text.split()]
+    if words and (words[0].startswith(("/", "~", ".")) or re.match(r"\$[A-Za-z_{]", words[0])
+                  or any(".." in word.split("/") for word in words)):
         raise CaseError(f"knob {knob!r}: {text!r} is a path outside the case's {INPUT}/ "
                         f"folder; copy what the run needs into {INPUT}/ and name it there")
     return text

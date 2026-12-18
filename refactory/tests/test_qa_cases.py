@@ -203,7 +203,8 @@ def test_a_knob_outside_the_cases_input_is_refused(tmp_path, value):
 
 
 @pytest.mark.parametrize("value", ["Python's // operator divides and rounds down",
-                                   "uses a/b syntax", "https://example.com", "12/17"])
+                                   "uses a/b syntax", "https://example.com", "12/17",
+                                   "$5.00 per run"])
 def test_knob_inline_text_with_slashes_is_not_a_path(tmp_path, value):
     """Text with '/' inside a sentence, a URL or a date stays a plain value (#1029).
 
@@ -215,8 +216,10 @@ def test_knob_inline_text_with_slashes_is_not_a_path(tmp_path, value):
 
 @pytest.mark.parametrize("value", ["//etc/passwd", "~root/.ssh/id_ed25519", "..", ".",
                                    ".dsh/credentials", "sub/../../../etc/passwd",
-                                   "$HOME/.dsh/credentials", " /etc/passwd"])
-def test_a_one_word_value_that_starts_or_climbs_like_a_path_is_still_a_path(tmp_path, value):
+                                   "$HOME/.dsh/credentials", " /etc/passwd",
+                                   "/home/u/my docs/key.pem", "/etc/passwd extra",
+                                   "../../accept/hidden.json please", "'/etc/passwd'"])
+def test_a_value_that_starts_or_climbs_like_a_path_is_still_a_path(tmp_path, value):
     """What #1029 must not let through as text: one word that starts like a path or climbs."""
     _case(tmp_path / "run", "pathval", {"input_dir": value})
     with pytest.raises(qa_cases.CaseError):
