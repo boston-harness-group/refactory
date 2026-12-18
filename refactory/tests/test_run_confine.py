@@ -3961,6 +3961,28 @@ def test_a_mistyped_copy_of_the_runs_own_id_is_a_note_not_a_finding(tmp_path, en
         assert notes, "the fence's refusal is still said, as a note"
 
 
+@pytest.mark.parametrize("own, typo", [
+    ("a1b2c3d4e5f6", "a1b2c3d4e5f66"),       # a short run name: below the 16-character minimum
+    ("a1b1b0803208445f89a731d0c09dfc77",     # seven characters dropped: past `_near_copy`'s 6
+     "a1b1b0803208445f89a731d0"),
+])
+def test_a_typo_too_far_or_of_a_short_name_stays_a_finding(tmp_path, own, typo):
+    """#1028's note is only for a near copy (one stretch of at most 6 characters) of a run
+    id of at least 16 characters: a short name or a wider difference could be another
+    run's, so the fence's refusal stays a finding.
+
+    Mutation: drop `len(run.name) >= 16`, or raise `_near_copy`'s `most` to 40 → a note
+    → fails."""
+    create = _run_folder(tmp_path / "create-run")
+    (create / "brief.json").write_text("{}")
+    run = _run_folder(create / "smoke" / own)
+    _log(run, {"tool": "write", "refused": _FENCE, "cwd": str(run),
+               "arguments": {"file_path": str(create / "smoke" / typo / "emit.txt"),
+                             "content": "x"}})
+    found, _notes = reach_scan.scan(run)
+    assert found, "a refusal that is not a near copy of the run's own id stays a finding"
+
+
 @pytest.mark.parametrize("entry", [
     {"tool": "bash", "arguments": {"command": "cat {create}/brief.json"}},
     {"tool": "bash", "arguments": {"command": "rm -rf {create}/accept"}, "gone": "accept"},

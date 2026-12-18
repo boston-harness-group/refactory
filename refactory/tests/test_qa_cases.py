@@ -218,9 +218,14 @@ def test_knob_inline_text_with_slashes_is_not_a_path(tmp_path, value):
                                    ".dsh/credentials", "sub/../../../etc/passwd",
                                    "$HOME/.dsh/credentials", " /etc/passwd",
                                    "/home/u/my docs/key.pem", "/etc/passwd extra",
-                                   "../../accept/hidden.json please", "'/etc/passwd'"])
+                                   "../../accept/hidden.json please", "'/etc/passwd'",
+                                   "data/plates", "src/main.py", "accept/hidden.json",
+                                   "'data/plates'"])
 def test_a_value_that_starts_or_climbs_like_a_path_is_still_a_path(tmp_path, value):
-    """What #1029 must not let through as text: one word that starts like a path or climbs."""
+    """What #1029 must not let through as text: a value that starts like a path or climbs,
+    or one word holding a "/", which would resolve onto the person's own project.
+
+    Mutation: drop ``one_word_path`` → "data/plates" passes as text → fails."""
     _case(tmp_path / "run", "pathval", {"input_dir": value})
     with pytest.raises(qa_cases.CaseError):
         _loaded(tmp_path / "run")

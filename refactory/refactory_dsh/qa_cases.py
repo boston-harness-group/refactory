@@ -15,7 +15,9 @@ judges them in its report.
      "expect": "one CSV row per plate, the A1 value 0.1"}
 
 ``knobs`` are the mode's knobs: a path value is relative to the case folder and lies in
-its ``input/``; a plain value (no ``/``) is given as it is. ``mode`` names another mode
+its ``input/``; any other value is given as it is when it is text, not a path: a
+value whose first word starts like a path (``/``, ``~``, ``.``, ``$NAME``), climbs (``..``),
+or is one word holding a ``/`` (other than a URL or a date like ``12/17``) is refused. ``mode`` names another mode
 of the package when the case is not for the smoke's. At most `MAX_CASES` cases.
 
 **What runs is the platform's copy.** Once ``ready`` is there, the case folders are copied
@@ -294,11 +296,14 @@ def _knob(case_dir: Path, knob: str, value: Any) -> str:
         if not target.exists():
             raise CaseError(f"knob {knob!r}: {text} does not exist in the case folder")
         return str(target)
-    # A value is a path when its first word starts like one (/, ~, ., $NAME) or any word
-    # climbs (a ".." step); "/" inside a sentence, a URL or a date stays text (#1029).
+    # A value is a path when its first word starts like one (/, ~, ., $NAME), any word
+    # climbs (a ".." step), or it is one word holding a "/" ("data/plates" resolves onto
+    # the person's project); "/" inside a sentence, a URL or a date stays text (#1029).
     words = [word.strip("'\"") for word in text.split()]
+    one_word_path = (len(words) == 1 and "/" in words[0] and "://" not in words[0]
+                     and not re.fullmatch(r"[\d/]+", words[0]))
     if words and (words[0].startswith(("/", "~", ".")) or re.match(r"\$[A-Za-z_{]", words[0])
-                  or any(".." in word.split("/") for word in words)):
+                  or any(".." in word.split("/") for word in words) or one_word_path):
         raise CaseError(f"knob {knob!r}: {text!r} is a path outside the case's {INPUT}/ "
                         f"folder; copy what the run needs into {INPUT}/ and name it there")
     return text
