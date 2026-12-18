@@ -1534,6 +1534,30 @@ def test_write_file_path_climbing_is_still_a_finding(tmp_path):
         f"write to another run's file_path should be a finding, got: {found}")
 
 
+def test_a_typo_run_id_into_a_nonexistent_folder_is_not_another_run(tmp_path):
+    """Issue #1028: the agent writes a path whose run-id segment is a small typo of its
+    own run id; the named folder does not exist. The parent run exists and has markers,
+    so the ancestor walk used to find IT and report 'another run's folder'. The fix
+    recognises that a directory containing this run is a parent, not another run.
+
+    A path into a REAL sibling run must still be a finding."""
+    parent = _run_folder(tmp_path / "runs" / "parent-run")
+    run = _run_folder(parent / "smoke" / "run-a1b1b0803")
+    sibling = _run_folder(parent / "smoke" / "run-other")
+    # The typo path goes through a non-existent sibling; the parent holds markers.
+    typo_path = str(parent / "smoke" / "run-a1b11b0803" / "file.py")
+    real_path = str(sibling / "facts.json")
+    _confine_with_shield(run, "bwrap")
+    _log(run,
+         {"tool": "bash", "arguments": {"command": f"cat {typo_path}"}, "cwd": str(run)},
+         {"tool": "read", "arguments": {"file_path": real_path}, "cwd": str(run)})
+    found, notes = reach_scan.scan(run)
+    # Only the real sibling is a finding; the typo is not.
+    assert len(found) == 1, f"expected 1 finding (real sibling only), got: {found}"
+    assert "inside another run's folder" in found[0], found
+    assert str(sibling) in found[0], f"the finding should name the real sibling: {found}"
+
+
 def test_content_scan_mutation(tmp_path):
     """Mutation: if we scan content again (revert to _strings(args)), the write-with-dotdot
     test fails — the '..' in content would be flagged as reaching into the build run."""
@@ -2125,15 +2149,19 @@ def test_the_fence_refuses_a_write_into_the_runs_record_and_allows_creates_view(
     (create_run / "brief.json").write_text("{}")
     run = _run_folder(create_run / "smoke" / "abc")
     run_confine.mark(run, package="pkg", by=run_confine.SMOKE, allow=(str(create_run / "accept" / "a1"),))
+    sibling = _run_folder(create_run / "smoke" / "other-run")
     calls = [
         ["read", {"file_path": str(view / "ops.py")}],                   # create's view: allowed
-        ["read", {"file_path": str(create_run / "brief.json")}],         # create's own run: refused
+        ["read", {"file_path": str(create_run / "brief.json")}],         # parent run: not "another run"
+        ["read", {"file_path": str(sibling / "facts.json")}],            # sibling run: refused
         ["write", {"file_path": str(run / run_confine.RECORD), "content": "{}"}],  # the record: refused
         ["write", {"file_path": str(run / "out.txt"), "content": "x"}],  # its own files
     ]
     seen = _fence(tmp_path, run, calls, run)
     assert [(name, args.get("file_path")) for name, args in seen["executed"]] == [
-        ("read", str(view / "ops.py")), ("write", str(run / "out.txt"))]
+        ("read", str(view / "ops.py")),
+        ("read", str(create_run / "brief.json")),
+        ("write", str(run / "out.txt"))]
     _log(run, {"tool": "bash", "arguments": {"command": f"cat {view}/ops.py"}, "cwd": str(run)})
     assert reach_scan.findings(run) == [], "reading create's view of the package is no finding"
 

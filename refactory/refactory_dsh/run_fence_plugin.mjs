@@ -156,6 +156,7 @@ export function apply(ctx, config) {
       }
       if (within(target, run) || allows(target)) continue
       for (let dir = target; ; dir = dirname(dir)) {
+        if (within(run, dir)) break
         if (isRun(dir)) {
           return `refactory-run-fence: ${raw} is inside another run's folder (${dir}); a mode `
             + `reads only its own run folder ${run} and the inputs it was given`

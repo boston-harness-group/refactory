@@ -202,6 +202,22 @@ def test_a_knob_outside_the_cases_input_is_refused(tmp_path, value):
         _loaded(tmp_path / "run")
 
 
+@pytest.mark.parametrize("value", [
+    "Python's // operator",
+    "https://example.com",
+    "12/17",
+    "use a/b syntax",
+])
+def test_inline_text_with_slashes_stays_text(tmp_path, value):
+    """Issue #1029: inline text that contains '/' but is not plausibly a path
+    must not be rejected. Only values starting with /, ~/, ./, ../ or equal
+    to '~' are treated as paths."""
+    _case(tmp_path / "run", "text", {"note": value})
+    cases = _loaded(tmp_path / "run")
+    assert len(cases) == 1
+    assert cases[0]["knobs"]["note"] == value
+
+
 @pytest.mark.parametrize("where", ["inside", "outside"])
 def test_a_link_in_a_case_is_refused_wherever_it_points(tmp_path, where):
     folder = _case(tmp_path / "run", "linked")

@@ -199,7 +199,7 @@ def _inside(path: Path, root: Path) -> bool:
 
 def _another_run(path: Path, run: Path) -> Path | None:
     for folder in (path, *path.parents):
-        if _inside(folder, run) or folder == run:
+        if _inside(folder, run) or _inside(run, folder):
             return None
         if any(_is_marker(folder / ".refactory" / name) for name in RUN_MARKERS):
             return folder
