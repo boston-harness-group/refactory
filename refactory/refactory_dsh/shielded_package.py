@@ -56,6 +56,8 @@ ROOT_ATTRIBUTE = "__refactory_package_root__"
 CARD_ITEM_ATTRIBUTE = "__refactory_card_item__"
 #: The most item fields a card takes from a shielded child, and the longest one.
 CARD_FIELDS, CARD_FIELD_CHARS = 64, 120
+#: The longest score line a shielded package's card may carry (`Task.objective`).
+CARD_OBJECTIVE_CHARS = 600
 #: Seconds a shielded child gets to import a package and answer.
 TIMEOUT_S = 300
 
@@ -314,12 +316,19 @@ def _checked_card_item(answer: Any) -> dict[str, Any]:
     The answer is the package's to forge, so anything else is refused."""
     item = answer.get("item") if isinstance(answer, dict) else None
     fields = item.get("fields") if isinstance(item, dict) and "fields" in item else ...
+    objective = item.get("objective") if isinstance(item, dict) else None
+    if objective is not None and not (isinstance(objective, str)
+                                      and 0 < len(objective) <= CARD_OBJECTIVE_CHARS
+                                      and objective.isprintable()):
+        raise RuntimeError("the package did not answer its card's score as a card takes it "
+                           f"(one line of at most {CARD_OBJECTIVE_CHARS} characters)")
+    score = {"objective": objective} if objective is not None else {}
     if fields is None or (isinstance(fields, str) and fields == "undeclared"):
-        return {"fields": fields}
+        return {"fields": fields, **score}
     if (isinstance(fields, list) and len(fields) <= CARD_FIELDS
             and all(isinstance(name, str) and 0 < len(name) <= CARD_FIELD_CHARS
                     and name.isprintable() for name in fields)):
-        return {"fields": list(fields)}
+        return {"fields": list(fields), **score}
     raise RuntimeError("the package did not answer its card's item fields as a card takes "
                        f"them (none, undeclared, or at most {CARD_FIELDS} one-line names "
                        f"of at most {CARD_FIELD_CHARS} characters)")

@@ -342,7 +342,8 @@ def test_a_mode_bound_to_its_packages_own_task_gets_its_card(tmp_path, monkeypat
     monkeypatch.chdir(tmp_path)
     cards, errors = package_contract.cards(registry.workspace_root(tmp_path) / NAME, NAME)
     assert errors == {}, errors
-    assert cards[f"{NAME}/chore"]["item"] == {"fields": ["question"]}, cards
+    assert cards[f"{NAME}/chore"]["item"] == {"fields": ["question"],
+                                              "objective": "undeclared"}, cards
 
 
 def test_the_check_holds_a_package_with_its_own_task_to_the_contract(tmp_path, monkeypatch):
@@ -484,6 +485,12 @@ def test_a_forged_answer_to_the_cards_item_fields_is_refused():
     for forged in FORGED:
         with pytest.raises(RuntimeError, match="did not answer its card's item fields"):
             _checked_card_item(forged)
+    # The score line (`Task.objective`) is the package's too: one printable line, bounded.
+    assert _checked_card_item({"item": {"fields": [], "objective": "1 when right"}}) == {
+        "fields": [], "objective": "1 when right"}
+    for objective in (["1"], "", "one\ntwo", "x" * 601):
+        with pytest.raises(RuntimeError, match="did not answer its card's score"):
+            _checked_card_item({"item": {"fields": [], "objective": objective}})
 
 
 def test_a_forged_answer_is_a_plain_card_error_and_a_good_one_is_asked_once(

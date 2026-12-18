@@ -277,6 +277,7 @@ class LiveMathTask(Task):
     """
 
     name = "livemath"
+    objective = "1 when the option the reply chooses is the correct choice, else 0"
     item_fields = ("question", "choices", "theorem_type")
     graded_files = ("answer.txt",)
     grader_fields = ("correct_choice", "label", "label_text", "theorem", "sketch")

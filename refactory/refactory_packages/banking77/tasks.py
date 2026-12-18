@@ -79,6 +79,8 @@ class Banking77Dataset(Dataset):
 
 class Banking77Task(Task):
     name = "banking77"
+    objective = ("1 when the reply names the item's intent label exactly (ignoring case "
+                 "and extra whitespace), else 0")
     graded_files = ("answer.txt",)
     item_fields = ("message",)
 

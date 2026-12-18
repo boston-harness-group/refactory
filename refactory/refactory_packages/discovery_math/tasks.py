@@ -353,6 +353,9 @@ class CirclePackingTask(Task):
     """Circle packing: 26 circles in the unit square, maximise sum of radii."""
 
     name = "circle_packing"
+    objective = ("the sum of the 26 radii in construction.json divided by the best known "
+                 "sum (2.6359830849); 0 when a circle leaves the unit square, two circles "
+                 "overlap (tolerance 1e-9) or the file is missing or malformed")
     item_fields = ("problem", "starting_program")
     graded_files = ("construction.json",)
     grader_fields: tuple[str, ...] = ()
@@ -369,6 +372,10 @@ class HeilbronnTask(Task):
     """Heilbronn: 13 points, maximise min triangle area / hull area."""
 
     name = "heilbronn"
+    objective = ("the smallest triangle area among the 13 points in construction.json, "
+                 "divided by the area of their convex hull, as a fraction of the best known "
+                 "ratio (0.030936889034895654); 0 when the points are invalid or the file "
+                 "is missing or malformed")
     item_fields = ("problem", "starting_program")
     graded_files = ("construction.json",)
     grader_fields: tuple[str, ...] = ()
@@ -389,6 +396,10 @@ class C2Task(Task):
     """
 
     name = "c2"
+    objective = ("C2 of the function in construction.json (its autoconvolution's squared "
+                 "L2 norm over that autoconvolution's L1 norm times its maximum) divided by "
+                 "the best known value (0.96359); 0 when the values are invalid or "
+                 "degenerate or the file is missing or malformed")
     item_fields = ("problem", "starting_program")
     graded_files = ("construction.json",)
     grader_fields: tuple[str, ...] = ()

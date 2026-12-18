@@ -33,6 +33,7 @@ Gives:
 
 Item:
   fields: numbers, numbers_str
+  score: 1 when the reply's arithmetic expression uses exactly the item's four numbers and equals 24, else 0
 
 Needs:
   model
@@ -79,7 +80,7 @@ in this checkout. A name that does not resolve exits with code 2 and says to run
 |---|---|
 | **takes** | Files and facts the mode needs from outside it. Each is marked required or optional, with a format when one is known. A file marked `[from item]` comes from the item being worked on. |
 | **gives** | Files the mode writes (with their format) and facts it produces. A file marked `[published]` is one the mode declares as an output in its `ports()`: the result another mode or a person should use. |
-| **item** | The item fields the mode reads when it runs once per item of a task. `(no data pass)` means it runs once, not per item. `undeclared` means its task does not list its item fields yet. Answer fields (the task's `grader_fields`) are never shown. |
+| **item** | The item fields the mode reads when it runs once per item of a task. `(no data pass)` means it runs once, not per item. `undeclared` means its task does not list its item fields yet. Answer fields (the task's `grader_fields`) are never shown. `score` is what one item's score measures, in the task's own words (its `objective`); the outer loop's optimizer is told it, and `undeclared` means the task does not say yet. |
 | **needs** | What the mode requires to run: `model` (it has agent steps), `tools` and `roles` for its agents, `network` (its package sets `NETWORK = True`), `secrets` (the keys its package asks for), and `writes_outside_workdir` (it changes a repository). Empty when it needs nothing. |
 | **scored** | `yes` when the mode has its own `score()`, so the outer loop can optimize it. Authoring modes such as create are not scored. |
 | **version** | The card format (`contract 1`) and a hash of everything above. Two cards with the same hash say the same thing. |

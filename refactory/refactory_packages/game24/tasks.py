@@ -239,6 +239,8 @@ def game24_scorer(item: dict[str, Any], output: ScorerOutput) -> Verdict:
 
 class Game24Task(Task):
     name = "game24"
+    objective = ("1 when the reply's arithmetic expression uses exactly the item's four "
+                 "numbers and equals 24, else 0")
     item_fields = ("numbers", "numbers_str")
     graded_files = ("answer.txt",)
 

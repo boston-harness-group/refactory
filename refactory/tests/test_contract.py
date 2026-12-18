@@ -185,6 +185,18 @@ class TestContractGeneration:
         assert isinstance(fields, list)
         assert "answer" not in fields
 
+    def test_item_states_the_tasks_score_or_says_it_is_undeclared(self, monkeypatch):
+        """The card says what one item's score measures (`Task.objective`): an outer loop
+        optimises it. A Task that does not say is shown as undeclared."""
+        c = Contract.from_mode(_ModeWithData, "test_pkg")
+        assert c.item["objective"] == "undeclared"
+        assert "  score: undeclared" in c.to_plain()
+        monkeypatch.setattr(_TestTask, "objective", "1 when the answer matches, else 0",
+                            raising=False)
+        c = Contract.from_mode(_ModeWithData, "test_pkg")
+        assert c.item["objective"] == "1 when the answer matches, else 0"
+        assert "  score: 1 when the answer matches, else 0" in c.to_plain()
+
     def test_item_undeclared_no_data_pass(self):
         c = Contract.from_mode(_ScoredMode, "test_pkg")
         assert c.item["fields"] is None

@@ -195,6 +195,8 @@ class Contract:
             lines.append("  (no data pass)")
         else:
             lines.append("  undeclared")
+        if self.item.get("objective"):
+            lines.append(f"  score: {self.item['objective']}")
         lines.append("")
 
         # Needs
@@ -326,10 +328,14 @@ def _derive_item(graph: Graph, mode_cls: type[Mode]) -> dict[str, Any]:
 
     item_fields_all: list[str] = []
     any_declared = False
+    objectives: list[str] = []
     for dn in data_nodes:
         task_cls = _task_class(dn.task_ref)
         if task_cls is None:
             continue
+        objective = str(getattr(task_cls, "objective", "") or "").strip()
+        if objective and objective not in objectives:
+            objectives.append(objective)
         if any("item_fields" in c.__dict__ for c in task_cls.__mro__
                if c is not Task):
             any_declared = True
@@ -337,11 +343,13 @@ def _derive_item(graph: Graph, mode_cls: type[Mode]) -> dict[str, Any]:
         grader = set(getattr(task_cls, "grader_fields", ()) or ())
         item_fields_all.extend(f for f in declared if f not in grader)
 
+    # What one item's score measures (`Task.objective`): what an outer loop optimises.
+    score = {"objective": " ".join(objectives) or "undeclared"}
     if item_fields_all:
-        return {"fields": list(dict.fromkeys(item_fields_all))}
+        return {"fields": list(dict.fromkeys(item_fields_all)), **score}
     if any_declared:
-        return {"fields": []}
-    return {"fields": "undeclared"}
+        return {"fields": [], **score}
+    return {"fields": "undeclared", **score}
 
 
 def _derive_needs(

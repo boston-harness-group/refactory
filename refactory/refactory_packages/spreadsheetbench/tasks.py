@@ -180,6 +180,9 @@ class SpreadsheetBenchTask(Task):
     """
 
     name = "spreadsheetbench"
+    #: SkillOpt's grade (`_grade`), in plain words: the optimizer's objective.
+    objective = ("1 when every cell at the item's answer position in the output workbook "
+                 "holds the gold workbook's value, else 0; a missing output scores 0")
     item_fields = ("instruction", "instruction_type", "answer_position",
                    "answer_sheet", "data_position",
                    "spreadsheet_path", "answer_position_eval", "task_type",
