@@ -1114,6 +1114,24 @@ def work(ctx):
 '''
 
 
+def test_long_text_inputs_cover_optional_text_settings_declared_first():
+    """An optional text setting (not in ``requires_input``) gets a long-text case too, and
+    the declared inputs come first so the case cap cannot drop one of them.
+
+    Mutation: intersect with the declared inputs again → ``fix_patch`` is missing → fails."""
+    class Ctx:
+        def read_json(self, name, default=None):
+            return {"requires_input": ["target", "bug"]} if name == "brief.json" else default
+
+        def knob(self, name, default=""):
+            return default
+
+    described = {"knobs": ["bug", "fix_patch", "model", "rounds", "target"],
+                 "str_knobs": ["bug", "fix_patch", "model", "target", "stale"]}
+    assert platform_cases.long_text_inputs(Ctx(), described) == [
+        "bug", "target", "fix_patch", "model"]
+
+
 def test_long_text_crashes_package_is_a_finding(tmp_path, monkeypatch, cases_root):
     """A package whose ops code does ``Path(value).is_file()`` without catching OSError
     crashes on long multi-line text. The long-text platform case finds it.

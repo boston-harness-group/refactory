@@ -625,8 +625,9 @@ _LONG_TEXT_VALUE = ("input text for long-text check " + "x" * 230 + "\n"
 
 
 def long_text_inputs(ctx: Any, described: dict[str, Any] | None) -> list[str]:
-    """Declared input knobs of kind ``str``: they accept text, so their code must
-    handle a value that is not a valid file path without crashing."""
+    """Every text setting (knob of kind ``str``) a person can set, optional ones too: its
+    code must handle a value that is not a valid file path without crashing. The declared
+    inputs come first, so the case cap never drops one of them for another setting."""
     if not described:
         return []
     from refactory_dsh import create_ops
@@ -634,8 +635,8 @@ def long_text_inputs(ctx: Any, described: dict[str, Any] | None) -> list[str]:
     brief = ctx.read_json("brief.json", {}) or {}
     declared = set(brief.get("requires_input")
                    or create_ops.declared_inputs(ctx.knob("requires_input", "")))
-    str_knobs = set(described.get("str_knobs") or ())
-    return sorted(declared & str_knobs & set(described.get("knobs") or ()))
+    text = set(described.get("str_knobs") or ()) & set(described.get("knobs") or ())
+    return sorted(text & declared) + sorted(text - declared)
 
 
 #: A Python exception line at the end of a traceback, optionally prefixed by pytest's
