@@ -1624,3 +1624,43 @@ def test_long_text_tests_each_input_separately(tmp_path, monkeypatch, cases_root
         "target case should pass (mode catches OSError on target)"
     assert lt_statuses.get("long text (bug)") == "finding", \
         "bug case should be a finding (uncaught OSError on bug)"
+
+
+@pytest.mark.parametrize("described, status", [
+    (None, "inconclusive"),
+    ({"knobs": ["n"], "str_knobs": []}, "inconclusive"),  # a stored describe without inputs
+    ({"knobs": ["n"], "str_knobs": [], "inputs": []}, "not_applicable"),
+])
+def test_long_text_is_inconclusive_when_the_modes_text_inputs_are_unknown(
+        tmp_path, monkeypatch, described, status):
+    """A mode that could not be described (or a reused description without its inputs)
+    has unknown text inputs: the long-text case could not run, and says so, rather than
+    claiming no input the mode takes is a text setting.
+
+    Mutation: drop the ``unknown`` test in `run` → the first two record not_applicable."""
+    from refactory_dsh import create_ops
+
+    monkeypatch.setattr(create_ops, "run_adversarial", lambda _ctx, **_kw: None)
+    monkeypatch.setattr(create_ops, "_smoke_samples", lambda _ctx: {})
+    monkeypatch.setattr(platform_cases, "cases_root", lambda _workdir: tmp_path / "cases")
+    monkeypatch.setattr(platform_cases, "first_plan", lambda _samples: ([], {}))
+
+    class Ctx:
+        workdir = tmp_path
+        facts = {"name": "unknown"}
+
+        def knob(self, name, default=None):
+            return default
+
+        def read_json(self, name, default=None):
+            return default
+
+        def write_json(self, _name, _payload):
+            return None
+
+    ran = platform_cases.run(Ctx(), project=None, guard=tmp_path / "guard",
+                             identifier="unknown/tool", described=described, agent_nodes=None)
+    receipt = platform_cases.judge(Ctx(), ran, smoke_score=1.0)
+    [row] = [c for c in receipt["cases"] if c["family"] == platform_cases.LONG_TEXT]
+    assert row["status"] == status, row
+    assert row["ran"] is False

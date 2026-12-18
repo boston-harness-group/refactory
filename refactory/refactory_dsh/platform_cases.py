@@ -840,13 +840,8 @@ def run(ctx: Any, *, project: Path | None, guard: Path, identifier: str, describ
     def group(cases: list[dict[str, Any]], window: str) -> dict[str, Any] | None:
         if not cases:
             return None
-        # Long-text cases use a text value, not a real file input; their
-        # input-guard window must not sit under the check's guard directory,
-        # or it interferes with the check's window-damage detection.
-        lt_only = all(c.get("family") == LONG_TEXT for c in cases)
-        case_guard = Path(root) / window if lt_only else guard / window
         return create_ops.run_adversarial(
-            ctx, project=project, guard=case_guard, identifier=identifier,
+            ctx, project=project, guard=guard / window, identifier=identifier,
             described=described, check_input=False, agent_nodes=agent_nodes, cases=cases,
             prepare=lambda entry, copies: prepare_case(entry, copies, markers),
             output_root=root / window, receipt_name=RECEIPT, timeout_s=bound)
@@ -892,12 +887,19 @@ def run(ctx: Any, *, project: Path | None, guard: Path, identifier: str, describ
                  for family in pair], WINDOWS[1])
         first_ran, first_reached, first_exc = first.result()
         reached = [*first_reached, *holds_reached]
-        lt_skip = {} if lt_inputs or LONG_TEXT in said else {LONG_TEXT: "no input the mode takes is a text setting"}
+        # Without the mode's description its text inputs are unknown: the case could not
+        # run, which is not the same as having no input to run it on.
+        unknown = not described or not {"str_knobs", "inputs"} <= set(described)
+        lt_skip = ({} if lt_inputs or LONG_TEXT in said or unknown
+                   else {LONG_TEXT: "no input the mode takes is a text setting"})
+        lt_unrun = ({LONG_TEXT: "the mode could not be described up front, so its text "
+                                "inputs are unknown"}
+                    if unknown and not lt_inputs and LONG_TEXT not in said else {})
         ran = {"token": markers.joined, "markers": markers, "root": str(root),
                "first": first_ran, "holds": holds,
                "own": written_lines(patch.read_text(errors="replace")) if patch else {},
                "declared": said, "timeout_s": bound, "sample_elapsed_s": measured,
-               "reached": reached,
+               "reached": reached, "unrun": lt_unrun,
                "skipped": {**skipped_first, **lt_skip,
                            **({HOLDS: skipped, NOISY_HOLDS: skipped} if skipped else {})}}
         if reached:
@@ -990,6 +992,8 @@ def judge(ctx: Any, ran: dict[str, Any] | None, *, smoke_score: Any,
     cases += [{"family": family, "name": family.replace("_", " "), "status": "not_applicable",
                "reason": why, "ran": False} for family, why in (ran.get("skipped") or {}).items()
               if family not in (ran.get("declared") or {})]
+    cases += [{"family": family, "name": family.replace("_", " "), "status": "inconclusive",
+               "reason": why, "ran": False} for family, why in (ran.get("unrun") or {}).items()]
     cases += [{"family": family, "name": family.replace("_", " "),
                "status": "declared_not_applicable", "reason": why, "ran": False}
               for family, why in (ran.get("declared") or {}).items()]
@@ -1004,7 +1008,8 @@ def judge(ctx: Any, ran: dict[str, Any] | None, *, smoke_score: Any,
                        message=timeout_message(bound, measured))
     findings = [case for case in cases if case["status"] == "finding"]
     if findings:
-        receipt["reason"] = "; ".join(f"{case['family'].replace('_', ' ')}: {case['reason']}"
+        receipt["reason"] = "; ".join(f"{case.get('name') or case['family'].replace('_', ' ')}: "
+                                      f"{case['reason']}"
                                       for case in findings)
     if reached:
         # The reach takes precedence in the stage's status, but the cases' verdicts stay
