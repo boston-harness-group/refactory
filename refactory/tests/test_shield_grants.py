@@ -190,3 +190,66 @@ def test_stdin_reaches_the_command(tmp_path):
         input="hi\n", capture_output=True, text=True, timeout=120, env=_env())
     assert done.returncode == 0, done.stderr
     assert "hi" in done.stdout, done.stdout
+
+
+# ---------------------------------------------------------------------------
+# 5. INT sent to the shield stops the command.
+# ---------------------------------------------------------------------------
+
+def test_int_sent_to_the_shield_stops_the_command(tmp_path):
+    """bash starts background jobs with INT ignored; the shield must give INT back to
+    the command so an interrupt (run.py forwards INT to the shield) still stops it."""
+    launcher = tmp_path / "landlock-run"
+    launcher.write_text(
+        "#!/bin/bash\n"
+        "while [ \"$1\" != -- ]; do shift; done; shift\n"
+        "exec \"$@\"\n")
+    launcher.chmod(0o755)
+    run, covered, home = _make_dirs(tmp_path)
+    code = "import time; print('ready', flush=True); time.sleep(60)"
+    proc = subprocess.Popen(
+        _shield_cmd(launcher, covered, run, home, sys.executable, "-c", code),
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=_env())
+    readable, _, _ = select.select([proc.stdout], [], [], 10)
+    if not readable:
+        proc.kill()
+        proc.wait()
+        pytest.fail("command did not print 'ready' within 10 s")
+    assert b"ready" in proc.stdout.readline()
+    proc.send_signal(signal.SIGINT)
+    try:
+        _, stderr = proc.communicate(timeout=20)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.communicate()
+        pytest.fail("INT did not stop the command")
+    assert proc.returncode != 0
+    assert b"KeyboardInterrupt" in stderr, stderr.decode()
+
+
+# ---------------------------------------------------------------------------
+# 6. A command that empties its temporary folder is not run again.
+# ---------------------------------------------------------------------------
+
+def test_a_command_that_empties_its_temporary_folder_runs_once(tmp_path):
+    """The marker must not depend on a file the command can delete: a command that
+    clears $TMPDIR and fails is still known to have started, and runs once."""
+    calls = tmp_path / "calls"
+    ran = tmp_path / "ran"
+    tmp = tmp_path / "tmp"
+    tmp.mkdir()
+    launcher = tmp_path / "landlock-run"
+    launcher.write_text(
+        "#!/bin/bash\n"
+        f"echo x >> {calls}\n"
+        "while [ \"$1\" != -- ]; do shift; done; shift\n"
+        "exec \"$@\"\n")
+    launcher.chmod(0o755)
+    run, covered, home = _make_dirs(tmp_path)
+    cmd = f'echo x >> {ran}; rm -f "$TMPDIR"/*; exit 3'
+    done = subprocess.run(
+        _shield_cmd(launcher, covered, run, home, "/bin/sh", "-c", cmd),
+        capture_output=True, text=True, timeout=120, env={**_env(), "TMPDIR": str(tmp)})
+    assert done.returncode == 3, done.stderr
+    assert len(ran.read_text().splitlines()) == 1
+    assert len(calls.read_text().splitlines()) == 1
