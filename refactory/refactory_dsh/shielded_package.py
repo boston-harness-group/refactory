@@ -309,20 +309,49 @@ def also_from(folder: Path | str) -> Iterator[None]:
 
 
 def _checked_card_item(answer: Any) -> dict[str, Any]:
-    """A child's answer to ``card_item`` as the card takes it: ``{"fields": ...}`` and
-    nothing else, the fields none, undeclared, or a short list of short one-line names.
-    The answer is the package's to forge, so anything else is refused."""
+    """A child's answer to ``card_item`` as the card takes it: ``{"fields": ...,
+    "objective": ...}`` and nothing else. The fields are none, undeclared, or a short
+    list of short one-line names; the objective is none or what the mode's Tasks declare
+    (`objective.Declaration.to_dict`), held to a declaration's own bounds (names that are
+    identifiers, one-line texts, known directions: `objective.from_dict`) and to at most
+    ``CARD_FIELDS`` names in all. The answer is the package's to forge, so anything else
+    is refused."""
     item = answer.get("item") if isinstance(answer, dict) else None
     fields = item.get("fields") if isinstance(item, dict) and "fields" in item else ...
+    declared = _checked_card_objective(answer.get("objective") if isinstance(answer, dict)
+                                       else None)
     if fields is None or (isinstance(fields, str) and fields == "undeclared"):
-        return {"fields": fields}
+        return {"fields": fields, "objective": declared}
     if (isinstance(fields, list) and len(fields) <= CARD_FIELDS
             and all(isinstance(name, str) and 0 < len(name) <= CARD_FIELD_CHARS
                     and name.isprintable() for name in fields)):
-        return {"fields": list(fields)}
+        return {"fields": list(fields), "objective": declared}
     raise RuntimeError("the package did not answer its card's item fields as a card takes "
                        f"them (none, undeclared, or at most {CARD_FIELDS} one-line names "
                        f"of at most {CARD_FIELD_CHARS} characters)")
+
+
+def _checked_card_objective(answer: Any) -> dict[str, Any] | None:
+    """A child's answer for what its mode's score measures, as the card and the outer loop
+    take it: none, or a declaration that reads back whole (`objective.from_dict`) and names
+    at most ``CARD_FIELDS`` metrics, components, constraints and limits. Refused otherwise."""
+    from refactory_dsh import objective
+
+    if answer is None:
+        return None
+    try:
+        declared = objective.from_dict(answer)
+        if declared is None:
+            raise objective.ObjectiveError("it is empty")
+        names = (len(declared.metrics) + len(declared.components())
+                 + len(declared.constraints) + len(declared.objective.limits))
+        if names > CARD_FIELDS:
+            raise objective.ObjectiveError(f"it names {names} metrics, components, "
+                                           f"constraints and limits (at most {CARD_FIELDS})")
+    except (objective.ObjectiveError, TypeError, AttributeError, ValueError) as exc:
+        raise RuntimeError("the package did not answer what its score measures as a card "
+                           f"takes it: {exc}").with_traceback(None) from None
+    return declared.to_dict()
 
 
 # ── nothing imports it here by another road ───────────────────────────────────
@@ -743,9 +772,13 @@ def _answer(request: dict[str, Any]) -> dict[str, Any]:
                 "modes": modes}
     cls = package.mode(request["mode"])
     if request["do"] == "card_item":
+        from refactory_dsh import objective
         from refactory_dsh.nn.contract import _derive_item
 
-        return {"item": _derive_item(cls().graph(), cls)}
+        mode = cls()
+        declared = objective.of_mode(cls, mode.state_dict())
+        return {"item": _derive_item(mode.graph(), cls),
+                "objective": declared.to_dict() if declared is not None else None}
     if request["do"] == "score":
         return {"score": float(cls(state=request["state"]).score(request["result"]))}
     if request["do"] == "invariant":

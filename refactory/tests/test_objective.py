@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -395,3 +396,120 @@ def test_a_record_with_no_verdict_carries_no_metrics():
     failed = items.make_item_record("a", None, error=RuntimeError("boom"), task=_Graded())
     assert failed["score"] == 0.0 and "metrics" not in failed and "components" not in failed
     assert items.make_item_record("a", None, task=_Graded()) is None
+
+
+# ── the contract card ──────────────────────────────────────────────────────
+
+
+class _CardGraded(Task):
+    name = "objective_card_task"
+    metrics = {"acc": ACC, "err": ERR}
+    constraints = {"valid": "the answer parses"}
+    objective = Objective("acc", {"err": 2.0, "time": 30})
+
+
+task_module.register_task(_CardGraded.name, _CardGraded)
+
+
+class _CardMode(nn.Mode):
+    name = "objective_card"
+
+    def build(self) -> nn.Graph:
+        return _graph(_CardGraded.name)
+
+    def score(self, run: nn.RunResult) -> float:
+        return 0.0
+
+
+class _CardUndeclared(_CardMode):
+    name = "objective_card_undeclared"
+
+    def build(self) -> nn.Graph:
+        return _graph("")
+
+
+class _CardOwn(_CardUndeclared):
+    name = "objective_card_own"
+    metrics = {"best": Metric("the best value the run found", "maximize")}
+
+
+class _CardUnscored(nn.Mode):
+    name = "objective_card_unscored"
+    unscored_reason = "it writes a file"
+
+    def build(self) -> nn.Graph:
+        return _graph("")
+
+
+def test_the_card_shows_metrics_constraints_and_the_objective():
+    from refactory_dsh.nn.contract import Contract
+
+    card = Contract.from_mode(_CardMode, "pack")
+    assert card.to_dict()["metrics"] == {
+        "acc": {"direction": "maximize", "components": ["format", "value"]},
+        "err": {"direction": "minimize", "components": []}}
+    assert card.to_dict()["constraints"] == ["valid"]
+    assert card.to_dict()["objective"] == {"primary": "acc", "limits": {"err": 2.0, "time": 30}}
+    assert ("Scored: yes\n\n"
+            "Metrics:\n  acc: maximize (components: format, value)\n  err: minimize\n\n"
+            "Constraints:\n  valid\n\n"
+            "Objective:\n  maximize acc; limits: err 2, time 30\n\n"
+            "Version: ") in card.to_plain()
+    own = Contract.from_mode(_CardOwn, "pack")
+    assert ("Metrics:\n  best: maximize\n\nConstraints:\n  (none)\n\n"
+            "Objective:\n  maximize best; no limits\n") in own.to_plain()
+
+
+def test_a_scored_mode_that_declares_nothing_says_so_and_an_unscored_one_says_nothing():
+    from refactory_dsh.nn.contract import Contract
+
+    undeclared = Contract.from_mode(_CardUndeclared, "pack")
+    assert "Scored: yes\n\nMetrics:\n  undeclared\n\nVersion: " in undeclared.to_plain()
+    assert not {"metrics", "constraints", "objective"} & set(undeclared.to_dict())
+    unscored = Contract.from_mode(_CardUnscored, "pack")
+    assert "Metrics:" not in unscored.to_plain() and "Objective:" not in unscored.to_plain()
+
+
+def test_what_is_declared_is_part_of_the_cards_hash_and_its_change_is_classified():
+    import dataclasses
+
+    from refactory_dsh.nn import contract
+
+    card = contract.Contract.from_mode(_CardMode, "pack")
+
+    def with_measures(**changes: Any) -> Any:
+        return dataclasses.replace(card, measures={**card.measures, **changes})
+
+    canonical = contract._canonical(card.mode_id, card.takes, card.gives, card.item,
+                                    card.needs, card.scored)
+    assert not {"metrics", "constraints", "objective"} & set(canonical), (
+        "a card that declares nothing hashes as it did")
+    declared = contract._canonical(card.mode_id, card.takes, card.gives, card.item,
+                                   card.needs, card.scored, card.measures)
+    assert declared["objective"] == card.measures["objective"] and declared != canonical
+    assert contract.classify(card, card) == ("same", [])
+    limits = with_measures(objective={"primary": "acc", "limits": {}})
+    assert contract.classify(card, limits) == (
+        "compatible", ["declared metrics, constraints or limits changed"])
+    other = with_measures(objective={"primary": "f1", "limits": {}})
+    assert contract.classify(card, other) == ("breaking", ["primary metric changed: acc -> f1"])
+
+
+def test_a_shielded_modes_declaration_is_read_behind_the_shield(monkeypatch):
+    """The stand-in answers what its package's Tasks declare; the card and the outer loop
+    both take it from there, never by importing the Task here."""
+    from refactory_dsh.nn.contract import Contract
+    from refactory_dsh.shielded_package import CARD_ITEM_ATTRIBUTE
+
+    declared = objective.declaration(_CardGraded)
+    answer = {"fields": ["question"], "objective": declared.to_dict()}
+    shielded = type("Shielded", (_CardMode,), {
+        "name": "objective_card_shielded",
+        "build": lambda self: _graph("refactory_packages.nowhere.tasks:Hidden"),
+        CARD_ITEM_ATTRIBUTE: classmethod(lambda cls: dict(answer))})
+    assert objective.of_mode(shielded, shielded().state_dict()) == declared
+    card = Contract.from_mode(shielded, "pack")
+    assert card.item == {"fields": ["question"]}
+    assert card.measures == objective.card(declared)
+    answer["objective"] = None
+    assert objective.of_mode(shielded, shielded().state_dict()) is None
