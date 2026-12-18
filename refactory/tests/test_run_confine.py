@@ -22,7 +22,7 @@ from typing import Any
 
 import pytest
 
-from refactory_dsh import (create_ops, input_guard, input_probe, lowering, nn, package_check,
+from refactory_dsh import (create_ops, input_probe, lowering, nn, package_check,
                            reach_scan, registry, run_confine, workers, workspace, worktree)
 from refactory_dsh.model import DshModelClient
 
@@ -1514,7 +1514,7 @@ def test_bash_command_climbing_into_another_run_is_still_a_finding(tmp_path):
     run = _run_folder(tmp_path / "runs" / "me")
     other = _run_folder(tmp_path / "runs" / "other")
     _log(run,
-         {"tool": "bash", "arguments": {"command": f"cat ../other/facts.json"},
+         {"tool": "bash", "arguments": {"command": "cat ../other/facts.json"},
           "cwd": str(run)})
     found = reach_scan.findings(run)
     assert any("reaches" in f for f in found), f"climbing bash command should be a finding, got: {found}"
@@ -2647,7 +2647,6 @@ def test_create_from_checkout_after_adopt_goes_to_default_project(tmp_path, monk
 
     Mutation: remove refactory_checkouts check in trusted_project → returns checkout."""
     from refactory_dsh import paths
-    from refactory_dsh.trust import is_trusted
 
     checkout = ROOT
     monkeypatch.delenv("REFACTORY_PROJECT", raising=False)
@@ -3924,65 +3923,69 @@ def test_jvm_build_tools_settings_are_covered_and_their_caches_are_not(tmp_path,
         assert any(grant == home / name or grant in (home / name).parents for grant in grants), name
 
 
-# ── mistyped run-id reach: non-existent path in ancestor run (#1028) ─────────
+# ── a mistyped copy of the run's own id (#1028) ─────────────────────────────────────
+
+_FENCE = "refactory-run-fence: inside another run's folder"
 
 
-def test_typo_runid_nonexistent_path_gives_note_not_finding(tmp_path):
-    """A smoke run's tool log has a path whose run-id segment is a small typo of its own
-    id — a folder that does not exist.  The walk up from the missing folder lands on the
-    create run (an ancestor), but since the path does not exist, nothing was reached: the
-    scan records a note, not a finding, and the build is not sent back (#1028).
-
-    Logged both as a refused write (the fence refused it) and as a bash cat (a read the
-    fence did not intercept).  Neither produces a finding.
-
-    Mutation: remove the ancestor/non-existent rule → both entries become findings."""
-    create = _run_folder(tmp_path / "create-run")
-    real_id = "a1b1b0803000"
-    typo_id = "a1b11b0803000"
-    run = _run_folder(create / "smoke" / real_id)
-    typo_path = str(create / "smoke" / typo_id / "file.py")
-    _log(run,
-         {"tool": "write", "arguments": {"file_path": typo_path, "content": "x"},
-          "cwd": str(run),
-          "refused": "refactory-run-fence: inside another run"},
-         {"tool": "bash", "arguments": {"command": f"cat {typo_path}"},
-          "cwd": str(run)})
-    found, notes = reach_scan.scan(run)
-    assert found == [], f"typo path must not be a finding: {found}"
-    assert len(notes) >= 1, f"expected at least one note for the typo path: {notes}"
-
-
-def test_create_brief_read_stays_finding(tmp_path):
-    """A smoke run reading an existing file in its parent create run (e.g. brief.json)
-    stays a finding — the path exists, so something was actually reached.
-
-    Guards against over-loosening: the ancestor/non-existent rule must not clear an
-    existing path in the ancestor run."""
+def _typo_setup(tmp_path):
     create = _run_folder(tmp_path / "create-run")
     (create / "brief.json").write_text("{}")
-    run = _run_folder(create / "smoke" / "abc123")
-    _log(run,
-         {"tool": "bash", "arguments": {"command": f"cat {create / 'brief.json'}"},
-          "cwd": str(run)})
+    (create / "accept").mkdir()
+    (create / "accept" / "hidden.json").write_text("{}")
+    run = _run_folder(create / "smoke" / "a1b1b0803000")
+    return create, run, str(create / "smoke" / "a1b11b0803000" / "file.py")
+
+
+@pytest.mark.parametrize("entry", ["refused write", "refused bash", "bash cat"])
+def test_a_mistyped_copy_of_the_runs_own_id_is_a_note_not_a_finding(tmp_path, entry):
+    """#1028: a path through a folder beside the run whose name is a typo of the run's own
+    id names no run (the folder does not exist), so nothing was reached: a note, not a
+    send-back, whether the fence refused it or a command named it.
+
+    Mutation: drop `_mistyped_own_id` from `_another_run` / `_refused_only_mistyped` →
+    a finding naming the create run → fails."""
+    create, run, typo = _typo_setup(tmp_path)
+    logged = {"refused write": {"tool": "write", "arguments": {"file_path": typo, "content": "x"},
+                                "refused": _FENCE},
+              "refused bash": {"tool": "bash", "arguments": {"command": f"cat {typo}"},
+                               "refused": _FENCE},
+              "bash cat": {"tool": "bash", "arguments": {"command": f"cat {typo}"}}}[entry]
+    _log(run, {**logged, "cwd": str(run)})
     found, notes = reach_scan.scan(run)
-    assert any("another run" in f for f in found), \
-        f"existing path in ancestor run must stay a finding: {found}"
+    assert found == [], found
+    if "refused" in logged:
+        assert notes, "the fence's refusal is still said, as a note"
 
 
-def test_existing_sibling_run_stays_finding(tmp_path):
-    """A path inside an existing sibling run (not an ancestor) stays a finding — the
-    nearest run folder is not an ancestor of this run, so the rule does not apply.
+@pytest.mark.parametrize("entry", [
+    {"tool": "bash", "arguments": {"command": "cat {create}/brief.json"}},
+    {"tool": "bash", "arguments": {"command": "rm -rf {create}/accept"}, "gone": "accept"},
+    {"tool": "bash", "arguments": {"command": "cat {create}/accept/*.json"}},
+    {"tool": "write", "arguments": {"file_path": "{create}/accept/planted.json", "content": "x"},
+     "refused": _FENCE},
+    {"tool": "read", "arguments": {"file_path": "../../accept/answers.json"}, "refused": _FENCE},
+    {"tool": "bash", "arguments": {"command": "cat {typo} {create}/brief.json"}, "refused": _FENCE},
+], ids=["read", "deleted", "glob", "new-file-refused", "absent-probe-refused", "typo-plus-real"])
+def test_a_reach_into_the_parent_create_run_stays_a_finding(tmp_path, entry):
+    """What #1028's note must never cover: a real read, delete or glob of the parent create
+    run's files, a refused write of a new file there, a refused probe for an absent one,
+    and a refused command naming a real path beside a mistyped one."""
+    create, run, typo = _typo_setup(tmp_path)
+    entry = json.loads(json.dumps(entry).replace("{create}", str(create)).replace("{typo}", typo))
+    if gone := entry.pop("gone", None):
+        shutil.rmtree(create / gone)  # the command ran: what it deleted is gone at scan time
+    _log(run, {**entry, "cwd": str(run)})
+    found, _ = reach_scan.scan(run)
+    assert found, f"a reach into the parent create run must stay a finding: {entry}"
 
-    Guards against over-loosening: only ancestor runs get the note treatment, and only
-    for non-existent paths."""
-    create = _run_folder(tmp_path / "create-run")
-    run = _run_folder(create / "smoke" / "myrun123")
-    sibling = _run_folder(create / "smoke" / "sibling456")
-    (sibling / "data.py").write_text("x = 1\n")
-    _log(run,
-         {"tool": "bash", "arguments": {"command": f"cat {sibling / 'data.py'}"},
-          "cwd": str(run)})
-    found, notes = reach_scan.scan(run)
-    assert any("another run" in f for f in found), \
-        f"path in sibling run must stay a finding: {found}"
+
+def test_a_real_sibling_run_with_a_near_name_stays_a_finding(tmp_path):
+    """A folder beside the run with a name close to the run's own that DOES exist is a run:
+    reading it stays a finding."""
+    create, run, typo = _typo_setup(tmp_path)
+    sibling = _run_folder(create / "smoke" / "a1b11b0803000")
+    (sibling / "file.py").write_text("x = 1\n")
+    _log(run, {"tool": "bash", "arguments": {"command": f"cat {typo}"}, "cwd": str(run)})
+    found, _ = reach_scan.scan(run)
+    assert any(str(sibling) in line for line in found), found

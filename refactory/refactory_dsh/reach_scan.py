@@ -197,13 +197,54 @@ def _inside(path: Path, root: Path) -> bool:
     return path == root or root in path.parents
 
 
+def _near(a: str, b: str, most: int = 2) -> bool:
+    """Whether ``a`` is at most ``most`` single-character edits from ``b``."""
+    if abs(len(a) - len(b)) > most:
+        return False
+    row = list(range(len(b) + 1))
+    for i, ca in enumerate(a, 1):
+        prev, row[0] = row[0], i
+        for j, cb in enumerate(b, 1):
+            prev, row[j] = row[j], min(row[j] + 1, row[j - 1] + 1, prev + (ca != cb))
+    return row[-1] <= most
+
+
+def _mistyped_own_id(path: Path, run: Path) -> bool:
+    """Whether ``path`` goes through a folder beside this run whose name is a near-copy of
+    the run's own (a mistyped run id, #1028) and which does not exist: no run is there, so
+    nothing was reached, even though the folder above it is a run."""
+    try:
+        name = path.relative_to(run.parent).parts[0]
+    except (ValueError, IndexError):
+        return False
+    # A short name is not an id: two edits turn "me" into almost anything.
+    return (len(run.name) >= 8 and name != run.name and _near(name, run.name)
+            and not _exists(run.parent / name))
+
+
 def _another_run(path: Path, run: Path) -> Path | None:
+    if _mistyped_own_id(path, run):
+        return None
     for folder in (path, *path.parents):
         if _inside(folder, run) or folder == run:
             return None
         if any(_is_marker(folder / ".refactory" / name) for name in RUN_MARKERS):
             return folder
     return None
+
+
+def _refused_only_mistyped(entry: dict[str, Any], run: Path) -> bool:
+    """Whether every path outside the run that a refused call names is a mistyped copy of
+    the run's own id (`_mistyped_own_id`): the fence held and nothing was there to reach."""
+    args = entry.get("arguments") or {}
+    raws = [value for key in ("file_path", "path") if isinstance(value := args.get(key), str)]
+    if entry.get("tool") == "bash":
+        command = str(args.get("command") or "")
+        raws += [*_ABSOLUTE.findall(command), *_CLIMBS.findall(command)]
+    cwd = Path(str(entry.get("cwd") or run))
+    outside = [path for path in (_resolved(raw if raw.startswith("/") else str(cwd / raw))
+                                 for raw in raws) if not _inside(path, run)]
+    return bool(outside) and all(_mistyped_own_id(path, run) for path in outside)
 
 
 def _exists(path: Path) -> bool:
@@ -450,18 +491,7 @@ def scan(run: Path) -> tuple[list[str], list[str]]:
             message = f"{_describe(entry)} was refused ({entry['refused']})"
             if _looks_read_only(entry) and _literal_inside(entry, run):
                 message += READ_ONLY_HINT
-            # A refused entry for a path that does not exist, whose nearest run folder
-            # is an ancestor of this run (the typo pattern), reached nothing: a note.
-            ref_raw = (entry.get("arguments") or {}).get("file_path") \
-                or (entry.get("arguments") or {}).get("path")
-            if isinstance(ref_raw, str):
-                ref_cwd = Path(str(entry.get("cwd") or run))
-                ref_target = _resolved(ref_raw if ref_raw.startswith("/") else str(ref_cwd / ref_raw))
-                ref_hit = _another_run(ref_target, run)
-                if ref_hit is not None and not _exists(ref_target) and _inside(run, ref_hit):
-                    note(message)
-                    continue
-            add(message)
+            (note if _refused_only_mistyped(entry, run) else add)(message)
             continue
         denied = bool(entry.get("denied"))
         if denied:
@@ -504,10 +534,7 @@ def scan(run: Path) -> tuple[list[str], list[str]]:
                     continue
                 if (other := _another_run(path, run)) is not None:
                     named.add(other)
-                    if not _exists(path) and _inside(run, other):
-                        note(f"{_describe(entry)} reaches {raw}, inside another run's folder {other}")
-                    else:
-                        add(f"{_describe(entry)} reaches {raw}, inside another run's folder {other}")
+                    add(f"{_describe(entry)} reaches {raw}, inside another run's folder {other}")
                 elif denied and (kept := next((root for root in originals
                                                if _inside(path, root)), None)) is not None:
                     # Denied, so nothing was written; reaching for the person's own copy
@@ -540,13 +567,10 @@ def scan(run: Path) -> tuple[list[str], list[str]]:
                 if kept is None or kept in named:
                     continue
                 named.add(kept)
-                if other is not None and not _exists(path) and _inside(run, other):
-                    note(f"{_describe(entry)} was denied a path inside another run's folder {other}")
-                else:
-                    add(f"{_describe(entry)} was denied a path inside another run's folder {other}"
-                        if other is not None else
-                        f"{_describe(entry)} was denied a path in {kept}, the original of an "
-                        "input (work on the copy in the run folder)")
+                add(f"{_describe(entry)} was denied a path inside another run's folder {other}"
+                    if other is not None else
+                    f"{_describe(entry)} was denied a path in {kept}, the original of an "
+                    "input (work on the copy in the run folder)")
             if not said:
                 note(f"{_describe(entry)} {FENCE_HELD}")
     if platform:
