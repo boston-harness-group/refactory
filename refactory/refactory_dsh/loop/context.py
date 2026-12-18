@@ -159,6 +159,8 @@ class _ContextMixin:
             step_routes=(self.optimizer.step_routes.offered()
                          if getattr(self.optimizer, "step_routes", None) is not None else {}),
             time_facts=self._time_facts(board),
+            task_objective=self._task_objective()[0],
+            scored_measures=self._task_objective()[1],
             summary=self._summary_data(board),
             flip_items=self._flip_items() if self.config.analysts else [],
             proposal_targets=self._proposal_targets() if self.config.analysts else [],
@@ -964,9 +966,22 @@ class _ContextMixin:
         optimizer request says it."""
         from refactory_dsh.optim.base import objective_with_policy
 
+        task, measures = self._task_objective()
         return objective_with_policy(0.0,
                                      item_mean=bool(self._score_is_item_mean),
-                                     gated=self.selection_mode() or False)
+                                     gated=self.selection_mode() or False,
+                                     task=task, measures=measures)
+
+    def _task_objective(self) -> tuple[str, tuple[str, ...] | None]:
+        """What the mode's Tasks say their score measures and counts (`task.task_objective`),
+        looked up once; ``("", None)`` when they cannot be read, so the request falls back
+        to the platform's own wording rather than failing the round."""
+        if not hasattr(self, "_task_objective_found"):
+            try:
+                self._task_objective_found = task_module.task_objective(self.mode.state_dict())
+            except Exception:  # noqa: BLE001 - the request still goes out without it
+                self._task_objective_found = ("", None)
+        return self._task_objective_found
 
     def _tried_in_round(self, round_: int) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
         """Every change the optimizer proposed in epoch ``round_``'s proposal round, for

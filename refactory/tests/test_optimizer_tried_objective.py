@@ -283,10 +283,12 @@ def test_the_memory_request_is_told_the_objective_and_the_run_keeps_the_cost(
     loop, proposer = _run(tmp_path, monkeypatch, [[(5, 7)], []])
     prompt = proposer.asked[0]["prompt"]
     assert "## What the score measures\nThe score is the task's own score" in prompt
-    assert "are not part of the score unless the task's own score measures them" in prompt and "a tie with the current candidate is rejected" in prompt
+    # The mode's Task is known and scores neither time nor cost: said plainly.
+    assert "the number of steps or model calls are not part of the score." in prompt
+    assert "a tie with the current candidate is rejected" in prompt
     ctx = proposer.contexts[-1]
     request = ctx.render()
-    assert "are not part of the score unless the task's own score measures them" in request
+    assert "the number of steps or model calls are not part of the score." in request
     assert ("| cost |" in request) is not ctx.score_is_item_mean
     gradient = json.loads((loop.root / "gradient.json").read_text())
     assert gradient["cost"]["n"] >= 1, "the run's own record keeps the cost"
@@ -352,3 +354,44 @@ def test_the_request_includes_generalisation_guidance_without_val_gate():
     assert "## Writing changes that generalise" in text
     assert "train items shown here" in text
     assert "no separate validation set" in text
+
+
+def test_the_objective_is_the_tasks_own_words_and_names_what_it_does_not_count():
+    """A Task that says what its score measures has its words in "What the score
+    measures", and what it does not count is said plainly, without "unless"."""
+    from refactory_dsh.optim.request.objective import objective_with_policy
+
+    text = objective_with_policy(0.0, item_mean=True, task="1 when the workbook is right.",
+                                 measures=())
+    assert "One item's score, in the task's words: 1 when the workbook is right." in text
+    assert "Latency, inference cost and the number of steps or model calls are not part" in text
+    assert "unless" not in text
+    timed = objective_with_policy(0.0, task="seconds count", measures=("time",))
+    assert "latency" not in timed.lower().split("are not part")[0]
+
+
+def test_time_per_item_is_shown_only_when_the_task_scores_time():
+    """The request shows "Time per item" only when the task's score counts time; a
+    number the score does not count would be weighed as if it did. Tasks not known
+    (``None``) keep it.
+
+    Mutation: drop the ``scored_measures`` test before `time_lines` -> the first fails."""
+    from refactory_dsh.optim import ProposalContext
+
+    facts = {"per_item_median_s": 384, "per_item_p90_s": 817, "per_item_max_s": 1046}
+
+    def request(measures):
+        return ProposalContext(mode_name="m", time_facts=facts, parsimony=0.0,
+                               scored_measures=measures).render()
+
+    assert "## Time per item" not in request(())
+    assert "## Time per item" in request(("time",))
+    assert "## Time per item" in request(None)
+
+
+def test_spreadsheetbench_v2_says_what_its_score_measures():
+    """SpreadsheetBench 2's Task states its grade and that it scores neither time nor cost."""
+    from refactory_packages.spreadsheetbench_v2.tasks import SpreadsheetBenchV2Task
+
+    assert "99.8%" in SpreadsheetBenchV2Task.objective
+    assert SpreadsheetBenchV2Task.scored_measures == ()

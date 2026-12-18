@@ -70,27 +70,43 @@ def _gate_rule(gated: bool | str, *, none: str, train: str) -> str:
     return rule.format(none=none, train=train)
 
 
+#: How each measure a Task may score (`task.SCORED_MEASURES`) is named in `_UNSCORED`.
+_MEASURE_WORDS = {"time": "latency", "cost": "inference cost"}
+
+
 def objective_text(parsimony: float | None, *, item_mean: bool = False,
-                   gated: bool | str = False, cost_line: bool = True) -> str:
+                   gated: bool | str = False, cost_line: bool = True, task: str = "",
+                   measures: Sequence[str] | None = None) -> str:
     """What the score measures, said from the run's settings (whether the score is the
     items' mean and whether a validation gate decides), so the optimizer does not trade
     task score for a cost the run does not count. Empty when settings are not known
     (``parsimony is None``). Domain-free: it names no task."""
     if parsimony is None:
         return ""
-    task = "the task's own score" + (" (the mean of the items' scores)" if item_mean else "")
-    unless = "unless the task's own score measures them"
-    text = (f"The score is {task} and nothing else. "
-            f"{_UNSCORED} are not part of the score {unless}. A "
-            "change is judged only by the task score it reaches.")
+    score = "the task's own score" + (" (the mean of the items' scores)" if item_mean else "")
+    # The task's own words, when it gives them, are the objective (`Task.objective`).
+    measured = f" One item's score, in the task's words: {task.strip().rstrip('.')}." if task else ""
+    if measures is None:
+        unscored = f"{_UNSCORED} are not part of the score unless the task's own score measures them"
+    else:
+        # The task says what its score counts besides the answer: everything else is not.
+        words = [w for m, w in _MEASURE_WORDS.items() if m not in measures]
+        words.append("the number of steps or model calls")
+        unscored = (", ".join(words[:-1]) + " and " + words[-1] if len(words) > 1
+                    else words[0]) + " are not part of the score"
+        unscored = unscored[0].upper() + unscored[1:]
+    text = (f"The score is {score} and nothing else.{measured} "
+            f"{unscored}. A change is judged only by the task score it reaches.")
     return text + (" " + _gate_rule(gated, none="", train="") if gated else "")
 
 
 def objective_lines(parsimony: float | None, *, item_mean: bool = False,
-                    gated: bool | str = False) -> list[str]:
+                    gated: bool | str = False, task: str = "",
+                    measures: Sequence[str] | None = None) -> list[str]:
     """"What the score measures" (`objective_with_policy`) as request lines; none when not
     known."""
-    text = objective_with_policy(parsimony, item_mean=item_mean, gated=gated)
+    text = objective_with_policy(parsimony, item_mean=item_mean, gated=gated, task=task,
+                                 measures=measures)
     return ["## What the score measures", *text.split("\n"), ""] if text else []
 
 
@@ -116,13 +132,16 @@ def generalisation_lines(*, gated: bool | str = False) -> list[str]:
 
 
 def objective_with_policy(parsimony: float | None, *, item_mean: bool = False,
-                          gated: bool | str = False) -> str:
+                          gated: bool | str = False, task: str = "",
+                          measures: Sequence[str] | None = None) -> str:
     """What the score measures (`objective_text`) and, on its own line, the run's compute
     policy (`compute_policy`): what every optimizer call that recommends or weighs a
     change is told (the proposer, the analysts and their merges, the memory pass), from
     this one place. Empty when the scoring settings are not known."""
-    text = objective_text(parsimony, item_mean=item_mean, gated=gated, cost_line=False)
-    policy = compute_policy(parsimony, item_mean=item_mean, gated=gated)
+    text = objective_text(parsimony, item_mean=item_mean, gated=gated, cost_line=False,
+                          task=task, measures=measures)
+    policy = ("" if measures is not None and "cost" in measures
+              else compute_policy(parsimony, item_mean=item_mean, gated=gated))
     return f"{text}\n{policy}" if text and policy else text
 
 

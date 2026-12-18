@@ -341,7 +341,9 @@ def _objective_text(ctx: Any) -> str:
 
     text = objective_with_policy(getattr(ctx, "parsimony", None),
                                  item_mean=bool(getattr(ctx, "score_is_item_mean", False)),
-                                 gated=getattr(ctx, "selection", "") or False)
+                                 gated=getattr(ctx, "selection", "") or False,
+                                 task=str(getattr(ctx, "task_objective", "") or ""),
+                                 measures=getattr(ctx, "scored_measures", None))
     return f"## What the score measures\n{text}\n\n" if text else ""
 
 

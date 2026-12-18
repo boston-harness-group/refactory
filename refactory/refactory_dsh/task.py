@@ -166,6 +166,14 @@ class Task:
     #: which SkillOpt's analysts see): the names `item_context_values` returns. A name
     #: also in ``grader_fields`` is never shown. Default: none.
     item_context: tuple[str, ...] = ()
+    #: What one item's score measures, in the task's own words. The optimizer's "What the
+    #: score measures" states it, so the search's objective comes from the task, not from
+    #: the platform. Default: none, and the request says only that the score is the task's.
+    objective: str = ""
+    #: What the score counts besides the answer, from ``SCORED_MEASURES``. A measurement
+    #: the score does not count (time per item, cost) is not shown to the optimizer, so it
+    #: is never weighed. Default: none, the answer alone.
+    scored_measures: tuple[str, ...] = ()
 
     def item_meta(self, metadata: Mapping[str, Any]) -> dict[str, Any]:
         """The values ``item_metadata`` names for one item, from its metadata: by default
@@ -693,6 +701,30 @@ def item_metadata_reader(state: dict[str, Any], *, context: bool = False) -> Any
         return out
 
     return read
+
+
+#: What a Task's score may count besides the answer (`Task.scored_measures`).
+SCORED_MEASURES = ("time", "cost")
+
+
+def task_objective(state: dict[str, Any]) -> tuple[str, tuple[str, ...]]:
+    """What the graph's Tasks say their score measures (`Task.objective`, joined in the
+    order of their refs) and what it counts besides the answer (`Task.scored_measures`).
+    A graph that cannot be built or a Task that cannot be loaded raises, as
+    `reply_judge`'s does."""
+    from refactory_dsh.nn.graph import Graph
+
+    graph = Graph.from_state(state.get("graph") or {})
+    texts: list[str] = []
+    measures: set[str] = set()
+    for ref in sorted({n.task_ref for n in graph.nodes.values() if n.kind == "data" and n.task_ref}):
+        task = load_task(ref)
+        text = str(getattr(task, "objective", "") or "").strip()
+        if text and text not in texts:
+            texts.append(text)
+        measures |= {m for m in getattr(task, "scored_measures", ()) or ()
+                     if m in SCORED_MEASURES}
+    return " ".join(texts), tuple(sorted(measures))
 
 
 def reply_judge(state: dict[str, Any]) -> Any:

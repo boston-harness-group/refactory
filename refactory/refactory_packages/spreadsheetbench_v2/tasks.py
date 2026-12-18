@@ -194,6 +194,13 @@ class SpreadsheetBenchV2Task(Task):
     #: The analysts of both arms see the input's preview as the item's context, as the
     #: agent harness's do (`spreadsheetbench.tasks.SpreadsheetBenchAgentTask`).
     item_context = ("spreadsheet_preview",)
+    #: V2's grade (`evaluation_port.score`), in plain words: the optimizer's objective.
+    objective = ("1 when the output workbook is right, else 0. It is right when every cell "
+                 "the answer changes from the input holds the answer's value, and at least "
+                 "99.8% of the cells the answer leaves unchanged are still unchanged; a "
+                 "missing output scores 0")
+    #: The grade counts the workbook alone: not time, not cost.
+    scored_measures = ()
 
     def __init__(self, data_root: str | None = None) -> None:
         self.data_root = Path(data_root or os.environ.get(DATA_ENV, "")).expanduser()

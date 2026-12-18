@@ -474,6 +474,12 @@ class ProposalContext:
     #: ``per_item_p90_s``/``per_item_max_s`` (the edited candidate's items' own times,
     #: `loop.item_time_spread`); empty says nothing.
     time_facts: dict[str, Any] = field(default_factory=dict)
+    #: What the graph's Tasks say one item's score measures (`task.task_objective`):
+    #: stated under "What the score measures". Empty: not said.
+    task_objective: str = ""
+    #: What the score counts besides the answer (`Task.scored_measures`); ``None`` when
+    #: the Tasks are not known. A measurement the score does not count is not shown.
+    scored_measures: tuple[str, ...] | None = None
     #: Proposals already made earlier in this round (each: ``{"edits", "rationale",
     #: "parent"}``), so the model does not duplicate them. Shown as facts, not
     #: instructions.
@@ -727,9 +733,13 @@ class ProposalContext:
              if self.mean_over else f"Mean score so far: {fmt_score(self.mean_score)}."),
             "",
             *objective_lines(self.parsimony, item_mean=self.score_is_item_mean,
-                             gated=self.selection),
+                             gated=self.selection, task=self.task_objective,
+                             measures=self.scored_measures),
             *generalisation_lines(gated=self.selection),
-            *time_lines(self.time_facts),
+            # Time per item only when the task's score counts time: a number the score
+            # does not count would be weighed as if it did.
+            *(time_lines(self.time_facts)
+              if self.scored_measures is None or "time" in self.scored_measures else []),
             *([self.steering, ""] if self.steering.strip() else []),
             *_summary_section(self.summary),
             *_strategy_section(self.strategy, self.strategy_name),
