@@ -17,6 +17,8 @@ from refactory_dsh.nn import (
 )
 from refactory_dsh.tasks import (
     Dataset as Dataset,
+    Metric as Metric,
+    Objective as Objective,
     Task as Task,
     TaskInstance as TaskInstance,
     Verdict as Verdict,
@@ -28,8 +30,10 @@ __all__ = [
     "Graph",
     "Invariant",
     "Knob",
+    "Metric",
     "Mode",
     "Node",
+    "Objective",
     "Package",
     "Task",
     "TaskInstance",

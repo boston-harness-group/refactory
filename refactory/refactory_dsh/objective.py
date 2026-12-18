@@ -62,6 +62,13 @@ class LimitUnmeasurable(RuntimeError):
 
 #: Where a declaration is explained, named by every refusal that asks for one.
 DOC = "docs/objectives.md"
+#: What a scored mode that declares no metrics is told, wherever it is refused (the outer
+#: loop's start, create mode's structure check): what is missing and what to add.
+UNDECLARED = (
+    "declares no metrics, so the outer loop does not know what its score measures: on "
+    "its Task (or on the Mode, when it has no Task-bound data pass) declare "
+    'metrics = {"<name>": Metric("<what verify computes>", "maximize")}, and report that '
+    f"value from verify ({DOC})")
 
 
 def _line(text: Any, what: str) -> str:
@@ -263,11 +270,7 @@ def for_run(mode_cls: Any, state: Mapping[str, Any], setting: Any = None) -> Dec
     what to add."""
     declared = of_mode(mode_cls, state)
     if declared is None:
-        raise Undeclared(
-            "it declares no metrics, so the outer loop does not know what its score "
-            "measures: on its Task (or on the Mode, when it has no Task-bound data pass) "
-            'declare metrics = {"<name>": Metric("<what verify computes>", "maximize")}, '
-            f"and report that value from verify ({DOC})")
+        raise Undeclared(f"it {UNDECLARED}")
     return declared.with_limits(run_limits(setting))
 
 

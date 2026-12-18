@@ -774,3 +774,16 @@ def test_the_every_item_table_shows_each_items_components():
     # A Task that reports no components adds no column.
     bare = request_ctx(_many(), findings=FINDINGS).render().split("### Every item\n", 1)[1]
     assert "components" not in bare.split("\n")[0]
+
+
+def test_the_machine_interface_takes_the_objective_as_json():
+    """`start` and `profile-resolve` pass every setting as a flag: the objective's is a
+    JSON object, as the route maps are."""
+    import argparse
+
+    parser = argparse.ArgumentParser()
+    profiles.add_arguments(parser)
+    args = parser.parse_args(["--objective", '{"limits": {"time": 30}}'])
+    assert args.objective == _limits(time=30)
+    assert profiles.normalize({"objective": args.objective})["objective"] == _limits(time=30)
+    assert parser.parse_args([]).objective is None

@@ -729,7 +729,7 @@ def add_arguments(parser: Any) -> None:
         flag = "--" + ("preset" if key == "edit_preset" else key.replace("_", "-"))
         # provider_config travels in the project file and saved profile
         # snapshots, not as a command-line object.
-        if key in ("knobs", "frozen", "allowed_ops", "role_routes", "node_routes", "provider_config", "strategy_options"):
+        if key in ("knobs", "frozen", "allowed_ops", "role_routes", "node_routes", "provider_config", "strategy_options", "objective"):
             continue
         # A path given as ~/... is stored expanded: a route's executable is absolute.
         kind = os.path.expanduser if key == "claude_executable" else float if key in ("holdout", "max_elapsed_s", "validation_reserve_s") else int if isinstance(value, int) or key in ("max_tokens", "max_rollouts", "max_items_in_flight") else str
@@ -740,8 +740,9 @@ def add_arguments(parser: Any) -> None:
     parser.add_argument("--strategy-option", action="append", default=None, metavar="KEY=VALUE",
                         help="strategy-specific option as KEY=VALUE; may be repeated, and adds to "
                              "a profile's strategy_options")
-    for key in ("role_routes", "node_routes"):
-        parser.add_argument("--" + key.replace("_", "-"), type=json.loads, default=None)
+    for key in ("role_routes", "node_routes", "objective"):
+        parser.add_argument("--" + key.replace("_", "-"), type=json.loads, default=None,
+                            help=SETTING_HELP.get(key))
     parser.add_argument("--profile", default="")
     parser.add_argument("--profile-version", type=int, default=None)
 

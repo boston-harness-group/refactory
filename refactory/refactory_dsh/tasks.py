@@ -32,6 +32,7 @@ from typing import Any, Callable, Mapping
 
 from collections import Counter as _Counter
 
+from refactory_dsh.objective import Metric, Objective
 from refactory_dsh.task import (
     Task as _BaseTask,
     TaskError,
@@ -43,6 +44,8 @@ from refactory_dsh.task import (
 
 __all__ = [
     "Dataset",
+    "Metric",
+    "Objective",
     "ScorerOutput",
     "Task",
     "TaskError",
@@ -263,6 +266,30 @@ def answer_match(item: dict[str, Any], output: ScorerOutput) -> Verdict:
     return Verdict(score=1.0 if ok else 0.0, passed=ok, prediction=actual)
 
 
+# What each built-in scorer measures, declared with it (docs/objectives.md): a Task built
+# on one (a task card, or ``Task(dataset, scorer=...)``) that declares no ``metrics`` of
+# its own takes these. A scorer of your own may carry the same ``metrics`` attribute.
+exact_match.metrics = {"exact_match": Metric(  # type: ignore[attr-defined]
+    "1 when the reply, with surrounding whitespace stripped, is exactly the item's "
+    "answer, else 0", "maximize")}
+numeric_close.metrics = {"numeric_close": Metric(  # type: ignore[attr-defined]
+    "1 when the reply's final answer is a number within the tolerance of the item's "
+    "answer (by default 1e-6, or 1e-4 of its size), else 0", "maximize")}
+answer_match.metrics = {"answer_match": Metric(  # type: ignore[attr-defined]
+    "1 when the reply's final answer, with an answer prefix, quotes and a closing "
+    "period stripped, equals the item's answer ignoring case and spacing (numbers by "
+    "value), else 0", "maximize")}
+
+
+def _scorer_metrics(scorer: Any) -> Mapping[str, Metric]:
+    """The ``metrics`` a scorer function declares for itself (a built-in, a
+    ``functools.partial`` of one, or your own function with the attribute); none
+    otherwise."""
+    found = getattr(scorer, "metrics", None) or getattr(getattr(scorer, "func", None),
+                                                         "metrics", None)
+    return dict(found) if isinstance(found, Mapping) else {}
+
+
 # ── Readers ──────────────────────────────────────────────────────────────
 
 def read_jsonl(path: str | Path) -> list[dict[str, Any]]:
@@ -479,6 +506,10 @@ class Task(_BaseTask):
         super().__init__()
         self._dataset = dataset
         self._scorer_fn = scorer
+        if not type(self).metrics and _scorer_metrics(scorer):
+            # The scorer says what it measures (the built-in ones do): a Task that
+            # declares no metrics of its own measures that.
+            self.metrics = _scorer_metrics(scorer)
         self._train_feedback_on = train_feedback
         self._offers_train_feedback = train_feedback
         self._reply_correct_fn = reply_correct_fn

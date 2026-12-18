@@ -513,3 +513,51 @@ def test_a_shielded_modes_declaration_is_read_behind_the_shield(monkeypatch):
     assert card.measures == objective.card(declared)
     answer["objective"] = None
     assert objective.of_mode(shielded, shielded().state_dict()) is None
+
+
+# ── a Task built on a scorer that says what it measures ────────────────────
+
+
+class _OneRow(tasks_module.Dataset):
+    inputs = ("q",)
+    answer = "answer"
+
+    def __len__(self) -> int:
+        return 1
+
+    def __getitem__(self, index: int) -> dict[str, Any]:
+        return {"id": "a", "q": "1+1", "answer": "2"}
+
+
+def test_a_task_card_measures_what_its_built_in_scorer_declares():
+    """A no-code card has no class to declare on: its built-in scorer says what it
+    measures, so a mode bound to the card can be optimized."""
+    card = task_module.load_task(str(Path(__file__).parent / "fixtures/card_probe/task.toml"))
+    declared = declaration(card)
+    assert list(declared.metrics) == ["exact_match"] and declared.primary == "exact_match"
+    for scorer, name in ((tasks_module.exact_match, "exact_match"),
+                         (tasks_module.answer_match, "answer_match"),
+                         (tasks_module.numeric_close, "numeric_close")):
+        built = tasks_module.Task(_OneRow(), scorer=scorer)
+        assert list(declaration(built).metrics) == [name]
+        verdict = built._scorer_fn({"answer": "2"}, tasks_module.ScorerOutput("2", {}))
+        assert objective.graded(built, verdict)["metrics"] == {name: 1.0}
+    import functools
+
+    loose = tasks_module.Task(_OneRow(), scorer=functools.partial(
+        tasks_module.numeric_close, abs_tol=0.5))
+    assert list(declaration(loose).metrics) == ["numeric_close"]
+
+
+def test_a_scorer_of_your_own_may_declare_and_a_tasks_own_declaration_wins():
+    def scorer(item, output):  # type: ignore[no-untyped-def]
+        return 1.0
+
+    assert declaration(tasks_module.Task(_OneRow(), scorer=scorer)) is None
+    scorer.metrics = {"right": Metric("1 when right", "maximize")}
+    assert declaration(tasks_module.Task(_OneRow(), scorer=scorer)).primary == "right"
+
+    class Own(tasks_module.Task):
+        metrics = {"acc": ACC}
+
+    assert declaration(Own(_OneRow(), scorer=tasks_module.exact_match)).primary == "acc"

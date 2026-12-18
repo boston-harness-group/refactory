@@ -242,6 +242,8 @@ _MODE_TAIL = '''\
         graph.connect("check", "finish", condition="proceed")
         return graph
 
+    metrics = {"best": nn.Metric("the count the run reached", "maximize")}
+
     def score(self, run):
         return float(run.facts["best"])
 
