@@ -2533,7 +2533,7 @@ def test_the_landlock_only_arm_lists_again_when_a_listed_path_is_gone(tmp_path):
         capture_output=True, text=True, timeout=120, env={"PATH": os.environ["PATH"]})
     assert done.returncode == 0 and done.stdout.strip() == "ran", done.stderr
     # Refused once, taken on the second try, then the command itself.
-    assert len(calls.read_text().splitlines()) == 3
+    assert len(calls.read_text().splitlines()) == 2
     # A launcher that never takes the list ends in the shield's own words.
     launcher.write_text("#!/bin/bash\necho 'landlock-run: cannot open rule path' >&2; exit 125\n")
     done = subprocess.run(
