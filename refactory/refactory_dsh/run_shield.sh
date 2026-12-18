@@ -333,8 +333,21 @@ case "$kind" in
             [ -x "${asks[0]:-}" ] || fail "nothing to list what may be read with"
             # A listed path may be gone before the launcher opens it (another program's
             # temporary folder, in a shared /tmp), and the launcher then starts nothing.
-            # The list is tried on a command that does nothing first, and made again if
-            # the launcher will not take it; then the real command starts with it.
+            # The real command runs directly under the launcher; a marker written to an
+            # inherited file descriptor proves whether it started.  Only launcher failures
+            # (marker absent) are retried; a command that itself exits 125 is not.
+            marker="$(mktemp "${TMPDIR:-/tmp}/refactory-shield-marker.XXXXXX")" \
+                || fail "cannot create a marker file"
+            # Descriptor 9: a POSIX sh (dash on Debian and Ubuntu) takes only 0-9 in ">&N".
+            # The file is removed at once and read through descriptor 8, so a command that
+            # empties its temporary folder cannot hide that it started.
+            exec 9>"$marker" 8<"$marker" || fail "cannot open the marker file"
+            rm -f "$marker"
+            # bash starts a background job with INT and QUIT ignored; give them back to
+            # the command so an interrupt still stops it.
+            sigreset=()
+            env --default-signal=INT --default-signal=QUIT true 2>/dev/null \
+                && sigreset=(env --default-signal=INT --default-signal=QUIT)
             base=("${ll_args[@]}")
             for attempt in 1 2 3 4; do
                 ll_args=("${base[@]}")
@@ -343,7 +356,16 @@ case "$kind" in
                 while IFS= read -r g; do
                     [ -n "$g" ] && [ -e "$g" ] && ll_args+=(--ro "$g")
                 done <<< "$listed"
-                "$landlock" "${ll_args[@]}" -- /bin/true 2>/dev/null && break
+                "${sigreset[@]}" "$landlock" "${ll_args[@]}" -- /bin/sh -c 'echo s >&9; exec 9>&-; exec "$@"' _ "$@" <&0 8<&- &
+                launcher_pid=$!
+                trap 'kill -TERM $launcher_pid 2>/dev/null' TERM
+                trap 'kill -INT $launcher_pid 2>/dev/null' INT
+                trap 'kill -HUP $launcher_pid 2>/dev/null' HUP
+                wait $launcher_pid 2>/dev/null; rc=$?
+                while kill -0 $launcher_pid 2>/dev/null; do wait $launcher_pid 2>/dev/null; rc=$?; done
+                if read -r -u 8 _; then
+                    exit "$rc"
+                fi
                 [ "$attempt" = 4 ] && fail "the Landlock launcher will not take what may be read here"
             done
         fi
