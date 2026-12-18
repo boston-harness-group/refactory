@@ -261,7 +261,11 @@ class Executor:
                     # binding rather than a line in a prompt.
                     from refactory_dsh.task import instance_of, load_task, record_metadata
                     from refactory_dsh.items import make_item_record
-                    from refactory_dsh.objective import ObjectiveMismatch
+                    from refactory_dsh.objective import (
+                        ObjectiveMismatch, clear_mismatch, record_mismatch,
+                    )
+
+                    clear_mismatch(self._run_workdir or self.ctx.workdir)
 
                     task = load_task(node.task_ref, self.ctx.workdir) if node.task_ref else None
                 except Exception as exc:
@@ -609,6 +613,7 @@ class Executor:
                             # The Task's grader reported other names than it declares:
                             # the run's error, never a failed item.
                             error = f"{node.id}: {type(exc).__name__}: {exc}"
+                            record_mismatch(_run_workdir, node.id, exc)
                             self._record(node.id, error=error, outcome="failed")
                             _data_halted = True
                             break

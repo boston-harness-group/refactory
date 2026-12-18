@@ -354,11 +354,17 @@ def _candidate_rank_key(candidate: Candidate,
     return (not feasible(candidate), val, train, *_tiebreak_key(candidate, order, records))
 
 
+#: Why a run names no winner, and adopting is refused, when every candidate broke a limit
+#: of the run's objective.
+NO_FEASIBLE = "no candidate met the limits"
+
+
 def pick(board: Sequence[Candidate]) -> Candidate | None:
-    """The winner a ranked board names: its first candidate. ``None`` for an empty
-    board, or when its first broke a limit of the run's objective: the ranking puts
-    the feasible candidates first, so then no candidate met the limits."""
-    return board[0] if board and feasible(board[0]) else None
+    """The winner a ranked board names: its first candidate that broke no limit of the
+    run's objective (without limits, its first). ``None`` when it holds none. The one
+    picker: the report, the held-out audit and a finished run's control read it, and
+    adopt names the same candidate from the journal."""
+    return next((c for c in board if feasible(c)), None)
 
 
 def feasible(candidate: Candidate) -> bool:

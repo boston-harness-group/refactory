@@ -669,12 +669,6 @@ SETTING_HELP = {
                  "same-round per-item val scores beats the incumbent at --paired-alpha, "
                  "with Holm-Bonferroni correction across siblings (default: checkpoint "
                  "for the default loop with a single-parent optimizer, pool otherwise)",
-    "objective": "the run's limits for the objective its Task declares, a JSON object "
-                 "'{\"limits\": {\"time\": 30, \"cost\": 0.05}}': each names a declared "
-                 "metric or the built-in time (seconds per item) or cost (dollars per "
-                 "item) and bounds the run's mean per item; a candidate that breaks one "
-                 "is never applied, accepted, adopted or picked (default: the Task's own "
-                 "limits; the primary metric is the Task's and cannot be set)",
     "paired_alpha": "with --selection paired: the family-wise error rate for the paired "
                     "test, after Holm-Bonferroni correction (default: 0.10)",
     "pool_size": "with --selection pool: how many candidates the pool keeps by val score, "
@@ -740,9 +734,8 @@ def add_arguments(parser: Any) -> None:
     parser.add_argument("--strategy-option", action="append", default=None, metavar="KEY=VALUE",
                         help="strategy-specific option as KEY=VALUE; may be repeated, and adds to "
                              "a profile's strategy_options")
-    for key in ("role_routes", "node_routes", "objective"):
-        parser.add_argument("--" + key.replace("_", "-"), type=json.loads, default=None,
-                            help=SETTING_HELP.get(key))
+    for key in ("role_routes", "node_routes"):
+        parser.add_argument("--" + key.replace("_", "-"), type=json.loads, default=None)
     parser.add_argument("--profile", default="")
     parser.add_argument("--profile-version", type=int, default=None)
 

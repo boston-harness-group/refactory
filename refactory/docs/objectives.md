@@ -19,7 +19,10 @@ others.
   exactly the declared names. This is checked in code. A grader that reports other
   names stops the run with an error that names what is missing or extra.
 - An item's `score` is its primary metric's value. Scores keep the meaning they always
-  had: higher is better, and 0.0 is the worst or a failure.
+  had: higher is better, and 0.0 is the worst or a failure. A primary value below 0
+  stops the run, as a misnamed metric does.
+- A component is a share from 0 to 1: "short of 1" is how lost points are counted. A
+  value outside that range stops the run.
 - An item that breaks a constraint fails and scores 0.
 - A candidate that breaks a limit is **infeasible**: it is never applied, accepted,
   adopted or picked, whatever it scores.
@@ -89,8 +92,10 @@ class Anneal(nn.Mode):
 ```
 
 A mode bound to a Task leaves this out. Its Task declares the metrics, and its
-`score()` must return the mean of its items' scores: the loop refuses any other number
-for it.
+`score()` must return the mean of its items' scores. **This is new:** a Task-bound mode
+whose `score()` returns anything else (a bonus, a penalty, a different aggregate) used
+to be optimized on that number and is now refused at its first evaluation. Report the
+other number as a metric of the Task instead.
 
 ### Several Tasks in one mode
 
@@ -158,8 +163,11 @@ uv run refactory optimize my_pack/solver --profile within-budget
   the bounds.
 - An infeasible candidate is still recorded with its score, marked with the limit it
   broke, and may still be edited: the search may bring it back within the limits.
-- When no candidate met the limits, the report says so and names no winner, and
-  `adopt` refuses.
+- The winner is the best candidate within the limits, under every selection rule. A
+  starting mode that breaks a limit is replaced by the first candidate within them,
+  whatever either scored.
+- Only when no evaluated candidate met the limits does the report say so and name no
+  winner; `adopt` then refuses.
 - A limit the run cannot measure stops it at its first evaluation: `time` when no item
   reports its run time, `cost` when the model route reports no cost. Limits need
   per-item values, so a mode with no data pass cannot be limited.

@@ -1093,9 +1093,12 @@ def write_source(
 ALL_FAIL_EXIT_CODE = 7
 
 
-#: How ``main`` prints a grader that reported other names than its Task declares
-#: (`objective.ObjectiveMismatch`), as ``command_end`` finds it in a failure reason.
-_MISMATCH_LINE = re.compile(r"^ObjectiveMismatch: (.+)$", re.MULTILINE)
+#: ``end``'s exit code when a grader reported other names than its Task declares
+#: (`objective.ObjectiveMismatch`). The spine reads no meaning into it: it records any
+#: failed ``end`` but the all-fail one as a failed item through ``end --failed``, which
+#: refuses again while the run's record of the mismatch stands
+#: (`objective.record_mismatch`), and a refused ``end --failed`` fails the node.
+MISMATCH_EXIT_CODE = 8
 
 
 class ItemsError(RuntimeError):
@@ -1186,6 +1189,7 @@ def _write_facts(workdir: Path, fact: str, scores: list[dict[str, Any]]) -> None
 
 def command_list(node: Node, workdir: Path) -> dict[str, Any]:
     """How many items the node iterates, and what they are called."""
+    objective.clear_mismatch(workdir)  # a pass opens: an earlier one's record is history
     items = items_of(node, workdir)
     return {
         "count": len(items),
@@ -1283,6 +1287,7 @@ def command_prepare(
     Without one, the node is reset here, once, before any item begins -- a reset in
     item 0's ``begin`` would race the other items' ``begin``.
     """
+    objective.clear_mismatch(workdir)  # a pass opens: an earlier one's record is history
     if fallback is not None:
         from refactory_dsh.run import edit_facts
 
@@ -1492,12 +1497,12 @@ def command_end(
     # F4 parity: when the caller says the item's subgraph failed, skip verify
     # and write a failure record directly, as the walker does.
     if failed_reason is not None:
-        mismatch = _MISMATCH_LINE.search(failed_reason)
-        if mismatch:
+        mismatch = objective.recorded_mismatch(workdir)
+        if mismatch is not None:
             # The spine records an ``end`` that failed as a failed item, through this
-            # path, with what that ``end`` printed: a grader that reported other names
-            # than its Task declares is the run's error here too, never a failed item.
-            raise objective.ObjectiveMismatch(mismatch.group(1))
+            # path: while the run records that its Task's grader reported other names
+            # than the Task declares, that is the run's error, never a failed item.
+            raise objective.ObjectiveMismatch(mismatch["error"])
         exc = RuntimeError(failed_reason)
         instance = instance_of(item)
         exchanges = _read_and_clear_exchanges(pass_dir)
@@ -1599,21 +1604,26 @@ def command_end(
         prediction = verdict.details
     else:
         prediction = ""
-    record = make_item_record(
-        item_id, verdict,
-        exchanges=exchanges,
-        prediction=prediction,
-        label=str(instance.metadata.get("label", "")) if instance.metadata.get("label") is not None else None,
-        label_text=str(instance.metadata.get("label_text", "")) if instance.metadata.get("label_text") is not None else None,
-        fail_reason=verdict.details if not verdict.passed and verdict.details else None,
-        metadata=metadata,
-        pass_dir=pass_dir,
-        task=task,
-    )
+    try:
+        record = make_item_record(
+            item_id, verdict,
+            exchanges=exchanges,
+            prediction=prediction,
+            label=str(instance.metadata.get("label", "")) if instance.metadata.get("label") is not None else None,
+            label_text=str(instance.metadata.get("label_text", "")) if instance.metadata.get("label_text") is not None else None,
+            fail_reason=verdict.details if not verdict.passed and verdict.details else None,
+            metadata=metadata,
+            pass_dir=pass_dir,
+            task=task,
+        )
+        component_records = score_component_tasks(node, pass_dir, item)
+    except objective.ObjectiveMismatch as exc:
+        objective.record_mismatch(workdir, node.id, exc)
+        raise
     _sk = _scores_key(node, workdir)
     if record is not None and _sk:
         _write_facts(workdir, _sk, [record])
-    for _cn, _cr in score_component_tasks(node, pass_dir, item).items():
+    for _cn, _cr in component_records.items():
         _ck = f"{_cn}__item_scores"
         if _ck in node.produces:
             _write_facts(workdir, _ck, [_cr])
@@ -1913,10 +1923,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"{type(exc).__name__}: {exc}", file=sys.stderr)
         return ALL_FAIL_EXIT_CODE
     except objective.ObjectiveMismatch as exc:
-        # The node fails, as under the all-fail rule: the spine records any other
-        # failed ``end`` as a failed item and goes on.
         print(f"{type(exc).__name__}: {exc}", file=sys.stderr)
-        return ALL_FAIL_EXIT_CODE
+        return MISMATCH_EXIT_CODE
     except (ItemsError, TaskError) as exc:
         print(f"{type(exc).__name__}: {exc}", file=sys.stderr)
         return 1

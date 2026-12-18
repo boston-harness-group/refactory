@@ -646,7 +646,7 @@ class GepaLoop(OuterLoop):
         # A program that broke a limit of the run's objective is never the result
         # (``ValidationGate.eligible``); with none within the limits the report says so.
         within = [index for index, cid in enumerate(self.pool.candidate_ids)
-                  if self.gate.eligible(run.candidate(cid) or cid)]
+                  if self.gate.eligible(run.candidate(cid))]
         best = self.pool.candidate_ids[self.pool.best(within)]
         if self.pareto_set == "train" and best != self.pool.candidate_ids[0]:
             candidate = _held(run, best)
@@ -680,7 +680,7 @@ class GepaLoop(OuterLoop):
         score = self.gate.cache.get(self.best_id or "")
         if score is None:
             score = self.pool.aggregate(best) if best is not None else 0.0
-        self.gate.adopt(self.best_id, score)  # type: ignore[arg-type]
+        self.gate.adopt(self.best_id, score, run=run)  # type: ignore[arg-type]
         self.final.run(run, self.gate, seed=self.base_seed, save=save)
 
     def _final_eval_skip(self, run: Run) -> str:

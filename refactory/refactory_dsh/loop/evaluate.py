@@ -22,6 +22,7 @@ if TYPE_CHECKING:
     from refactory_dsh.nn.mode import RunResult
 
 from refactory_dsh import history as run_history
+from refactory_dsh import objective
 from refactory_dsh import events
 from refactory_dsh import observe as progress_file
 from refactory_dsh import task as task_module
@@ -188,8 +189,8 @@ class _EvaluateMixin:
         candidate.duration_s = result.duration_s
         candidate.model_calls = result.model_calls
         candidate.evaluated = True
-        self._settle_feasibility(candidate)
         with self._state_lock:
+            self._settle_feasibility(candidate)
             self._train_item_records[candidate.id] = list(result.item_records)
             if not _budget_reserved:
                 self.evaluations += 1
@@ -246,10 +247,13 @@ class _EvaluateMixin:
     def _settle_feasibility(self, candidate: Candidate) -> None:
         """Set ``candidate.infeasible``: the limits its latest finished val rollout
         broke, or, before it has one, the limits its train evaluation broke
-        (`_limits_broken`). After every evaluation, and after a journal is replayed."""
+        (`_limits_broken`). After every evaluation; journaled (``feasibility``) when the
+        run's objective has limits, which is what a replay and adopt read."""
         val = self._val_results(candidate.id)
         measured = val[-1] if val else (candidate.measurements or {})
         candidate.infeasible = list(measured.get("infeasible") or ())
+        if self.declared is not None and self.declared.objective.limits:
+            self._journal("feasibility", id=candidate.id, infeasible=candidate.infeasible)
 
     def _limits_broken(self, summary: dict[str, Any], records: Sequence[Mapping[str, Any]],
                        part: str) -> None:
@@ -577,12 +581,14 @@ class _EvaluateMixin:
                             self.mode_class(state=candidate.state), candidate.state,
                             trial_dir, **eval_kwargs,
                         )
-                    if result.error and "ObjectiveMismatch: " in str(result.error):
+                    mismatch = objective.recorded_mismatch(trial_dir)
+                    if mismatch is not None:
                         # The Task's grader reported other names than the Task declares
-                        # (`objective.ObjectiveMismatch`, the inner run's error on both
-                        # runtimes): every candidate would fail the same way, so the
-                        # run stops on it.
-                        raise LoopError(f"{self.mode_id}: {result.error} (docs/objectives.md)")
+                        # (`objective.record_mismatch`, written by both runtimes): every
+                        # candidate would fail the same way, so the run stops on it.
+                        raise LoopError(
+                            f"{self.mode_id}: {mismatch['node']}: ObjectiveMismatch: "
+                            f"{mismatch['error']} (docs/objectives.md)")
                 except BudgetExhausted as exc:
                     last = RunResult(exit_ok=False, error=str(exc))
                     self.bound = str(exc)

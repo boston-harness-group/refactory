@@ -46,7 +46,7 @@ from pathlib import Path
 from typing import Any
 
 from refactory_dsh import registry
-from refactory_dsh.loop.config import _tiebreak_key
+from refactory_dsh.loop.config import NO_FEASIBLE, _tiebreak_key
 from refactory_dsh.optim import Candidate
 from refactory_dsh.paths import project_for_nodes
 
@@ -168,25 +168,15 @@ def _rejected_ids(entries: list[dict[str, Any]]) -> set[str]:
     return rejected
 
 
-#: Why adopting is refused when every candidate that could win broke a limit.
-NO_FEASIBLE = "no candidate met the limits"
-
-
 def _infeasible_ids(entries: list[dict[str, Any]]) -> dict[str, list[Any]]:
     """The candidates that broke a limit of the run's objective, with the limits, as the
-    loop flags them (``Loop._settle_feasibility``): by a candidate's latest finished val
-    rollout, or, before it has one, by its train evaluation. Never adopted."""
-    train: dict[str, list[Any]] = {}
-    val: dict[str, list[Any]] = {}
+    loop last settled each (its ``feasibility`` journal events,
+    ``Loop._settle_feasibility``). Never adopted."""
+    settled: dict[str, list[Any]] = {}
     for entry in entries:
-        cid = str(entry.get("id") or "")
-        if entry.get("event") == "score":
-            train[cid] = list((entry.get("measurements") or {}).get("infeasible") or ())
-        elif entry.get("event") == "part_result" and entry.get("part") == "val":
-            result = entry.get("result") or {}
-            if not result.get("budget_stopped"):
-                val[cid] = list(result.get("infeasible") or ())
-    return {cid: broken for cid, broken in {**train, **val}.items() if broken}
+        if entry.get("event") == "feasibility":
+            settled[str(entry.get("id") or "")] = list(entry.get("infeasible") or ())
+    return {cid: broken for cid, broken in settled.items() if broken}
 
 
 def _refuse_infeasible(run_root: Path, broke: dict[str, list[Any]], cids: Any) -> None:

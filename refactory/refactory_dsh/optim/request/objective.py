@@ -31,26 +31,38 @@ def _cost_cell(value: Any) -> str:
 #: objective in every request, since the analyst, merge and memory requests do not carry
 #: the proposal request's gate note.
 _GATE_RULE = ("The validation gate decides on the task's score on the validation items: "
-              "it keeps a candidate only when that score beats the current candidate's{none}; "
+              "it keeps a candidate only when that score beats the current candidate's{none}"
+              "{limits}; "
               "a train score{train} only breaks a tie between candidates that beat the "
               "current one by the same validation score; a tie with the current candidate "
               "is rejected.")
 
 
 #: How ``selection`` ``checkpoint`` decides (``Loop._apply_round``), said in its place.
-_CHECKPOINT_RULE = ("Each round's change is applied unless its train run fails (of several, "
+_CHECKPOINT_RULE = ("Each round's change is applied unless its train run fails{limits} (of several, "
                     "the one with the highest train score{train}); the validation score of "
                     "each applied pipeline{none} only picks the winner, the best of them, and "
                     "when the run stops.")
 
 
-def _gate_rule(gated: bool | str, *, none: str, train: str) -> str:
-    """The gate's rule for ``gated`` (a selection, or True for the strict gate)."""
-    rule = _CHECKPOINT_RULE if gated == "checkpoint" else _GATE_RULE
-    return rule.format(none=none, train=train)
+#: What each rule adds when the run's objective has limits, so the rule and the
+#: objective's own lines say one thing: a candidate over a limit is not applied or kept.
+_CHECKPOINT_LIMITS = " or it breaks a limit"
+_GATE_LIMITS = (" and it breaks no limit (a current candidate over a limit is replaced by "
+                "one within them)")
 
 
-def objective_text(said: Sequence[str] | None, *, gated: bool | str = False) -> str:
+def _gate_rule(gated: bool | str, *, none: str, train: str, limits: bool = False) -> str:
+    """The gate's rule for ``gated`` (a selection, or True for the strict gate);
+    ``limits``: the run's objective has limits."""
+    checkpoint = gated == "checkpoint"
+    rule = _CHECKPOINT_RULE if checkpoint else _GATE_RULE
+    said = (_CHECKPOINT_LIMITS if checkpoint else _GATE_LIMITS) if limits else ""
+    return rule.format(none=none, train=train, limits=said)
+
+
+def objective_text(said: Sequence[str] | None, *, gated: bool | str = False,
+                   limits: bool = False) -> str:
     """What the score measures, as the run's Tasks declare it: ``said`` is the run's
     objective in lines (`refactory_dsh.objective.said`: the primary metric and how the
     run's score comes from it, each constraint and limit, the metrics that are reported
@@ -58,17 +70,20 @@ def objective_text(said: Sequence[str] | None, *, gated: bool | str = False) -> 
     decides when one does. What every optimizer call that recommends or weighs a change
     is told (the proposer, the analysts and their merges, the memory pass, the step
     review, the integrity judge), from this one place. Nothing the Tasks did not declare
-    is stated: no time, cost or step count unless the objective limits it. Empty when
+    is stated: no time, cost or step count unless the objective limits it. ``limits``:
+    the objective has limits, so the gate's rule says what they do to it. Empty when
     the run has no declared objective (``said`` empty)."""
     if not said:
         return ""
-    return "\n".join([*said, *([_gate_rule(gated, none="", train="")] if gated else [])])
+    return "\n".join([*said, *([_gate_rule(gated, none="", train="", limits=limits)]
+                               if gated else [])])
 
 
-def objective_lines(said: Sequence[str] | None, *, gated: bool | str = False) -> list[str]:
+def objective_lines(said: Sequence[str] | None, *, gated: bool | str = False,
+                    limits: bool = False) -> list[str]:
     """"What the score measures" (`objective_text`) as request lines; none without a
     declared objective."""
-    text = objective_text(said, gated=gated)
+    text = objective_text(said, gated=gated, limits=limits)
     return ["## What the score measures", *text.split("\n"), ""] if text else []
 
 

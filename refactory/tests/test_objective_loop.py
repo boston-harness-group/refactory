@@ -347,10 +347,12 @@ def test_the_rank_key_puts_every_feasible_candidate_first():
 
 
 class _ValRun:
-    """The two Run methods the gate calls, each candidate's val score given."""
+    """The Run methods the gate calls: each candidate's val score, and the candidates
+    the run holds by id."""
 
-    def __init__(self, scores: dict[str, float]) -> None:
-        self.scores = scores
+    def __init__(self, *scored: tuple[Candidate, float]) -> None:
+        self.scores = {c.id: score for c, score in scored}
+        self.population = {c.id: c for c, _score in scored}
 
     def evaluate(self, candidate: Candidate, *, part: str = "train", seed: Any = None) -> Candidate:
         return candidate
@@ -358,25 +360,30 @@ class _ValRun:
     def val_scores(self, candidate: Candidate) -> list[dict[str, Any]]:
         return [{"score": self.scores[candidate.id]}]
 
+    def candidate(self, candidate_id: str) -> Candidate | None:
+        return self.population.get(candidate_id)
+
     def log(self, message: str) -> None:
         pass
 
 
 def test_the_gate_never_accepts_an_infeasible_candidate():
     seed, bad, good = _cand("seed"), _cand("bad", infeasible=True), _cand("good")
-    run = _ValRun({seed.id: 0.5, bad.id: 0.9, good.id: 0.6})
+    run = _ValRun((seed, 0.5), (bad, 0.9), (good, 0.6))
     gate = ValidationGate()
     gate.start(run, seed)
     verdict = gate.judge(run, bad)
     assert not verdict.accepted and verdict.score == 0.9
     assert (gate.current_id, gate.best_id) == (seed.id, seed.id)
-    assert not gate.eligible(bad) and not gate.eligible(bad.id) and gate.eligible(good)
+    assert not gate.eligible(bad) and gate.eligible(good) and gate.eligible(None)
     assert gate.judge(run, good).accepted and gate.best_id == good.id
+    # Against a named incumbent too.
+    assert not gate.judge(run, bad, against=seed).accepted
 
 
 def test_a_round_never_picks_an_infeasible_winner():
     seed, bad, good = _cand("seed"), _cand("bad", infeasible=True), _cand("good")
-    run = _ValRun({seed.id: 0.5, bad.id: 0.9, good.id: 0.6})
+    run = _ValRun((seed, 0.5), (bad, 0.9), (good, 0.6))
     gate = ValidationGate()
     gate.start(run, seed)
     accepted, rejected = gate.judge_round(run, [bad, good])
@@ -388,33 +395,44 @@ def test_a_round_never_picks_an_infeasible_winner():
     assert lone.judge_round(run, [bad]) == ([], [bad]) and lone.current_id == seed.id
 
 
-def test_an_infeasible_start_is_the_bar_and_is_flagged_never_the_best():
-    seed, lower, higher = _cand("seed", infeasible=True), _cand("lower"), _cand("higher")
-    run = _ValRun({seed.id: 0.5, lower.id: 0.4, higher.id: 0.6})
+def test_an_eligible_candidate_replaces_an_ineligible_incumbent_whatever_it_scored():
+    """The start is over a limit: a candidate within them takes its place with a lower
+    score, by `judge` (the current one, or a named one) and by `judge_round`; after
+    that the usual strict improvement holds again."""
+    seed, lower, lowest = _cand("seed", infeasible=True), _cand("lower"), _cand("lowest")
+    run = _ValRun((seed, 0.9), (lower, 0.8), (lowest, 0.7))
     gate = ValidationGate()
-    assert gate.start(run, seed) == 0.5
-    assert gate.current_id == seed.id and not gate.eligible(seed.id), "the bar, flagged"
-    assert not gate.judge(run, lower).accepted, "it still has to beat the start's score"
-    # The first eligible candidate offered replaces a best that is not, whatever it scored.
-    assert gate.offer_best(lower, 0.4) and gate.best_id == lower.id
-    assert not gate.offer_best(seed, 0.5) and gate.best_id == lower.id
-    assert gate.offer_best(higher, 0.6) and gate.best_id == higher.id
+    assert gate.start(run, seed) == 0.9
+    verdict = gate.judge(run, lower)
+    assert verdict.accepted and verdict.best
+    assert (gate.current_id, gate.best_id, gate.best_score) == (lower.id, lower.id, 0.8)
+    assert not gate.judge(run, lowest).accepted, "0.7 does not beat an eligible 0.8"
+    assert gate.judge(run, lowest, against=seed).accepted, "the named incumbent is not eligible"
+
+    rounds = ValidationGate()
+    rounds.start(run, seed)
+    accepted, rejected = rounds.judge_round(run, [lowest, lower])
+    assert accepted == [lower] and rejected == [lowest], "of those within the limits, the best"
+    assert (rounds.current_id, rounds.best_id) == (lower.id, lower.id)
 
 
 def test_offer_carry_and_adopt_refuse_an_infeasible_candidate():
     seed, bad = _cand("seed"), _cand("bad", infeasible=True)
-    run = _ValRun({seed.id: 0.5, bad.id: 0.9})
+    run = _ValRun((seed, 0.5), (bad, 0.9))
     gate = ValidationGate()
     gate.start(run, seed)
-    assert not gate.offer_best(bad, 0.9) and gate.best_id == seed.id
+    assert not gate.offer_best(bad.id, 0.9, run=run) and gate.best_id == seed.id
     gate.carry(bad, remember=True)
     assert gate.current_id == seed.id and bad.id not in gate.cache
-    gate.adopt(bad, 0.9)
-    gate.adopt(bad.id, 0.9)  # by id: the gate remembers what it refused
+    gate.adopt(bad.id, 0.9, run=run)
     assert (gate.current_id, gate.best_id, gate.best_score) == (seed.id, seed.id, 0.5)
-    restored = ValidationGate()
-    restored.load_state_dict(json.loads(json.dumps(gate.state_dict())))
-    assert not restored.eligible(bad.id) and restored.eligible(seed.id)
+    # An eligible one offered replaces a best that is not, whatever either scored.
+    over = ValidationGate()
+    over.start(run, bad)
+    assert over.offer_best(seed.id, 0.5, run=run) and over.best_id == seed.id
+    # The gate keeps no feasibility of its own: its state is what it was.
+    assert set(gate.state_dict()) == {"val_cache", "current_candidate_id", "current_score",
+                                      "best_candidate_id", "best_score"}
 
 
 # ── every place a candidate is chosen ──────────────────────────────────────
@@ -432,22 +450,6 @@ def test_checkpoint_does_not_apply_a_candidate_that_broke_a_limit_on_train(tmp_p
     assert [e["applied"] for e in _events(loop, "checkpoint")] == [None, by_level[2].id]
     assert by_level[1].id not in loop._gate().cache, "it was never rolled out on val"
     assert report["best"]["id"] == by_level[2].id and report["best_score"] == pytest.approx(0.6)
-
-
-def test_checkpoint_does_not_apply_a_candidate_that_broke_a_limit_on_val(tmp_path, monkeypatch):
-    """Of two children the one with the higher train score is chosen and rolled out on
-    val, where it is over the limit: not applied, not the best."""
-    _script(monkeypatch, {0: (0.5, 1.0), 1: (0.9, 1.0), 2: (0.6, 1.0)},
-            {0: (0.5, 1.0), 1: (0.9, 3.0), 2: (0.6, 1.0)})
-    loop, report = _run(tmp_path, monkeypatch, [[(0, 1), (0, 2)]], epochs=1, batch_size=2,
-                        objective=LIMIT)
-    seed, child = _by_level(loop)[0], _by_level(loop)[1]
-    assert child.infeasible == [{"limit": "err", "value": 3.0, "bound": 2.0}]
-    assert child.id in loop._gate().cache, "it was chosen on train and rolled out on val"
-    gate = loop._gate()
-    assert (gate.current_id, gate.best_id) == (seed.id, seed.id)
-    assert _events(loop, "checkpoint")[0]["applied"] is None
-    assert report["best"]["id"] == seed.id
 
 
 def test_without_the_limit_the_same_candidate_wins(tmp_path, monkeypatch):
@@ -563,7 +565,8 @@ def test_a_replayed_run_flags_the_same_candidates(tmp_path, monkeypatch):
         again = Loop(MODE_ID, _config(tmp_path, objective=LIMIT, resume=True), project=Path("."))
         again.init()
     assert {level: c.infeasible for level, c in _by_level(again).items()} == flagged
-    assert again._gate().infeasible == loop._gate().infeasible != set()
+    assert _by_level(loop)[1].id in {e["id"] for e in _events(loop, "feasibility")
+                                    if e["infeasible"]}
 
 
 def test_gepa_never_names_a_program_over_a_limit_as_its_result():
@@ -605,15 +608,14 @@ def test_adopt_refuses_a_strategys_own_winner_that_broke_a_limit(tmp_path):
         {"event": "strategy_state", "state": {"best_candidate_id": "w", "val_cache": {"w": 0.9}}},
     ]
     assert adopt._strategy_winner(tmp_path, entries)["candidate"] == "w"
-    over = {"event": "part_result", "id": "w", "part": "val",
-            "result": {"score": 0.9, "infeasible": [{"limit": "err", "value": 3.0, "bound": 2.0}]}}
+    over = {"event": "feasibility", "id": "w",
+            "infeasible": [{"limit": "err", "value": 3.0, "bound": 2.0}]}
     with pytest.raises(adopt.AdoptionError, match="no candidate met the limits.*err 3 against 2"):
         adopt._strategy_winner(tmp_path, [*entries, over])
-    # A val rollout a budget stopped says nothing; a later one within the limits clears it.
-    stopped = {**over, "result": {**over["result"], "budget_stopped": True}}
-    assert adopt._infeasible_ids([*entries, stopped]) == {}
-    within = {"event": "part_result", "id": "w", "part": "val", "result": {"score": 0.9}}
+    # The loop's latest word holds: settled within the limits again, it may be adopted.
+    within = {"event": "feasibility", "id": "w", "infeasible": []}
     assert adopt._infeasible_ids([*entries, over, within]) == {}
+    assert adopt._strategy_winner(tmp_path, [*entries, over, within])["candidate"] == "w"
 
 
 # ── a cached rollout and a cost limit ──────────────────────────────────────
@@ -702,11 +704,9 @@ def test_the_proposer_analyst_and_memory_requests_all_carry_the_objective(tmp_pa
         "- The run's score is its mean over the items; higher is better.",
         "- Component `exact`, reported per item, not optimized: 1 when the answer matches exactly",
         "- Constraint `parses`: the answer parses. An item that breaks it scores 0.",
-        "- Limit: `err` at most 2, as the run's mean per item (how far the answer is off). "
-        "A candidate that breaks it is never kept, whatever it scores.",
-        "- `err` (minimize, limited above, not optimized): how far the answer is off",
-        "- Winners are picked by the score among the candidates within the limits; "
-        "nothing else counts.",
+        "- Limit: `err` at most 2, as the run's mean per item (how far the answer is off).",
+        "- Winners are picked by the score among the candidates within every limit; one "
+        "that breaks a limit is never applied, kept or picked, whatever it scores.",
     ]
     block = "## What the score measures\n" + "\n".join(said)
     ctx = proposer.contexts[-1]
@@ -716,6 +716,8 @@ def test_the_proposer_analyst_and_memory_requests_all_carry_the_objective(tmp_pa
     assert proposer.asked, "the memory pass ran"
     for text in (request, asked, proposer.asked[0]["prompt"]):
         assert text.count(block) == 1
+        # The gate's rule says what the limits do to it, in every one of them.
+        assert "and it breaks no limit (a current candidate over a limit is replaced" in text
     assert "Time per item" not in request and "Compute policy" not in request
 
 
@@ -796,14 +798,159 @@ def test_the_every_item_table_shows_each_items_components():
     assert "components" not in bare.split("\n")[0]
 
 
-def test_the_machine_interface_takes_the_objective_as_json():
-    """`start` and `profile-resolve` pass every setting as a flag: the objective's is a
-    JSON object, as the route maps are."""
+# ── one winner under every selection rule ──────────────────────────────────
+
+#: The start scores highest and breaks the limit; its child is within it.
+SEED_OVER = {0: (0.9, 3.0), 1: (0.8, 1.0)}
+
+
+@pytest.mark.parametrize("settings", [
+    {"selection": "single"}, {"selection": "pool"}, {"selection": "paired"},
+    {"selection": "checkpoint"}, {"val": False}], ids=lambda s: next(iter(s.values())) or "no val")
+def test_the_same_candidates_give_the_same_winner_under_every_selection_rule(
+        tmp_path, monkeypatch, settings):
+    """A start over the limit and a child within it: the child wins, the report, the
+    held-out audit and adopt all name it, and nothing says no candidate met the limits."""
+    _script(monkeypatch, SEED_OVER, SEED_OVER)
+    loop, report = _run(tmp_path, monkeypatch, [[(0, 1)]], epochs=1, objective=LIMIT, **settings)
+    seed, child = _by_level(loop)[0], _by_level(loop)[1]
+    assert seed.infeasible and not child.infeasible
+    assert report["best"]["id"] == child.id
+    assert "no_feasible_candidate" not in report and report["error"] != "no candidate met the limits"
+    assert pick(loop.leaderboard()) is child
+    assert report["holdout"]["winner"] == child.id
+    assert adopt.best(loop.root)["candidate"] == child.id
+    if settings.get("val", True):
+        gate = loop._gate()
+        assert (gate.current_id, gate.best_id) == (child.id, child.id)
+
+
+def test_no_candidate_met_the_limits_is_said_only_when_none_evaluated_did(tmp_path, monkeypatch):
+    """The winner's train run fails, so nothing can win, but the start is within the
+    limits: the report says no candidate is eligible, not that none met the limits."""
+    _script(monkeypatch, {0: (0.5, 1.0)}, {0: (0.5, 1.0)})
+    loop, _ = _run(tmp_path, monkeypatch, [], epochs=1, val=False, objective=LIMIT)
+    monkeypatch.setattr(loop, "leaderboard", lambda limit=None: [])
+    report = loop.report()
+    assert report["best"] is None and "no_feasible_candidate" not in report
+    assert report["error"] == "no successfully evaluated candidate is eligible to win"
+
+
+def test_checkpoint_tries_the_next_candidate_when_the_first_breaks_a_limit_on_val(
+        tmp_path, monkeypatch):
+    _script(monkeypatch, {0: (0.5, 1.0), 1: (0.9, 1.0), 2: (0.6, 1.0)},
+            {0: (0.5, 1.0), 1: (0.9, 3.0), 2: (0.6, 1.0)})
+    loop, report = _run(tmp_path, monkeypatch, [[(0, 1), (0, 2)]], epochs=1, batch_size=2,
+                        objective=LIMIT)
+    by_level = _by_level(loop)
+    assert by_level[1].infeasible and not by_level[2].infeasible
+    assert _events(loop, "checkpoint")[0]["applied"] == by_level[2].id
+    assert report["best"]["id"] == by_level[2].id
+
+
+def test_a_person_rejecting_the_only_feasible_candidate_leaves_no_winner(tmp_path, monkeypatch):
+    """Pool: the start is within the limit, its child scores higher on val and breaks it.
+    A person rejects the start after the run. The gate's best is recomputed among the
+    eligible (none), and the finished run's report, read through the one picker, names
+    no winner; adopt refuses."""
+    from refactory_dsh.control import Control
+    from refactory_dsh.finished_control import recover_selection
+
+    _script(monkeypatch, {0: (0.5, 1.0), 1: (0.9, 1.0)}, {0: (0.5, 1.0), 1: (0.9, 3.0)})
+    loop, report = _run(tmp_path, monkeypatch, [[(0, 1)]], epochs=1, selection="pool",
+                        objective=LIMIT)
+    seed, child = _by_level(loop)[0], _by_level(loop)[1]
+    assert report["best"]["id"] == seed.id and child.infeasible
+    Control(loop.root).path.write_text(json.dumps(
+        {"action": "reject", "target": seed.id, "at": 1.0}))
+    with _patch_mode(LevelMode):
+        outcome = recover_selection(loop.root, project=Path("."))
+    assert outcome["gate_best"] is None and outcome["gate_current"] is None
+    recovered = json.loads((loop.root / "report.json").read_text())
+    assert recovered["best"] is None
+    assert [row["id"] for row in recovered["leaderboard"]] == [child.id]
+    with pytest.raises(adopt.AdoptionError, match="no candidate met the limits"):
+        adopt.best(loop.root)
+
+
+def test_the_held_out_audit_picks_as_the_report_does(tmp_path, monkeypatch):
+    _script(monkeypatch, OVER)
+    loop, _ = _run(tmp_path, monkeypatch, [[(0, 1)]], epochs=1, val=False, objective=LIMIT)
+    seed, child = _by_level(loop)[0], _by_level(loop)[1]
+    # Whatever order a board comes in, the audit's own pick is its first feasible one.
+    monkeypatch.setattr(loop, "leaderboard", lambda limit=None: [child, seed])
+    loop.holdout_audit = None
+    assert loop.audit_holdout()["winner"] == seed.id
+    assert loop.report()["best"]["id"] == seed.id, "and so is the report's"
+
+
+def test_feasibility_follows_the_latest_finished_val_rollout(tmp_path, monkeypatch):
+    _script(monkeypatch, {0: (0.5, 1.0)}, {0: (0.5, 1.0)})
+    loop, _ = _run(tmp_path, monkeypatch, [], epochs=1, objective=LIMIT)
+    seed = loop.population[0]
+    broke = [{"limit": "err", "value": 3.0, "bound": 2.0}]
+    loop._part_results[seed.id]["val"] = [{"infeasible": broke}, {}]
+    loop._settle_feasibility(seed)
+    assert seed.infeasible == [], "the later rollout is within the limit"
+    loop._part_results[seed.id]["val"] = [{}, {"infeasible": broke}]
+    loop._settle_feasibility(seed)
+    assert seed.infeasible == broke
+    # A rollout a budget stopped is no rollout: the one before it holds.
+    loop._part_results[seed.id]["val"] = [{"infeasible": broke}, {"budget_stopped": True}]
+    loop._settle_feasibility(seed)
+    assert seed.infeasible == broke
+    last = _events(loop, "feasibility")[-1]
+    assert (last["id"], last["infeasible"]) == (seed.id, broke)
+
+
+def test_an_evaluation_that_did_not_complete_is_not_judged_against_the_limits(
+        tmp_path, monkeypatch):
+    _script(monkeypatch, {0: (0.5, 1.0)}, {0: (0.5, 1.0)})
+    loop, _ = _run(tmp_path, monkeypatch, [], epochs=1, objective=LIMIT)
+    records = [{"id": "a", "metrics": {"acc": 0.5, "err": 3.0}}]
+    cut = {"complete": False, "cost": None}
+    loop._limits_broken(cut, records, "train")
+    assert cut["metric_means"]["err"] == 3.0 and "infeasible" not in cut
+    whole = {"complete": True, "cost": None}
+    loop._limits_broken(whole, records, "train")
+    assert whole["infeasible"] == [{"limit": "err", "value": 3.0, "bound": 2.0}]
+    # Nor is a limit it could not measure a reason to stop the run on a cut evaluation.
+    loop.declared = loop.declared.with_limits({"cost": 1.0})
+    loop._limits_broken({"complete": False, "cost": None}, records, "train")
+    with pytest.raises(LoopError, match="limits 'cost'"):
+        loop._limits_broken({"complete": True, "cost": None}, records, "train")
+
+
+def test_the_pool_cut_is_mains_without_limits_and_keeps_the_infeasible_out_with_them():
+    import types
+
+    from refactory_dsh.loop.gating import _GatingMixin
+
+    def cand(name: str, over: bool = False) -> Any:
+        return types.SimpleNamespace(id=name, infeasible=[{"limit": "err"}] if over else [])
+
+    gate = types.SimpleNamespace(cache={"incumbent": 0.5, "a": 0.9, "b": 0.9, "c": 0.4, "x": 0.95})
+    loop = types.SimpleNamespace(_gate=lambda: gate, config=types.SimpleNamespace(pool_size=2))
+    inc, a, b, c = cand("incumbent"), cand("a"), cand("b"), cand("c")
+    # As `_pool` hands it: the incumbent first, the rest by val. No limits: as on main,
+    # the two best val scores and their ties, which leaves the incumbent out.
+    assert [m.id for m in _GatingMixin._top(loop, [inc, a, b, c])] == ["a", "b"]
+    assert [m.id for m in _GatingMixin._top(loop, [a, b, c])] == ["a", "b"]
+    assert [m.id for m in _GatingMixin._top(loop, [a, c])] == ["a", "c"]
+    # A candidate over a limit takes a place only one within them leaves free.
+    x = cand("x", over=True)
+    assert [m.id for m in _GatingMixin._top(loop, [a, b, c, x])] == ["a", "b"]
+    assert [m.id for m in _GatingMixin._top(loop, [c, x])] == ["c", "x"]
+
+
+def test_no_objective_flag_the_setting_lives_in_a_profile():
+    """The run's limits are a profile setting in this version, on the machine interface
+    as on the command line."""
     import argparse
 
     parser = argparse.ArgumentParser()
     profiles.add_arguments(parser)
-    args = parser.parse_args(["--objective", '{"limits": {"time": 30}}'])
-    assert args.objective == _limits(time=30)
-    assert profiles.normalize({"objective": args.objective})["objective"] == _limits(time=30)
-    assert parser.parse_args([]).objective is None
+    assert "--objective" not in parser.format_help()
+    with pytest.raises(SystemExit):
+        parser.parse_args(["--objective", '{"limits": {"time": 30}}'])
+    assert profiles.normalize({"objective": _limits(time=30)})["objective"] == _limits(time=30)

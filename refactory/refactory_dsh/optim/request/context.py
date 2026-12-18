@@ -474,6 +474,8 @@ class ProposalContext:
     #: (`refactory_dsh.objective.said`, from what the run's Tasks declare); empty says
     #: nothing.
     objective: list[str] = field(default_factory=list)
+    #: Whether that objective has limits: the selection rule then says what they do.
+    objective_limits: bool = False
     #: Proposals already made earlier in this round (each: ``{"edits", "rationale",
     #: "parent"}``), so the model does not duplicate them. Shown as facts, not
     #: instructions.
@@ -726,7 +728,8 @@ class ProposalContext:
                f"{fmt_score(self.mean_score)}."
              if self.mean_over else f"Mean score so far: {fmt_score(self.mean_score)}."),
             "",
-            *objective_lines(self.objective, gated=self.selection),
+            *objective_lines(self.objective, gated=self.selection,
+                             limits=self.objective_limits),
             *generalisation_lines(gated=self.selection),
             *([self.steering, ""] if self.steering.strip() else []),
             *_summary_section(self.summary),

@@ -340,7 +340,8 @@ def _objective_text(ctx: Any) -> str:
     from .base import objective_text
 
     text = objective_text(getattr(ctx, "objective", None),
-                          gated=getattr(ctx, "selection", "") or False)
+                          gated=getattr(ctx, "selection", "") or False,
+                          limits=bool(getattr(ctx, "objective_limits", False)))
     return f"## What the score measures\n{text}\n\n" if text else ""
 
 

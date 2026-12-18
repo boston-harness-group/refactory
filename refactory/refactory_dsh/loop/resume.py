@@ -699,6 +699,7 @@ class _ResumeMixin:
         # A strategy may evaluate a candidate before it keeps it (``Run.keep``
         # journals it then), so its score can come before the candidate itself.
         early_scores: dict[str, dict[str, Any]] = {}
+        settled: dict[str, list[Any]] = {}  # the limits each candidate was last found to break
         rescores = 0  # re-scores of the edited candidate (fresh evidence), each an evaluation
         rescore_measurements = 0
 
@@ -873,6 +874,9 @@ class _ResumeMixin:
                     {"candidate": record.get("id"),
                      **{k: record.get(k) for k in ("part", "items", "reran", "recovered",
                                                    "not_scored", "workdir")}})
+            elif event == "feasibility":
+                # What the loop settled after an evaluation (`_settle_feasibility`).
+                settled[str(record.get("id"))] = list(record.get("infeasible") or ())
             elif event == "part_result":
                 cid = record.get("id")
                 part_name = record.get("part")
@@ -903,7 +907,7 @@ class _ResumeMixin:
             raise LoopError(f"{journal} holds no candidate, so there is nothing to resume")
         self.population = [by_id[node_id] for node_id in order]
         for candidate in self.population:
-            self._settle_feasibility(candidate)
+            candidate.infeasible = list(settled.get(candidate.id) or ())
         self.evaluations = sum(1 for c in self.population if c.evaluated) + rescores
         self.measurements = (sum(c.measurements.get("count", 1) for c in self.population if c.evaluated)
                              + rescore_measurements)

@@ -250,7 +250,7 @@ def run_data_concurrent(
         pass_read_through,
         prepare_pass_dir,
     )
-    from refactory_dsh.objective import ObjectiveMismatch
+    from refactory_dsh.objective import ObjectiveMismatch, record_mismatch
     from refactory_dsh.task import instance_of
 
     passthrough = (BudgetExhausted, KeyboardInterrupt, SystemExit)
@@ -414,6 +414,7 @@ def run_data_concurrent(
                 except ObjectiveMismatch as exc:
                     # The Task's grader reported other names than it declares: the
                     # run's error, as in the sequential loop, never a failed item.
+                    record_mismatch(run_workdir, node.id, exc)
                     result.stop = "failed"
                     result.error = f"{node.id}: {type(exc).__name__}: {exc}"
                     cancelled.set()

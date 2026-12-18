@@ -283,8 +283,6 @@ def of_mode(mode_cls: Any, state: Mapping[str, Any]) -> Declaration | None:
     runs behind the shield answers there (`shielded_package`)."""
     from refactory_dsh.nn.graph import Graph
     from refactory_dsh.shielded_package import CARD_ITEM_ATTRIBUTE
-    from refactory_dsh.task import load_task
-
     shielded = getattr(mode_cls, CARD_ITEM_ATTRIBUTE, None)
     if shielded is not None:
         return from_dict(shielded().get("objective"))
@@ -295,7 +293,7 @@ def of_mode(mode_cls: Any, state: Mapping[str, Any]) -> Declaration | None:
     found: dict[str, Declaration | None] = {}
     for ref in refs:
         try:
-            found[ref] = declaration(load_task(ref))
+            found[ref] = _of_task(ref)
         except ObjectiveError as exc:
             raise ObjectiveError(f"Task {ref!r}: {exc}") from exc
     declared = {ref: d for ref, d in found.items() if d is not None}
@@ -313,6 +311,18 @@ def of_mode(mode_cls: Any, state: Mapping[str, Any]) -> Declaration | None:
                 "the Tasks of one mode declare the same metric names and the same objective")
     constraints = {name: text for d in declared.values() for name, text in d.constraints.items()}
     return Declaration(first.metrics, MappingProxyType(constraints), first.objective)
+
+
+def _of_task(ref: str) -> Declaration | None:
+    """What the Task ``ref`` names declares, read from its class without building it (a
+    Task may load its items when built; a mode's card and every listing of modes ask
+    this). Only a Task whose class declares nothing is built, for what its scorer
+    declares (a task card, a Task built on a built-in scorer)."""
+    from refactory_dsh.task import _task_class, load_task
+
+    cls = _task_class(ref) if ":" in ref and not ref.endswith(".toml") else None
+    declared = declaration(cls) if cls is not None else None
+    return declared if declared is not None else declaration(load_task(ref))
 
 
 def _shape(declared: Declaration) -> Any:
@@ -370,11 +380,50 @@ def graded(task: Any, verdict: Any) -> dict[str, Any]:
     return {"passed": verdict.passed, "score": verdict.score}
 
 
+#: Where a run records that a grader reported other names than its Task declares
+#: (`record_mismatch`), relative to the run directory: the one typed marker both
+#: runtimes write and the outer loop reads, in place of the error's text.
+MISMATCH_FILE = ".refactory/objective_mismatch.json"
+
+
+def record_mismatch(workdir: Any, node: str, error: BaseException | str) -> None:
+    """Record in the run directory that data node ``node``'s Task misreported
+    (`MISMATCH_FILE`): the run is failed for it, and no item may be recorded as merely
+    failed in its place."""
+    import json
+    from pathlib import Path
+
+    path = Path(workdir) / MISMATCH_FILE
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"node": str(node), "error": str(error)}))
+
+
+def recorded_mismatch(workdir: Any) -> dict[str, str] | None:
+    """What `record_mismatch` recorded for the run in ``workdir``: ``{"node", "error"}``,
+    or ``None``."""
+    import json
+    from pathlib import Path
+
+    try:
+        found = json.loads((Path(workdir) / MISMATCH_FILE).read_text())
+    except (OSError, ValueError):
+        return None
+    return found if isinstance(found, dict) and found.get("error") else None
+
+
+def clear_mismatch(workdir: Any) -> None:
+    """Forget an earlier pass's record (`record_mismatch`): a data node's pass starts."""
+    from pathlib import Path
+
+    (Path(workdir) / MISMATCH_FILE).unlink(missing_ok=True)
+
+
 def check_reported(declared: Declaration, metrics: Mapping[str, Any],
                    components: Mapping[str, Any], broken: Iterable[str]) -> None:
     """Refuses (`ObjectiveMismatch`) an item's reported names that are not exactly its
     Task's declared metrics and components, a constraint it does not declare, a value
-    that is not a finite number, or a primary below 0 (0.0 is the worst an item scores)."""
+    that is not a finite number, a component outside 0..1 ("short of 1" is how lost
+    points are counted), or a primary below 0 (0.0 is the worst an item scores)."""
     want, got = set(declared.metrics), set(metrics)
     if want != got:
         raise ObjectiveMismatch(_names_said("metrics", want, got))
@@ -389,6 +438,10 @@ def check_reported(declared: Declaration, metrics: Mapping[str, Any],
         if isinstance(value, bool) or not isinstance(value, (int, float)) \
                 or not math.isfinite(float(value)):
             raise ObjectiveMismatch(f"the grader reported {name!r} = {value!r}: not a number")
+    for name, value in components.items():
+        if not 0.0 <= float(value) <= 1.0:
+            raise ObjectiveMismatch(f"the grader reported component {name!r} = {value}: a "
+                                    "component is a share from 0 to 1")
     if float(metrics[declared.primary]) < 0:
         raise ObjectiveMismatch(f"the grader reported the primary {declared.primary!r} = "
                                 f"{metrics[declared.primary]}: it must be at least 0")
@@ -462,19 +515,19 @@ def said(declared: Declaration) -> list[str]:
         lines.append(f"- Constraint `{name}`: {text.rstrip('.')}. An item that breaks it "
                      "scores 0.")
     for name, bound in declared.objective.limits.items():
-        lines.append(f"- Limit: {limit_said(declared, name, bound)}. A candidate that "
-                     "breaks it is never kept, whatever it scores.")
+        lines.append(f"- Limit: {limit_said(declared, name, bound)}.")
     for name, metric in declared.metrics.items():
         if name == declared.primary:
             continue
-        note = ("reported, not optimized" if name not in declared.objective.limits
-                else "limited above, not optimized")
-        lines.append(f"- `{name}` ({metric.direction}, {note}): {metric.description}")
+        if name not in declared.objective.limits:  # a limited metric is said by its limit
+            lines.append(f"- `{name}` ({metric.direction}, reported, not optimized): "
+                         f"{metric.description}")
         for comp, text in metric.components.items():
             lines.append(f"- Component `{comp}` of `{name}`, reported, not optimized: {text}")
-    lines.append("- Winners are picked by the score"
-                 + (" among the candidates within the limits" if declared.objective.limits
-                    else "") + "; nothing else counts.")
+    lines.append("- Winners are picked by the score among the candidates within every "
+                 "limit; one that breaks a limit is never applied, kept or picked, "
+                 "whatever it scores." if declared.objective.limits else
+                 "- Winners are picked by the score; nothing else counts.")
     return lines
 
 

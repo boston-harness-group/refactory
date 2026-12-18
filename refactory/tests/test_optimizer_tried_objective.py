@@ -252,9 +252,10 @@ def test_the_request_states_the_declared_objective_and_drops_the_cost_row():
             in said)
     assert "- Limit: `length` at most 200, as the run's mean per item (words in the answer)" in said
     assert "- Limit: `time` at most 30, as the run's mean per item (seconds per item" in said
-    assert "- `length` (minimize, limited above, not optimized): words in the answer" in said
-    assert ("- Winners are picked by the score among the candidates within the limits; "
-            "nothing else counts.") in said
+    assert said.count("`length`") == 1, "a limited metric is said once, by its limit"
+    assert ("- Winners are picked by the score among the candidates within every limit; one "
+            "that breaks a limit is never applied, kept or picked, whatever it scores.") in said
+    assert "never kept" not in said
     assert "validation gate" in said and "a tie with the current candidate is rejected" in said
     trace = _section(text, "## Evidence from the traces")
     assert "| cost |" not in trace and "294.75" not in text and "| scoring |" in trace
@@ -262,6 +263,24 @@ def test_the_request_states_the_declared_objective_and_drops_the_cost_row():
     # Without the gate its rule is not said.
     other = ProposalContext(objective=SAID, traces=[GRADIENT]).render()
     assert "validation gate" not in _section(other, "## What the score measures")
+
+
+def test_the_selection_rule_and_the_limits_say_one_thing():
+    """With limits, each rule says what they do to it, so the rule and the objective's
+    own lines never disagree; without limits the rule is as it was."""
+    checkpoint = objective_text(SAID, gated="checkpoint", limits=True)
+    assert ("Each round's change is applied unless its train run fails or it breaks a "
+            "limit (of several,") in checkpoint
+    strict = objective_text(SAID, gated="single", limits=True)
+    assert ("beats the current candidate's and it breaks no limit (a current candidate "
+            "over a limit is replaced by one within them); a train score") in strict
+    for selection in ("checkpoint", "single"):
+        plain = objective_text(["- The score is `a`: b"], gated=selection).splitlines()[-1]
+        assert "limit" not in plain
+    request = ProposalContext(objective=SAID, objective_limits=True, selection="checkpoint",
+                              traces=[GRADIENT]).render()
+    assert "fails or it breaks a limit (of several," in request
+    assert "never kept" not in request
 
 
 def test_nothing_the_objective_does_not_name_is_shown_as_a_measurement():

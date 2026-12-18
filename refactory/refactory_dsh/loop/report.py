@@ -54,7 +54,7 @@ from refactory_dsh.outerloop import (
 from refactory_dsh.paths import project_for_nodes, project_root
 from refactory_dsh.workers import StepRoutes
 
-from refactory_dsh.loop.config import HOLDOUT_FILE, LoopConfig, NOT_APPLIED, OVERFIT_THRESHOLD, SEED_WINNER_NOTE, _candidate_rank_key, _cost_per_item, _speed_per_item, _tiebreak_reason, feasible, gap_standard_error, item_time_spread, pick
+from refactory_dsh.loop.config import HOLDOUT_FILE, LoopConfig, NOT_APPLIED, OVERFIT_THRESHOLD, SEED_WINNER_NOTE, _candidate_rank_key, _cost_per_item, _speed_per_item, NO_FEASIBLE, _tiebreak_reason, feasible, gap_standard_error, item_time_spread, pick
 
 import hashlib
 import subprocess
@@ -462,10 +462,6 @@ def _md_table(headers: list[str], rows: list[list[Any]]) -> str:
     return "\n".join([head, rule, *body])
 
 
-#: Why a run names no winner when every candidate broke a limit of its objective.
-NO_FEASIBLE = "no candidate met the limits"
-
-
 def _objective_lines(payload: Mapping[str, Any]) -> list[str]:
     """The report's objective header: what the run optimized, its limits, the winner's
     value beside each bound on every part, and whether no candidate met them."""
@@ -749,12 +745,12 @@ class _ReportMixin:
                 strategy_report = dict(strategy.report(Run(_loop=self)) or {})
             except Exception as e:
                 strategy_error = strategy_error or f"the strategy's report failed: {e}"
-        best = strategy_best if strategy_best is not None else (board[0] if board else None)
-        # A candidate that broke a limit of the run's objective is never the pick: the
-        # ranking puts the feasible ones first, so when the first one is not, none is.
-        unmet = best is not None and not feasible(best)
-        if unmet:
-            best = None
+        # A candidate that broke a limit of the run's objective is never the pick
+        # (`pick`); the run says no candidate met the limits only when none it evaluated did.
+        best = (strategy_best if strategy_best is not None and feasible(strategy_best)
+                else pick(board))
+        scored = [c for c in self._evaluated() if c.exit_ok]
+        unmet = best is None and bool(scored) and not any(feasible(c) for c in scored)
 
         audit = self.audit_holdout(winner=best)
         # When the winner has explicit val/test parts, use audit_parts for a

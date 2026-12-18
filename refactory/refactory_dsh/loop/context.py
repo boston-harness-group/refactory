@@ -159,6 +159,7 @@ class _ContextMixin:
             step_routes=(self.optimizer.step_routes.offered()
                          if getattr(self.optimizer, "step_routes", None) is not None else {}),
             objective=self._objective_said(),
+            objective_limits=self._objective_limited(),
             summary=self._summary_data(board),
             flip_items=self._flip_items() if self.config.analysts else [],
             proposal_targets=self._proposal_targets() if self.config.analysts else [],
@@ -185,6 +186,10 @@ class _ContextMixin:
         from refactory_dsh import objective
 
         return objective.said(self.declared) if self.declared is not None else []
+
+    def _objective_limited(self) -> bool:
+        """Whether the run's objective has limits."""
+        return self.declared is not None and bool(self.declared.objective.limits)
 
     def _request_order(self, board: list[Candidate]) -> list[Candidate]:
         """The request's "Recent results" rows in an order no val score decides.
@@ -960,7 +965,8 @@ class _ContextMixin:
         this run's Tasks declare, as every optimizer request says it."""
         from refactory_dsh.optim.base import objective_text
 
-        return objective_text(self._objective_said(), gated=self.selection_mode() or False)
+        return objective_text(self._objective_said(), gated=self.selection_mode() or False,
+                              limits=self._objective_limited())
 
     def _tried_in_round(self, round_: int) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
         """Every change the optimizer proposed in epoch ``round_``'s proposal round, for

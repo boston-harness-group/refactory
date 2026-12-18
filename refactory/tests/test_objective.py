@@ -185,6 +185,8 @@ def test_a_broken_constraint_fails_the_item_and_changes_no_other_value():
     ({"metrics": {"acc": "high", "err": 1.0}}, "not a number"),
     ({"metrics": {"acc": True, "err": 1.0}}, "not a number"),
     ({"metrics": {"acc": -0.1, "err": 1.0}}, "at least 0"),
+    ({"components": {"format": 1.5, "value": 0.0}}, "component 'format' = 1.5: a component is a share"),
+    ({"components": {"format": 1.0, "value": -0.2}}, "component 'value'"),
 ])
 def test_names_and_values_other_than_declared_are_a_mismatch(changes, said):
     with pytest.raises(ObjectiveMismatch, match=said):
@@ -364,21 +366,43 @@ def test_walker_a_misnamed_metric_is_the_runs_error_not_a_failed_item(tmp_path, 
 
 def test_spine_a_misnamed_metric_fails_the_node_not_the_item(tmp_path, monkeypatch, capsys):
     """The spine records an ``end`` that failed as a failed item through ``end --failed``,
-    except on the all-fail exit code, which fails the node: a mismatch takes that code,
-    and its ``end --failed`` fallback (the concurrent drain's) refuses again."""
+    and fails the node when that is refused too. A mismatch is recorded in the run
+    (`objective.record_mismatch`), and while the record stands ``end --failed`` refuses,
+    whatever reason it is handed, for the sequential and the concurrent drain alike."""
     _spine_workdir(_graph(ObjectiveMisnamed.name), tmp_path)
     monkeypatch.setenv(items.WORKDIR_ENV, str(tmp_path))
+    assert items.main(["list", "--node", "data"]) == 0
     assert items.main(["begin", "--node", "data", "--index", "0"]) == 0
     capsys.readouterr()
-    assert items.main(["end", "--node", "data", "--index", "0"]) == items.ALL_FAIL_EXIT_CODE
+    assert items.main(["end", "--node", "data", "--index", "0"]) == items.MISMATCH_EXIT_CODE
+    assert items.MISMATCH_EXIT_CODE not in (0, 1, items.ALL_FAIL_EXIT_CODE)
     said = capsys.readouterr().err
     assert said.startswith("ObjectiveMismatch: ") and "not declared accuracy" in said
-    assert items.main(["end", "--node", "data", "--index", "0", "--failed", said,
-                       "--concurrent"]) == items.ALL_FAIL_EXIT_CODE
-    assert "not declared accuracy" in capsys.readouterr().err
-    # No record was written for the item on either call.
+    found = objective.recorded_mismatch(tmp_path)
+    assert found["node"] == "data" and "not declared accuracy" in found["error"]
+    for flags in ([], ["--concurrent"]):
+        assert items.main(["end", "--node", "data", "--index", "0", "--failed",
+                           "a reason that says nothing of it", *flags]) == items.MISMATCH_EXIT_CODE
+        assert "not declared accuracy" in capsys.readouterr().err
+    # No record was written for the item on any call.
     facts = tmp_path / "facts.json"
     assert not facts.exists() or not json.loads(facts.read_text()).get("item_scores")
+    # A new pass starts clean: a failed item is then a failed item again.
+    assert items.main(["list", "--node", "data"]) == 0
+    assert objective.recorded_mismatch(tmp_path) is None
+    assert items.main(["begin", "--node", "data", "--index", "1"]) == 0
+    assert items.main(["end", "--node", "data", "--index", "1", "--failed", "boom"]) == 0
+
+
+def test_the_walker_records_the_same_mismatch_and_a_new_pass_clears_it(tmp_path):
+    for parallelism in (1, 3):
+        workdir = tmp_path / str(parallelism)
+        execute(_graph(ObjectiveMisnamed.name, parallelism), workdir=workdir)
+        found = objective.recorded_mismatch(workdir)
+        assert found["node"] == "data" and "not declared accuracy" in found["error"]
+    objective.record_mismatch(tmp_path / "ok", "data", "an earlier pass's")
+    assert execute(_graph(ObjectiveCounting.name), workdir=tmp_path / "ok").error is None
+    assert objective.recorded_mismatch(tmp_path / "ok") is None
 
 
 def test_gold_feedback_zeroes_the_primary_with_the_score(tmp_path, monkeypatch):
@@ -575,3 +599,28 @@ def test_a_fused_nodes_component_tasks_are_graded_the_same_way(tmp_path):
                     provenance={"component_task_refs": {"first": ObjectiveMisnamed.name}})
     with pytest.raises(ObjectiveMismatch, match="not declared accuracy"):
         items.score_component_tasks(wrong, tmp_path, {"id": "beta"})
+
+
+def test_a_modes_declaration_is_read_from_its_tasks_class_without_building_the_task():
+    """A mode's card, and every listing of modes, ask what it measures: a Task may load
+    its whole dataset when built, so a Task whose class declares is never built for it."""
+    built: list[str] = []
+
+    class Heavy(Task):
+        name = "objective_heavy"
+        metrics = {"acc": ACC}
+
+        def __init__(self) -> None:
+            built.append("built")
+            raise AssertionError("the card built the Task")
+
+    globals()["_Heavy"] = Heavy
+    state = {"graph": _graph(f"{__name__}:_Heavy").to_state()}
+    assert objective.of_mode(nn.Mode, state).primary == "acc" and built == []
+
+
+def test_a_task_module_that_cannot_be_imported_says_the_imports_own_error():
+    """As a card always said it: the import's error, not a sentence wrapped around it."""
+    state = {"graph": _graph("objective_no_such_module.tasks:Missing").to_state()}
+    with pytest.raises(ModuleNotFoundError, match="^No module named 'objective_no_such_module'$"):
+        objective.of_mode(nn.Mode, state)
