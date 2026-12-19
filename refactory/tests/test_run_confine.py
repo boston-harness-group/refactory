@@ -1922,6 +1922,8 @@ class Runner(nn.Mode):
                           writes=("report.json",), produces=("files",)))
         return graph
 
+    metrics = {{"files": nn.Metric("the number of files the check script reported", "maximize")}}
+
     def score(self, run):
         return float(run.facts["files"])
 '''

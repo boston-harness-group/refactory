@@ -133,6 +133,7 @@ class _ResumeMixin:
         self.root.mkdir(parents=True, exist_ok=True)
         from refactory_dsh import profiles
         self._keep_recorded_run_shape()
+        self._resolve_objective(seed_state)
         self._note_removed_settings()
         settings = {k: v for k, v in self.config.to_dict().items() if k not in profiles.RUNTIME_FIELDS}
         snapshot = profiles.refresh(self.project, self.mode_id, settings, self.config.resolved_profile, model_client=self.model) if self.config.resolved_profile else profiles.resolve(
@@ -346,7 +347,40 @@ class _ResumeMixin:
                     "with the same package version, or start a new run")
     #: The settings that shape how a run selects, which a resumed run keeps as it
     #: recorded them (``_keep_recorded_run_shape``): the epochs already run selected so.
-    RESUME_KEEPS = ("selection", "pool_size", "integrity_judge")
+    RESUME_KEEPS = ("selection", "pool_size", "integrity_judge", "objective")
+
+    def _resolve_objective(self, seed_state: dict[str, Any]) -> None:
+        """Settle what the run optimizes (``self.declared``): the metrics and objective
+        its Tasks declare (the Mode's own, with no Task-bound data pass), with the run's
+        limits in place of the Task's when it sets any (``LoopConfig.objective``), and
+        record the limits resolved, so ``config.json`` says what the run selects within
+        and a resume keeps it (``RESUME_KEEPS``). A mode that declares no metrics is
+        refused; a run started before modes declared them resumes as it ran."""
+        from refactory_dsh import objective
+
+        try:
+            self.declared = objective.for_run(self.mode_class, seed_state, self.config.objective)
+        except objective.Undeclared as exc:
+            if self._recorded_before_objectives():
+                self.declared = None
+                return
+            raise LoopError(f"{self.mode_id} cannot be optimized: {exc}") from exc
+        except task_module.TaskError as exc:
+            raise LoopError(f"{self.mode_id}: cannot load task: {exc}") from exc
+        except objective.ObjectiveError as exc:
+            raise LoopError(f"{self.mode_id}: {exc}") from exc
+        self.config.objective = {"limits": dict(self.declared.objective.limits)}
+
+    def _recorded_before_objectives(self) -> bool:
+        """Whether this is a resume of a run whose ``config.json`` records no objective:
+        one started before modes declared metrics."""
+        saved = self.root / "config.json"
+        if not self.config.resume or not saved.exists():
+            return False
+        try:
+            return not json.loads(saved.read_text()).get("objective")
+        except (OSError, ValueError, AttributeError):
+            return False
 
     def _keep_recorded_run_shape(self) -> None:
         """On resume, put back the run's recorded ``RESUME_KEEPS`` settings from its
@@ -383,6 +417,8 @@ class _ResumeMixin:
                 continue
             if key == "integrity_judge" and not isinstance(value, (str, dict)):
                 continue
+            if key == "objective" and not (isinstance(value, dict) and value):
+                continue  # a run started before modes declared metrics recorded none
             current = getattr(self.config, key)
             if self._shape_value(key, current) == self._shape_value(key, value):
                 continue
@@ -458,6 +494,10 @@ class _ResumeMixin:
             return self._default_selection
         if key == "integrity_judge" and isinstance(value, dict):
             return value.get("mode", "on")
+        if key == "objective":
+            # Unset (the Task's own limits) is not the same as recorded limits, even
+            # none: the Task's may have changed since the run recorded what it used.
+            return dict((value or {}).get("limits") or {}) if value else None
         return value
 
     def _resolve_val_gate(self) -> None:
@@ -659,6 +699,7 @@ class _ResumeMixin:
         # A strategy may evaluate a candidate before it keeps it (``Run.keep``
         # journals it then), so its score can come before the candidate itself.
         early_scores: dict[str, dict[str, Any]] = {}
+        settled: dict[str, list[Any]] = {}  # the limits each candidate was last found to break
         rescores = 0  # re-scores of the edited candidate (fresh evidence), each an evaluation
         rescore_measurements = 0
 
@@ -833,6 +874,9 @@ class _ResumeMixin:
                     {"candidate": record.get("id"),
                      **{k: record.get(k) for k in ("part", "items", "reran", "recovered",
                                                    "not_scored", "workdir")}})
+            elif event == "feasibility":
+                # What the loop settled after an evaluation (`_settle_feasibility`).
+                settled[str(record.get("id"))] = list(record.get("infeasible") or ())
             elif event == "part_result":
                 cid = record.get("id")
                 part_name = record.get("part")
@@ -862,6 +906,8 @@ class _ResumeMixin:
         if not order:
             raise LoopError(f"{journal} holds no candidate, so there is nothing to resume")
         self.population = [by_id[node_id] for node_id in order]
+        for candidate in self.population:
+            candidate.infeasible = list(settled.get(candidate.id) or ())
         self.evaluations = sum(1 for c in self.population if c.evaluated) + rescores
         self.measurements = (sum(c.measurements.get("count", 1) for c in self.population if c.evaluated)
                              + rescore_measurements)

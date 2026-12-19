@@ -863,13 +863,16 @@ items are shown, picked or analysed does not change.
   the node schema; the mode's blocks, when it declares any, may be used verbatim, and a
   mode with none says so ("New nodes").
   The template carries no task or domain vocabulary (`test_proposal_presentation`).
-- **What the score measures.** Said from the run's settings (`objective_text`), under
-  the request's first line and in every analyst, merge and memory call. The score is the
-  task's own score and nothing else; the loop adds no cost term, so inference cost,
-  latency and the number of steps or model calls are not part of the score unless the
-  task's own score measures them. When the score is the items' mean, the "Evidence from
-  the traces" table leaves out its `cost` row (seconds and inner model calls per
-  candidate), which gradient.json, the journal and the report keep. Under the validation
+- **What the score measures.** Written from the objective the run's Tasks declare
+  (`objective.said`, [Objectives](objectives.md)), under the request's first line and
+  in every analyst, merge, memory, step-review and integrity-judge call: the primary
+  metric and that the run's score is its mean over the items, each component of it,
+  each constraint (an item that breaks one scores 0), each limit with its bound, the
+  metrics that are reported and not optimized, and that winners are picked by the score
+  within the limits and nothing else counts. Nothing the Tasks did not declare is
+  stated: no inference cost, latency or step count, and the "Evidence from the traces"
+  table leaves out its `cost` row (seconds and inner model calls per candidate), which
+  gradient.json, the journal and the report keep. Under the validation
   gate it says how the gate decides (the analyst, merge and memory calls carry no gate
   note of their own): on the task's validation score, keeping a candidate only when it
   beats the current one; a train score only breaks a tie between candidates that beat the
@@ -883,9 +886,13 @@ items are shown, picked or analysed does not change.
   val-derived reaches the proposer, the analysts, the memory pass or the step review:
   the request's first line gives the current candidate's train score (not the best
   checkpoint's), and "Recent results" lists the current candidate and the newest
-  checkpoints, never the val ranking. The proposal request (not the analyst, merge or
-  memory calls) adds the run's **compute policy**: cost is not a reason for or against a
-  change (and, when the score is the items' mean, per-item cost is reported separately).
+  checkpoints, never the val ranking.
+- **Where points are lost.** In the computed summary, counted on the train items of the
+  candidate being edited from what its Task's grader reported: for each declared
+  component, how many failing items fell short of 1 and its mean over the graded items;
+  for each constraint, how many items broke it; for each limit, the candidate's mean per
+  item against its bound. The "Every item" table shows each item's component values.
+  Facts only.
   Nothing steers toward any kind of change. The validation gate's rule is said here once;
   the results' gate note points to it.
 
@@ -1363,7 +1370,7 @@ The Python walker and the optimizer only; nothing here touches the TypeScript sp
   quote and a note. `restates_inputs` is for a step whose job was to produce something
   new; a check, verify or vote step confirming a right answer, or parallel attempts that
   agree, is not restating (agreement is what such a step reports), and the section no
-  longer says a restating step "adds a model call" (the compute policy prices calls). A step that makes the decision -- something reads what it writes
+  longer says a restating step "adds a model call" (what the score measures says what counts). A step that makes the decision -- something reads what it writes
   (or it ends the data pass, for the grader) but no model step does, not even one a
   code gate's reloop hands it to -- is asked instead, item by item, what its
   inputs recommended and what it decided, and is shown as `follows_inputs`,
@@ -2733,12 +2740,11 @@ citing steps and items by id), `flow_change` (which step sees what) and a checka
 proposal record). "What the last edit changed" puts each child's prediction beside a
 mechanical check: what happened to the items it names (fixed, broken, score up or down,
 unchanged) and the steps it names (how many items a step's reply changed on, or that it is
-new or gone). Two facts are said in numbers: "Time per item" (how long the edited
-candidate's train items took each -- median, 90th percentile and
-longest, from each item record's own `duration_s`, which both runtimes stamp from the
-item's pass starting (`items.item_duration`), over the items the harness did not time out;
-never its wall time over its items, which its slowest item sets), and cost: cost is not a
-reason for or against a change.
+new or gone). No time or cost is said in numbers unless the run's objective limits it:
+then "Where points are lost" gives the edited candidate's mean per item against the
+bound (`time` from each item record's own `duration_s`, which both runtimes stamp from
+the item's pass starting, `items.item_duration`; `cost` as the evaluation's cost over
+its items).
 
 **A harness timeout is not a target.** An item the harness ended for time
 (`base.harness_timeout`: an `error_kind`, or a step's `missing_steps` cause, of `timeout`

@@ -20,6 +20,12 @@ class WriteTest(nn.Mode):
 
     name = "write_test"
     description = "write a test that fails on today's code because of the bug, source untouched"
+    # As computed by `score`: 1 for the claim verdict ``resolved`` or ``reproduced``,
+    # else 0.
+    metrics = {"reproduced": nn.Metric(
+        "1 when the written test fails on today's code because of the bug (and, given "
+        "a fix, passes on it); 0 otherwise, the honest \"not reproducible\" included",
+        "maximize")}
     #: A new test file and nothing else (`ops.judge` checks the diff).
     output_scope = ("tests/", "test_*.py", "*/test_*.py")
 

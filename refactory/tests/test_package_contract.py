@@ -299,10 +299,12 @@ OWN_TASK = f"refactory_packages.{NAME}.tasks:OwnTask"
 IMPORTED = "own task imported, shielded="
 TASKS = (
     "import os\nimport sys\n\n"
+    "from refactory_dsh.objective import Metric\n"
     "from refactory_dsh.task import Task, TaskInstance\n\n"
     f"print({IMPORTED!r} + str(os.environ.get('REFACTORY_SHIELDED')), file=sys.stderr)\n\n\n"
     "class OwnTask(Task):\n"
     "    name = 'own_task'\n"
+    "    metrics = {'right': Metric('1 when the answer is right', 'maximize')}\n"
     "    grader_fields = ('answer',)\n"
     "    item_fields = ('question', 'answer')\n\n"
     "    def instances(self, **kw):\n"
@@ -476,14 +478,51 @@ def test_a_forged_answer_to_the_cards_item_fields_is_refused():
 
     from refactory_dsh.shielded_package import _checked_card_item
 
-    assert _checked_card_item({"item": {"fields": None}}) == {"fields": None}
-    assert _checked_card_item({"item": {"fields": "undeclared"}}) == {"fields": "undeclared"}
-    assert _checked_card_item({"item": {"fields": []}}) == {"fields": []}
+    assert _checked_card_item({"item": {"fields": None}}) == {"fields": None, "objective": None}
+    assert _checked_card_item({"item": {"fields": "undeclared"}}) == {
+        "fields": "undeclared", "objective": None}
+    assert _checked_card_item({"item": {"fields": []}}) == {"fields": [], "objective": None}
     big = {"item": {"fields": ["question"], "k" * (30 << 20): "x", "more": {"a": 1}}}
-    assert _checked_card_item(big) == {"fields": ["question"]}
+    assert _checked_card_item(big) == {"fields": ["question"], "objective": None}
     for forged in FORGED:
         with pytest.raises(RuntimeError, match="did not answer its card's item fields"):
             _checked_card_item(forged)
+
+
+def _declared(**changes):
+    said = {"metrics": {"acc": {"description": "1 when right", "direction": "maximize",
+                                "components": {"exact": "matches exactly"}}},
+            "constraints": {"parses": "the answer parses"},
+            "objective": {"primary": "acc", "limits": {"time": 30}}, "per_item": True}
+    return {**said, **changes}
+
+
+def test_a_shielded_cards_objective_is_held_to_a_declarations_bounds():
+    """What a shielded child answers for its score is the package's to forge too: it
+    reaches the card and the outer loop only as a declaration that reads back whole,
+    under the same one-line bounds a declared one is held to."""
+    import pytest
+
+    from refactory_dsh.shielded_package import CARD_FIELDS, _checked_card_item
+
+    good = _checked_card_item({"item": {"fields": ["q"]}, "objective": _declared()})
+    assert good == {"fields": ["q"], "objective": _declared()}
+    metric = _declared()["metrics"]["acc"]
+    many = {f"m{i}": {"description": "x", "direction": "minimize"} for i in range(CARD_FIELDS)}
+    for forged in (
+            _declared(metrics={"acc": {**metric, "description": "line one\nline two"}}),
+            _declared(metrics={"acc": {**metric, "description": "x" * 301}}),
+            _declared(metrics={"acc": {**metric, "direction": "sideways"}}),
+            _declared(metrics={"acc": {**metric, "components": {"a b": "x"}}}),
+            _declared(metrics={"a c c": metric}),
+            _declared(metrics={"acc": metric, **many}),
+            _declared(constraints={"parses": "tab\there"}),
+            _declared(objective={"primary": "other", "limits": {}}),
+            _declared(objective={"primary": "acc", "limits": {"time": "soon"}}),
+            _declared(objective={"primary": "acc", "limits": {"speed": 1}}),
+            {"metrics": "acc"}, ["acc"], "acc", {}):
+        with pytest.raises(RuntimeError, match="did not answer what its score measures"):
+            _checked_card_item({"item": {"fields": ["q"]}, "objective": forged})
 
 
 def test_a_forged_answer_is_a_plain_card_error_and_a_good_one_is_asked_once(

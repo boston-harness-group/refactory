@@ -8,7 +8,21 @@
     "tool_environment": null,
     "grader_fields": [],
     "item_metadata": [],
-    "item_context": []
+    "item_context": [],
+    "objective": {
+      "metrics": {
+        "built": {
+          "description": "1 when the pass's build.sh exits 0 and the program prints exactly the output recorded beside the sources, else 0",
+          "direction": "maximize"
+        }
+      },
+      "constraints": {},
+      "objective": {
+        "primary": "built",
+        "limits": {}
+      },
+      "per_item": true
+    }
   },
   "parts": {
     "train/seed_0": {
@@ -40,6 +54,11 @@
             "id": "args",
             "passed": false,
             "score": 0.0,
+            "metrics": {
+              "built": 0.0
+            },
+            "components": {},
+            "constraints_broken": [],
             "error_text": null,
             "error_kind": null,
             "prediction": "",
@@ -79,6 +98,11 @@
             "id": "args",
             "passed": false,
             "score": 0.0,
+            "metrics": {
+              "built": 0.0
+            },
+            "components": {},
+            "constraints_broken": [],
             "error_text": null,
             "error_kind": null,
             "prediction": "",
@@ -118,6 +142,11 @@
             "id": "flat",
             "passed": false,
             "score": 0.0,
+            "metrics": {
+              "built": 0.0
+            },
+            "components": {},
+            "constraints_broken": [],
             "error_text": null,
             "error_kind": null,
             "prediction": "",
@@ -126,12 +155,30 @@
             "fail_reason": "the pass wrote no build.sh"
           },
           "correct": {
-            "skipped": "missing javac"
+            "id": "flat",
+            "passed": true,
+            "score": 1.0,
+            "metrics": {
+              "built": 1.0
+            },
+            "components": {},
+            "constraints_broken": [],
+            "error_text": null,
+            "error_kind": null,
+            "prediction": "exit 0; printed 'hello from a flat tree'; expected 'hello from a flat tree'; stderr ''",
+            "label": null,
+            "label_text": null,
+            "fail_reason": null
           },
           "wrong": {
             "id": "flat",
             "passed": false,
             "score": 0.0,
+            "metrics": {
+              "built": 0.0
+            },
+            "components": {},
+            "constraints_broken": [],
             "error_text": null,
             "error_kind": null,
             "prediction": "",
@@ -171,6 +218,11 @@
             "id": "flat",
             "passed": false,
             "score": 0.0,
+            "metrics": {
+              "built": 0.0
+            },
+            "components": {},
+            "constraints_broken": [],
             "error_text": null,
             "error_kind": null,
             "prediction": "",
@@ -179,12 +231,30 @@
             "fail_reason": "the pass wrote no build.sh"
           },
           "correct": {
-            "skipped": "missing javac"
+            "id": "flat",
+            "passed": true,
+            "score": 1.0,
+            "metrics": {
+              "built": 1.0
+            },
+            "components": {},
+            "constraints_broken": [],
+            "error_text": null,
+            "error_kind": null,
+            "prediction": "exit 0; printed 'hello from a flat tree'; expected 'hello from a flat tree'; stderr ''",
+            "label": null,
+            "label_text": null,
+            "fail_reason": null
           },
           "wrong": {
             "id": "flat",
             "passed": false,
             "score": 0.0,
+            "metrics": {
+              "built": 0.0
+            },
+            "components": {},
+            "constraints_broken": [],
             "error_text": null,
             "error_kind": null,
             "prediction": "",
@@ -224,6 +294,11 @@
             "id": "nested",
             "passed": false,
             "score": 0.0,
+            "metrics": {
+              "built": 0.0
+            },
+            "components": {},
+            "constraints_broken": [],
             "error_text": null,
             "error_kind": null,
             "prediction": "",
@@ -263,6 +338,11 @@
             "id": "nested",
             "passed": false,
             "score": 0.0,
+            "metrics": {
+              "built": 0.0
+            },
+            "components": {},
+            "constraints_broken": [],
             "error_text": null,
             "error_kind": null,
             "prediction": "",

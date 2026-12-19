@@ -294,7 +294,6 @@ from .request.items import (  # noqa: F401, E402
 from .request.objective import (  # noqa: F401, E402
     _CHECKPOINT_RULE,
     _GATE_RULE,
-    _UNSCORED,
     ANSWER_INSTRUCTIONS,
     TRACE_OMITTED_KEYS,
     TRACE_TEXT_CHARS,
@@ -312,12 +311,9 @@ from .request.objective import (  # noqa: F401, E402
     answer_instructions,
     bundle_examples,
     bundle_instructions,
-    compute_policy,
     fmt_score,
     objective_lines,
     objective_text,
-    objective_with_policy,
-    time_lines,
 )
 from .types import (  # noqa: F401, E402
     COUNTING_RULE,

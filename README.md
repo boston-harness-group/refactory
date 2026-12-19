@@ -131,7 +131,7 @@ Make a Task from your data, have create build a harness for it, score it, then l
 
 The data is 20 support messages, each labelled with a team: `billing`, `technical`, `account` or `other`.
 
-**1. Make a Task** (seconds). A Task is a set of items plus a scorer.
+**1. Make a Task** (seconds). A Task is a set of items plus a scorer. The Task also declares what its score measures (its objective), and the outer loop optimizes exactly that and nothing else. The built-in scorers declare it for you; with your own scorer, add a `metrics` line ([Objectives](refactory/docs/objectives.md)).
 
 ```bash
 mkdir -p ~/tickets && cd ~/tickets
@@ -205,6 +205,6 @@ Measured with DeepSeek v4-pro as both the task model and the optimizer. Each lin
 
 ## Learn more
 
-[Getting started](refactory/docs/getting-started.md) · [Concepts](refactory/docs/concepts.md) · [Tutorials](refactory/docs/tutorials/index.md) · [Contracts](refactory/docs/contracts.md) · [Chains (preview)](refactory/docs/chains.md) · [Known gaps](refactory/docs/known-gaps.md) · [Stability promise](refactory/docs/stability.md) · [Architecture](refactory/docs/architecture.md) · [Python API](refactory/docs/api/index.md) · [Contributing](refactory/docs/contributing.md) · [Changelog](CHANGELOG.md)
+[Getting started](refactory/docs/getting-started.md) · [Concepts](refactory/docs/concepts.md) · [Tutorials](refactory/docs/tutorials/index.md) · [Contracts](refactory/docs/contracts.md) · [Objectives](refactory/docs/objectives.md) · [Chains (preview)](refactory/docs/chains.md) · [Known gaps](refactory/docs/known-gaps.md) · [Stability promise](refactory/docs/stability.md) · [Architecture](refactory/docs/architecture.md) · [Python API](refactory/docs/api/index.md) · [Contributing](refactory/docs/contributing.md) · [Changelog](CHANGELOG.md)
 
 **Acknowledgements:** the SkillOpt and GEPA strategies port their authors' methods, and the math discovery tasks derive from SkyDiscover (Apache-2.0).

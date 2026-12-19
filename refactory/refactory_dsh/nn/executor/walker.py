@@ -261,6 +261,11 @@ class Executor:
                     # binding rather than a line in a prompt.
                     from refactory_dsh.task import instance_of, load_task, record_metadata
                     from refactory_dsh.items import make_item_record
+                    from refactory_dsh.objective import (
+                        ObjectiveMismatch, clear_mismatch, record_mismatch,
+                    )
+
+                    clear_mismatch(self._run_workdir or self.ctx.workdir)
 
                     task = load_task(node.task_ref, self.ctx.workdir) if node.task_ref else None
                 except Exception as exc:
@@ -590,23 +595,32 @@ class Executor:
                                 _prediction = verdict.details
                             else:
                                 _prediction = ""
-                        record = make_item_record(
-                            item_id, verdict,
-                            exchanges=list(self._item_exchanges),
-                            prediction=_prediction,
-                            label=str(instance.metadata.get("label", "")) if instance.metadata.get("label") is not None else None,
-                            label_text=str(instance.metadata.get("label_text", "")) if instance.metadata.get("label_text") is not None else None,
-                            fail_reason=verdict.details if verdict is not None and not verdict.passed and verdict.details else None,
-                            metadata=metadata,
-                            pass_dir=_pass_dir,
-                        )
+                        try:
+                            record = make_item_record(
+                                item_id, verdict,
+                                exchanges=list(self._item_exchanges),
+                                prediction=_prediction,
+                                label=str(instance.metadata.get("label", "")) if instance.metadata.get("label") is not None else None,
+                                label_text=str(instance.metadata.get("label_text", "")) if instance.metadata.get("label_text") is not None else None,
+                                fail_reason=verdict.details if verdict is not None and not verdict.passed and verdict.details else None,
+                                metadata=metadata,
+                                pass_dir=_pass_dir,
+                                task=task,
+                            )
+                            from refactory_dsh.items import score_component_tasks
+                            _component_records = score_component_tasks(node, _pass_dir, item)
+                        except ObjectiveMismatch as exc:
+                            # The Task's grader reported other names than it declares:
+                            # the run's error, never a failed item.
+                            error = f"{node.id}: {type(exc).__name__}: {exc}"
+                            record_mismatch(_run_workdir, node.id, exc)
+                            self._record(node.id, error=error, outcome="failed")
+                            _data_halted = True
+                            break
                         if record is not None:
                             scores.append(record)
                             self._item_records.append(record)
-                        from refactory_dsh.items import score_component_tasks
-                        for _cn, _cr in score_component_tasks(
-                            node, _pass_dir, item,
-                        ).items():
+                        for _cn, _cr in _component_records.items():
                             _comp_scores.setdefault(_cn, []).append(_cr)
                         _pass_completed = True
                       finally:

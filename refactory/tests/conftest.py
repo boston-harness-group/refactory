@@ -45,6 +45,35 @@ def _isolate_refactory_home(tmp_path_factory: pytest.TempPathFactory, monkeypatc
     _isolate_home(monkeypatch, tmp_path_factory.mktemp("refactory-home"))
 
 
+@pytest.fixture(autouse=True)
+def _test_modes_measure_score(request: pytest.FixtureRequest) -> Iterator[None]:
+    """The outer loop refuses a mode that declares no metrics (docs/objectives.md). The
+    small modes and Tasks these tests define to exercise the loop declare none, so a run
+    of one here is taken as measuring one metric, its ``score()``. A mode that does
+    declare (every packaged one) is read as it is. A test of the refusal itself opts out
+    with ``@pytest.mark.undeclared_refused``."""
+    if request.node.get_closest_marker("undeclared_refused"):
+        yield
+        return
+    from refactory_dsh import objective
+
+    declared = objective.for_run
+    stand_in = objective.declaration(
+        type("TestMode", (), {"metrics": {"score": objective.Metric(
+            "what the test mode's score() returns", "maximize")}}), per_item=False)
+
+    def for_run(mode_cls: Any, state: Any, setting: Any = None) -> Any:
+        try:
+            return declared(mode_cls, state, setting)
+        except objective.Undeclared:
+            return stand_in.with_limits(objective.run_limits(setting))
+
+    # Its own patch, not the test's: a test that undoes its own keeps this one.
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(objective, "for_run", for_run)
+        yield
+
+
 def _isolate_home(patch: pytest.MonkeyPatch, home: Path) -> None:
     patch.setenv("REFACTORY_HOME", str(home / "home"))
     patch.setenv("REFACTORY_PROJECTS_DIR", str(home / "projects"))
@@ -576,6 +605,10 @@ def pytest_configure(config: pytest.Config) -> None:
     # when pytest-xdist distributes individual test IDs from the same module across
     # workers.  ``loadscope`` keeps every test in the same module on one worker.
     _xdist_options(config)
+    config.addinivalue_line(
+        "markers", "undeclared_refused: the test checks that the outer loop refuses a mode "
+        "with no declared metrics, so the conftest stand-in declaration is left out"
+    )
     config.addinivalue_line(
         "markers", "integration: slow tests that spawn a real DSH CEO run"
     )

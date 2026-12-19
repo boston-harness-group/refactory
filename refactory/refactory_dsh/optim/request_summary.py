@@ -1,14 +1,17 @@
 """Computed summary for the proposer's request: aggregate tables from the run's own
 records, inserted after the score/policy header.
 
-Five tables, each stating its source:
+Six tables, each stating its source:
 
 1. **Noise**: rescore spreads -- every candidate scored more than once on the same items.
 2. **Item stability**: per-item pass rates across all scorings in this run.
-3. **By group**: pass rates per metadata group, when the task declares one.
-4. **By step**: for the candidate being edited, where items first went wrong and where
+3. **Where points are lost**: for the candidate being edited, what its Task's grader
+   reported per train item under the names the Task declares: each component's shortfall,
+   each constraint broken, each limit's mean against its bound.
+4. **By group**: pass rates per metadata group, when the task declares one.
+5. **By step**: for the candidate being edited, where items first went wrong and where
    steps gave no answer.
-5. **History by kind of change**: every evaluated candidate's edits classified, with the
+6. **History by kind of change**: every evaluated candidate's edits classified, with the
    score change against its parent and the gate outcome.
 
 Domain-free: nothing here is specific to any benchmark or task.
@@ -94,7 +97,32 @@ def _by_group_lines(by_group: Mapping[str, Any] | None) -> list[str]:
     return lines
 
 
-# ── 4. by step ────────────────────────────────────────────────────────────────
+# ── where points are lost ─────────────────────────────────────────────────────
+
+
+def _points_lost_lines(lost: Mapping[str, Any] | None) -> list[str]:
+    if not lost:
+        return []
+    lines = [f"Source: what the grader reported for the {lost['items']} graded train item(s) "
+             f"of the candidate being edited ({lost['failing']} failing)."]
+    if lost.get("components"):
+        lines.append(_table(
+            ["component", "failing items short of 1", "mean over all items"],
+            [[f"`{c['component']}`", c["short"], fmt_score(c["mean"])]
+             for c in lost["components"]]))
+    if lost.get("constraints"):
+        lines.append(_table(["constraint", "items that broke it"],
+                            [[f"`{c['constraint']}`", c["items"]] for c in lost["constraints"]]))
+    if lost.get("limits"):
+        lines.append(_table(
+            ["limit", "bound", "this candidate's mean per item", "within"],
+            [[f"`{l['limit']}`", fmt_score(l["bound"]), fmt_score(l["value"]),
+              "n/a" if l.get("within") is None else "yes" if l["within"] else "no"]
+             for l in lost["limits"]]))
+    return lines if len(lines) > 1 else []
+
+
+# ── by step ───────────────────────────────────────────────────────────────────
 
 
 def _by_step_lines(by_step: Mapping[str, Any] | None) -> list[str]:
@@ -148,6 +176,7 @@ def section_lines(summary: Mapping[str, Any] | None) -> list[str]:
     subsections = [
         ("### Noise (rescore spread)", _noise_lines(summary.get("noise"))),
         ("### Stability across items", _item_stability_lines(summary.get("item_stability"))),
+        ("### Where points are lost", _points_lost_lines(summary.get("points_lost"))),
         ("### By group", _by_group_lines(summary.get("by_group"))),
         ("### By step", _by_step_lines(summary.get("by_step"))),
         ("### History by kind of change",
@@ -213,6 +242,54 @@ def build_item_stability(train_item_records: Mapping[str, Sequence[Mapping]],
     sometimes.sort(key=lambda s: abs(s["pass_rate"] - 0.5))
     return {"always_pass": always_pass, "never_pass": never_pass,
             "sometimes_pass": sometimes, "scorings": n_scorings}
+
+
+def build_points_lost(item_records: Sequence[Mapping[str, Any]],
+                      declared: Mapping[str, Any] | None,
+                      means: Mapping[str, Any] | None = None) -> dict[str, Any] | None:
+    """Where the edited candidate's train items lose points, counted from what its Task's
+    grader reported for each (`items.make_item_record`), under the names the Task
+    declares (``declared``: `objective.Declaration.to_dict`). Facts only:
+
+    - per declared component, how many failing items fell short of 1.0 on it, and its
+      mean over every graded item;
+    - per declared constraint, how many items broke it;
+    - per limit of the objective, the candidate's mean per item (``means``: the
+      evaluation's ``metric_means``) against its bound.
+
+    Items with no verdict report nothing and are not counted. ``None`` without a
+    declaration or a graded item."""
+    if not declared:
+        return None
+    graded = [r for r in item_records if isinstance(r.get("metrics"), Mapping)]
+    if not graded:
+        return None
+    failing = [r for r in graded if not r.get("passed")]
+    metrics = declared.get("metrics") or {}
+    names = sorted({name for metric in metrics.values()
+                    for name in (metric.get("components") or {})})
+    components = []
+    for name in names:
+        values = [float(r["components"][name]) for r in graded
+                  if name in (r.get("components") or {})]
+        components.append({
+            "component": name,
+            "short": sum(1 for r in failing
+                         if float((r.get("components") or {}).get(name, 1.0)) < 1.0),
+            "mean": sum(values) / len(values) if values else None})
+    constraints = [{"constraint": name,
+                    "items": sum(1 for r in graded
+                                 if name in (r.get("constraints_broken") or ()))}
+                   for name in declared.get("constraints") or {}]
+    limits = []
+    for name, bound in ((declared.get("objective") or {}).get("limits") or {}).items():
+        value = (means or {}).get(name)
+        minimize = name not in metrics or metrics[name].get("direction") == "minimize"
+        limits.append({"limit": name, "bound": bound, "value": value,
+                       "within": None if value is None else
+                       (value <= bound if minimize else value >= bound)})
+    return {"items": len(graded), "failing": len(failing), "components": components,
+            "constraints": constraints, "limits": limits}
 
 
 def build_by_group(item_records: Sequence[Mapping[str, Any]],

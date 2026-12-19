@@ -347,8 +347,11 @@ class PairedSelector:
         rejections = holm_bonferroni(raw_pvalues, self.alpha)
 
         passing: list[tuple[Candidate, float, float, float]] = []
+        # A candidate that broke a limit of the run's objective never passes, and one
+        # within them replaces an incumbent that is not, whatever the test says.
+        replaces = not gate.eligible(gate.held(run, incumbent_id))
         for i, (candidate, val_score, stat, p) in enumerate(test_results):
-            if rejections[i]:
+            if gate.eligible(candidate) and (rejections[i] or replaces):
                 passing.append((candidate, val_score, stat, p))
 
         winner = None

@@ -134,12 +134,14 @@ from the brief, in the shape they all share.
 - Hand results back with `repo_change.report(ctx, "result.json", {...})`
   (`result/changes.patch`, `result/files/`).
 - `score()` reads the verdict the run produced (1 for the asked-for result, 0 for "not
-  reproducible"); `adversarial_samples.json` holds one or two cases that tempt a false
+  reproducible"), and the mode's `metrics` say that in one line;
+  `adversarial_samples.json` holds one or two cases that tempt a false
   success for this brief, one of them the tool's own check not running (a crash, a build
   error).
-- Bound to a Task (`task_ref`): no adversarial cases (the Task's scorer decides success),
-  and the standard `score()`, the mean of `run.facts["item_scores"]`, unless the brief
-  explicitly asks for a custom one:
+- Bound to a Task (`task_ref`): no adversarial cases (the Task's scorer decides success).
+  The Task declares `metrics` and an `objective`, its `verify` returns `metrics` (and
+  `components`) with exactly the declared names, and `score()` is the mean of the
+  primary, each item's `score` in `run.facts["item_scores"]`:
       def score(self, run):
           scores = [entry["score"] for entry in run.facts.get("item_scores", [])]
           return sum(scores) / len(scores) if scores else 0.0

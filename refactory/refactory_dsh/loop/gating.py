@@ -51,7 +51,7 @@ from refactory_dsh.outerloop import (
 from refactory_dsh.paths import project_for_nodes, project_root
 from refactory_dsh.workers import StepRoutes
 
-from refactory_dsh.loop.config import EpochSummary, NOT_APPLIED, NO_VALIDATION, _candidate_rank_key, _item_sources, _train_key
+from refactory_dsh.loop.config import EpochSummary, NOT_APPLIED, NO_VALIDATION, _candidate_rank_key, _item_sources, _train_key, feasible
 from refactory_dsh.loop.report import _codes, _edit_record, _yield
 
 
@@ -99,7 +99,10 @@ class _Selector:
 
 
 class _LatestSelector(_Selector):
-    """``checkpoint``: apply the highest-train, always make it current."""
+    """``checkpoint``: apply the highest-train, always make it current. A candidate
+    that broke a limit of the run's objective, on train or on the val rollout its
+    application takes, is not applied (``ValidationGate.eligible``): the next by train
+    score is tried instead."""
 
     def start(self, loop: Any, run: Run, gate: ValidationGate,
               seed: Candidate) -> None:
@@ -111,16 +114,18 @@ class _LatestSelector(_Selector):
         parent = gate.current_id
         order = {c.id: index for index, c in enumerate(pending)}
         records = getattr(loop, "_train_item_records", {})
-        trained = [c for c in pending if c.exit_ok and c.score is not None]
-        chosen = (min(trained, key=lambda c: _candidate_rank_key(
-                      c, order[c.id], records.get(c.id)))
-                  if trained else None)
-        best = False
-        if chosen is not None:
-            loop._journaled_val(run, gate, chosen)
-            score, _cached = gate.score(run, chosen)
-            gate.current_id, gate.current_score = chosen.id, score
-            best = gate.offer_best(chosen.id, score, run=run)
+        trained = [c for c in pending
+                   if c.exit_ok and c.score is not None and gate.eligible(c)]
+        chosen, best = None, False
+        for candidate in sorted(trained, key=lambda c: _candidate_rank_key(
+                c, order[c.id], records.get(c.id))):
+            loop._journaled_val(run, gate, candidate)
+            score, _cached = gate.score(run, candidate)
+            if gate.eligible(candidate):  # else it broke a limit on val: the next one
+                chosen = candidate
+                gate.current_id, gate.current_score = chosen.id, score
+                best = gate.offer_best(chosen.id, score, run=run)
+                break
         applied = [chosen] if chosen is not None else []
         others = [c for c in pending if c is not chosen]
         loop._journal("checkpoint", epoch=loop.epoch, parent=parent,
@@ -396,7 +401,7 @@ class _GatingMixin:
         records = getattr(self, "_train_item_records", {})
         eligible = [c for c in self.population
                     if c.id in judged and c.id not in self.rejected
-                    and c.id in gate.cache]
+                    and c.id in gate.cache and gate.eligible(c)]
         old_current = gate.current_id
         if eligible:
             best = min(eligible, key=lambda c: _candidate_rank_key(
@@ -724,10 +729,19 @@ class _GatingMixin:
         scores, plus any tied with the last of them."""
         gate = self._gate()
         size = max(1, int(self.config.pool_size))
-        if len(ranked) > size:
-            edge = gate.cache[ranked[size - 1].id]
-            ranked = [c for c in ranked if gate.cache[c.id] >= edge]
-        return ranked
+
+        def cut(members: list[Candidate], room: int) -> list[Candidate]:
+            if room <= 0:
+                return []
+            if len(members) > room:
+                edge = gate.cache[members[room - 1].id]
+                members = [c for c in members if gate.cache[c.id] >= edge]
+            return members
+
+        # A candidate over a limit takes a place only one within the limits leaves free.
+        within = [c for c in ranked if feasible(c)]
+        over = [c for c in ranked if not feasible(c)]
+        return cut(within, size) + cut(over, size - len(within))
 
     def _pool_entered(self) -> set[str]:
         """The judged candidates that were in the pool after the gating that judged them.

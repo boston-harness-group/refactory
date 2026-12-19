@@ -46,7 +46,7 @@ from pathlib import Path
 from typing import Any
 
 from refactory_dsh import registry
-from refactory_dsh.loop.config import _tiebreak_key
+from refactory_dsh.loop.config import NO_FEASIBLE, _tiebreak_key
 from refactory_dsh.optim import Candidate
 from refactory_dsh.paths import project_for_nodes
 
@@ -168,6 +168,29 @@ def _rejected_ids(entries: list[dict[str, Any]]) -> set[str]:
     return rejected
 
 
+def _infeasible_ids(entries: list[dict[str, Any]]) -> dict[str, list[Any]]:
+    """The candidates that broke a limit of the run's objective, with the limits, as the
+    loop last settled each (its ``feasibility`` journal events,
+    ``Loop._settle_feasibility``). Never adopted."""
+    settled: dict[str, list[Any]] = {}
+    for entry in entries:
+        if entry.get("event") == "feasibility":
+            settled[str(entry.get("id") or "")] = list(entry.get("infeasible") or ())
+    return {cid: broken for cid, broken in settled.items() if broken}
+
+
+def _refuse_infeasible(run_root: Path, broke: dict[str, list[Any]], cids: Any) -> None:
+    """Refuse (``AdoptionError``) when every candidate in ``cids`` broke a limit."""
+    cids = [str(cid) for cid in cids]
+    if cids and all(cid in broke for cid in cids):
+        said = "; ".join(
+            f"{cid}: " + ", ".join(f"{b['limit']} {b['value']:g} against {b['bound']:g}"
+                                   for b in broke[cid]) for cid in cids[:5])
+        raise AdoptionError(
+            f"{NO_FEASIBLE}: every candidate of {run_root} that could win broke a limit of "
+            f"the run's objective ({said}); there is nothing to adopt (docs/objectives.md)")
+
+
 def best(run_root: Path) -> dict[str, Any]:
     """The winner: the highest-scoring candidate whose state the run recorded.
 
@@ -191,6 +214,7 @@ def best(run_root: Path) -> dict[str, Any]:
         return chosen
     scores = _score_by_id(entries)
     rejected = _rejected_ids(entries)
+    broke = _infeasible_ids(entries)
 
     meta = _candidate_meta(entries)
     scored: list[tuple[float, str, dict[str, Any], list[Any], int]] = []
@@ -217,6 +241,8 @@ def best(run_root: Path) -> dict[str, Any]:
             f"{run_root} recorded no candidate that ran successfully, scored and kept its state; "
             "there is nothing to adopt"
         )
+    _refuse_infeasible(run_root, broke, [c[1] for c in scored])
+    scored = [c for c in scored if c[1] not in broke]
     try:
         strategy = json.loads((run_root / "config.json").read_text()).get("strategy", "default")
     except (OSError, json.JSONDecodeError, AttributeError):
@@ -277,6 +303,9 @@ def _gate_winner(run_root: Path, entries: list[dict[str, Any]]) -> dict[str, Any
             f"{run_root} ran with the validation gate, which accepted no candidate that a "
             "person has not rejected and whose state was recorded; there is nothing to adopt"
         )
+    broke = _infeasible_ids(entries)
+    _refuse_infeasible(run_root, broke, eligible)
+    eligible = [cid for cid in eligible if cid not in broke]
     trains = _score_by_id(entries)
     strategy = config.get("strategy", "default")
     if strategy == "default":
@@ -365,6 +394,7 @@ def _strategy_winner(run_root: Path, entries: list[dict[str, Any]]) -> dict[str,
               if entry.get("event") == "candidate" and isinstance(entry.get("state"), dict)}
     if winner_id not in states or winner_id in _rejected_ids(entries):
         return None
+    _refuse_infeasible(run_root, _infeasible_ids(entries), [winner_id])
     found = states[winner_id]
     train = _score_by_id(entries).get(winner_id)
     val = (state.get("val_cache") or {}).get(winner_id)

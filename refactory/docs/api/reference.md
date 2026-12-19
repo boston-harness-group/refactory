@@ -67,8 +67,8 @@ Dataset + Scorer: the public task-authoring API.
 | class | `TaskError` | `` |
 | class | `TaskInstance` | `(id: 'str', path: 'str \| None' = None, metadata: 'dict[str, Any]' = <factory>) -> None` |
 | class | `ToolEnvironment` | `(summary: 'str', python: 'Callable[[], str]', hidden: 'Callable[[Path], Sequence[str]] \| None' = None, commands: 'Callable[[], Mapping[str, str]] \| None' = None, reads: 'Callable[[], Sequence[str]] \| None' = None, private_tmp: 'bool' = False, packages: 'tuple[tuple[str, str], ...]' = ()) -> None` |
-| class | `Verdict` | `(score: 'float', passed: 'bool', prediction: 'str' = '') -> None` |
-| class | `VerifyResult` | `(passed: 'bool', score: 'float', details: 'str' = '', prediction: 'str' = '') -> None` |
+| class | `Verdict` | `(score: 'float \| None' = None, passed: 'bool' = False, prediction: 'str' = '', metrics: 'Mapping[str, float]' = <factory>, components: 'Mapping[str, float]' = <factory>, constraints_broken: 'tuple[str, ...]' = ()) -> None` |
+| class | `VerifyResult` | `(passed: 'bool', score: 'float \| None' = None, details: 'str' = '', prediction: 'str' = '', metrics: 'Mapping[str, float]' = <factory>, components: 'Mapping[str, float]' = <factory>, constraints_broken: 'tuple[str, ...]' = ()) -> None` |
 | function | `answer_match` | `(item: 'dict[str, Any]', output: 'ScorerOutput') -> 'Verdict'` |
 | function | `exact_match` | `(item: 'dict[str, Any]', output: 'ScorerOutput') -> 'Verdict'` |
 | function | `load_card` | `(path: 'str \| Path') -> 'Task'` |
@@ -337,7 +337,7 @@ The Task protocol: what a dataset mode's items are, and how one is judged.
 | class | `TaskError` | `` |
 | class | `TaskInstance` | `(id: 'str', path: 'str \| None' = None, metadata: 'dict[str, Any]' = <factory>) -> None` |
 | class | `ToolEnvironment` | `(summary: 'str', python: 'Callable[[], str]', hidden: 'Callable[[Path], Sequence[str]] \| None' = None, commands: 'Callable[[], Mapping[str, str]] \| None' = None, reads: 'Callable[[], Sequence[str]] \| None' = None, private_tmp: 'bool' = False, packages: 'tuple[tuple[str, str], ...]' = ()) -> None` |
-| class | `VerifyResult` | `(passed: 'bool', score: 'float', details: 'str' = '', prediction: 'str' = '') -> None` |
+| class | `VerifyResult` | `(passed: 'bool', score: 'float \| None' = None, details: 'str' = '', prediction: 'str' = '', metrics: 'Mapping[str, float]' = <factory>, components: 'Mapping[str, float]' = <factory>, constraints_broken: 'tuple[str, ...]' = ()) -> None` |
 | function | `check_laid_item_files` | `(task: 'Task \| None', workspace: 'Path') -> 'None'` |
 | function | `checked_item_files` | `(task: 'Task \| type[Task]') -> 'dict[str, str]'` |
 | function | `counts` | `(items: 'Sequence[dict[str, Any]]', holdout: 'float') -> 'dict[str, int]'` |
@@ -1435,7 +1435,7 @@ The per-item half of a data node, from the command line.
 | function | `items_of` | `(node: 'Node', workdir: 'Path') -> 'list[dict[str, Any]]'` |
 | function | `live_dir` | `(workdir: 'Path', node_id: 'str') -> 'Path'` |
 | function | `main` | `(argv: 'list[str] \| None' = None) -> 'int'` |
-| function | `make_item_record` | `(item_id: 'str', verdict: 'VerifyResult \| None', error: 'Exception \| None' = None, *, exchanges: 'list[dict[str, Any]] \| None' = None, prediction: 'str \| None' = None, label: 'str \| None' = None, label_text: 'str \| None' = None, fail_reason: 'str \| None' = None, metadata: 'dict[str, Any] \| None' = None, pass_dir: 'Path \| None' = None, outputs_of: 'Callable[[str], Iterable[str]] \| None' = None) -> 'dict[str, Any] \| None'` |
+| function | `make_item_record` | `(item_id: 'str', verdict: 'VerifyResult \| None', error: 'Exception \| None' = None, *, exchanges: 'list[dict[str, Any]] \| None' = None, prediction: 'str \| None' = None, label: 'str \| None' = None, label_text: 'str \| None' = None, fail_reason: 'str \| None' = None, metadata: 'dict[str, Any] \| None' = None, pass_dir: 'Path \| None' = None, outputs_of: 'Callable[[str], Iterable[str]] \| None' = None, task: 'Any' = None) -> 'dict[str, Any] \| None'` |
 | function | `mark_pass_complete` | `(pass_dir: 'Path', record: 'dict[str, Any] \| None' = None) -> 'None'` |
 | function | `mark_refused` | `(visit: 'dict[str, Any]', cap: 'Any') -> 'dict[str, Any]'` |
 | function | `merge_pass_results` | `(run_dir: 'Path', pass_dir: 'Path', produces: 'tuple[str, ...]') -> 'None'` |

@@ -23,6 +23,12 @@ class Review(nn.Mode):
 
     name = "review"
     description = "draft, check, and let a person approve before publishing"
+    # As computed by `score`: the ``published_chars`` fact (`ops.publish`). It measures
+    # length, not quality: a longer approved note scores higher.
+    metrics = {"published_chars": nn.Metric(
+        "the number of characters of the draft the person approved and the run "
+        "published; 0 when the draft was rejected (length only, not quality)",
+        "maximize")}
 
     @classmethod
     def declare(cls) -> dict[str, nn.Knob]:

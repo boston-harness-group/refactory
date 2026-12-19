@@ -97,6 +97,11 @@ class Contract:
     needs: dict[str, Any]
     scored: bool
     version: dict[str, Any]
+    #: What the mode's score measures, as its Tasks (or the mode itself, with no
+    #: Task-bound data pass) declare it (`refactory_dsh.objective.card`): ``metrics``
+    #: (each with its direction and component names), ``constraints`` and the
+    #: ``objective`` (primary and limits). Empty when nothing is declared.
+    measures: dict[str, Any] = field(default_factory=dict)
 
     # ── generation ────────────────────────────────────────────────────
 
@@ -117,8 +122,9 @@ class Contract:
         item = _derive_item(graph, mode_cls)
         needs = _derive_needs(graph, mode, mode_cls, package_root)
         scored = mode.is_scored()
+        measures = _derive_measures(mode, mode_cls) if scored else {}
 
-        card_data = _canonical(mode_id, takes, gives, item, needs, scored)
+        card_data = _canonical(mode_id, takes, gives, item, needs, scored, measures)
         card_hash = hashlib.sha256(
             json.dumps(card_data, sort_keys=True, separators=(",", ":")).encode()
         ).hexdigest()
@@ -131,6 +137,7 @@ class Contract:
             needs=needs,
             scored=scored,
             version={"contract": 1, "sha256": card_hash},
+            measures=measures,
         )
 
     # ── serialisation ─────────────────────────────────────────────────
@@ -150,6 +157,7 @@ class Contract:
             "item": self.item,
             "needs": self.needs,
             "scored": self.scored,
+            **self.measures,
             "version": self.version,
         }
 
@@ -216,9 +224,32 @@ class Contract:
         lines.append(f"Scored: {'yes' if self.scored else 'no'}")
         lines.append("")
 
+        # What the score measures: only a scored mode has anything to declare.
+        if self.scored:
+            lines += self._measures_plain()
+
         # Version
         lines.append(f"Version: contract {self.version['contract']}, {self.version['sha256'][:12]}")
         return "\n".join(lines)
+
+
+    def _measures_plain(self) -> list[str]:
+        """The card's ``Metrics:``, ``Constraints:`` and ``Objective:`` sections."""
+        metrics = self.measures.get("metrics")
+        if not metrics:
+            return ["Metrics:", "  undeclared", ""]
+        lines = ["Metrics:"]
+        for name, metric in metrics.items():
+            parts = metric.get("components") or []
+            lines.append(f"  {name}: {metric['direction']}"
+                         + (f" (components: {', '.join(parts)})" if parts else ""))
+        lines += ["", "Constraints:"]
+        lines += [f"  {name}" for name in self.measures.get("constraints") or []] or ["  (none)"]
+        objective = self.measures["objective"]
+        limits = ", ".join(f"{name} {bound:g}" for name, bound in objective["limits"].items())
+        lines += ["", "Objective:", f"  maximize {objective['primary']}"
+                  + (f"; limits: {limits}" if limits else "; no limits"), ""]
+        return lines
 
 
 # ── derivation helpers ───────────────────────────────────────────────────
@@ -322,7 +353,7 @@ def _derive_item(graph: Graph, mode_cls: type[Mode]) -> dict[str, Any]:
     # A mode whose package runs behind the shield: its Tasks are read there, not here.
     shielded = getattr(mode_cls, CARD_ITEM_ATTRIBUTE, None)
     if shielded is not None:
-        return shielded()
+        return {"fields": shielded()["fields"]}
 
     item_fields_all: list[str] = []
     any_declared = False
@@ -342,6 +373,15 @@ def _derive_item(graph: Graph, mode_cls: type[Mode]) -> dict[str, Any]:
     if any_declared:
         return {"fields": []}
     return {"fields": "undeclared"}
+
+
+def _derive_measures(mode: Mode, mode_cls: type[Mode]) -> dict[str, Any]:
+    """What the mode's score measures, for the card (`refactory_dsh.objective.card`): the
+    declaration of its Tasks, or its own with no Task-bound data pass; a mode behind the
+    shield answers there (`objective.of_mode`). ``{}`` when nothing is declared."""
+    from .. import objective
+
+    return objective.card(objective.of_mode(mode_cls, mode.state_dict()))
 
 
 def _derive_needs(
@@ -408,9 +448,12 @@ def _canonical(
     item: dict[str, Any],
     needs: dict[str, Any],
     scored: bool,
+    measures: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """The canonical JSON structure used for hashing."""
+    """The canonical JSON structure used for hashing. What the score measures is part of
+    it when the mode declares it, so a card that declares nothing hashes as before."""
     return {
+        **(measures or {}),
         "mode": mode_id,
         "takes": [
             {k: v for k, v in [("name", t.name), ("kind", t.kind), ("required", t.required),
@@ -521,6 +564,18 @@ def classify(
         else:
             reasons.append(f"need value changed: {key} ({old_val!r} -> {new_val!r})")
             breaking = True
+
+    # What the score measures
+    was, now = old.measures, new.measures
+    if was != now:
+        old_primary = (was.get("objective") or {}).get("primary")
+        new_primary = (now.get("objective") or {}).get("primary")
+        if old_primary and old_primary != new_primary:
+            reasons.append(f"primary metric changed: {old_primary} -> {new_primary or 'none'}")
+            breaking = True
+        else:
+            reasons.append("declared metrics, constraints or limits changed")
+            compatible = True
 
     # Becoming scored
     if not old.scored and new.scored:

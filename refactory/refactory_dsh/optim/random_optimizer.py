@@ -487,7 +487,7 @@ class AutoresearchOptimizer(Optimizer):
         from pathlib import Path
 
         from . import feedback
-        from .base import compute_policy
+        from .base import objective_text
 
         cache: dict[str, dict[str, Any]] = self.__dict__.setdefault("_review_cache", {})
         store = (Path(self.trace_path).parent / "step_reviews"
@@ -497,8 +497,8 @@ class AutoresearchOptimizer(Optimizer):
 
         def review(index: int) -> tuple[int, dict[str, Any]]:
             entry = ctx.added_steps[index]
-            policy = compute_policy(0.0, item_mean=ctx.score_is_item_mean,
-                                    gated=bool(ctx.selection))
+            measured = objective_text(ctx.objective)
+            policy = f"What the run's score measures:\n{measured}" if measured else ""
             prompt = feedback.review_prompt(entry, ctx.mode_name, policy=policy)
             key = feedback.review_key(prompt)
             if key in cache:

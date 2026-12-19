@@ -1872,6 +1872,8 @@ class Plate(nn.Mode):
         graph.connect("data", "work")
         return graph
 
+    metrics = {{"nothing": nn.Metric("always 0", "maximize")}}
+
     def score(self, run):
         return 0.0
 '''

@@ -28,6 +28,11 @@ class CirclePacking(nn.Mode):
 
     name = "adaptive"
     description = "population search over circle placements with a budget gate"
+    # As computed by `score`: the ``best_score`` fact, `ops.score_centers` of the best
+    # member of the population (the radii of the circles that fit).
+    metrics = {"packed_radius": nn.Metric(
+        "the sum of the radii of the circles of the best placement that lie inside the "
+        "unit square without overlapping one counted before them", "maximize")}
 
     @classmethod
     def declare(cls) -> dict[str, nn.Knob]:
