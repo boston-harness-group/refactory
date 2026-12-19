@@ -216,11 +216,11 @@ class _PartsMixin:
 
     def _audit_split(self) -> dict[str, Any]:
         """Which items the holdout audit runs, and whether they are independent of the
-        selection. With a parts manifest the audit's held-out items are its val part
-        (``task.manifest_part_ids``): under ``val_gate`` that is the part the search
-        selected on, so the audit is not independent, and the report says so rather
-        than present it as a check on unseen items. Without a manifest they are the
-        Task's ``holdout`` fraction, which nothing selects on."""
+        selection. With a parts manifest: under ``val_gate`` the test part when there
+        is one, else the val part the search selected on, which the report marks as
+        not independent rather than present it as a check on unseen items; without
+        ``val_gate``, or under a custom strategy, the val part. Without a manifest,
+        the Task's ``holdout`` fraction, which nothing selects on."""
         if self._parts_manifest is None:
             return {"split": task_module.HOLDOUT, "independent": True,
                     "split_note": "the holdout fraction of the Task's items, which nothing "
