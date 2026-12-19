@@ -1079,3 +1079,36 @@ def test_a_budget_stopped_strategy_still_runs_its_own_ending(tmp_path, monkeypat
         report = loop.run()
     assert Ending.finished == 1
     assert "elapsed-time budget exhausted" in str(report["bound"])
+
+
+def test_a_gated_run_scores_the_winners_test_part_once(tmp_path, monkeypatch, one_seed):
+    """Under val_gate the final evaluation scores the winner on test and audit_parts
+    reports it; the holdout audit does not run the test part a second time."""
+    parts: list[str] = []
+    measure = Loop._measure
+
+    def measuring(self, candidate, workdir, part, **kwargs):  # type: ignore[no-untyped-def]
+        parts.append(part)
+        return measure(self, candidate, workdir, part, **kwargs)
+
+    monkeypatch.setattr(Loop, "_measure", measuring)
+    loop, _, report = _gated(tmp_path, monkeypatch, [[(5, 7)], []], epochs=2, holdout=0.3)
+    assert report["strategy_report"]["test_eval"] == "done"
+    assert not (loop.root / "holdout").exists(), "the audit ran its own test scoring"
+    assert parts.count("test") == len({c.id for c in loop.population
+                                       if loop._part_results.get(c.id, {}).get("test")})
+
+
+def test_the_audits_own_run_is_end_of_run_scoring(tmp_path, monkeypatch, one_seed):
+    """The audit's run on the test part is end-of-run scoring for the budget (the
+    phase the validation reserve is kept for), and the phase is restored after."""
+    phases = _record_phases(monkeypatch)
+    loop, _, _ = _gated(tmp_path, monkeypatch, [[(5, 7)], []], epochs=2,
+                        max_elapsed_s=3600, validation_reserve_s=60, holdout=0.3)
+    phases.clear()
+    loop.holdout_audit = None
+    loop._part_results = {}
+    audit = loop.audit_holdout(winner=loop.population[0])
+    assert audit["split"] == "test" and audit["status"] == "measured", audit
+    assert {phase for part, phase in phases if part == "test"} == {"final_validation"}
+    assert not loop._final_scoring
