@@ -1637,3 +1637,39 @@ def test_audit_holdout_scores_test_items_under_val_gate(tmp_path):
         f"expected 2 test items held out, got {audit['instances'][task_module.HOLDOUT]}"
     )
     assert audit["split"] == task_module.TEST
+
+
+# ── test_audit_holdout_runs_the_part_it_reports ────────────────────────────
+
+def test_audit_holdout_runs_the_part_it_reports(tmp_path):
+    """The audit's run uses the part its report names.
+
+    Under val_gate with a test part the report says split='test'; the run must
+    score the test items, not the val items the HOLDOUT name resolves to.
+    """
+    import dataclasses
+    from types import SimpleNamespace
+    with _patch_mode(PartsProbe):
+        loop = _make_loop_with_manifest(tmp_path, {
+            "train": ["alpha", "beta", "gamma"],
+            "val": ["delta"],
+            "test": ["epsilon", "zeta"],
+        })
+        loop.init()
+        loop.config = dataclasses.replace(loop.config, val_gate=True)
+        seed = loop.population[0]
+        seed.evaluated = seed.exit_ok = True
+        seed.score = seed.raw_score = seed.mean_score = 0.9
+        loop.evaluations = 1
+        parts_run = []
+
+        def fake_measure(candidate, workdir, part, **kw):
+            parts_run.append(part)
+            return SimpleNamespace(exit_ok=True, score=0.5, error=None), {}
+
+        loop._measure = fake_measure
+        audit = loop.audit_holdout(winner=seed)
+
+    assert parts_run == [task_module.TEST], parts_run
+    assert audit["split"] == task_module.TEST
+    assert audit["holdout"] == 0.5
