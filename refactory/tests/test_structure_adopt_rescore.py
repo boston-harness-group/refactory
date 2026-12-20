@@ -173,9 +173,11 @@ class TestSignflipTwosided:
         """MC path with pinned seed gives the same result each time."""
         scores_a = {str(i): float(i) / 100 for i in range(25)}
         scores_b = {str(i): float(i + 1) / 100 for i in range(25)}
-        r1 = signflip_twosided(scores_a, scores_b, rng_seed=42)
-        r2 = signflip_twosided(scores_a, scores_b, rng_seed=42)
-        assert r1["p_value"] == r2["p_value"]
+        a = {str(i): (1.0 if i < 15 else 0.0) for i in range(25)}
+        b = {str(i): (0.0 if i < 15 else 1.0) for i in range(25)}
+        p = [signflip_twosided(a, b, n_mc=200, rng_seed=s)["p_value"] for s in (1, 1, 2, 3, 4)]
+        assert p[0] == p[1]
+        assert len(set(p)) > 1, "a different seed draws different flips"
 
 
 # Hand-computed fixture for 4 nonzero diffs, all positive, unequal magnitudes:
@@ -608,3 +610,21 @@ def test_adopt_candidate_changed_graph_loads_and_runs(tmp_path):
     assert "extra_step" in adopted_state["graph"]["nodes"], (
         "adopted mode should have the extra_step node from the changed graph"
     )
+
+
+def test_reporting_and_paired_selection_skip_a_re_roll():
+    """The val mean a report shows and the paired selector's item evidence read the
+    run's own val occasions, never a re-roll."""
+    from types import SimpleNamespace
+
+    from refactory_dsh.loop.gating import _val_occasion_mean
+    from refactory_dsh.loop.paired import PairedSelector
+
+    own = {"score": 1.0, "item_scores": [["a", 1.0, 1]]}
+    reroll = {"score": 0.0, "item_scores": [["a", 0.0, 1]], "rescore": True}
+    assert _val_occasion_mean([own, reroll]) == 1.0
+    loop = SimpleNamespace(_part_results={"c": {"val": [own, reroll]}})
+    assert PairedSelector._latest_item_scores(loop, "c") == {"a": 1.0}
+    selector = PairedSelector()
+    selector._record_latest_item_scores("c", loop)
+    assert selector.evidence.get("c") == {"a": [1.0]}

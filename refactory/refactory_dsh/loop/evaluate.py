@@ -490,15 +490,14 @@ class _EvaluateMixin:
             **({"infeasible": measurements["infeasible"]}
                if measurements.get("infeasible") else {}),
             # A re-roll after the run (`refactory rescore`): journaled once, marked,
-            # and never read by selection, reporting or feasibility.
+            # and never read by selection, reporting or feasibility (`_val_results`).
             **({"rescore": True} if self._reroll else {}),
         }
         with self._state_lock:
             self._part_results.setdefault(candidate.id, {}).setdefault(part, []).append(
                 occasion_public
             )
-            if not self._reroll:
-                self._settle_feasibility(candidate)
+            self._settle_feasibility(candidate)  # reads _val_results: re-rolls skipped
             self._journal("part_result", id=candidate.id, part=part, seed=seed,
                           result=occasion_public)
             if not measurements.get("cached_from"):

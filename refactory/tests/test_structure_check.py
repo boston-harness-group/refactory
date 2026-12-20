@@ -818,6 +818,8 @@ def test_structure_step_isolated_from_prior_runs_and_unswept(tmp_path):
         project=".")
     loop.run()
     assert loop.config.prior_runs == 0
+    recorded = json.loads((loop.root / "config.json").read_text())
+    assert recorded["prior_runs"] == 0 and recorded["structure_guidance"] is True
     kept = {k["candidate"] for k in loop.strategy_state_dict()["kept"]}
     assert {c.id for c in loop.population[1:]} == kept
 
@@ -905,6 +907,20 @@ def test_a_new_step_bound_only_to_a_parent_knob_has_nothing_to_tune():
     assert own
     # The same step, its knobs already the parent's: nothing new to tune.
     assert _unfrozen_text_knobs(applied, added, applied) == []
+
+
+def test_check_structure_refuses_a_new_step_that_only_lists_a_parent_knob():
+    """The addition check passes the parent's state, so a new step whose only text knob
+    is one the parent already had has nothing new to tune."""
+    seed = _seed()
+    edit = {"op": "insert", "after": "decide", "kind": "agent", "text": "X."}
+    applied = _apply(edit, seed.state)
+    assert check_structure([edit], seed.state, applied) == []
+    added = set(_nodes(applied)) - set(_nodes(seed.state))
+    knobs = set(_unfrozen_text_knobs(applied, added))
+    parent = copy.deepcopy(seed.state)
+    parent.setdefault("knobs", {}).update({k: applied["knobs"][k] for k in knobs})
+    assert any("no unfrozen text knob" in r for r in check_structure([edit], parent, applied))
 
 
 def test_a_plain_op_step_is_a_code_step_not_an_agent():

@@ -844,6 +844,13 @@ class StructureStep(Loop):
                 f"removals ({self._removals}) must be between 0 and variants "
                 f"({self._variants})")
 
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        # Isolated from earlier runs and shown what makes a step pay off; set here so
+        # the run's config.json records what it uses.
+        self.config.prior_runs = 0
+        self.config.structure_guidance = True
+
     def _seed_population(self, seed: Candidate) -> None:
         """No swept starting population: structural candidates are the search."""
 
@@ -913,9 +920,6 @@ class StructureStep(Loop):
     def strategy(self, run: Run) -> None:
         from refactory_dsh.optim.structure_check import candidate_kind
 
-        # The step is isolated from earlier runs and shown what makes a step pay off.
-        self.config.prior_runs = 0
-        self.config.structure_guidance = True
         seed = run.seed()
         if not seed.evaluated and run.budget_left() > 0:
             run.evaluate(seed)  # train records, so a repair has evidence
