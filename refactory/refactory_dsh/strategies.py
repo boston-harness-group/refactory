@@ -904,9 +904,11 @@ class StructureStep(Loop):
         kept: list[Candidate] = []
         while len(kept) < wanted and run.budget_left() > 0:
             self.kept_kinds = kept_kinds if phase == "addition" else None
-            self.strategy_decision = {"purpose": (
+            # The parent named, so the request shows its train items (and analysts).
+            self.strategy_decision = {"parent": seed.id, "purpose": (
                 self._addition_purpose(kept_kinds) if phase == "addition"
                 else self._REMOVAL_PURPOSE)}
+            self._editing_parent = seed.id
             got = self.install(run, self.propose(run, [seed], 1), [seed])
             if not got:
                 break
