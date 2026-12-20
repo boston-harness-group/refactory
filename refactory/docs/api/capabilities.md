@@ -5,7 +5,7 @@ Use `refactory help --topic <ID>` for current runtime schemas and `refactory doc
 
 ## adopt
 
-Publish the exact measured winner as a new package without changing the source: a copy of the searched mode's code with the winner written in as the smallest change (--flatten renders it whole); overfit adoption needs the explicit CLI override.
+Publish the exact measured winner (or a named candidate with --candidate) as a new package without changing the source: a copy of the searched mode's code with the winner written in as the smallest change (--flatten renders it whole); overfit adoption needs the explicit CLI override. --candidate is allowed only for structure_step runs; it skips the holdout audit and records the adoption as unaudited.
 
 Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
 
@@ -36,6 +36,14 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
         "run": "/tmp/example-run"
       },
       "explanation": "Publish the exact measured winner as a new package without changing the source: a copy of the searched mode's code with the winner written in as the smallest change (--flatten renders it whole); overfit adoption needs the explicit CLI override."
+    },
+    {
+      "arguments": {
+        "as_name": "adopted_struct",
+        "candidate": "c1",
+        "run": "/tmp/structure-run"
+      },
+      "explanation": "Adopt a named candidate from a structure_step run. No holdout.json is required; the adoption is recorded as unaudited."
     }
   ],
   "interfaces": {
@@ -64,6 +72,17 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
       "nargs": null,
       "positional": false,
       "required": true,
+      "type": "string"
+    },
+    "candidate": {
+      "default": null,
+      "description": "adopt a named candidate instead of the winner; allowed only for structure_step runs. No holdout.json needed.",
+      "flags": [
+        "--candidate"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": false,
       "type": "string"
     },
     "flatten": {
@@ -111,8 +130,8 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
       "type": "string"
     }
   },
-  "purpose": "Publish the exact measured winner as a new package without changing the source: a copy of the searched mode's code with the winner written in as the smallest change (--flatten renders it whole); overfit adoption needs the explicit CLI override.",
-  "reviewed_schema": "2b10fdb8149dc565dbc999d861c2fc01acaf066951eca8270db5e7fa158b347f"
+  "purpose": "Publish the exact measured winner (or a named candidate with --candidate) as a new package without changing the source: a copy of the searched mode's code with the winner written in as the smallest change (--flatten renders it whole); overfit adoption needs the explicit CLI override. --candidate is allowed only for structure_step runs; it skips the holdout audit and records the adoption as unaudited.",
+  "reviewed_schema": "b5ea5c5a1d9955437826e1e50c3e6bd19f980190925404a7c91cda4ff2e9ad4e"
 }
 ```
 
@@ -8163,6 +8182,95 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
   },
   "purpose": "Replay the verifier on an existing run directory and a commit; when the original worktree is gone, check out a temporary worktree of the given commit and remove it after the run.",
   "reviewed_schema": "82ec041c884ee85043accef042cac72d0b5452afd837b046e61dae842f427f83"
+}
+```
+
+## cli:rescore
+
+Re-score a candidate on the val (or test) partition as a fresh rollout, inside the run's final_scoring context so search budget caps are bypassed. The result is journaled as a part_result event; existing test/final records and the run's best candidate are not changed.
+
+Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
+
+```json
+{
+  "description": "re-score a candidate on val (or test) as a fresh rollout",
+  "doc": "refactory/docs/cli.md",
+  "examples": [
+    {
+      "arguments": {
+        "candidate": "best",
+        "part": "val",
+        "run_dir": "/tmp/example-run"
+      },
+      "explanation": "Re-score the run's winner on the val partition. 'best' resolves to the same candidate adopt would pick."
+    },
+    {
+      "arguments": {
+        "candidate": "a1b2c3d4e5f6",
+        "force": true,
+        "part": "val",
+        "run_dir": "/tmp/example-run"
+      },
+      "explanation": "Re-score a specific candidate by id on val, even if a val result already exists."
+    }
+  ],
+  "interfaces": {
+    "chat": "Unavailable as a direct chat mutation; use the documented CLI route.",
+    "cli": "refactory rescore --run DIR --candidate ID --part val|test [--force]",
+    "panel": "Unavailable as a dedicated panel control; use the documented CLI route."
+  },
+  "parameters": {
+    "candidate": {
+      "default": null,
+      "description": "candidate id to rescore ('best' for the winner)",
+      "flags": [
+        "--candidate"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": true,
+      "type": "string"
+    },
+    "force": {
+      "default": false,
+      "description": "run even when the code commit differs from the current checkout",
+      "flags": [
+        "--force"
+      ],
+      "nargs": 0,
+      "positional": false,
+      "required": false,
+      "type": "boolean"
+    },
+    "part": {
+      "default": null,
+      "description": "the part to score on",
+      "enum": [
+        "val",
+        "test"
+      ],
+      "flags": [
+        "--part"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": true,
+      "type": "string"
+    },
+    "run_dir": {
+      "default": null,
+      "description": "path to the existing run directory",
+      "flags": [
+        "--run"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": true,
+      "type": "string"
+    }
+  },
+  "purpose": "Re-score a candidate on the val (or test) partition as a fresh rollout, inside the run's final_scoring context so search budget caps are bypassed. The result is journaled as a part_result event; existing test/final records and the run's best candidate are not changed.",
+  "reviewed_schema": "b15a81799cc29054392cd6d4e7bc71c65f17c39ef0e8076bcf635bff72cf14b0"
 }
 ```
 

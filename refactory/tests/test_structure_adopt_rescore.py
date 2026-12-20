@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from refactory_dsh.adopt import AdoptionError, adopt_candidate, _candidate_by_id
+from refactory_dsh.adopt import AdoptionError, adopt, _candidate_by_id
 from refactory_dsh.loop.paired import signflip_twosided, holm_adjust
 
 
@@ -61,11 +61,11 @@ ROOT = Path(__file__).resolve().parent.parent.parent
 class TestAdoptCandidate:
 
     def test_named_candidate_written(self, tmp_path):
-        """adopt_candidate writes a package for the named candidate."""
+        """adopt(candidate=...) writes a package for the named candidate."""
         run_dir = tmp_path / "runs" / "run"
         _write_journal(run_dir, _structure_step_entries(["c1", "c2"]))
-        result = adopt_candidate(
-            run_dir, candidate_id="c1", as_name="adopted_c1", project=tmp_path,
+        result = adopt(
+            run_dir, candidate="c1", as_name="adopted_c1", project=tmp_path,
         )
         assert result["candidate"] == "c1"
         assert result["audit"] == "unaudited"
@@ -81,26 +81,26 @@ class TestAdoptCandidate:
         run_dir = tmp_path / "runs" / "run"
         _write_journal(run_dir, _structure_step_entries(["c1"]))
         with pytest.raises(AdoptionError, match="no candidate.*'nonexistent'"):
-            adopt_candidate(
-                run_dir, candidate_id="nonexistent", as_name="bad", project=tmp_path,
+            adopt(
+                run_dir, candidate="nonexistent", as_name="bad", project=tmp_path,
             )
 
     def test_non_structure_step_refused(self, tmp_path):
-        """adopt_candidate refuses runs that are not structure_step."""
+        """adopt(candidate=...) refuses runs that are not structure_step."""
         run_dir = tmp_path / "runs" / "run"
         _write_journal(run_dir, _structure_step_entries(["c1"]), strategy="default")
         with pytest.raises(AdoptionError, match="structure_step"):
-            adopt_candidate(
-                run_dir, candidate_id="c1", as_name="bad", project=tmp_path,
+            adopt(
+                run_dir, candidate="c1", as_name="bad", project=tmp_path,
             )
 
     def test_no_holdout_needed(self, tmp_path):
-        """adopt_candidate succeeds without holdout.json."""
+        """adopt(candidate=...) succeeds without holdout.json."""
         run_dir = tmp_path / "runs" / "run"
         _write_journal(run_dir, _structure_step_entries(["c1"]))
         assert not (run_dir / "holdout.json").exists()
-        result = adopt_candidate(
-            run_dir, candidate_id="c1", as_name="adopted_no_holdout", project=tmp_path,
+        result = adopt(
+            run_dir, candidate="c1", as_name="adopted_no_holdout", project=tmp_path,
         )
         assert result["candidate"] == "c1"
 
@@ -324,3 +324,95 @@ def test_rescore_journals_val_event(val_run):
     best_after = best(val_run)
     assert best_after["candidate"] == winner["candidate"]
     assert best_after["score"] == winner["score"]
+
+
+def test_rescore_with_spent_caps(val_run):
+    """Rescore works even after the run's search budget is fully spent."""
+    from refactory_dsh.adopt import best
+    from refactory_dsh.loop import Loop, LoopConfig
+
+    winner = best(val_run)
+    cid = winner["candidate"]
+
+    config_data = json.loads((val_run / "config.json").read_text())
+    assert config_data.get("max_evaluations", 0) > 0, "fixture should have a cap"
+
+    config = LoopConfig.from_dict({**config_data, "resume": True})
+    loop = Loop("sympy_pack/exact", config, project=ROOT)
+    loop.init()
+
+    from refactory_dsh.outerloop import Run
+    run = Run(_loop=loop)
+
+    candidate = None
+    for c in loop.population:
+        if c.id == cid:
+            candidate = c
+            break
+    assert candidate is not None
+
+    with run.final_scoring():
+        run.evaluate(candidate, part="val")
+
+    results = loop._part_results.get(cid, {}).get("val", [])
+    assert results, "rescore should produce val results even with spent caps"
+
+
+def test_rescore_best_matches_adopt(val_run):
+    """'--candidate best' resolves to the same candidate adopt would pick."""
+    from refactory_dsh.adopt import best
+
+    winner = best(val_run)
+    # This is exactly what _cmd_rescore does when candidate == "best"
+    resolved_id = winner["candidate"]
+
+    journal_text = (val_run / "journal.jsonl").read_text()
+    scores = {}
+    for line in journal_text.splitlines():
+        entry = json.loads(line)
+        if entry.get("event") == "score":
+            scores[entry["id"]] = entry["score"]
+
+    assert resolved_id in scores, "best candidate should have a score"
+    for cid, sc in scores.items():
+        if cid == resolved_id:
+            continue
+        assert sc <= winner["score"], (
+            f"candidate {cid} scored {sc} > best {winner['score']}"
+        )
+
+
+def test_rescore_seed_candidate(val_run):
+    """Rescore works on the seed candidate, covering the case where best is seed."""
+    from refactory_dsh.loop import Loop, LoopConfig
+
+    journal_text = (val_run / "journal.jsonl").read_text()
+    seed_id = None
+    for line in journal_text.splitlines():
+        entry = json.loads(line)
+        if entry.get("event") == "candidate" and entry.get("parent") is None:
+            seed_id = entry["id"]
+            break
+    assert seed_id is not None, "journal should have a seed candidate"
+
+    config_data = json.loads((val_run / "config.json").read_text())
+    config = LoopConfig.from_dict({**config_data, "resume": True})
+    loop = Loop("sympy_pack/exact", config, project=ROOT)
+    loop.init()
+
+    seed_cand = None
+    for c in loop.population:
+        if c.id == seed_id:
+            seed_cand = c
+            break
+    assert seed_cand is not None, f"seed {seed_id} should be in the population"
+
+    from refactory_dsh.outerloop import Run
+    run = Run(_loop=loop)
+
+    with run.final_scoring():
+        run.evaluate(seed_cand, part="val")
+
+    results = loop._part_results.get(seed_id, {}).get("val", [])
+    assert results, "seed should have val results after rescore"
+    assert results[-1]["score"] is not None

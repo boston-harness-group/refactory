@@ -2263,28 +2263,21 @@ def main(argv: list[str] | None = None) -> int:
         elif args.verb == "best":
             payload = _best_payload(_root_for(args, project), keep_state=args.state)
         elif args.verb == "adopt":
+            from refactory_dsh.adopt import adopt as adopt_winner
+
             if not getattr(args, "project", None):
                 from refactory_dsh.paths import person_project
 
                 project = person_project()
             run_root = _root_for(args, project)
-            if getattr(args, "candidate", None):
-                from refactory_dsh.adopt import adopt_candidate
-
-                payload = adopt_candidate(
-                    run_root, candidate_id=args.candidate,
-                    as_name=args.as_name, project=project,
-                    flatten=args.flatten,
-                )
-            else:
-                from refactory_dsh.adopt import adopt as adopt_winner
-
-                audit = holdout(run_root) or {}
-                payload = adopt_winner(
-                    run_root, as_name=args.as_name, project=project,
-                    allow_overfit=args.allow_overfit, flatten=args.flatten,
-                )
-                payload["holdout"] = audit or None
+            cand = getattr(args, "candidate", None)
+            payload = adopt_winner(
+                run_root, as_name=args.as_name, project=project,
+                allow_overfit=args.allow_overfit, flatten=args.flatten,
+                candidate=cand,
+            )
+            if cand is None:
+                payload["holdout"] = holdout(run_root) or None
             print(adopted_line(payload, _read_json(run_root / "report.json") or {}),
                   file=sys.stderr)
         elif args.verb == "stop":

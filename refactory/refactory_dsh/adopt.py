@@ -733,6 +733,7 @@ def adopt(
     mode: str = "",
     allow_overfit: bool = False,
     flatten: bool = False,
+    candidate: str | None = None,
 ) -> dict[str, Any]:
     """Write the winner as a new package, honoring a legacy pending selection.
 
@@ -744,27 +745,39 @@ def adopt(
     ``declare()`` whole instead of writing the winner into the searched mode's code.
     A legacy finished-run Keep/Reject is recovered before selecting the winner;
     it changes selection records, without evaluating or proposing candidates.
+
+    When ``candidate`` is given, adopt that specific candidate instead of the
+    winner.  Allowed only for ``structure_step`` runs: the holdout requirement
+    is skipped, and the adoption is recorded as ``"unaudited"``.
     """
     run_root = Path(run_root)
     project = Path(project) if project is not None else project_for_nodes()
-    # The name is checked by the same rule the package it writes is held to, and it
-    # is checked here rather than after the directory exists: a name that is not a
-    # package name used to fail as a half-written package, or as whatever the
-    # filesystem said about a path that is not one component.
     _check_name(as_name)
     if (registry.packages_root() / as_name).is_dir():
         raise AdoptionError(f"{as_name} is a built-in package name; choose another "
                             f"(for example `--as {as_name}_tuned`)")
-    from refactory_dsh.control import ControlError
-    from refactory_dsh.finished_control import recover_selection
-    from refactory_dsh.loop import LoopError
 
-    try:
-        recovered = recover_selection(run_root, project=project)
-    except (ControlError, LoopError, ValueError, OSError) as error:
-        raise AdoptionError(f"could not recover the pending selection: {error}") from error
-    winner = best(run_root)
-    _check_holdout(run_root, winner["candidate"], allow_overfit=allow_overfit)
+    named = candidate is not None
+    recovered = None
+    if named:
+        strategy = _read_strategy(run_root)
+        if strategy != "structure_step":
+            raise AdoptionError(
+                f"--candidate is allowed only for structure_step runs, "
+                f"not {strategy!r}"
+            )
+        winner = _candidate_by_id(run_root, candidate)
+    else:
+        from refactory_dsh.control import ControlError
+        from refactory_dsh.finished_control import recover_selection
+        from refactory_dsh.loop import LoopError
+
+        try:
+            recovered = recover_selection(run_root, project=project)
+        except (ControlError, LoopError, ValueError, OSError) as error:
+            raise AdoptionError(f"could not recover the pending selection: {error}") from error
+        winner = best(run_root)
+        _check_holdout(run_root, winner["candidate"], allow_overfit=allow_overfit)
     if not mode:
         for entry in _journal_entries(run_root):
             if entry.get("event") == "start" and entry.get("mode"):
@@ -827,20 +840,24 @@ def adopt(
             mode_source = _mode_source(package, mode_name, winner["state"], project)
             writeback_report = {"minimal": False, "reason": written}
         (destination / MODE_FILE).write_text(mode_source)
+        adopted_record: dict[str, Any] = {
+            "adopted_from": mode,
+            "run": str(run_root),
+            "candidate": winner["candidate"],
+            "score": winner["score"],
+            "edits": winner["edits"],
+            "writeback": writeback_report,
+        }
+        if named:
+            adopted_record["audit"] = "unaudited"
+        else:
+            adopted_record["resolved_profile"] = (
+                json.loads((run_root / "resolved-profile.json").read_text())
+                if (run_root / "resolved-profile.json").is_file() else None)
+            adopted_record["holdout"] = json.loads(
+                (run_root / "holdout.json").read_text())
         (destination / ADOPTED).write_text(
-            json.dumps(
-                {
-                    "adopted_from": mode,
-                    "run": str(run_root),
-                    "candidate": winner["candidate"],
-                    "score": winner["score"],
-                    "edits": winner["edits"],
-                    "writeback": writeback_report,
-                    "resolved_profile": json.loads((run_root / "resolved-profile.json").read_text()) if (run_root / "resolved-profile.json").is_file() else None,
-                    "holdout": json.loads((run_root / "holdout.json").read_text()),
-                },
-                indent=2,
-            )
+            json.dumps(adopted_record, indent=2)
         )
     except Exception:
         import shutil
@@ -882,6 +899,8 @@ def adopt(
     if not writeback_report["minimal"]:
         result["note"] = (FLATTENED_NOTE if flatten
                           else f"{FALLBACK_NOTE}: {writeback_report['reason']}")
+    if named:
+        result["audit"] = "unaudited"
     if recovered is not None:
         result["recovered_control"] = recovered
     return result
@@ -925,138 +944,3 @@ def _read_strategy(run_root: Path) -> str:
     return "default"
 
 
-def adopt_candidate(
-    run_root: Path,
-    *,
-    candidate_id: str,
-    as_name: str,
-    project: Path | None = None,
-    mode: str = "",
-    flatten: bool = False,
-) -> dict[str, Any]:
-    """Write a named candidate as a new package.
-
-    Allowed only for runs whose strategy is ``structure_step``.  Records
-    the adoption as "unaudited" and needs no ``holdout.json``.  Refuses
-    chain modes exactly as ``adopt`` does.
-    """
-    run_root = Path(run_root)
-    project = Path(project) if project is not None else project_for_nodes()
-    _check_name(as_name)
-    if (registry.packages_root() / as_name).is_dir():
-        raise AdoptionError(f"{as_name} is a built-in package name; choose another "
-                            f"(for example `--as {as_name}_tuned`)")
-
-    strategy = _read_strategy(run_root)
-    if strategy != "structure_step":
-        raise AdoptionError(
-            f"--candidate is allowed only for structure_step runs, "
-            f"not {strategy!r}"
-        )
-
-    winner = _candidate_by_id(run_root, candidate_id)
-
-    if not mode:
-        for entry in _journal_entries(run_root):
-            if entry.get("event") == "start" and entry.get("mode"):
-                mode = str(entry["mode"])
-                break
-    if "/" not in mode:
-        raise AdoptionError(
-            f"cannot tell which mode {run_root} searched; pass it as <package>/<name>"
-        )
-    package, mode_name = mode.split("/", 1)
-
-    from refactory_dsh.nn.chain import chain_stages, refuse_chain
-    from refactory_dsh.nn.package import PackageError
-    try:
-        _, _revise_cls = registry.resolve(project, mode)
-    except PackageError:
-        pass
-    else:
-        _stages = chain_stages(_revise_cls().graph())
-        if _stages:
-            raise AdoptionError(refuse_chain(mode, _stages))
-
-    destination = registry.workspace_root(project) / as_name
-    if destination.exists():
-        raise AdoptionError(
-            f"{destination} already exists; adopting never overwrites, so choose "
-            "another name or remove it first"
-        )
-
-    destination.mkdir(parents=True)
-    try:
-        (destination / "__init__.py").write_text(
-            '"""A package holding one adopted mode.\n\n'
-            f"Produced by `refactory_dsh.adopt` from the run at {run_root}.\n"
-            '"""\n\n'
-            "from __future__ import annotations\n\n"
-            "from refactory_dsh.nn import Package\n\n"
-            "from .mode import Adopted\n\n"
-            f"PACKAGE = Package(\n"
-            f"    name={as_name!r},\n"
-            f"    description='The winner of a run of {mode}, as a mode of its own.',\n"
-            "    modes=(Adopted,),\n"
-            f"    ops={('refactory_packages.' + package + '.ops',)!r},\n"
-            ")\n"
-        )
-        _resolve_mode_class(package, mode_name, project)
-        if flatten:
-            written = FLATTENED_REASON
-        else:
-            written = _try_writeback(package, mode_name, winner, project, run_root) \
-                or "write-back unavailable"
-        if isinstance(written, tuple):
-            mode_source, writeback_report = written
-        else:
-            mode_source = _mode_source(package, mode_name, winner["state"], project)
-            writeback_report = {"minimal": False, "reason": written}
-        (destination / MODE_FILE).write_text(mode_source)
-        (destination / ADOPTED).write_text(
-            json.dumps(
-                {
-                    "adopted_from": mode,
-                    "run": str(run_root),
-                    "candidate": winner["candidate"],
-                    "score": winner["score"],
-                    "edits": winner["edits"],
-                    "writeback": writeback_report,
-                    "audit": "unaudited",
-                },
-                indent=2,
-            )
-        )
-    except Exception:
-        import shutil
-
-        shutil.rmtree(destination, ignore_errors=True)
-        raise
-
-    try:
-        from refactory_dsh import shielded_package
-
-        if shielded_package.model_wrote(registry.where(package, project)):
-            registry._write_origin(destination, origin=f"adopted from {mode}", trust="generated",
-                                   source_name=package, confined=True)
-        registry.install_workspace(project)
-        loaded = registry.load(as_name, project)
-    except Exception:
-        import shutil
-
-        shutil.rmtree(destination, ignore_errors=True)
-        raise
-    _verify_round_trip(loaded.modes[0], winner["state"], destination)
-    return {
-        "package": as_name,
-        "mode": f"{as_name}/{loaded.modes[0].name}",
-        "adopted_from": mode,
-        "candidate": winner["candidate"],
-        "score": winner["score"],
-        "edits": winner["edits"],
-        "package_root": str(destination),
-        "route": "minimal" if writeback_report["minimal"] else "flattened",
-        "changes": len(writeback_report.get("changes") or ()),
-        "writeback": writeback_report,
-        "audit": "unaudited",
-    }
