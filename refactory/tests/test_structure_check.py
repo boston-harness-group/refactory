@@ -637,6 +637,12 @@ def test_structure_step_removals_le_variants():
 # structural inserts that the strategy's mechanics check and keep pipeline
 # validates.
 
+def _patched_combo():
+    from combo_mode import Combo
+    from test_loop import _patch_mode
+    return _patch_mode(Combo)
+
+
 def _combo_loop(tmp_path, *, variants=2, removals=0, model=None, seed=1,
                 run=True):
     """Create and optionally run a structure_step Loop with the combo mode."""
@@ -722,162 +728,175 @@ AGENT_INSERT = {"edit": {"op": "insert_after", "target": "solve",
                 "rationale": "add agent step"}
 CODE_INSERT = {"edit": {"op": "insert_after", "target": "solve",
                "node": {"id": "digest", "kind": "op",
-                        "call": "combo_ops:finish",
+                        "call": "refactory_dsh.snippet:run",
                         "inputs": ["question"],
                         "produces": ["digest_len"],
                         "code": "def main(inp):\n    return {'facts': {'digest_len': len(str(inp))}}\n"}},
                "rationale": "add code step"}
-REMOVAL = {"edit": {"op": "remove", "step": "prep"},
+REMOVAL = {"edit": {"op": "remove", "step": "finish"},
            "rationale": "simplify"}
 
 
-def test_structure_step_keeps_additions(tmp_path):
-    """The strategy keeps structural additions: population has them, strategy_state
-    records them, and smoke events exist."""
-    model = StructureModel([[AGENT_INSERT]])
-    loop = _combo_loop(tmp_path, variants=2, removals=0, model=model)
+A2_INSERT = copy.deepcopy(AGENT_INSERT)
+A2_INSERT["edit"]["node"]["id"] = "second_check"
+
+
+def _smoked_ids(loop) -> set[str]:
+    return {e["id"] for e in _journal(loop) if e.get("event") == "smoke"}
+
+
+def _journal(loop) -> list[dict]:
+    return [json.loads(line) for line in (loop.root / "journal.jsonl").read_text().splitlines()]
+
+
+def test_structure_step_keeps_one_candidate_per_kind_and_a_removal(tmp_path):
+    """Two agent inserts in the first answer: one slot takes only the first; the second
+    agent insert is refused as a repeated kind; a code step and a removal are kept.
+    Every kept candidate is in the population, smoked, and journaled with its kind."""
+    model = StructureModel([[AGENT_INSERT, A2_INSERT], [A2_INSERT], [CODE_INSERT], [REMOVAL]])
+    loop = _combo_loop(tmp_path, variants=3, removals=1, model=model)
     state = loop.strategy_state_dict()
-    assert state["additions_kept"] >= 1, f"expected at least 1 addition kept: {state}"
-    kept_ids = {e["candidate"] for e in state["kept"]}
-    pop_ids = {c.id for c in loop.population}
-    assert kept_ids <= pop_ids, "kept candidates must be in population"
+    kinds = sorted(k["kind"] for k in state["kept"])
+    assert kinds == ["agent", "code", "removal"], state
+    assert (state["additions_kept"], state["removals_kept"]) == (2, 1)
+    kept = {k["candidate"] for k in state["kept"]}
+    assert kept <= {c.id for c in loop.population}
+    assert kept <= _smoked_ids(loop)
+    assert any(r.reasons[0].startswith("E-structure-kind: a agent variant")
+               for r in loop.rejections)
+    assert not state["no_legal_removal"]
+    assert loop.population[0].state != next(
+        c for c in loop.population if c.id in kept).state
 
 
-def test_structure_step_addition_flag_active(tmp_path):
-    """Mutation: if structure_step is never set to 'addition', non-structural edits
-    would pass. With the flag active, a set_knob-only proposal is refused."""
+def test_structure_step_refuses_a_knob_only_change(tmp_path):
+    """A set_knob-only proposal is not a structural change."""
     knob_edit = {"edit": {"op": "set_knob", "name": "solve__system_prompt",
-                          "value": "Better prompt."},
-                 "rationale": "just a knob change"}
-    model = StructureModel([[knob_edit]] * 3)
-    loop = _combo_loop(tmp_path, variants=2, removals=0, model=model)
+                          "value": "Better."}, "rationale": "knob"}
+    model = StructureModel([[knob_edit]] * 12)
+    loop = _combo_loop(tmp_path, variants=1, removals=0, model=model)
+    assert loop.strategy_state_dict()["additions_kept"] == 0
+    assert any(r.reasons[0].startswith("E-structure") for r in loop.rejections)
+
+
+def test_structure_step_refuses_an_addition_in_the_removal_phase(tmp_path):
+    """The removal phase takes only a removal: an agent insert offered there is refused."""
+    model = StructureModel([[CODE_INSERT]] + [[AGENT_INSERT]] * 12)
+    loop = _combo_loop(tmp_path, variants=2, removals=1, model=model)
     state = loop.strategy_state_dict()
-    assert state["additions_kept"] == 0, "knob-only edits should be refused in structure step"
+    assert (state["additions_kept"], state["removals_kept"]) == (1, 0), state
+    assert [k["kind"] for k in state["kept"]] == ["code"]
 
 
-def test_structure_step_calls_keep(tmp_path):
-    """Mutation: if run.keep is never called, population stays at the seed only."""
-    model = StructureModel([[AGENT_INSERT]])
-    loop = _combo_loop(tmp_path, variants=2, removals=0, model=model)
+def test_structure_step_requests_are_bounded_and_carry_the_guidance(tmp_path):
+    """A proposer that repeats one agent insert: the second addition slot and the
+    removal slot each end after install's own bounded retries, and every request
+    shows the structure guidance and the one-change purpose."""
+    from refactory_dsh.optim.feedback import STRUCTURE_GUIDANCE
+
+    model = StructureModel([[AGENT_INSERT]] * 40)
+    loop = _combo_loop(tmp_path, variants=3, removals=1, model=model)
     state = loop.strategy_state_dict()
-    if state["additions_kept"] >= 1:
-        assert len(loop.population) > 1, "kept candidates must be in population (keep was called)"
+    assert (state["additions_kept"], state["removals_kept"]) == (1, 0), state
+    per_slot = loop.config.attempts + 1
+    assert len(model.requests) <= 1 + 2 * per_slot + 1 * per_slot, len(model.requests)
+    assert all(STRUCTURE_GUIDANCE[:80] in r for r in model.requests)
+    assert all("Propose exactly one" in r for r in model.requests)
+    assert any("Kinds already taken: agent" in r for r in model.requests)
 
 
-def test_structure_step_no_swept_seed_population(tmp_path):
-    """Mutation: if _seed_population is not overridden, swept candidates exist."""
-    model = StructureModel([[AGENT_INSERT]])
-    loop = _combo_loop(tmp_path, variants=2, removals=0, model=model)
-    sweep = {cid for cid, record in loop.proposals.items()
-             if record.get("origin") == "seed_population"}
-    assert not sweep, "structure_step should have no swept seed population"
+def test_structure_step_isolated_from_prior_runs_and_unswept(tmp_path):
+    """prior_runs 0 and no swept starting population, under the random optimizer with
+    a batch of 4 (whose default sweep would add non-structural candidates)."""
+    from refactory_dsh import strategies
+    from refactory_dsh.loop import LoopConfig
+
+    loop = strategies.create(
+        "structure_step", "circle_packing/adaptive",
+        LoopConfig(epochs=1, batch_size=4, optimizer="random", seed=1,
+                   runs_root=tmp_path / "run"),
+        project=".")
+    loop.run()
+    assert loop.config.prior_runs == 0
+    kept = {k["candidate"] for k in loop.strategy_state_dict()["kept"]}
+    assert {c.id for c in loop.population[1:]} == kept
 
 
-def test_structure_step_is_removal_flag(tmp_path):
-    """Mutation: if is_removal is forced False, a valid remove is refused."""
+def test_structure_step_scores_only_its_parent(tmp_path):
+    """The step scores the parent on train once (repair evidence) and nothing else:
+    the kept candidates are scored by the tuning runs, not here."""
+    model = StructureModel([[AGENT_INSERT], [CODE_INSERT], [REMOVAL]])
+    loop = _combo_loop(tmp_path, variants=3, removals=1, model=model)
+    assert loop.evaluations == 1
+    assert not [e for e in _journal(loop) if e.get("event") == "part_result"]
+
+
+def test_no_legal_removal_is_decided_in_code(tmp_path):
+    """With every step protected, no removal is asked for and the state says so;
+    without, a removal is legal."""
+    from refactory_dsh.strategies import StructureStep
+
     seed = _seed()
-    edit = {"op": "remove", "step": "decide"}
-    applied = _apply_safe(edit, seed.state)
-    if applied is None:
-        pytest.skip("remove not applicable")
-    added = set(_nodes(applied)) - set(_nodes(seed.state))
-    if added:
-        pytest.skip("this remove adds steps")
-    # With is_removal=True, it passes
-    assert check_structure([edit], seed.state, applied, is_removal=True) == []
-    # With is_removal=False, it is refused (removes parent steps)
-    reasons = check_structure([edit], seed.state, applied, is_removal=False)
-    assert reasons, "removal should fail without is_removal flag"
+    every = tuple(_nodes(seed.state))
+    assert StructureStep._has_legal_removal(seed, ())
+    assert not StructureStep._has_legal_removal(seed, every)
 
 
-def test_anchor_table_refuses_non_additive(tmp_path):
-    """Mutation: if rewire/split/merge/serialize are allowed, they pass. The table refuses them."""
+def test_mechanics_refuses_removing_a_protected_step():
+    """Run.mechanics gives the run's protected steps to the structural check."""
+    from refactory_dsh.outerloop import Run
+
     seed = _seed()
-    for op_name in ("rewire", "serialize"):
-        if op_name == "rewire":
-            edit = {"op": "rewire", "step": "decide", "sees": ["task"]}
-        else:
-            edit = {"op": "serialize", "fork": "split"}
-        applied = _apply_safe(edit, seed.state)
-        if applied is None:
-            continue
-        reasons = check_structure([edit], seed.state, applied)
-        assert reasons, f"{op_name} should be refused as an addition"
-        assert "E-structure" in reasons[0]
+    applier = sf.Applier(sf.seeds()["fuzz_fork_join"])
+    loop = SimpleNamespace(
+        optimizer=applier.optimizer, invariants=applier.invariants,
+        config=SimpleNamespace(frozen=()), population=[seed],
+        _original_seed_state=applier.seed_state, protected=applier.protected,
+        graders=applier.graders, structure_step="removal", kept_kinds=None)
+    loop.permitted_ops = lambda: None
+    loop._tried = lambda: []
+    proposal = Proposal(edit={"op": "remove", "step": "decide"}, parent=seed.id)
+    assert isinstance(Run(_loop=loop).mechanics(proposal, seed), Candidate)
+    loop.protected = (*applier.protected, "decide")
+    outcome = Run(_loop=loop).mechanics(proposal, seed)
+    assert isinstance(outcome, list) and "protected" in " ".join(outcome), outcome
 
 
-def test_removal_must_not_add_step():
-    """Mutation: if 'a removal adds no step' check is removed, a removal that adds
-    a step passes. With the check, it is refused."""
+def test_a_removal_that_adds_a_step_is_refused():
+    from refactory_dsh.optim.structure_check import _check_removal
+
+    assert _check_removal("remove", {"new"}, {"old"}, (), {}, {})
+    assert _check_removal("remove", set(), {"old"}, (), {}, {}) == []
+
+
+@pytest.mark.parametrize("op", sorted(ALWAYS_OUT | REMOVAL_OPS))
+def test_an_out_operator_that_adds_a_step_is_refused_as_an_addition(op):
+    """The table, not the graph diff, refuses these: the applied graph is a legal
+    insert's, only the anchor's name differs."""
+    from refactory_dsh.optim.structure_check import _check_addition
+
     seed = _seed()
     edit = {"op": "insert", "after": "decide", "kind": "agent", "text": "X."}
     applied = _apply(edit, seed.state)
-    reasons = check_structure([edit], seed.state, applied, is_removal=True)
-    assert reasons, "removal that adds a step should be refused"
-    assert "remove" in reasons[0].lower()
+    added = set(_nodes(applied)) - set(_nodes(seed.state))
+    assert _check_addition("insert", added, set(), applied, {}, [edit], seed.state) == []
+    assert _check_addition(op, added, set(), applied, {}, [edit], seed.state)
 
 
-def test_structure_step_propose_calls_bounded(tmp_path):
-    """Total propose calls are bounded by _MAX_PROPOSE_CALLS."""
-    from refactory_dsh.strategies import StructureStep
-
-    model = StructureModel([[] for _ in range(20)])
-    loop = _combo_loop(tmp_path, variants=3, removals=1, model=model)
-    state = loop.strategy_state_dict()
-    assert state["propose_calls"] <= StructureStep._MAX_PROPOSE_CALLS, \
-        f"propose calls {state['propose_calls']} exceeds cap {StructureStep._MAX_PROPOSE_CALLS}"
-
-
-def test_structure_step_prior_runs_zero(tmp_path):
-    """prior_runs is 0 for structure_step runs."""
-    model = StructureModel([[AGENT_INSERT]])
-    loop = _combo_loop(tmp_path, variants=1, removals=0, model=model, run=False)
-    assert loop.config.prior_runs == 0
+def test_a_new_step_bound_only_to_a_parent_knob_has_nothing_to_tune():
+    seed = _seed()
+    edit = {"op": "insert", "after": "decide", "kind": "agent", "text": "X."}
+    applied = _apply(edit, seed.state)
+    added = set(_nodes(applied)) - set(_nodes(seed.state))
+    own = _unfrozen_text_knobs(applied, added, seed.state)
+    assert own
+    # The same step, its knobs already the parent's: nothing new to tune.
+    assert _unfrozen_text_knobs(applied, added, applied) == []
 
 
-def test_structure_step_removals_zero(tmp_path):
-    """removals == 0 means additions only."""
-    from refactory_dsh import strategies
-    from refactory_dsh.loop import LoopConfig
-    loop = strategies.create(
-        "structure_step", "circle_packing/adaptive",
-        LoopConfig(epochs=1, batch_size=4, optimizer="random", seed=1,
-                   runs_root=tmp_path / "run"),
-        strategy_options={"variants": 2, "removals": 0},
-        project=".")
-    report = loop.run()
-    assert report["bound"] == "structure_complete"
-    state = loop.strategy_state_dict()
-    assert state["removals_wanted"] == 0
-    assert state["removals_kept"] == 0
-
-
-def test_structure_step_strategy_e2e(tmp_path):
-    """The strategy runs end-to-end with the random optimizer and keeps additions."""
-    from refactory_dsh import strategies
-    from refactory_dsh.loop import LoopConfig
-
-    loop = strategies.create(
-        "structure_step", "circle_packing/adaptive",
-        LoopConfig(epochs=1, batch_size=4, optimizer="random", seed=1,
-                   runs_root=tmp_path / "run"),
-        strategy_options={"variants": 3, "removals": 1},
-        project=".")
-    report = loop.run()
-    assert report["bound"] == "structure_complete"
-    state = loop.strategy_state_dict()
-    assert state["additions_kept"] >= 1, f"expected at least 1 addition: {state}"
-
-
-def test_no_legal_removal_decided_in_code(tmp_path):
-    """no_legal_removal is decided by trying removes, not by whether the proposer kept any."""
-    model = StructureModel([[AGENT_INSERT]])
-    loop = _combo_loop(tmp_path, variants=2, removals=1, model=model)
-    state = loop.strategy_state_dict()
-    from refactory_dsh.optim.structure_check import _nodes
-    seed_nodes = set(_nodes(loop.population[0].state))
-    assert "prep" in seed_nodes or not state["no_legal_removal"], \
-        "no_legal_removal should reflect code analysis, not proposer success"
+def test_a_plain_op_step_is_a_code_step_not_an_agent():
+    state = {"graph": {"nodes": {"p": {"kind": "op", "call": "x:y"}}}}
+    assert step_kind(state, {"p"}) == "code"
 
 
 # ── repair integration ───────────────────────────────────────────────────

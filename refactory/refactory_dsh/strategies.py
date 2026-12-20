@@ -833,19 +833,16 @@ class StructureStep(Loop):
     _variants: int = 3
     _removals: int = 1
 
-    #: Total propose calls across both phases.
-    _MAX_PROPOSE_CALLS = 6
-
     def configure(self, *, model: Any = None, model_name: str = "",
                   provider: str = "auto", **options: Any) -> None:
         super().configure(model=model, model_name=model_name, provider=provider,
                           **options)
         self._variants = int(options.get("variants", 3))
         self._removals = int(options.get("removals", 1))
-        if self._removals > self._variants:
+        if not 0 <= self._removals <= self._variants:
             raise ValueError(
-                f"removals ({self._removals}) must be <= variants ({self._variants})")
-        self.config.prior_runs = 0
+                f"removals ({self._removals}) must be between 0 and variants "
+                f"({self._variants})")
 
     def _seed_population(self, seed: Candidate) -> None:
         """No swept starting population: structural candidates are the search."""
@@ -854,19 +851,18 @@ class StructureStep(Loop):
         """Nothing is left to score."""
 
     def batch_size(self, run: Run) -> int:
-        return self._open_slots
+        """One slot at a time, so each kept kind is known before the next is asked."""
+        return 1
 
-    def _addition_guidance(self, kept_kinds: set[str]) -> str:
-        parts = ["Propose exactly one structural addition (one new step)."]
-        if kept_kinds:
-            parts.append(f"Kinds already taken: {', '.join(sorted(kept_kinds))}; "
-                         "propose a different kind.")
-        parts.append("At most one code step per structure step.")
-        return " ".join(parts)
+    @staticmethod
+    def _addition_purpose(kept_kinds: set[str]) -> str:
+        taken = (f" Kinds already taken: {', '.join(sorted(kept_kinds))}; propose a "
+                 "different kind." if kept_kinds else "")
+        return ("Propose exactly one structural addition: one new step, with the edges "
+                "and knobs it needs. At most one code step per structure step." + taken)
 
-    def _removal_guidance(self) -> str:
-        return ("Propose exactly one removal (a single `remove` operation). "
-                "Do not add any step.")
+    _REMOVAL_PURPOSE = ("Propose exactly one removal: a single `remove` of one step. "
+                        "Add no step.")
 
     @staticmethod
     def _has_legal_removal(seed: Candidate, protected: tuple[str, ...]) -> bool:
@@ -879,116 +875,83 @@ class StructureStep(Loop):
                 continue
             edit = {"op": "remove", "step": step}
             with on_graph_data():
-                reason = nn_edits.precheck(edit, seed.state)
-                if reason:
+                if nn_edits.precheck(edit, seed.state):
                     continue
                 try:
                     applied = nn_edits.apply(edit, seed.state)
-                except Exception:
+                except Exception:  # noqa: BLE001 - a refused removal is not legal
                     continue
-            reasons = check_structure([edit], seed.state, applied,
-                                      protected=protected, is_removal=True)
-            if not reasons:
+            if not check_structure([edit], seed.state, applied,
+                                   protected=protected, is_removal=True):
                 return True
         return False
+
+    def _fill(self, run: Run, seed: Candidate, phase: str, wanted: int,
+              kept_kinds: set[str]) -> list[Candidate]:
+        """Up to ``wanted`` candidates of one phase, one slot at a time. Each slot is one
+        ``install`` (its own bounded retries and repairs); a slot that yields nothing
+        ends the phase, so a stubborn proposer cannot spend the other phase's calls."""
+        from refactory_dsh.optim.structure_check import candidate_kind
+
+        self.structure_step = phase
+        kept: list[Candidate] = []
+        while len(kept) < wanted and run.budget_left() > 0:
+            self.kept_kinds = kept_kinds if phase == "addition" else None
+            self.strategy_decision = {"purpose": (
+                self._addition_purpose(kept_kinds) if phase == "addition"
+                else self._REMOVAL_PURPOSE)}
+            got = self.install(run, self.propose(run, [seed], 1), [seed])
+            if not got:
+                break
+            candidate = got[0]
+            kept.append(candidate)
+            kept_kinds.add(candidate_kind(candidate.own_edits(), seed.state,
+                                          candidate.state)[1])
+            run.keep(candidate)
+        return kept
 
     def strategy(self, run: Run) -> None:
         from refactory_dsh.optim.structure_check import candidate_kind
 
+        # The step is isolated from earlier runs and shown what makes a step pay off.
+        self.config.prior_runs = 0
+        self.config.structure_guidance = True
         seed = run.seed()
         if not seed.evaluated and run.budget_left() > 0:
-            run.evaluate(seed)
+            run.evaluate(seed)  # train records, so a repair has evidence
 
         additions_wanted = self._variants - self._removals
-        removals_wanted = self._removals
-        total_calls = 0
-
-        # ── collect additions ────────────────────────────────────────────
-        kept_additions: list[Candidate] = []
-        kept_kinds: set[str] = set()
-        self.structure_step = "addition"
-        self.kept_kinds = kept_kinds
-
-        while len(kept_additions) < additions_wanted and run.budget_left() > 0:
-            if total_calls >= self._MAX_PROPOSE_CALLS:
-                break
-            self._open_slots = additions_wanted - len(kept_additions)
-            self.strategy_decision = {
-                "purpose": self._addition_guidance(kept_kinds),
-            }
-            proposals = self.propose(run, [seed], self._open_slots)
-            candidates = self.install(run, proposals, [seed])
-            total_calls += 1
-            for candidate in candidates:
-                _anchor, kind = candidate_kind(
-                    candidate.own_edits(), seed.state, candidate.state)
-                kept_additions.append(candidate)
-                kept_kinds.add(kind)
-                run.keep(candidate)
-                if len(kept_additions) >= additions_wanted:
-                    break
-
-        # ── collect removals ─────────────────────────────────────────────
-        kept_removals: list[Candidate] = []
+        kinds: set[str] = set()
+        additions = self._fill(run, seed, "addition", additions_wanted, kinds)
+        removals: list[Candidate] = []
         no_legal_removal = False
-        if removals_wanted > 0 and run.budget_left() > 0:
+        if self._removals:
             no_legal_removal = not self._has_legal_removal(
-                seed, getattr(self, "protected", ()))
+                seed, tuple(getattr(self, "protected", ())))
             if no_legal_removal:
                 run.log("structure_step: no legal removal exists; additions only")
             else:
-                self.structure_step = "removal"
-                self.kept_kinds = None  # type: ignore[assignment]
-                # Give the removal phase its own repair allowance.
-                repair_calls = getattr(self.optimizer, "_repair_calls", None)
-                if isinstance(repair_calls, dict):
-                    repair_calls.pop(0, None)
-                while (len(kept_removals) < removals_wanted
-                       and run.budget_left() > 0
-                       and total_calls < self._MAX_PROPOSE_CALLS):
-                    self._open_slots = removals_wanted - len(kept_removals)
-                    self.strategy_decision = {
-                        "purpose": self._removal_guidance(),
-                    }
-                    proposals = self.propose(run, [seed], self._open_slots)
-                    candidates = self.install(run, proposals, [seed])
-                    total_calls += 1
-                    if not candidates:
-                        break
-                    for candidate in candidates:
-                        kept_removals.append(candidate)
-                        run.keep(candidate)
-                        if len(kept_removals) >= removals_wanted:
-                            break
-
+                removals = self._fill(run, seed, "removal", self._removals, set())
         self.structure_step = None  # type: ignore[assignment]
         self.kept_kinds = None  # type: ignore[assignment]
-        all_kept = kept_additions + kept_removals
 
-        # ── journal ──────────────────────────────────────────────────────
-        journal_entries: list[dict[str, Any]] = []
-        for candidate in all_kept:
-            anchor, kind = candidate_kind(
-                candidate.own_edits(), seed.state, candidate.state)
-            journal_entries.append({
-                "candidate": candidate.id,
-                "kind": kind,
-                "anchor": anchor,
-            })
-
+        kept = []
+        for candidate in additions + removals:
+            anchor, kind = candidate_kind(candidate.own_edits(), seed.state,
+                                          candidate.state)
+            kept.append({"candidate": candidate.id, "kind": kind, "anchor": anchor})
         self._strategy_state = {
-            "kept": journal_entries,
+            "kept": kept,
             "no_legal_removal": no_legal_removal,
             "additions_wanted": additions_wanted,
-            "additions_kept": len(kept_additions),
-            "removals_wanted": removals_wanted,
-            "removals_kept": len(kept_removals),
-            "propose_calls": total_calls,
+            "additions_kept": len(additions),
+            "removals_wanted": self._removals,
+            "removals_kept": len(removals),
         }
         run.save_strategy_state()
-        run.log(f"structure_step: kept {len(all_kept)} candidates "
-                f"({len(kept_additions)}/{additions_wanted} additions, "
-                f"{len(kept_removals)}/{removals_wanted} removals)"
+        run.log(f"structure_step: kept {len(kept)} candidates "
+                f"({len(additions)}/{additions_wanted} additions, "
+                f"{len(removals)}/{self._removals} removals)"
                 + (", no legal removal" if no_legal_removal else ""))
         run.stop("structure_complete")
 
