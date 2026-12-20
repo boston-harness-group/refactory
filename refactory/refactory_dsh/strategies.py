@@ -814,6 +814,147 @@ class Autoscientists(Loop):
         return None
 
 
+class StructureStep(Loop):
+    """A structure step: try one structural change per candidate.
+
+    The only output is structural candidates: additions that add a new step (with
+    at least one unfrozen text knob) and removals that simplify the graph. Each
+    candidate is a single logical change whose anchor operator is on the additive
+    list (``structure_check``).
+
+    The kept candidates must differ in kind (agent, judge/gate, parallel,
+    loop/retry, route, code), with at most one code variant.
+    """
+
+    name = "structure_step"
+    requires_model = True
+    normal_ends = ("epochs", "structure_complete")
+    accepted_options: tuple[str, ...] | None = ("variants", "removals")
+
+    def configure(self, *, model: Any = None, model_name: str = "",
+                  provider: str = "auto", **options: Any) -> None:
+        super().configure(model=model, model_name=model_name, provider=provider,
+                          **options)
+        self._variants = int(options.get("variants", 3))
+        self._removals = int(options.get("removals", 1))
+        if self._removals > self._variants:
+            raise ValueError(
+                f"removals ({self._removals}) must be <= variants ({self._variants})")
+
+    def _seed_population(self, seed: Candidate) -> None:
+        """No swept starting population: structural candidates are the search."""
+
+    def score_last_batch(self, run: Run | None = None) -> None:
+        """Nothing is left to score."""
+
+    def strategy(self, run: Run) -> None:
+        from refactory_dsh.optim.structure_check import (
+            _anchor_op, _nodes, _unfrozen_text_knobs, check_structure, step_kind,
+        )
+        from refactory_dsh.optim.edit_count import count as edit_count
+
+        seed = run.seed()
+        # Score the parent on train so repair has records to work from.
+        if not seed.evaluated and run.budget_left() > 0:
+            run.evaluate(seed)
+
+        additions_wanted = self._variants - self._removals
+        removals_wanted = self._removals
+
+        # ── collect additions ────────────────────────────────────────────
+        kept_additions: list[Candidate] = []
+        kept_kinds: set[str] = set()
+        self.structure_step = "addition"
+        self.strategy_decision = {
+            "purpose": "propose a single structural addition to the graph",
+            "structure_guidance": True,
+        }
+        if additions_wanted > 0 and run.budget_left() > 0:
+            proposals = self.propose(run, [seed], additions_wanted)
+            for candidate in self.install(run, proposals, [seed]):
+                added = set(_nodes(candidate.state)) - set(_nodes(seed.state))
+                tally = edit_count(candidate.own_edits(), seed.state)
+                anchor = _anchor_op(candidate.own_edits(), tally)
+                kind = step_kind(candidate.state, added, anchor)
+                if kind == "code" and "code" in kept_kinds:
+                    self.rejections.append(
+                        _rejection_for_kind(candidate, kind, kept_kinds))
+                    continue
+                if kind in kept_kinds:
+                    self.rejections.append(
+                        _rejection_for_kind(candidate, kind, kept_kinds))
+                    continue
+                kept_additions.append(candidate)
+                kept_kinds.add(kind)
+                run.keep(candidate)
+                if len(kept_additions) >= additions_wanted:
+                    break
+
+        # ── collect removals ─────────────────────────────────────────────
+        kept_removals: list[Candidate] = []
+        no_legal_removal = False
+        if removals_wanted > 0 and run.budget_left() > 0:
+            self.structure_step = "removal"
+            self.strategy_decision = {
+                "purpose": "propose removing one step from the graph",
+            }
+            proposals = self.propose(run, [seed], removals_wanted)
+            candidates = self.install(run, proposals, [seed])
+            for candidate in candidates:
+                kept_removals.append(candidate)
+                run.keep(candidate)
+                if len(kept_removals) >= removals_wanted:
+                    break
+            if not kept_removals:
+                no_legal_removal = True
+                run.log("structure_step: no legal removal exists; additions only")
+
+        self.structure_step = None  # type: ignore[assignment]
+        all_kept = kept_additions + kept_removals
+
+        # ── journal ──────────────────────────────────────────────────────
+        journal_entries: list[dict[str, Any]] = []
+        for candidate in all_kept:
+            added = set(_nodes(candidate.state)) - set(_nodes(seed.state))
+            tally = edit_count(candidate.own_edits(), seed.state)
+            anchor = _anchor_op(candidate.own_edits(), tally)
+            kind = step_kind(candidate.state, added, anchor) if added else "removal"
+            journal_entries.append({
+                "candidate": candidate.id,
+                "kind": kind,
+                "anchor": anchor,
+            })
+
+        self._strategy_state = {
+            "kept": journal_entries,
+            "no_legal_removal": no_legal_removal,
+        }
+        run.save_strategy_state()
+        run.log(f"structure_step: kept {len(all_kept)} candidates "
+                f"({len(kept_additions)} additions, {len(kept_removals)} removals)"
+                + (", no legal removal" if no_legal_removal else ""))
+        run.stop("structure_complete")
+
+    def strategy_state_dict(self) -> dict[str, Any]:
+        return dict(getattr(self, "_strategy_state", {}))
+
+    def load_strategy_state(self, state: dict[str, Any]) -> None:
+        self._strategy_state = dict(state)
+
+
+def _rejection_for_kind(candidate: Candidate, kind: str,
+                        kept_kinds: set[str]) -> Any:
+    """Build a Rejection for a kind-duplicate candidate."""
+    from refactory_dsh.optim import Rejection
+    return Rejection(
+        attempt=1,
+        edit=candidate.own_edits()[0] if candidate.own_edits() else {},
+        reasons=[f"E-structure-kind: a {kind} variant is already kept "
+                 f"(kinds taken: {', '.join(sorted(kept_kinds))}); "
+                 "propose a different kind of step"],
+    )
+
+
 # ── selection ──────────────────────────────────────────────────────────────
 
 #: The strategies, by name. `default` is the harness's own loop.
@@ -829,6 +970,7 @@ STRATEGIES: dict[str, type[OuterLoop]] = {
     StagedCurriculum.name: StagedCurriculum,
     ResearchThenOptimize.name: ResearchThenOptimize,
     Autoscientists.name: Autoscientists,
+    StructureStep.name: StructureStep,
 }
 
 #: Every SRF mode ported into this repository, counted once: twelve of SRF's thirteen
@@ -856,6 +998,9 @@ SRF_OPTIMIZER_PORTS: tuple[str, ...] = (
     "islands",        # openevolve
     "hill_climb",     # karpathy
 )
+
+#: Strategies that are not SRF ports — added by this repository, not ported from SRF.
+NON_SRF_STRATEGIES: tuple[str, ...] = ("structure_step",)
 
 
 def names() -> list[str]:
