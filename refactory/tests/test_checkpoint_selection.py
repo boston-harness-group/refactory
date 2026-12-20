@@ -1416,9 +1416,13 @@ def test_a_train_trial_lists_none_of_its_candidates_smoke_workers(tmp_path, monk
 # ── a spent search budget still gets its final scoring ─────────────────────
 
 
+@pytest.mark.parametrize("selection", ["checkpoint", "single", "pool", "paired"])
 @pytest.mark.parametrize("limit, bound", [(dict(max_rollouts=12), "rollouts"),
+                                          (dict(max_rollouts=14), "rollouts"),
+                                          (dict(max_rollouts=20), "rollouts"),
                                           (dict(max_evaluations=2), "evaluations")])
-def test_a_spent_search_budget_still_runs_the_test_scoring(tmp_path, monkeypatch, limit, bound):
+def test_a_spent_search_budget_still_runs_the_test_scoring(tmp_path, monkeypatch, limit, bound,
+                                                          selection):
     """``max_rollouts`` and ``max_evaluations`` cap the search, not its scoring: a search
     that spends either still runs the final val and test scoring (``test_eval`` done),
     whose rollouts count but are not refused by the cap. The last line compares the seed
@@ -1428,14 +1432,18 @@ def test_a_spent_search_budget_still_runs_the_test_scoring(tmp_path, monkeypatch
     _scores(monkeypatch, {0: 0.3, 1: 0.6, 2: 0.7, 3: 0.7, 4: 0.7},
             {0: 0.5, 1: 0.8, 2: 0.6, 3: 0.6, 4: 0.6})
     loop, _, report = _run(tmp_path, monkeypatch, [[(0, 1)], [(1, 2)], [(2, 3)], [(3, 4)]],
-                           test=True, epochs=4, **limit)
+                           test=True, epochs=4, selection=selection, **limit)
     assert loop.bound == bound
     assert report["strategy_report"]["test_eval"] == "done", report["strategy_report"]
     tested = [r for r in _events(loop, "part_result") if r["part"] == "test"]
     assert tested, "the winner was scored on test"
     if "max_rollouts" in limit:
         assert loop.rollouts > limit["max_rollouts"], "test rollouts ran past the search cap"
-    assert report["seed_score"] == pytest.approx(0.3) and report["seed_val"] == pytest.approx(0.5)
+    assert report["seed_score"] == pytest.approx(0.3)
+    # The seed's val as the gate reports it: under ``paired`` the mean of its own val
+    # rollouts (the toy mode scores every item 0.3 at level 0), else the gate's 0.5.
+    seed_val = 0.3 if selection == "paired" else 0.5
+    assert report["seed_val"] == pytest.approx(seed_val)
     best = report["best_score"]
-    assert _next_step(report, loop.root).startswith(f"Best val score {best} (started at 0.5) ")
-
+    assert _next_step(report, loop.root).startswith(
+        f"Best val score {best} (started at {report['seed_val']}) ")

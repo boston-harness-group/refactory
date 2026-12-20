@@ -76,7 +76,8 @@ class _IncidentsMixin:
         the mode's own ``score()`` -- run again here on the trial's facts -- counts it in
         neither numerator nor denominator, on every mode and runtime. Each step is
         journaled (``harness_incident``) and shown. Each rerun item counts as a rollout
-        (none past ``max_rollouts``), and its tokens and cost are the trial's. A trial that
+        (none past ``max_rollouts`` during the search; the final scoring is outside that cap),
+        and its tokens and cost are the trial's. A trial that
         did not finish is left as it is: its score is no measurement either way. A mode
         with no ``item_scores`` fact keeps its incidents, as its score cannot leave them
         out: the run warns once (``harness_incident_kept``). With no item left to score

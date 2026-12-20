@@ -2261,8 +2261,12 @@ def main(argv: list[str] | None = None) -> int:
             )
             payload["holdout"] = audit or None
             # One line a person reads; stdout stays the one JSON object a caller parses.
-            started = (_read_json(run_root / "report.json") or {}).get("seed_score")
-            print(f"Adopted as {payload['package']}: score {payload['score']}"
+            # Winner and seed on one split: a gated winner's score is its val score.
+            report = _read_json(run_root / "report.json") or {}
+            on_val = payload.get("score_basis") == "val" and "seed_val" in report
+            started = report.get("seed_val" if on_val else "seed_score")
+            print(f"Adopted as {payload['package']}: {'val ' if on_val else ''}"
+                  f"score {payload['score']}"
                   + (f" vs {started}" if started is not None else "")
                   + f". Run it: refactory run {payload['mode']}", file=sys.stderr)
         elif args.verb == "stop":

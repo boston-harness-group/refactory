@@ -2003,10 +2003,10 @@ through `FinalEvaluation` as SkillOpt is (`eval_test`, on by default). The repor
   - `--max-evaluations` (64 by default) counts evaluations, about two per iteration.
     The run warns at the start when that limit would end the search first.
   - The report's `stopped_by` names the budget that ended the search.
-  - Refactory refuses every rollout, test included, once `--max-rollouts` is spent. To
-    keep headroom for the test rollouts, set `max_metric_calls` below it: twice the test
-    part's size, plus a val rollout for the overshoot. Without that headroom the test
-    phase ends `incomplete`, as SkillOpt's does.
+  - `--max-rollouts` caps the search only: once it is spent Refactory refuses the
+    search's rollouts, but the final val and test scoring still runs, outside the cap
+    (its rollouts count in `rollouts`). For a hard total, lower the cap by twice the test
+    part's size plus a val rollout.
 - **Options.** The other options are GEPA's own, with GEPA's defaults:
   - `seed` (the run's `--seed`; GEPA's default is 0)
   - `reflection_minibatch_size` (3)

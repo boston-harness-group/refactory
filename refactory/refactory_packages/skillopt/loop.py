@@ -58,7 +58,8 @@ from typing import Any
 from refactory_dsh.budgets import RESERVE_RETAINED, BudgetExhausted
 from refactory_dsh.optim import Candidate
 from refactory_dsh.outerloop import (
-    BudgetStopped, EvalRequest, FinalEvaluation, OuterLoop, OuterLoopError, Run, ValidationGate,
+    BudgetStopped, EvalRequest, FinalEvaluation, OuterLoop, OuterLoopError, Run,
+    SearchBudgetSpent, ValidationGate,
 )
 
 from refactory_packages.skillopt import state
@@ -312,6 +313,10 @@ class SkillOptLoop(OuterLoop):
         else:
             try:
                 self._train(run)
+            except SearchBudgetSpent as exc:
+                # The search's own cap (rollouts, evaluations): training ends on it, and
+                # the final evaluation still runs, outside the cap.
+                run.stop(exc.reason)
             except BudgetStopped as exc:
                 # A time or token budget stopped an evaluation: training ends on it.
                 run.stop(exc.reason)
@@ -325,7 +330,9 @@ class SkillOptLoop(OuterLoop):
         reserved = stopped.endswith(RESERVE_RETAINED)
         person_stop = stopped == PERSON_STOP
         person_abort = stopped == PERSON_ABORT
-        if (run.stopped in self._TRAINED or reserved or person_stop) and not self._run_error:
+        search_spent = run.stopped in SearchBudgetSpent.REASONS
+        if ((run.stopped in self._TRAINED or reserved or person_stop or search_spent)
+                and not self._run_error):
             self._final_evaluation(run)
         else:
             reason = (

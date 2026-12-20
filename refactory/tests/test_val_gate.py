@@ -715,7 +715,7 @@ def test_full_val_seed_still_gets_one_batch_gated(tmp_path, monkeypatch):
     assert six.id in loop._gate_rejected
 
 
-def test_val_gate_budget_endings_skip_the_final_scoring(tmp_path, monkeypatch, no_smoke):
+def test_val_gate_budget_endings_and_the_final_scoring(tmp_path, monkeypatch, no_smoke):
     """A spent evaluation budget ends the search, not the run: the last proposals stay
     unscored, but the final evaluation runs (``max_evaluations`` caps the search only).
     As SkillOpt, a time/token budget a measurement found spent ends the search without

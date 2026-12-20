@@ -279,10 +279,8 @@ def test_optimize_refuses_a_built_package_unless_the_person_opted_out(project, m
     assert report["seed_score"] == 0.25 and report["best_score"] >= report["seed_score"]
     assert {f"{name}:top", f"{name}:score", f"{name}:verify"} <= _ran(marker)
     # The last words say how it ended and what to do next, and the report opens with them.
-    # Seed and best on one split: under the validation gate both are val scores.
-    split, started = (("val ", report["seed_val"]) if "seed_val" in report else ("", 0.25))
-    ending = (f"Best {split}score {report['best_score']} (started at {started}) after "
-              f"{report['evaluations']} evaluations. Report: {runs / 'report.md'}.")
+    ending = (f"Best score {report['best_score']} (started at 0.25) after {report['evaluations']} "
+              f"evaluations. Report: {runs / 'report.md'}.")
     keep = f" To keep it: refactory adopt --run {runs} --as <new-name>"
     nothing = " The best is the mode as it was, so there is nothing to adopt."
     last = ending + (keep if report["best_score"] > 0.25 else nothing)

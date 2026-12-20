@@ -46,7 +46,8 @@ from refactory_dsh.optim.base import (
 from refactory_dsh.optim.memory import report as memory_report
 from refactory_dsh.optim.memory import report_lines as memory_report_lines
 from refactory_dsh.outerloop import (
-    BudgetStopped, EvalRequest, FinalEvaluation, OuterLoop, OuterLoopError, Run, ValidationGate, train_batch_seed,
+    BudgetStopped, EvalRequest, FinalEvaluation, OuterLoop, OuterLoopError, Run,
+    SearchBudgetSpent, ValidationGate, train_batch_seed,
 )
 from refactory_dsh.paths import project_for_nodes, project_root
 from refactory_dsh.workers import StepRoutes
@@ -196,7 +197,15 @@ def _paired_selector() -> _Selector:
 
         def round(self, loop: Any, run: Run, gate: ValidationGate,
                   pending: Sequence[Candidate]) -> tuple[list[Candidate], list[Candidate]]:
-            return self._get(loop).round(loop, run, gate, pending)
+            # A rollout refused part way (a spent budget) keeps the decisions made
+            # before it and ends the round, as under ``single``/``pool``; the search
+            # then ends on its bound instead of the run crashing.
+            from refactory_dsh.outerloop import RoundStopped
+            try:
+                return self._get(loop).round(loop, run, gate, pending)
+            except RoundStopped as stop:
+                run.log(f"val gate stopped: {stop.error}")
+                return list(stop.accepted), list(stop.rejected)
 
         def parents(self, loop: Any, gate: ValidationGate) -> list[Candidate]:
             return self._get(loop).parents(loop, gate)
@@ -218,7 +227,7 @@ class _GatingMixin:
     _TRAINED = ("epochs", "perfect_val", "patience_exhausted")
     # A spent search budget (``max_rollouts``, ``max_evaluations``) ends the search,
     # not the run: the final val and test scoring run outside those caps.
-    _SEARCH_BUDGET_ENDS = ("rollouts", "evaluations")
+    _SEARCH_BUDGET_ENDS = SearchBudgetSpent.REASONS
 
     def strategy(self, run: Run) -> None:
         """The default control flow: repeated epochs, each one step of the loop.

@@ -182,6 +182,7 @@ def _next_step(payload: dict[str, Any], root: Path | str) -> str:
     # Seed and best on one split: under the validation gate both are val scores.
     split, seed = (("val ", payload.get("seed_val")) if "seed_val" in payload
                    else ("", payload.get("seed_score")))
+    seed = "n/a" if seed is None else seed
     line = (f"Best {split}score {payload.get('best_score')} (started at {seed}) "
             f"after {payload.get('evaluations')} evaluations. Report: {root / 'report.md'}.")
     if (payload.get("best") or {}).get("edits"):
@@ -879,7 +880,7 @@ class _ReportMixin:
         }
         if gated and best is not None:
             payload.update(self.best_score_fields(best))
-        if gated and best is not None and self.population and "best_train_score" in payload:
+        if gated and best is not None and self.population:
             # Under the gate ``best_score`` is the winner's val score: the seed's own val
             # score beside it, so every headline compares val with val (and the seed's
             # train score with the winner's, ``best_train_score``), under any selection.
