@@ -885,3 +885,178 @@ def adopt(
     if recovered is not None:
         result["recovered_control"] = recovered
     return result
+
+
+def _candidate_by_id(
+    run_root: Path, candidate_id: str
+) -> dict[str, Any]:
+    """A specific candidate by its id, with the state the run recorded for it."""
+    entries = _journal_entries(run_root)
+    for entry in entries:
+        if (entry.get("event") == "candidate"
+                and str(entry.get("id") or "") == candidate_id
+                and isinstance(entry.get("state"), dict)):
+            scores = _score_by_id(entries)
+            score = scores.get(candidate_id)
+            return {
+                "run": str(run_root),
+                "candidate": candidate_id,
+                "score": score,
+                "edits": list(entry.get("edits") or ()),
+                "state": entry["state"],
+                **({"source": entry["source"]} if entry.get("source") else {}),
+                **({"class_name": entry["class_name"]} if entry.get("class_name") else {}),
+                **({"package": entry["package"]} if entry.get("package") else {}),
+                **({"run_inputs": entry["run_inputs"]} if entry.get("run_inputs") else {}),
+            }
+    raise AdoptionError(
+        f"no candidate {candidate_id!r} with a recorded state in {run_root}"
+    )
+
+
+def _read_strategy(run_root: Path) -> str:
+    """The strategy name from the run's config.json or journal."""
+    try:
+        return str(json.loads((run_root / "config.json").read_text()).get("strategy", "default"))
+    except (OSError, json.JSONDecodeError):
+        for entry in _journal_entries(run_root):
+            if entry.get("event") == "start":
+                return str((entry.get("config") or {}).get("strategy", "default"))
+    return "default"
+
+
+def adopt_candidate(
+    run_root: Path,
+    *,
+    candidate_id: str,
+    as_name: str,
+    project: Path | None = None,
+    mode: str = "",
+    flatten: bool = False,
+) -> dict[str, Any]:
+    """Write a named candidate as a new package.
+
+    Allowed only for runs whose strategy is ``structure_step``.  Records
+    the adoption as "unaudited" and needs no ``holdout.json``.  Refuses
+    chain modes exactly as ``adopt`` does.
+    """
+    run_root = Path(run_root)
+    project = Path(project) if project is not None else project_for_nodes()
+    _check_name(as_name)
+    if (registry.packages_root() / as_name).is_dir():
+        raise AdoptionError(f"{as_name} is a built-in package name; choose another "
+                            f"(for example `--as {as_name}_tuned`)")
+
+    strategy = _read_strategy(run_root)
+    if strategy != "structure_step":
+        raise AdoptionError(
+            f"--candidate is allowed only for structure_step runs, "
+            f"not {strategy!r}"
+        )
+
+    winner = _candidate_by_id(run_root, candidate_id)
+
+    if not mode:
+        for entry in _journal_entries(run_root):
+            if entry.get("event") == "start" and entry.get("mode"):
+                mode = str(entry["mode"])
+                break
+    if "/" not in mode:
+        raise AdoptionError(
+            f"cannot tell which mode {run_root} searched; pass it as <package>/<name>"
+        )
+    package, mode_name = mode.split("/", 1)
+
+    from refactory_dsh.nn.chain import chain_stages, refuse_chain
+    from refactory_dsh.nn.package import PackageError
+    try:
+        _, _revise_cls = registry.resolve(project, mode)
+    except PackageError:
+        pass
+    else:
+        _stages = chain_stages(_revise_cls().graph())
+        if _stages:
+            raise AdoptionError(refuse_chain(mode, _stages))
+
+    destination = registry.workspace_root(project) / as_name
+    if destination.exists():
+        raise AdoptionError(
+            f"{destination} already exists; adopting never overwrites, so choose "
+            "another name or remove it first"
+        )
+
+    destination.mkdir(parents=True)
+    try:
+        (destination / "__init__.py").write_text(
+            '"""A package holding one adopted mode.\n\n'
+            f"Produced by `refactory_dsh.adopt` from the run at {run_root}.\n"
+            '"""\n\n'
+            "from __future__ import annotations\n\n"
+            "from refactory_dsh.nn import Package\n\n"
+            "from .mode import Adopted\n\n"
+            f"PACKAGE = Package(\n"
+            f"    name={as_name!r},\n"
+            f"    description='The winner of a run of {mode}, as a mode of its own.',\n"
+            "    modes=(Adopted,),\n"
+            f"    ops={('refactory_packages.' + package + '.ops',)!r},\n"
+            ")\n"
+        )
+        _resolve_mode_class(package, mode_name, project)
+        if flatten:
+            written = FLATTENED_REASON
+        else:
+            written = _try_writeback(package, mode_name, winner, project, run_root) \
+                or "write-back unavailable"
+        if isinstance(written, tuple):
+            mode_source, writeback_report = written
+        else:
+            mode_source = _mode_source(package, mode_name, winner["state"], project)
+            writeback_report = {"minimal": False, "reason": written}
+        (destination / MODE_FILE).write_text(mode_source)
+        (destination / ADOPTED).write_text(
+            json.dumps(
+                {
+                    "adopted_from": mode,
+                    "run": str(run_root),
+                    "candidate": winner["candidate"],
+                    "score": winner["score"],
+                    "edits": winner["edits"],
+                    "writeback": writeback_report,
+                    "audit": "unaudited",
+                },
+                indent=2,
+            )
+        )
+    except Exception:
+        import shutil
+
+        shutil.rmtree(destination, ignore_errors=True)
+        raise
+
+    try:
+        from refactory_dsh import shielded_package
+
+        if shielded_package.model_wrote(registry.where(package, project)):
+            registry._write_origin(destination, origin=f"adopted from {mode}", trust="generated",
+                                   source_name=package, confined=True)
+        registry.install_workspace(project)
+        loaded = registry.load(as_name, project)
+    except Exception:
+        import shutil
+
+        shutil.rmtree(destination, ignore_errors=True)
+        raise
+    _verify_round_trip(loaded.modes[0], winner["state"], destination)
+    return {
+        "package": as_name,
+        "mode": f"{as_name}/{loaded.modes[0].name}",
+        "adopted_from": mode,
+        "candidate": winner["candidate"],
+        "score": winner["score"],
+        "edits": winner["edits"],
+        "package_root": str(destination),
+        "route": "minimal" if writeback_report["minimal"] else "flattened",
+        "changes": len(writeback_report.get("changes") or ()),
+        "writeback": writeback_report,
+        "audit": "unaudited",
+    }

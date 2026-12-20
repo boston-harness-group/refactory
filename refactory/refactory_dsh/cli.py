@@ -1048,6 +1048,23 @@ def build_parser() -> argparse.ArgumentParser:
     final_eval.add_argument("--force", action="store_true",
                             help="run even when the code commit differs from the current checkout")
 
+    # ── rescore: re-roll a candidate on val or test ──
+    rescore_parser = sub.add_parser(
+        "rescore",
+        help="re-score a candidate on val (or test) as a fresh rollout",
+        description="Resume the run's loop and score the named candidate once "
+                    "more on the given part. The result is journaled as a new "
+                    "event with per-item scores keyed by item id.",
+    )
+    rescore_parser.add_argument("--run", required=True, dest="run_dir", metavar="DIR",
+                                help="path to the existing run directory")
+    rescore_parser.add_argument("--candidate", required=True, metavar="ID",
+                                help="candidate id to rescore ('best' for the winner)")
+    rescore_parser.add_argument("--part", required=True, choices=["val", "test"],
+                                help="the part to score on")
+    rescore_parser.add_argument("--force", action="store_true",
+                                help="run even when the code commit differs from the current checkout")
+
     return parser
 
 
@@ -1202,6 +1219,8 @@ def _main(argv: list[str] | None = None) -> int:
         return _cmd_replay_verifier(args)
     if args.verb == "final-eval":
         return _cmd_final_eval(args)
+    if args.verb == "rescore":
+        return _cmd_rescore(args)
     if args.verb == "package":  # handled before argparse; kept for completeness
         return _forward("refactory_dsh.registry", [])
     parser.error(f"unknown verb {args.verb!r}")  # pragma: no cover - argparse rejects first
@@ -1923,6 +1942,77 @@ def _cmd_final_eval(args: argparse.Namespace) -> int:
             if isinstance(data, dict) and "mean" in data:
                 ci = f"[{data.get('ci_low', '?'):.4f}, {data.get('ci_high', '?'):.4f}]"
                 print(f"  {phase}: mean={data['mean']:.4f} CI={ci}")
+    return 0
+
+
+def _cmd_rescore(args: argparse.Namespace) -> int:
+    """Re-score a candidate on val (or test) as a fresh rollout."""
+    run_dir = Path(args.run_dir).resolve()
+    if not run_dir.is_dir():
+        print(f"refactory: run directory not found: {run_dir}", file=sys.stderr)
+        return 1
+
+    config_path = run_dir / "config.json"
+    if not config_path.is_file():
+        print(f"refactory: config.json not found in {run_dir}", file=sys.stderr)
+        return 1
+
+    from refactory_dsh.loop.config import LoopConfig
+    config_data = json.loads(config_path.read_text())
+    config = LoopConfig.from_dict({**config_data, "resume": True})
+
+    mode_id = config_data.get("mode", "")
+    if not mode_id:
+        print("refactory: no mode in config.json", file=sys.stderr)
+        return 1
+
+    candidate_id = args.candidate
+    if candidate_id == "best":
+        from refactory_dsh.adopt import best
+        winner = best(run_dir)
+        candidate_id = winner["candidate"]
+
+    from refactory_dsh.loop import Loop
+    try:
+        loop = Loop(mode_id, config, project=Path("."))
+    except Exception as exc:  # noqa: BLE001
+        print(f"refactory: could not create loop: {exc}", file=sys.stderr)
+        return 1
+
+    from refactory_dsh.outerloop import Run
+
+    loop.init()
+    run = Run(_loop=loop)
+
+    candidate = None
+    for c in loop.population:
+        if c.id == candidate_id:
+            candidate = c
+            break
+    if candidate is None:
+        print(f"refactory: candidate {candidate_id!r} not found in the run's population",
+              file=sys.stderr)
+        return 1
+
+    part = args.part
+    with run.final_scoring():
+        run.evaluate(candidate, part=part)
+
+    results = loop._part_results.get(candidate_id, {}).get(part, [])  # noqa: SLF001
+    if not results:
+        print(f"refactory: no {part} results recorded for {candidate_id}", file=sys.stderr)
+        return 1
+    latest = results[-1]
+    item_scores = {str(entry[0]): float(entry[1])
+                   for entry in (latest.get("item_scores") or [])}
+    output = {
+        "candidate": candidate_id,
+        "part": part,
+        "score": latest.get("score"),
+        "n_items": len(item_scores),
+        "item_scores": item_scores,
+    }
+    print(json.dumps(output))
     return 0
 
 

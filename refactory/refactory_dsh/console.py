@@ -1632,6 +1632,11 @@ def _parser() -> argparse.ArgumentParser:
         help="render the winner's build() and declare() whole, instead of writing it "
              "as the smallest change to the searched mode's code",
     )
+    take.add_argument(
+        "--candidate", default=None, metavar="ID",
+        help="adopt a named candidate instead of the winner; allowed only for "
+             "structure_step runs. No holdout.json needed.",
+    )
 
     add(sub.add_parser("stop", help="ask a run to stop"))
 
@@ -2258,22 +2263,28 @@ def main(argv: list[str] | None = None) -> int:
         elif args.verb == "best":
             payload = _best_payload(_root_for(args, project), keep_state=args.state)
         elif args.verb == "adopt":
-            from refactory_dsh.adopt import adopt as adopt_winner
-
             if not getattr(args, "project", None):
-                # The project `refactory list`, `run` and `optimize` use: a trusted
-                # project you stand in, so the package a run there searched is found.
                 from refactory_dsh.paths import person_project
 
                 project = person_project()
             run_root = _root_for(args, project)
-            audit = holdout(run_root) or {}
-            payload = adopt_winner(
-                run_root, as_name=args.as_name, project=project,
-                allow_overfit=args.allow_overfit, flatten=args.flatten,
-            )
-            payload["holdout"] = audit or None
-            # One line a person reads; stdout stays the one JSON object a caller parses.
+            if getattr(args, "candidate", None):
+                from refactory_dsh.adopt import adopt_candidate
+
+                payload = adopt_candidate(
+                    run_root, candidate_id=args.candidate,
+                    as_name=args.as_name, project=project,
+                    flatten=args.flatten,
+                )
+            else:
+                from refactory_dsh.adopt import adopt as adopt_winner
+
+                audit = holdout(run_root) or {}
+                payload = adopt_winner(
+                    run_root, as_name=args.as_name, project=project,
+                    allow_overfit=args.allow_overfit, flatten=args.flatten,
+                )
+                payload["holdout"] = audit or None
             print(adopted_line(payload, _read_json(run_root / "report.json") or {}),
                   file=sys.stderr)
         elif args.verb == "stop":

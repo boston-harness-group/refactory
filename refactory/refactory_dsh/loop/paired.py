@@ -115,6 +115,89 @@ def _signflip_greater(
     return observed, count_ge / (n_mc + 1)
 
 
+# ── Two-sided sign-flip test, item-keyed ─────────────────────────────
+
+
+def signflip_twosided(
+    scores_a: dict[str, float | list[float]],
+    scores_b: dict[str, float | list[float]],
+    *,
+    n_mc: int = 10000,
+    rng_seed: int = 42,
+) -> dict[str, Any]:
+    """Two-sided item-keyed sign-flip permutation test.
+
+    Each input maps item id to a score (or a list of per-seed scores,
+    averaged per item first).  Only ids present in both are paired;
+    the rest are dropped.
+
+    Returns ``{"mean_diff", "p_value", "n_paired", "n_dropped"}``.
+    Exact enumeration for n_nonzero ≤ 20, Monte Carlo above that
+    with a pinned ``rng_seed``.
+    """
+    shared = sorted(set(scores_a) & set(scores_b))
+    n_dropped = len(set(scores_a) | set(scores_b)) - len(shared)
+    if not shared:
+        return {"mean_diff": 0.0, "p_value": 1.0, "n_paired": 0, "n_dropped": n_dropped}
+
+    def _mean(v: float | list[float]) -> float:
+        if isinstance(v, list):
+            return sum(v) / len(v) if v else 0.0
+        return float(v)
+
+    diffs = [_mean(scores_a[k]) - _mean(scores_b[k]) for k in shared]
+    nonzero = [d for d in diffs if abs(d) > 1e-12]
+    n = len(nonzero)
+    mean_diff = sum(diffs) / len(diffs)
+    if n == 0:
+        return {"mean_diff": mean_diff, "p_value": 1.0,
+                "n_paired": len(shared), "n_dropped": n_dropped}
+
+    observed = abs(sum(nonzero))
+    abs_diffs = [abs(d) for d in nonzero]
+
+    if n <= 20:
+        total = 1 << n
+        count_ge = 0
+        for mask in range(total):
+            t = abs(sum(abs_diffs[i] * (1 if mask & (1 << i) else -1)
+                        for i in range(n)))
+            if t >= observed - 1e-9:
+                count_ge += 1
+        p_value = count_ge / total
+    else:
+        rng = random.Random(rng_seed)
+        count_ge = 1
+        for _ in range(n_mc):
+            t = abs(sum(a * rng.choice((-1, 1)) for a in abs_diffs))
+            if t >= observed - 1e-9:
+                count_ge += 1
+        p_value = count_ge / (n_mc + 1)
+
+    return {"mean_diff": mean_diff, "p_value": p_value,
+            "n_paired": len(shared), "n_dropped": n_dropped}
+
+
+def holm_adjust(raw_pvalues: list[float]) -> list[float]:
+    """Holm step-down adjusted p-values.
+
+    Returns adjusted p-values (monotonically non-decreasing in the sorted
+    order, capped at 1.0).  An adjusted p below alpha means the null is
+    rejected at family-wise rate alpha.
+    """
+    k = len(raw_pvalues)
+    if k == 0:
+        return []
+    indexed = sorted(range(k), key=lambda i: raw_pvalues[i])
+    adjusted = [0.0] * k
+    running_max = 0.0
+    for rank, orig_idx in enumerate(indexed):
+        adj = raw_pvalues[orig_idx] * (k - rank)
+        running_max = max(running_max, adj)
+        adjusted[orig_idx] = min(running_max, 1.0)
+    return adjusted
+
+
 # ── Paired test dispatch ──────────────────────────────────────────────
 
 
