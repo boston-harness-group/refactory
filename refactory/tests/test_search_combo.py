@@ -529,15 +529,18 @@ def test_no_strategy_leaves_its_last_round_ungated(shared_run, name):
     assert {c.id for c in loop.population} == _gated(loop), f"{name} left a candidate ungated"
 
 
-def test_a_strategy_stopped_by_another_bound_is_not_finished(tmp_path):
+def test_a_strategy_stopped_by_another_bound_keeps_that_bound(tmp_path):
     """adaptive_meta drives its own epochs and stops with "epochs" whatever ended them;
-    the loop's recorded bound decides, so a run the evaluation cap ended skips the
-    post-training evaluation instead of spending it."""
+    the loop's recorded bound decides, so a run the evaluation cap ended says so. The
+    evaluation cap bounds the search only: the post-training evaluation still runs."""
     model = ComboModel()
     loop = _run("adaptive_meta", tmp_path, model, val_gate=True, epochs=6, max_evaluations=5)
     assert len(loop.epochs) < 6 and loop.evaluations >= 5
+    bounds = [json.loads(line).get("bound") for line in
+              (loop.root / "journal.jsonl").read_text().splitlines() if '"event": "bound"' in line]
+    assert "evaluations" in bounds, bounds
     final = loop._strategy_state.get("final_evaluation") or {}
-    assert (final.get("final_eval") or {}).get("status") == "skipped", final
+    assert (final.get("final_eval") or {}).get("status") == "done", final
 
 
 @pytest.mark.parametrize("gated", [False, True])

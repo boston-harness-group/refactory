@@ -104,6 +104,14 @@ def train_batch_seed(seed: int, epoch: int, batch_idx: int = 0) -> int:
     return seed + epoch * 1000 + batch_idx + 1
 
 
+def _search_rollout_cap(loop: Any) -> int | None:
+    """``max_rollouts`` while the search runs; ``None`` (no cap) inside
+    ``Run.final_scoring``, whose val and test rollouts the cap never refuses."""
+    if getattr(loop, "_final_scoring", False):
+        return None
+    return getattr(loop.config, "max_rollouts", None)
+
+
 @dataclass
 class Run:
     """Everything a search strategy is built from.
@@ -222,7 +230,7 @@ class Run:
             raise OuterLoopError(f"unknown part {part!r}; expected 'train', 'val' or 'test'")
         if gold_feedback and part != "train":
             raise OuterLoopError(f"gold feedback is for train evaluations only, not {part!r}")
-        max_rollouts = getattr(loop.config, "max_rollouts", None)
+        max_rollouts = _search_rollout_cap(loop)
         if max_rollouts is not None and loop.rollouts >= max_rollouts:
             raise OuterLoopError(
                 f"the rollout budget is spent ({loop.rollouts} of {max_rollouts}); "
@@ -277,7 +285,9 @@ class Run:
     def final_scoring(self) -> Iterator[None]:
         """Score inside it in the budget's ``final_validation`` phase: the end-of-run
         val and test scoring (``FinalEvaluation``) may spend ``validation_reserve_s``
-        and ``validation_reserve_tokens``, which the search's own work leaves alone."""
+        and ``validation_reserve_tokens``, which the search's own work leaves alone.
+        ``max_rollouts`` caps the search only: rollouts scored inside it still count
+        toward ``rollouts`` but are never refused by the cap."""
         loop = self._loop
         before = getattr(loop, "_final_scoring", False)
         loop._final_scoring = True  # noqa: SLF001 - the harness owns the budget phase
@@ -412,7 +422,7 @@ class Run:
                     total_rollouts += 1
 
         with loop._state_lock:
-            max_rollouts = getattr(loop.config, "max_rollouts", None)
+            max_rollouts = _search_rollout_cap(loop)
             if train_count > 0:
                 if loop.evaluations + train_count > loop.config.max_evaluations:
                     raise OuterLoopError(

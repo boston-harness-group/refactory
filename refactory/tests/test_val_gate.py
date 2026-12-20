@@ -716,17 +716,19 @@ def test_full_val_seed_still_gets_one_batch_gated(tmp_path, monkeypatch):
 
 
 def test_val_gate_budget_endings_skip_the_final_scoring(tmp_path, monkeypatch, no_smoke):
-    """As SkillOpt: a spent evaluation budget, or a time/token budget a measurement
-    found spent, ends the search without scoring the last proposals or running the
-    final evaluation; the report keeps the real reason and says why it skipped."""
+    """A spent evaluation budget ends the search, not the run: the last proposals stay
+    unscored, but the final evaluation runs (``max_evaluations`` caps the search only).
+    As SkillOpt, a time/token budget a measurement found spent ends the search without
+    scoring the last proposals or running the final evaluation; the report keeps the
+    real reason and says why it skipped."""
     tests = _record_test_rollouts(monkeypatch)
     loop, _, report = _gated(tmp_path / "evals", monkeypatch, [[(5, 7)], [(7, 8)]],
                              epochs=5, max_evaluations=2)
     assert report["bound"] == "evaluations"
-    assert report["strategy_report"]["test_eval"] == "skipped"
-    assert "'evaluations'" in report["strategy_report"]["test_eval_reason"]
+    assert report["strategy_report"]["test_eval"] == "done", report["strategy_report"]
     assert [_level(c) for c in loop.population if not c.evaluated] == [8]
-    assert tests == []
+    assert tests, "the final evaluation scored test"
+    tests.clear()
 
     spent = "the time budget is spent"
     original = Loop._measure

@@ -175,7 +175,7 @@ uv run --project ~/refactory refactory run tickets_tuned/route --headless
 
 Two outcomes we measured:
 
-- **Nothing to improve.** The harness already scored 1, so the search ended `Best score 1.0 (started at 1.0) after 1 evaluations. … The best is the mode as it was, so there is nothing to adopt.` `adopt` still copied it (`Adopted as tickets_tuned: score 1.0 vs 1.0`).
+- **Nothing to improve.** The harness already scored 1, so the search ended `Best val score 1.0 (started at 1.0) after 1 evaluations. … The best is the mode as it was, so there is nothing to adopt.` `adopt` still copied it (`Adopted as tickets_tuned: score 1.0 vs 1.0`).
 - **Overfit caught.** The harness started at 0.75 on validation. One change reached 1.0 but scored 0.75 on the four test items, so the search ended with `the winner overfit (…)` and exit 1, and `adopt` refused it.
 
 With four validation items, one item is 25 points, so a search this small can just as well keep the starting harness. Larger sets and longer searches are where it pays off. More: [Optimization tutorial](refactory/docs/tutorials/02-optimize-it.md) · [Outer-loop reference](refactory/docs/outer-loop.md)

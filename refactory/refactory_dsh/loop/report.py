@@ -179,7 +179,10 @@ def _next_step(payload: dict[str, Any], root: Path | str) -> str:
     anything: for `refactory optimize`'s last words and the top of ``report.md``. The
     command to keep the winner is given only when the search changed the mode."""
     root = Path(root).expanduser().resolve()  # the command works from any folder
-    line = (f"Best score {payload.get('best_score')} (started at {payload.get('seed_score')}) "
+    # Seed and best on one split: under the validation gate both are val scores.
+    split, seed = (("val ", payload.get("seed_val")) if "seed_val" in payload
+                   else ("", payload.get("seed_score")))
+    line = (f"Best {split}score {payload.get('best_score')} (started at {seed}) "
             f"after {payload.get('evaluations')} evaluations. Report: {root / 'report.md'}.")
     if (payload.get("best") or {}).get("edits"):
         return f"{line} To keep it: refactory adopt --run {root} --as <new-name>"
@@ -253,16 +256,16 @@ def _analysts_report(analyses: Sequence[dict[str, Any]], config: LoopConfig) -> 
             "latest": dict(analyses[-1]) if analyses else None}
 
 def _headline(payload: dict[str, Any]) -> list[str]:
-    """The report's score line. Under ``checkpoint`` (``seed_val`` is there) like with
-    like: the seed's val checkpoint against the winner's, and the seed's train score
-    against the winner's; otherwise the seed's score against the best's, as before."""
+    """The report's score line, like with like. Under the validation gate (``seed_val``
+    is there) the seed's val score against the winner's, and the seed's train score
+    against the winner's; otherwise the seed's score against the best's."""
     if "seed_val" not in payload:
         return [f"Seed score **{payload['seed_score']}** → best **{payload['best_score']}**."]
     seed_val = "n/a" if payload["seed_val"] is None else payload["seed_val"]
     train = ("Train, on different samples (each epoch's own `train_minibatch` items)"
              if payload.get("train_samples_differ") else "Train")
-    return [f"Val checkpoint: seed **{seed_val}** → best "
-            f"**{payload['best_score']}** (the winner is the best checkpoint on val). "
+    return [f"Val: seed **{seed_val}** → best "
+            f"**{payload['best_score']}** (the winner is picked on val). "
             f"{train}: seed **{payload['seed_score']}** → winner "
             f"**{payload.get('best_train_score')}**."]
 
@@ -876,13 +879,12 @@ class _ReportMixin:
         }
         if gated and best is not None:
             payload.update(self.best_score_fields(best))
-        checkpoint = gated and best is not None and self.selection_mode() == "checkpoint"
-        if checkpoint and self.population:
-            # Under ``checkpoint`` ``best_score`` is the winner's val checkpoint: the
-            # seed's own checkpoint beside it, so the headline compares val with val
-            # (and the seed's train score with the winner's, ``best_train_score``).
+        if gated and best is not None and self.population and "best_train_score" in payload:
+            # Under the gate ``best_score`` is the winner's val score: the seed's own val
+            # score beside it, so every headline compares val with val (and the seed's
+            # train score with the winner's, ``best_train_score``), under any selection.
             seed = self.population[0]
-            payload["seed_val"] = self._gate().cache.get(seed.id)
+            payload["seed_val"] = self.reported_val(seed.id, self._gate().cache.get(seed.id))
             # With ``train_minibatch`` each epoch samples its own train items: the seed's
             # train score and the winner's are then on different samples.
             epochs = (self._records_epoch.get(seed.id), self._records_epoch.get(best.id))

@@ -334,7 +334,7 @@ Set these in a profile (`refactory profile-save --name NAME --spec '{"settings":
 | `frozen` | additional knobs protected from edits (a list of names) | mode-declared frozen knobs |
 | `repeats` | independent trials per candidate and winner audit, from 1 to 10 | 1 |
 | `elite` | how many parents each round proposes against | 3 |
-| `max_rollouts` | per-item budget: how many item-level evaluations the run may perform | unlimited |
+| `max_rollouts` | per-item budget for the search: how many item-level evaluations it may perform. A search that spends it still gets its final val and test scoring, outside the cap (counted in `rollouts`) | unlimited |
 | `max_concurrent_evaluations` | how many evaluations run at once in evaluate_many and in each round of the default loop (its train evaluations, then its val-gate rollouts); 1 runs them one at a time | 4 |
 | `holdout` | the share of a Task's items kept out of the search and used to audit the winner afterwards; one item cannot be split, which the audit records. With `parts_manifest` the audit runs the manifest's val items instead (none, or `holdout` 0: no holdout) and never its test items; under the validation gate those are the items the search selected on, and the audit says so (`split`, `independent`). The fraction is never used for selection | 0.3 |
 | `attempts` | retries per batch after a refusal | 3 |

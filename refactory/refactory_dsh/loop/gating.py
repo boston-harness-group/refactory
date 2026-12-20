@@ -216,6 +216,9 @@ class _GatingMixin:
 
     normal_ends: tuple[str, ...] = ("epochs",)
     _TRAINED = ("epochs", "perfect_val", "patience_exhausted")
+    # A spent search budget (``max_rollouts``, ``max_evaluations``) ends the search,
+    # not the run: the final val and test scoring run outside those caps.
+    _SEARCH_BUDGET_ENDS = ("rollouts", "evaluations")
 
     def strategy(self, run: Run) -> None:
         """The default control flow: repeated epochs, each one step of the loop.
@@ -897,6 +900,8 @@ class _GatingMixin:
         more epochs evaluates again. A search stopped by a time or token budget that
         held a validation reserve back (``validation_reserve_s``/``_tokens``) leaves
         its last proposals unscored and runs the final evaluation on the reserve.
+        A spent search budget (``max_rollouts``, ``max_evaluations``) ends the search
+        and runs the final evaluation, outside those caps (``Run.final_scoring``).
         A person's stop (``control.PERSON_STOP``) ends the search and runs the
         final evaluation; a person's abort (``control.PERSON_ABORT``) skips it.
         A search that ended any other way is not scored further, and the evaluation
@@ -920,7 +925,8 @@ class _GatingMixin:
 
         if final.result.get("status") == "done":
             return
-        if ended not in self._TRAINED + self.normal_ends and not reserved and not person_stop:
+        if (ended not in self._TRAINED + self.normal_ends + self._SEARCH_BUDGET_ENDS
+                and not reserved and not person_stop):
             final.result = {"status": "skipped",
                             "reason": f"the search did not finish: it ended on {ended!r}"}
             save()

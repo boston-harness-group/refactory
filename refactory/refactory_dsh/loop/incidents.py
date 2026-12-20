@@ -109,7 +109,9 @@ class _IncidentsMixin:
         fact_entries = list(facts.get(SCORES_FACT) or [])
         budget_hit = False
         reran = 0
-        max_rollouts = getattr(self.config, "max_rollouts", None)
+        # The cap is the search's: the final scoring's reruns are not refused by it.
+        max_rollouts = (None if getattr(self, "_final_scoring", False)
+                        else getattr(self.config, "max_rollouts", None))
         while ids and rerun and reran < INCIDENT_RERUNS:
             # This evaluation's own items count first: the caller adds them to
             # ``rollouts`` only after it returns (``pending``).

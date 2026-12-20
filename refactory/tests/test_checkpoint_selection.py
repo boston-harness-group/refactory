@@ -1270,7 +1270,7 @@ def test_the_headline_compares_val_with_val_and_train_with_train(tmp_path, monke
     """Under ``checkpoint`` ``best_score`` is the winner's val checkpoint: the report and
     the console set it beside the seed's val checkpoint (``seed_val``), and the seed's
     train score beside the winner's. ``seed_score`` stays the seed's train score. Under
-    ``single`` the headline and the fields are as before."""
+    ``single`` the same: every gated selection compares val with val."""
     from refactory_dsh import events
 
     _scores(monkeypatch, {0: 0.5, 1: 0.4, 2: 0.6}, {0: 0.5, 1: 0.8, 2: 0.6})
@@ -1280,17 +1280,16 @@ def test_the_headline_compares_val_with_val_and_train_with_train(tmp_path, monke
     assert report["seed_score"] == pytest.approx(0.5)
     assert report["best_train_score"] == pytest.approx(0.4)
     text = (loop.root / "report.md").read_text()
-    assert "Val checkpoint: seed **0.5** → best **0.8**" in text
+    assert "Val: seed **0.5** → best **0.8**" in text
     assert "Train: seed **0.5** → winner **0.4**." in text
     assert "Seed score **" not in text
     single, _, plain = _run(tmp_path / "single", monkeypatch, [[(0, 1)], [(1, 2)]],
                             selection="single")
-    assert "seed_val" not in plain
-    assert "Seed score **0.5** → best **" in (single.root / "report.md").read_text()
+    assert plain["seed_val"] == pytest.approx(0.5)
+    assert "Val: seed **0.5** → best **" in (single.root / "report.md").read_text()
     steps = [json.loads(line) for line in (single.root / "progress.jsonl").read_text().splitlines()]
     [done] = [s for s in steps if s.get("step") == "report"]
-    assert "seed_val" not in done and events.render(done).startswith("done · best ")
-    assert "best val" not in events.render(done)
+    assert events.render(done).startswith("done · best val ")
 
 
 def test_the_bound_is_journaled_once(tmp_path, monkeypatch):
@@ -1378,7 +1377,7 @@ def test_the_headline_says_n_a_and_different_train_samples(tmp_path, monkeypatch
     line = _headline({"seed_val": None, "best_score": 0.8, "seed_score": 0.5,
                       "best_train_score": 0.6, "seed_raw_score": 0.5, "raw_best_score": 0.6,
                       "scoring": {}})[0]
-    assert line.startswith("Val checkpoint: seed **n/a** → best **0.8**") and "Train: " in line
+    assert line.startswith("Val: seed **n/a** → best **0.8**") and "Train: " in line
     _scores(monkeypatch, {0: 0.5, 1: 0.4, 2: 0.6}, {0: 0.5, 1: 0.8, 2: 0.6})
     loop, _, report = _run(tmp_path, monkeypatch, [[(0, 1)], [(1, 2)]], train_minibatch=4)
     assert report["best"]["id"] == _by_level(loop)[1]
@@ -1412,3 +1411,31 @@ def test_a_train_trial_lists_none_of_its_candidates_smoke_workers(tmp_path, monk
     workers = [w for e in _events(loop, "score") for t in e["measurements"]["trials"]
                for w in t["workers"]]
     assert not [w for w in workers if w["worker_id"] == "smoke-worker"]
+
+
+# ── a spent search budget still gets its final scoring ─────────────────────
+
+
+@pytest.mark.parametrize("limit, bound", [(dict(max_rollouts=12), "rollouts"),
+                                          (dict(max_evaluations=2), "evaluations")])
+def test_a_spent_search_budget_still_runs_the_test_scoring(tmp_path, monkeypatch, limit, bound):
+    """``max_rollouts`` and ``max_evaluations`` cap the search, not its scoring: a search
+    that spends either still runs the final val and test scoring (``test_eval`` done),
+    whose rollouts count but are not refused by the cap. The last line compares the seed
+    and the winner on val, not the winner's val with the seed's train score (0.3)."""
+    from refactory_dsh.loop.report import _next_step
+
+    _scores(monkeypatch, {0: 0.3, 1: 0.6, 2: 0.7, 3: 0.7, 4: 0.7},
+            {0: 0.5, 1: 0.8, 2: 0.6, 3: 0.6, 4: 0.6})
+    loop, _, report = _run(tmp_path, monkeypatch, [[(0, 1)], [(1, 2)], [(2, 3)], [(3, 4)]],
+                           test=True, epochs=4, **limit)
+    assert loop.bound == bound
+    assert report["strategy_report"]["test_eval"] == "done", report["strategy_report"]
+    tested = [r for r in _events(loop, "part_result") if r["part"] == "test"]
+    assert tested, "the winner was scored on test"
+    if "max_rollouts" in limit:
+        assert loop.rollouts > limit["max_rollouts"], "test rollouts ran past the search cap"
+    assert report["seed_score"] == pytest.approx(0.3) and report["seed_val"] == pytest.approx(0.5)
+    best = report["best_score"]
+    assert _next_step(report, loop.root).startswith(f"Best val score {best} (started at 0.5) ")
+
