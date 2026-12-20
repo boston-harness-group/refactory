@@ -1212,6 +1212,7 @@ Driving a run from a GUI: the catalogue, a live run, and what it produced.
 | kind | name | signature |
 |---|---|---|
 | class | `ConsoleError` | `` |
+| function | `adopted_line` | `(payload: 'dict[str, Any]', report: 'dict[str, Any]') -> 'str'` |
 | function | `artifacts` | `(run_root: 'Path', *, contents: 'bool' = False) -> 'dict[str, Any]'` |
 | function | `candidate` | `(run_root: 'Path', candidate_id: 'str') -> 'dict[str, Any]'` |
 | function | `catalogue` | `(*, project: 'Path \| None' = None) -> 'list[dict[str, Any]]'` |
@@ -1231,6 +1232,7 @@ Driving a run from a GUI: the catalogue, a live run, and what it produced.
 | function | `stop` | `(run_root: 'Path') -> 'dict[str, Any]'` |
 
 - **`ConsoleError`** — The request cannot be served, and why.
+- **`adopted_line`** — The one line ``refactory adopt`` prints: the winner's score against the seed's, on
 - **`artifacts`** — What the run left, and — when asked — what is in it.
 - **`candidate`** — One candidate, with what it changed against the parent it came from.
 - **`catalogue`** — Every mode a run can be started from, with the surface it exposes.

@@ -872,7 +872,7 @@ def adopt(
         "adopted_from": mode,
         "candidate": winner["candidate"],
         "score": winner["score"],
-        **{key: winner[key] for key in ("raw_score", "score_note") if key in winner},
+        **{key: winner[key] for key in ("raw_score", "score_basis", "score_note") if key in winner},
         "edits": winner["edits"],
         "package_root": str(destination),
         "route": "minimal" if writeback_report["minimal"] else "flattened",

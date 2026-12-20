@@ -1447,3 +1447,26 @@ def test_a_spent_search_budget_still_runs_the_test_scoring(tmp_path, monkeypatch
     best = report["best_score"]
     assert _next_step(report, loop.root).startswith(
         f"Best val score {best} (started at {report['seed_val']}) ")
+
+
+def test_the_adopt_line_and_the_last_line_compare_on_one_split(tmp_path, monkeypatch):
+    """``refactory adopt`` and ``refactory optimize`` set a gated winner's val score
+    beside the seed's val score (``n/a`` when the seed has none), never beside its train
+    score; ``adopt`` passes the winner's ``score_basis`` on for that."""
+    from refactory_dsh import adopt as adopt_module
+    from refactory_dsh.console import adopted_line
+    from refactory_dsh.loop.report import _next_step
+
+    _scores(monkeypatch, {0: 0.3, 1: 0.6, 2: 0.7}, {0: 0.5, 1: 0.8, 2: 0.6})
+    loop, _, report = _run(tmp_path, monkeypatch, [[(0, 1)], [(1, 2)]], test=True)
+    winner = adopt_module.best(loop.root)
+    assert winner["score_basis"] == "val"
+    payload = {"package": "p", "mode": "p/m", "score": winner["score"],
+               "score_basis": winner["score_basis"]}
+    assert adopted_line(payload, report) == (
+        f"Adopted as p: val score {winner['score']} vs 0.5. Run it: refactory run p/m")
+    assert adopted_line(payload, {**report, "seed_val": None}).startswith(
+        f"Adopted as p: val score {winner['score']} vs n/a.")
+    assert adopted_line({**payload, "score_basis": "train"}, report).startswith(
+        f"Adopted as p: score {winner['score']} vs 0.3.")
+    assert "(started at n/a)" in _next_step({**report, "seed_val": None}, loop.root)

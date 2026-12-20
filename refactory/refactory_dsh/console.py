@@ -71,6 +71,17 @@ class ConsoleError(RuntimeError):
     """The request cannot be served, and why."""
 
 
+def adopted_line(payload: dict[str, Any], report: dict[str, Any]) -> str:
+    """The one line ``refactory adopt`` prints: the winner's score against the seed's, on
+    one split (a gated winner's score is its val score, so the seed's val score)."""
+    on_val = payload.get("score_basis") == "val" and "seed_val" in report
+    started = report.get("seed_val" if on_val else "seed_score")
+    return (f"Adopted as {payload['package']}: {'val ' if on_val else ''}score {payload['score']}"
+            + (f" vs {'n/a' if started is None and on_val else started}"
+               if started is not None or on_val else "")
+            + f". Run it: refactory run {payload['mode']}")
+
+
 # ── the catalogue ──────────────────────────────────────────────────────────
 
 
@@ -2261,14 +2272,8 @@ def main(argv: list[str] | None = None) -> int:
             )
             payload["holdout"] = audit or None
             # One line a person reads; stdout stays the one JSON object a caller parses.
-            # Winner and seed on one split: a gated winner's score is its val score.
-            report = _read_json(run_root / "report.json") or {}
-            on_val = payload.get("score_basis") == "val" and "seed_val" in report
-            started = report.get("seed_val" if on_val else "seed_score")
-            print(f"Adopted as {payload['package']}: {'val ' if on_val else ''}"
-                  f"score {payload['score']}"
-                  + (f" vs {started}" if started is not None else "")
-                  + f". Run it: refactory run {payload['mode']}", file=sys.stderr)
+            print(adopted_line(payload, _read_json(run_root / "report.json") or {}),
+                  file=sys.stderr)
         elif args.verb == "stop":
             payload = stop(_root_for(args, project))
         elif args.verb == "registry":
