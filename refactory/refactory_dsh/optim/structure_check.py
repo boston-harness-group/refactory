@@ -240,16 +240,9 @@ def _check_addition(
         return [f"E-structure: an addition must not remove any of the parent's steps, "
                 f"but removed: {', '.join(sorted(removed))}"]
 
-    # Anchor operator check
-    if anchor in ADDITIVE_ALWAYS:
-        pass  # allowed
-    elif anchor in ADDITIVE_WITH_CHECK:
-        # Only in with per-candidate check (checked below together)
-        pass
-    elif anchor in REMOVAL_OPS or anchor in ALWAYS_OUT:
-        return [f"E-structure: operator {anchor!r} is not allowed as an addition"]
-    else:
-        # Unknown operator - check if it's a known edit at all
+    # Only the additive operators anchor an addition (ADDITIVE_WITH_CHECK also needs
+    # the text-knob check below); removals, ALWAYS_OUT and anything unlisted are out.
+    if anchor not in ADDITIVE_ALWAYS | ADDITIVE_WITH_CHECK:
         return [f"E-structure: operator {anchor!r} is not allowed as an addition"]
 
     # Per-candidate check: new step has at least one unfrozen text knob

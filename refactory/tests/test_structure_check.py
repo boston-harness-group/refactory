@@ -842,6 +842,19 @@ def test_no_legal_removal_is_decided_in_code(tmp_path):
     assert not StructureStep._has_legal_removal(seed, every)
 
 
+def test_structure_step_asks_for_no_removal_when_none_is_legal(tmp_path):
+    """Combo's only removable step protected: the state says no legal removal and no
+    removal request is sent."""
+    model = StructureModel([[REMOVAL]] * 12)
+    loop = _combo_loop(tmp_path, variants=1, removals=1, model=model, run=False)
+    loop.protected = ("finish",)
+    with _patched_combo():
+        loop.run()
+    state = loop.strategy_state_dict()
+    assert state["no_legal_removal"] and state["removals_kept"] == 0
+    assert model.requests == []
+
+
 def test_mechanics_refuses_removing_a_protected_step():
     """Run.mechanics gives the run's protected steps to the structural check."""
     from refactory_dsh.outerloop import Run
