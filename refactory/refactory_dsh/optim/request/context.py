@@ -1054,7 +1054,7 @@ def edit_level(steps: Sequence[Any]) -> str:
 
 #: What a pipeline-level ask adds when the run allows code steps (``code_nodes``).
 _CODE_STEP_TEXT = (", or add a code step that checks or extracts something "
-                   "deterministically, at no model call")
+                   "deterministically")
 
 
 def _level_text(level: str, code_nodes: bool) -> str:

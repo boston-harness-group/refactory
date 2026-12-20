@@ -236,7 +236,7 @@ def composition_section(catalogue: Sequence[dict[str, Any]], node_states: Sequen
             "`writes`. An insert takes `produces` (default: one fact named after the step's "
             "id) and `writes` (default: none; a takes_over adds the taken-over files). "
             "`main` must return exactly the declared names. "
-            "It costs no model call. Limits: imports only these modules: "
+            "Limits: imports only these modules: "
             f"{snippet.ALLOWED_IMPORTS_TEXT}; at most {snippet.MAX_CODE_BYTES} "
             f"bytes, {snippet.WALL_S} s, no files, network, open/exec/eval or dunders (rule "
             "V18). The code goes into the node's own `<id>__code` knob, which a later "
