@@ -283,8 +283,8 @@ class Driver:
         if any(e.get("event") == "bound" for e in journal(run)):
             return run  # its search ended; `finish` sees to test scoring
         resume = ["--resume"] if (run / "journal.jsonl").is_file() else []
-        self.run_cli(["optimize", mode, "--profile", profile, "--runs-root", str(run),
-                      *resume, *extra])
+        self.run_cli(["optimize", mode, "--profile", profile, "--project", str(self.project),
+                      "--runs-root", str(run), *resume, *extra])
         return run
 
     def finish(self, run: Path) -> None:
@@ -295,7 +295,8 @@ class Driver:
         bounds = [e.get("bound") for e in journal(run) if e.get("event") == "bound"]
         if not bounds:
             mode = json.loads((run / "config.json").read_text())["mode"]
-            self.run_cli(["optimize", mode, "--resume", "--runs-root", str(run)])
+            self.run_cli(["optimize", mode, "--project", str(self.project), "--resume",
+                          "--runs-root", str(run)])
         if not test_done(run):
             self.run_cli(["final-eval", "--run", str(run)])
         if not test_done(run):
