@@ -8187,36 +8187,34 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
 
 ## cli:rescore
 
-Re-score a candidate on the val (or test) partition as a fresh rollout, inside the run's final_scoring context so search budget caps are bypassed. The result is journaled as a part_result event; existing test/final records and the run's best candidate are not changed.
+Re-score a candidate on val as a fresh rollout, inside the run's final_scoring context so search budget caps are bypassed. The result is journaled as a rescore event (marked so resumed loops do not count it in val selection or reporting). Refuses when the code commit differs from the current checkout unless --force.
 
 Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
 
 ```json
 {
-  "description": "re-score a candidate on val (or test) as a fresh rollout",
+  "description": "re-score a candidate on val as a fresh rollout",
   "doc": "refactory/docs/cli.md",
   "examples": [
     {
       "arguments": {
         "candidate": "best",
-        "part": "val",
         "run_dir": "/tmp/example-run"
       },
-      "explanation": "Re-score the run's winner on the val partition. 'best' resolves to the same candidate adopt would pick."
+      "explanation": "Re-score the run's winner on val. 'best' resolves to the same candidate adopt would pick. Refuses when the code commit differs unless --force."
     },
     {
       "arguments": {
         "candidate": "a1b2c3d4e5f6",
         "force": true,
-        "part": "val",
         "run_dir": "/tmp/example-run"
       },
-      "explanation": "Re-score a specific candidate by id on val, even if a val result already exists."
+      "explanation": "Re-score a specific candidate by id on val, bypassing the commit check."
     }
   ],
   "interfaces": {
     "chat": "Unavailable as a direct chat mutation; use the documented CLI route.",
-    "cli": "refactory rescore --run DIR --candidate ID --part val|test [--force]",
+    "cli": "refactory rescore --run DIR --candidate ID [--force]",
     "panel": "Unavailable as a dedicated panel control; use the documented CLI route."
   },
   "parameters": {
@@ -8242,21 +8240,6 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
       "required": false,
       "type": "boolean"
     },
-    "part": {
-      "default": null,
-      "description": "the part to score on",
-      "enum": [
-        "val",
-        "test"
-      ],
-      "flags": [
-        "--part"
-      ],
-      "nargs": null,
-      "positional": false,
-      "required": true,
-      "type": "string"
-    },
     "run_dir": {
       "default": null,
       "description": "path to the existing run directory",
@@ -8269,8 +8252,8 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
       "type": "string"
     }
   },
-  "purpose": "Re-score a candidate on the val (or test) partition as a fresh rollout, inside the run's final_scoring context so search budget caps are bypassed. The result is journaled as a part_result event; existing test/final records and the run's best candidate are not changed.",
-  "reviewed_schema": "b15a81799cc29054392cd6d4e7bc71c65f17c39ef0e8076bcf635bff72cf14b0"
+  "purpose": "Re-score a candidate on val as a fresh rollout, inside the run's final_scoring context so search budget caps are bypassed. The result is journaled as a rescore event (marked so resumed loops do not count it in val selection or reporting). Refuses when the code commit differs from the current checkout unless --force.",
+  "reviewed_schema": "c9466b7833471b313c0aa70654cffbf4705e20c8c83d439cdbcb5d6fe28f4aa1"
 }
 ```
 

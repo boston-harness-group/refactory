@@ -63,9 +63,11 @@ def _val_occasion_mean(occasions: Sequence[dict[str, Any]]) -> float | None:
     scored every item this equals the mean of per-item means that evidence.py
     computes. An occasion where a harness incident left items out
     (evaluate.py) scores fewer items, and then the two can differ slightly.
+    CLI rescores are excluded: they are post-hoc and must not enter reporting.
     """
     scores = [o["score"] for o in occasions
-              if not o.get("budget_stopped") and o.get("score") is not None]
+              if not o.get("budget_stopped") and not o.get("rescore")
+              and o.get("score") is not None]
     return sum(scores) / len(scores) if scores else None
 
 

@@ -1048,20 +1048,18 @@ def build_parser() -> argparse.ArgumentParser:
     final_eval.add_argument("--force", action="store_true",
                             help="run even when the code commit differs from the current checkout")
 
-    # ── rescore: re-roll a candidate on val or test ──
+    # ── rescore: re-roll a candidate on val ──
     rescore_parser = sub.add_parser(
         "rescore",
-        help="re-score a candidate on val (or test) as a fresh rollout",
+        help="re-score a candidate on val as a fresh rollout",
         description="Resume the run's loop and score the named candidate once "
-                    "more on the given part. The result is journaled as a new "
-                    "event with per-item scores keyed by item id.",
+                    "more on val. The result is journaled as a rescore event "
+                    "with per-item scores keyed by item id.",
     )
     rescore_parser.add_argument("--run", required=True, dest="run_dir", metavar="DIR",
                                 help="path to the existing run directory")
     rescore_parser.add_argument("--candidate", required=True, metavar="ID",
                                 help="candidate id to rescore ('best' for the winner)")
-    rescore_parser.add_argument("--part", required=True, choices=["val", "test"],
-                                help="the part to score on")
     rescore_parser.add_argument("--force", action="store_true",
                                 help="run even when the code commit differs from the current checkout")
 
@@ -1851,44 +1849,9 @@ def _cmd_final_eval(args: argparse.Namespace) -> int:
     config = LoopConfig.from_dict(config_data)
 
     if not args.force:
-        recorded_commit = None
-        report_path = run_dir / "report.json"
-        if report_path.is_file():
-            try:
-                report_data = json.loads(report_path.read_text())
-                recorded_commit = (report_data.get("run_record") or {}).get("git", {}).get("commit")
-            except (OSError, json.JSONDecodeError):
-                pass
-        if recorded_commit is None:
-            print(
-                "refactory: the run did not record a code commit; "
-                "pass --force to run anyway",
-                file=sys.stderr,
-            )
-            return 1
-        try:
-            result = _subprocess.run(
-                ["git", "rev-parse", "HEAD"],
-                capture_output=True, text=True, timeout=10,
-            )
-            current_commit = result.stdout.strip() if result.returncode == 0 else None
-        except (OSError, _subprocess.TimeoutExpired):
-            current_commit = None
-        if current_commit is None:
-            print(
-                "refactory: cannot determine current checkout commit; "
-                "pass --force to run anyway",
-                file=sys.stderr,
-            )
-            return 1
-        if current_commit != recorded_commit:
-            print(
-                f"refactory: code commit mismatch — "
-                f"run recorded {recorded_commit[:12]}…, "
-                f"current checkout is {current_commit[:12]}…; "
-                f"pass --force to run anyway",
-                file=sys.stderr,
-            )
+        commit_error = _check_code_commit(run_dir)
+        if commit_error is not None:
+            print(commit_error, file=sys.stderr)
             return 1
 
     if args.test_passes > 0:
@@ -1945,12 +1908,59 @@ def _cmd_final_eval(args: argparse.Namespace) -> int:
     return 0
 
 
+def _check_code_commit(run_dir: Path) -> str | None:
+    """Return an error message when the run's recorded code commit differs from
+    the current checkout, or ``None`` when they match (or neither is known)."""
+    import subprocess as _subprocess
+
+    recorded_commit = None
+    report_path = run_dir / "report.json"
+    if report_path.is_file():
+        try:
+            report_data = json.loads(report_path.read_text())
+            recorded_commit = (report_data.get("run_record") or {}).get("git", {}).get("commit")
+        except (OSError, json.JSONDecodeError):
+            pass
+    if recorded_commit is None:
+        return (
+            "refactory: the run did not record a code commit; "
+            "pass --force to run anyway"
+        )
+    try:
+        result = _subprocess.run(
+            ["git", "rev-parse", "HEAD"],
+            capture_output=True, text=True, timeout=10,
+        )
+        current_commit = result.stdout.strip() if result.returncode == 0 else None
+    except (OSError, _subprocess.TimeoutExpired):
+        current_commit = None
+    if current_commit is None:
+        return (
+            "refactory: cannot determine current checkout commit; "
+            "pass --force to run anyway"
+        )
+    if current_commit != recorded_commit:
+        return (
+            f"refactory: code commit mismatch — "
+            f"run recorded {recorded_commit[:12]}…, "
+            f"current checkout is {current_commit[:12]}…; "
+            f"pass --force to run anyway"
+        )
+    return None
+
+
 def _cmd_rescore(args: argparse.Namespace) -> int:
-    """Re-score a candidate on val (or test) as a fresh rollout."""
+    """Re-score a candidate on val as a fresh rollout."""
     run_dir = Path(args.run_dir).resolve()
     if not run_dir.is_dir():
         print(f"refactory: run directory not found: {run_dir}", file=sys.stderr)
         return 1
+
+    if not args.force:
+        commit_error = _check_code_commit(run_dir)
+        if commit_error is not None:
+            print(commit_error, file=sys.stderr)
+            return 1
 
     config_path = run_dir / "config.json"
     if not config_path.is_file():
@@ -1994,26 +2004,47 @@ def _cmd_rescore(args: argparse.Namespace) -> int:
               file=sys.stderr)
         return 1
 
-    part = args.part
     with run.final_scoring():
-        run.evaluate(candidate, part=part)
+        run.evaluate(candidate, part="val")
 
-    results = loop._part_results.get(candidate_id, {}).get(part, [])  # noqa: SLF001
+    results = loop._part_results.get(candidate_id, {}).get("val", [])  # noqa: SLF001
     if not results:
-        print(f"refactory: no {part} results recorded for {candidate_id}", file=sys.stderr)
+        print(f"refactory: no val results recorded for {candidate_id}", file=sys.stderr)
         return 1
     latest = results[-1]
+    # Mark this occasion so resumed loops do not count it in val selection
+    # or reporting (_val_results, _val_occasion_mean filter it out).
+    latest["rescore"] = True
+    _mark_rescore_in_journal(run_dir, candidate_id)
     item_scores = {str(entry[0]): float(entry[1])
                    for entry in (latest.get("item_scores") or [])}
     output = {
         "candidate": candidate_id,
-        "part": part,
+        "part": "val",
         "score": latest.get("score"),
         "n_items": len(item_scores),
         "item_scores": item_scores,
     }
     print(json.dumps(output))
     return 0
+
+
+def _mark_rescore_in_journal(run_dir: Path, candidate_id: str) -> None:
+    """Add ``"rescore": true`` to the last val part_result for *candidate_id*
+    so a resumed loop's ``_part_results`` carries the flag."""
+    journal = run_dir / "journal.jsonl"
+    lines = journal.read_text().splitlines()
+    for i in range(len(lines) - 1, -1, -1):
+        entry = json.loads(lines[i])
+        if (entry.get("event") == "part_result"
+                and entry.get("id") == candidate_id
+                and entry.get("part") == "val"):
+            result = entry.get("result")
+            if isinstance(result, dict):
+                result["rescore"] = True
+                lines[i] = json.dumps(entry)
+            break
+    journal.write_text("\n".join(lines) + "\n")
 
 
 if __name__ == "__main__":  # pragma: no cover - the entry point

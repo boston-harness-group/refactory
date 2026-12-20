@@ -240,9 +240,10 @@ class _EvaluateMixin:
             "other number as a metric the Task reports (docs/objectives.md)")
 
     def _val_results(self, candidate_id: str) -> list[dict[str, Any]]:
-        """The candidate's finished val rollouts (one a budget stopped is none)."""
+        """The candidate's finished val rollouts (one a budget stopped is none).
+        CLI rescores are excluded: they are post-hoc and must not enter selection."""
         return [s for s in (self._part_results.get(candidate_id) or {}).get(task_module.VAL) or ()
-                if not s.get("budget_stopped")]
+                if not s.get("budget_stopped") and not s.get("rescore")]
 
     def _settle_feasibility(self, candidate: Candidate) -> None:
         """Set ``candidate.infeasible``: the limits its latest finished val rollout

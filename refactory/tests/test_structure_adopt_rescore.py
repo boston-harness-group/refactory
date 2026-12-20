@@ -5,6 +5,7 @@ Covers §8 items 4, 6, 7 and §9 of the structure-then-knobs spec.
 
 from __future__ import annotations
 
+import copy
 import json
 import math
 from pathlib import Path
@@ -416,3 +417,182 @@ def test_rescore_seed_candidate(val_run):
     results = loop._part_results.get(seed_id, {}).get("val", [])
     assert results, "seed should have val results after rescore"
     assert results[-1]["score"] is not None
+
+
+# ── Mutation-killing tests ─────────────────────────────────────────────
+
+
+def test_signflip_pairs_by_item_id_not_position():
+    """Mutation: pairing by position instead of item id gives wrong results.
+    Two dicts with the same keys in different insertion order must give the
+    same result, and dicts with disjoint keys must drop items, not pair by
+    position."""
+    scores_a = {"z": 1.0, "a": 0.0}
+    scores_b = {"a": 1.0, "z": 0.0}
+    result = signflip_twosided(scores_a, scores_b)
+    assert result["n_paired"] == 2
+    assert result["n_dropped"] == 0
+    # By id: diffs z=1.0, a=-1.0 → mean_diff=0, |sum|=0, p=1.0
+    # By position (insertion order): diffs z-a=0.0, a-z=-1.0 → wrong
+    assert abs(result["mean_diff"]) < 1e-9
+    assert abs(result["p_value"] - 1.0) < 1e-9
+
+
+def test_signflip_mc_is_two_sided():
+    """Mutation: removing abs() in the MC branch makes it one-sided.
+    A strong negative shift (a < b on every item) has a small p two-sided
+    but p ≈ 1 one-sided (testing for positive shift)."""
+    scores_a = {str(i): 0.0 for i in range(25)}
+    scores_b = {str(i): 1.0 for i in range(25)}
+    result = signflip_twosided(scores_a, scores_b)
+    assert result["mean_diff"] < 0
+    assert result["p_value"] < 0.01, (
+        "a uniform negative shift should be detected two-sided"
+    )
+
+
+def test_rescore_cli_returns_zero(val_run):
+    """Mutation: _cmd_rescore replaced by return 1 is caught."""
+    from refactory_dsh.cli import main as cli_main
+
+    rc = cli_main(["rescore", "--run", str(val_run), "--candidate", "best", "--force"])
+    assert rc == 0, "rescore via CLI should succeed"
+
+
+def test_rescore_cli_needs_final_scoring(val_run):
+    """Rescore via CLI works with spent caps because of final_scoring;
+    without it the evaluate would refuse."""
+    from refactory_dsh.cli import main as cli_main
+
+    config_data = json.loads((val_run / "config.json").read_text())
+    assert config_data.get("max_evaluations", 0) > 0
+    rc = cli_main(["rescore", "--run", str(val_run), "--candidate", "best", "--force"])
+    assert rc == 0
+
+
+def test_console_passes_candidate(tmp_path):
+    """Mutation: console not passing --candidate is caught.
+    Calls the real console entry point with adopt --candidate."""
+    from refactory_dsh.console import main as console_main
+
+    run_dir = tmp_path / "runs" / "run"
+    _write_journal(run_dir, _structure_step_entries(["c1", "c2"]))
+    rc = console_main([
+        "adopt", "--run", str(run_dir), "--as", "console_adopted",
+        "--candidate", "c1", "--project", str(tmp_path),
+    ])
+    assert rc == 0
+    pkg = tmp_path / ".factory" / "packages" / "console_adopted"
+    assert (pkg / "mode.py").exists()
+    adopted = json.loads((pkg / ".adopted.json").read_text())
+    assert adopted["candidate"] == "c1"
+    assert adopted["audit"] == "unaudited"
+
+
+# ── Rescore event marking (§3) ─────────────────────────────────────────
+
+
+def test_rescore_marks_event_and_val_results_unchanged(val_run):
+    """A CLI rescore marks the journaled event with rescore:true so a
+    resumed loop's _val_results does not count it."""
+    from refactory_dsh.adopt import best
+    from refactory_dsh.loop import Loop, LoopConfig
+
+    winner = best(val_run)
+    cid = winner["candidate"]
+
+    config_data = json.loads((val_run / "config.json").read_text())
+    config = LoopConfig.from_dict({**config_data, "resume": True})
+    loop_before = Loop("sympy_pack/exact", config, project=ROOT)
+    loop_before.init()
+    val_before = loop_before._val_results(cid)
+
+    from refactory_dsh.cli import main as cli_main
+    rc = cli_main(["rescore", "--run", str(val_run), "--candidate", "best", "--force"])
+    assert rc == 0
+
+    journal_text = (val_run / "journal.jsonl").read_text()
+    rescore_events = []
+    for line in journal_text.splitlines():
+        entry = json.loads(line)
+        if (entry.get("event") == "part_result" and entry.get("id") == cid
+                and entry.get("part") == "val"):
+            result = entry.get("result", {})
+            if result.get("rescore"):
+                rescore_events.append(entry)
+    assert rescore_events, "the rescore event should be marked with rescore:true"
+
+    config2 = LoopConfig.from_dict({**config_data, "resume": True})
+    loop_after = Loop("sympy_pack/exact", config2, project=ROOT)
+    loop_after.init()
+    val_after = loop_after._val_results(cid)
+    assert len(val_after) == len(val_before), (
+        f"_val_results should be unchanged after rescore: "
+        f"before={len(val_before)}, after={len(val_after)}"
+    )
+
+
+# ── End-to-end: adopt --candidate with changed graph ─────────────────
+
+
+def _changed_state() -> dict:
+    """A state where the graph has an extra node compared to the seed.
+
+    Edges are in the canonical order that ``_mode_source`` produces after a
+    round trip, so the adopted package passes ``_verify_round_trip``.
+    """
+    state = copy.deepcopy(_real_state())
+    graph = state["graph"]
+    derive = graph["nodes"]["derive"]
+    new_node = copy.deepcopy(derive)
+    new_node["id"] = "extra_step"
+    new_node["notes"] = "an inserted structural step"
+    graph["nodes"]["extra_step"] = new_node
+    graph["edges"] = [
+        {"source": "budget_check", "target": "derive", "condition": "reloop"},
+        {"source": "budget_check", "target": "finish", "condition": "proceed"},
+        {"source": "derive", "target": "budget_check", "condition": None},
+        {"source": "extra_step", "target": "derive", "condition": None},
+        {"source": "task_input", "target": "extra_step", "condition": None},
+    ]
+    return state
+
+
+def test_adopt_candidate_changed_graph_loads_and_runs(tmp_path):
+    """End-to-end: adopt --candidate writes a package with a changed graph
+    that loads and runs on the walker."""
+    from refactory_dsh import registry
+
+    seed_state = _real_state()
+    changed = _changed_state()
+    assert "extra_step" in changed["graph"]["nodes"]
+    assert "extra_step" not in seed_state["graph"]["nodes"]
+
+    run_dir = tmp_path / "runs" / "run"
+    entries = [
+        {"event": "start", "mode": "sympy_pack/exact"},
+        {"event": "candidate", "id": "seed", "parent": None, "edits": [], "state": seed_state},
+        {"event": "score", "id": "seed", "score": 0.5, "exit_ok": True},
+        {"event": "candidate", "id": "struct1", "parent": "seed",
+         "edits": [{"op": "insert", "name": "extra_step"}], "state": changed},
+        {"event": "score", "id": "struct1", "score": 0.7, "exit_ok": True},
+    ]
+    _write_journal(run_dir, entries)
+
+    result = adopt(
+        run_dir, candidate="struct1", as_name="adopted_struct",
+        project=tmp_path, flatten=True,
+    )
+    assert result["candidate"] == "struct1"
+    assert result["audit"] == "unaudited"
+
+    pkg_root = Path(result["package_root"])
+    assert (pkg_root / "mode.py").exists()
+
+    loaded = registry.load("adopted_struct", tmp_path)
+    mode_cls = loaded.modes[0]
+    mode = mode_cls()
+    adopted_state = mode.state_dict()
+    assert "extra_step" in adopted_state["graph"]["nodes"], (
+        "adopted mode should have the extra_step node from the changed graph"
+    )

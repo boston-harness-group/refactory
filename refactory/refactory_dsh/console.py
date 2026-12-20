@@ -2266,6 +2266,8 @@ def main(argv: list[str] | None = None) -> int:
             from refactory_dsh.adopt import adopt as adopt_winner
 
             if not getattr(args, "project", None):
+                # The project `refactory list`, `run` and `optimize` use: a trusted
+                # project you stand in, so the package a run there searched is found.
                 from refactory_dsh.paths import person_project
 
                 project = person_project()
@@ -2278,6 +2280,7 @@ def main(argv: list[str] | None = None) -> int:
             )
             if cand is None:
                 payload["holdout"] = holdout(run_root) or None
+            # One line a person reads; stdout stays the one JSON object a caller parses.
             print(adopted_line(payload, _read_json(run_root / "report.json") or {}),
                   file=sys.stderr)
         elif args.verb == "stop":

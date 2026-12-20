@@ -340,8 +340,13 @@ class PairedSelector:
         part_results = loop._part_results.get(candidate_id, {}).get("val", [])
         if not part_results:
             return
-        latest = part_results[-1]
-        if latest.get("budget_stopped") or latest.get("score") is None:
+        latest = next(
+            (o for o in reversed(part_results)
+             if not o.get("budget_stopped") and not o.get("rescore")
+             and o.get("score") is not None),
+            None,
+        )
+        if latest is None:
             return
         item_scores = latest.get("item_scores", [])
         if item_scores:
@@ -349,11 +354,12 @@ class PairedSelector:
 
     @staticmethod
     def _latest_item_scores(loop: Any, candidate_id: str) -> dict[str, float]:
-        """Item scores from the most recent completed val occasion."""
+        """Item scores from the most recent completed val occasion.
+        CLI rescores are excluded: they are post-hoc."""
         for occasion in reversed(
             loop._part_results.get(candidate_id, {}).get("val", [])
         ):
-            if occasion.get("budget_stopped") or occasion.get("score") is None:
+            if occasion.get("budget_stopped") or occasion.get("rescore") or occasion.get("score") is None:
                 continue
             item_scores = occasion.get("item_scores", [])
             if item_scores:

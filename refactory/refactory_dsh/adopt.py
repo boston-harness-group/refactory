@@ -752,6 +752,10 @@ def adopt(
     """
     run_root = Path(run_root)
     project = Path(project) if project is not None else project_for_nodes()
+    # The name is checked by the same rule the package it writes is held to, and it
+    # is checked here rather than after the directory exists: a name that is not a
+    # package name used to fail as a half-written package, or as whatever the
+    # filesystem said about a path that is not one component.
     _check_name(as_name)
     if (registry.packages_root() / as_name).is_dir():
         raise AdoptionError(f"{as_name} is a built-in package name; choose another "
