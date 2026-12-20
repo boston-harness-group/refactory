@@ -1,0 +1,530 @@
+#!/usr/bin/env python3
+"""Structure, then knobs: an experiment driver (spec: structure-then-knobs).
+
+Each cycle tries structural changes and tunes every branch the same way, the
+unchanged graph included, then compares each structure with the tuned unchanged
+graph:
+
+1. **Structure step:** one ``structure_step`` run from the cycle's package keeps up to
+   ``variants`` one-change candidates (``removals`` of them removals), each a different
+   kind of step.
+2. **Tuning:** every branch (unchanged + each kept structure, written with
+   ``adopt --candidate``) gets ``seeds`` knob-only runs with identical settings:
+   ``alternate`` tunes ``tune_rounds`` epochs, ``saturate`` tunes until val stops
+   improving (``patience``), at most ``tune_cap`` epochs.
+3. **Re-roll:** each tuning run's winner is scored once more on val
+   (``refactory rescore``), a fresh rollout nothing selected on.
+4. **Compare:** each structure vs unchanged on the re-rolled val, item by item,
+   averaged over seeds: a two-sided sign-flip test, Holm over the structures. A
+   structure is carried forward when its Holm p is below ``carry_alpha``, its mean
+   difference is positive, and it wins by at least ``noise_bar_items`` items net (the
+   bar from the one-time noise test). Otherwise the experiment stops.
+
+``saturate`` first tunes the seed package to plateau (cycle 0) and starts from that.
+
+Every run is an ordinary ``refactory`` command, so nothing here changes how a run
+behaves. Progress is read from the run folders, so the driver resumes after a crash.
+
+Usage::
+
+    python scripts/structure_then_knobs.py --mode PKG/NAME --profile BASE --out DIR \\
+        [--schedule saturate|alternate] [--variants 3] [--removals 1] [--seeds 3] ...
+
+``BASE`` is a saved profile with the run's parts manifest, model and optimizer. The
+driver saves two profiles derived from it (the structure step's and the tuning runs').
+Outputs in ``DIR``: ``settings.json``, ``report.json``, ``report.md``, ``chart.csv``,
+``chart.svg``.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import statistics
+import subprocess
+import sys
+from dataclasses import asdict, dataclass, fields
+from pathlib import Path
+from typing import Any, Callable, Mapping, Sequence
+
+#: config.json keys allowed to differ between tuning runs of one cycle.
+SETTINGS_EXEMPT = frozenset({"mode", "seed", "runs_root", "resume"})
+
+#: Val size -> the review's simulated power of the carry rule for a true +0.10 effect
+#: (re-roll, seed-averaged two-sided sign-flip, Holm over 3 at 0.10). Printed, not used.
+POWER_TABLE = ((19, "10-11%"), (40, "28-31%"), (60, "43-50%"))
+
+
+@dataclass(frozen=True)
+class Settings:
+    schedule: str = "saturate"
+    variants: int = 3
+    removals: int = 1
+    seeds: int = 3
+    cycles: int = 2
+    patience: int = 3
+    tune_cap: int = 6
+    tune_rounds: int = 3
+    carry_alpha: float = 0.10
+    noise_bar_items: float = 4.0
+
+    # Fixed in v1 (spec, "Review of the owner additions"): not options.
+    batch_size: int = 4
+    selection: str = "checkpoint"
+
+    def validate(self) -> None:
+        if self.schedule not in ("saturate", "alternate"):
+            raise SystemExit(f"schedule must be saturate or alternate, not {self.schedule!r}")
+        if not 0 <= self.removals <= self.variants or self.variants < 1:
+            raise SystemExit("need 1 <= variants and 0 <= removals <= variants")
+        for name in ("seeds", "cycles", "patience", "tune_cap", "tune_rounds"):
+            if getattr(self, name) < 1:
+                raise SystemExit(f"{name} must be at least 1")
+
+    @property
+    def tune_epochs(self) -> int:
+        return self.tune_cap if self.schedule == "saturate" else self.tune_rounds
+
+
+# ── reading runs ────────────────────────────────────────────────────────────
+
+
+def journal(run: Path) -> list[dict[str, Any]]:
+    path = run / "journal.jsonl"
+    if not path.is_file():
+        return []
+    return [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+
+
+def strategy_state(run: Path) -> dict[str, Any]:
+    states = [e.get("state") for e in journal(run) if e.get("event") == "strategy_state"]
+    return dict(states[-1] or {}) if states else {}
+
+
+def best_test_items(run: Path) -> dict[str, float] | None:
+    """The winner's test scores by item id, from the final evaluation's best_test
+    (which names the seed when the seed won)."""
+    entries = journal(run)
+    best = [e for e in entries if e.get("event") == "final_evaluation"
+            and e.get("action") == "best_test"]
+    if not best:
+        return None
+    cid = best[-1].get("candidate") or best[-1].get("from")
+    for e in reversed(entries):
+        if e.get("event") == "part_result" and e.get("part") == "test" and e.get("id") == cid:
+            return {str(i): float(s) for i, s, *_ in (e["result"].get("item_scores") or ())}
+    return None
+
+
+def test_done(run: Path) -> bool:
+    return best_test_items(run) is not None
+
+
+def checkpoint_curve(run: Path) -> list[tuple[int, float]]:
+    """(cumulative train + val item rollouts, best val so far) after each checkpoint.
+    The journal's own rollout counter also counts smoke and memory rollouts, so the
+    items are summed from train_records and val part results instead."""
+    spent, curve = 0, []
+    for e in journal(run):
+        if e.get("event") == "train_records":
+            spent += len(e.get("records") or ())
+        elif (e.get("event") == "part_result" and e.get("part") == "val"
+              and not (e.get("result") or {}).get("rescore")):
+            spent += len((e.get("result") or {}).get("item_scores") or ())
+        elif e.get("event") == "checkpoint" and e.get("best_val") is not None:
+            curve.append((spent, float(e["best_val"])))
+    return curve
+
+
+def applied_new_step_edit(run: Path, new_knobs: set[str]) -> bool:
+    """Whether a checkpoint applied a candidate whose own edits set a new-step knob."""
+    if not new_knobs:
+        return True
+    entries = journal(run)
+    edits = {e["id"]: e.get("edits") or () for e in entries if e.get("event") == "candidate"}
+    for e in entries:
+        if e.get("event") == "checkpoint" and e.get("applied"):
+            if any(ed.get("op") == "set_knob" and ed.get("name") in new_knobs
+                   for ed in edits.get(e["applied"], ())):
+                return True
+    return False
+
+
+def check_identical_settings(runs: Sequence[Path]) -> None:
+    """Every tuning run of a cycle has the same config.json but for the exempt keys."""
+    configs = [json.loads((r / "config.json").read_text()) for r in runs]
+    if not configs:
+        return
+    keys = set().union(*configs) - SETTINGS_EXEMPT
+    differing = sorted(k for k in keys if len({json.dumps(c.get(k), sort_keys=True)
+                                               for c in configs}) > 1)
+    if differing:
+        raise SystemExit(f"tuning runs differ in settings {differing}; refusing to compare")
+
+
+# ── statistics ─────────────────────────────────────────────────────────────
+
+
+def seed_mean(per_seed: Sequence[Mapping[str, float]]) -> dict[str, list[float]]:
+    """Item id -> its scores over seeds (items any seed lacks are kept with fewer)."""
+    out: dict[str, list[float]] = {}
+    for scores in per_seed:
+        for item, score in scores.items():
+            out.setdefault(item, []).append(score)
+    return out
+
+
+def compare(structured: Sequence[Mapping[str, float]],
+            unchanged: Sequence[Mapping[str, float]]) -> dict[str, Any]:
+    """One structure vs unchanged: item-keyed, seed-averaged, two-sided sign-flip, the
+    net item difference, and the per-seed deltas (seed i vs seed i)."""
+    from refactory_dsh.loop.paired import signflip_twosided
+
+    a, b = seed_mean(structured), seed_mean(unchanged)
+    test = signflip_twosided(a, b)
+    shared = sorted(set(a) & set(b))
+    net = sum(statistics.fmean(a[i]) - statistics.fmean(b[i]) for i in shared)
+    deltas = []
+    for s, u in zip(structured, unchanged):
+        both = sorted(set(s) & set(u))
+        deltas.append(round(statistics.fmean(s[i] - u[i] for i in both), 4) if both else None)
+    return {**test, "net_items": round(net, 4), "per_seed_deltas": deltas}
+
+
+def decide(comparisons: Mapping[str, Mapping[str, Any]], settings: Settings) -> str | None:
+    """Holm over every branch sent to tuning; the best structure that passes all three
+    tests is carried, else None (stop)."""
+    from refactory_dsh.loop.paired import holm_adjust
+
+    names = sorted(comparisons)
+    adjusted = holm_adjust([float(comparisons[n]["p_value"]) for n in names])
+    passing = []
+    for name, p in zip(names, adjusted):
+        comparisons[name]["holm_p"] = round(p, 4)  # type: ignore[index]
+        c = comparisons[name]
+        if p < settings.carry_alpha and c["mean_diff"] > 0 and c["net_items"] >= settings.noise_bar_items:
+            passing.append(name)
+    return max(passing, key=lambda n: comparisons[n]["mean_diff"]) if passing else None
+
+
+def median_seed(val_means: Sequence[float]) -> int:
+    """Index of the median seed run by re-rolled val (the lower median when even)."""
+    order = sorted(range(len(val_means)), key=lambda i: val_means[i])
+    return order[(len(order) - 1) // 2]
+
+
+def power_line(val_items: int) -> str:
+    nearest = min(POWER_TABLE, key=lambda row: abs(row[0] - val_items))
+    return (f"power: with {val_items} val items, a true +0.10 structure is carried about "
+            f"{nearest[1]} of the time (simulated at {nearest[0]} items; spec section 5)")
+
+
+# ── running ────────────────────────────────────────────────────────────────
+
+
+Runner = Callable[[list[str]], str]
+
+
+def cli_runner(project: Path) -> Runner:
+    def run(args: list[str]) -> str:
+        done = subprocess.run([sys.executable, "-m", "refactory_dsh.cli", *args], cwd=project,
+                              capture_output=True, text=True)
+        if done.returncode:
+            raise SystemExit(f"refactory {' '.join(args[:2])} failed ({done.returncode}):\n"
+                             f"{done.stderr[-2000:]}")
+        return done.stdout
+    return run
+
+
+class Driver:
+    def __init__(self, mode: str, profile: str, out: Path, project: Path, settings: Settings,
+                 runner: Runner | None = None) -> None:
+        self.mode, self.base, self.out, self.project, self.s = mode, profile, out, project, settings
+        self.run_cli = runner or cli_runner(project)
+        self.report: dict[str, Any] = {"settings": asdict(settings), "mode": mode, "cycles": []}
+
+    # settings and profiles
+    def freeze(self) -> None:
+        path = self.out / "settings.json"
+        mine = {"settings": asdict(self.s), "mode": self.mode, "profile": self.base}
+        if path.is_file():
+            if json.loads(path.read_text()) != mine:
+                raise SystemExit(f"{path} records other settings; a run's settings are fixed "
+                                 "for its life (use a new --out)")
+        else:
+            self.out.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(mine, indent=2))
+
+    def profiles(self) -> tuple[str, str]:
+        from refactory_dsh import profiles
+
+        base = dict(profiles.load(self.project, self.base)["settings"])
+        common = {"prior_runs": 0, "selection": self.s.selection, "max_rollouts": None,
+                  "batch_size": self.s.batch_size}
+        tune = {**base, **common, "allowed_ops": ["set_knob"],
+                "early_stop_patience": self.s.patience if self.s.schedule == "saturate" else 0,
+                "max_evaluations": self.s.tune_epochs * self.s.batch_size + 2}
+        structure = {**base, **common}
+        names = []
+        for role, spec in (("structure", structure), ("tune", tune)):
+            name = f"{self.base}-stk-{role}"
+            try:
+                current = profiles.load(self.project, name)["settings"]
+            except profiles.ProfileError:
+                current = None
+            if current is None or any(current.get(k) != v for k, v in spec.items()
+                                      if k in current):
+                profiles.save(self.project, name, {"settings": spec})
+            names.append(name)
+        return names[0], names[1]
+
+    # one step at a time; each skips work its folder already holds
+    def optimize(self, mode: str, profile: str, run: Path, *extra: str) -> Path:
+        if any(e.get("event") == "bound" for e in journal(run)):
+            return run  # its search ended; `finish` sees to test scoring
+        resume = ["--resume"] if (run / "journal.jsonl").is_file() else []
+        self.run_cli(["optimize", mode, "--profile", profile, "--runs-root", str(run),
+                      *resume, *extra])
+        return run
+
+    def finish(self, run: Path) -> None:
+        """A tuning run reaches test scoring: resume an unfinished search first, then
+        final-eval a finished one; a run still without test scores fails."""
+        if test_done(run):
+            return
+        bounds = [e.get("bound") for e in journal(run) if e.get("event") == "bound"]
+        if not bounds:
+            mode = json.loads((run / "config.json").read_text())["mode"]
+            self.run_cli(["optimize", mode, "--resume", "--runs-root", str(run)])
+        if not test_done(run):
+            self.run_cli(["final-eval", "--run", str(run)])
+        if not test_done(run):
+            raise SystemExit(f"{run} has no test scores after resume and final-eval")
+
+    def adopt(self, run: Path, name: str, candidate: str | None) -> str:
+        from refactory_dsh import registry
+
+        target = self.project / ".factory" / "packages" / name
+        if not (target / ".adopted.json").is_file():
+            args = ["adopt", "--run", str(run), "--as", name, "--project", str(self.project)]
+            args += ["--candidate", candidate] if candidate else ["--allow-overfit"]
+            self.run_cli(args)
+        return f"{name}/{registry.load(name, self.project).modes[0].name}"
+
+    def reroll(self, run: Path) -> dict[str, float]:
+        cached = run / "reroll.json"
+        if not cached.is_file():
+            out = self.run_cli(["rescore", "--run", str(run), "--candidate", "best"])
+            cached.write_text(out.strip().splitlines()[-1])
+        return {str(k): float(v) for k, v in json.loads(cached.read_text())["item_scores"].items()}
+
+    def tune(self, cycle_dir: Path, branch: str, mode: str, tune_profile: str) -> list[Path]:
+        runs = []
+        for seed in range(self.s.seeds):
+            run = cycle_dir / "tune" / branch / f"s{seed}"
+            self.optimize(mode, tune_profile, run, "--seed", str(seed),
+                          "--epochs", str(self.s.tune_epochs))
+            self.finish(run)
+            runs.append(run)
+        return runs
+
+    def carry(self, runs: Sequence[Path], name: str) -> str:
+        vals = [statistics.fmean(self.reroll(r).values() or [0.0]) for r in runs]
+        return self.adopt(runs[median_seed(vals)], name, None)
+
+    def run(self) -> dict[str, Any]:
+        self.s.validate()
+        self.freeze()
+        structure_profile, tune_profile = self.profiles()
+        start = self.mode
+        if self.s.schedule == "saturate":
+            runs = self.tune(self.out / "cycle-0", "unchanged", start, tune_profile)
+            start = self.carry(runs, "stk_c0")
+            self.report["cycle0"] = {"package": start}
+        for cycle in range(1, self.s.cycles + 1):
+            result = self.cycle(cycle, start, structure_profile, tune_profile)
+            self.report["cycles"].append(result)
+            self.write()
+            if not result.get("carried"):
+                break
+            start = result["carried_package"]
+        self.write()
+        return self.report
+
+    def cycle(self, cycle: int, start: str, structure_profile: str,
+              tune_profile: str) -> dict[str, Any]:
+        from refactory_dsh.optim.structure_check import _nodes, _unfrozen_text_knobs
+
+        cdir = self.out / f"cycle-{cycle}"
+        srun = self.optimize(start, structure_profile, cdir / "structure", "--strategy",
+                             "structure_step", "--epochs", "1",
+                             "--strategy-option", f"variants={self.s.variants}",
+                             "--strategy-option", f"removals={self.s.removals}")
+        state = strategy_state(srun)
+        states = {e["id"]: e.get("state") for e in journal(srun) if e.get("event") == "candidate"}
+        parent = next(iter(states.values()), {}) or {}
+        branches: dict[str, dict[str, Any]] = {"unchanged": {"mode": start, "kind": "unchanged",
+                                                             "new_knobs": set()}}
+        for i, kept in enumerate(state.get("kept") or ()):
+            name = f"{kept['kind'].replace('/', '_')}_{i}"
+            child = states.get(kept["candidate"]) or {}
+            added = set(_nodes(child)) - set(_nodes(parent))
+            branches[name] = {
+                "mode": self.adopt(srun, f"stk_c{cycle}_{i}", kept["candidate"]),
+                "kind": kept["kind"], "anchor": kept.get("anchor"),
+                "new_knobs": set(_unfrozen_text_knobs(child, added, parent))}
+        all_runs: list[Path] = []
+        for name, branch in branches.items():
+            branch["runs"] = self.tune(cdir, name, branch["mode"], tune_profile)
+            all_runs += branch["runs"]
+        check_identical_settings(all_runs)
+        for branch in branches.values():
+            branch["val"] = [self.reroll(r) for r in branch["runs"]]
+            branch["test"] = [best_test_items(r) or {} for r in branch["runs"]]
+            branch["new_step_applied"] = all(applied_new_step_edit(r, branch["new_knobs"])
+                                             for r in branch["runs"])
+        base = branches["unchanged"]
+        val_cmp = {n: compare(b["val"], base["val"]) for n, b in branches.items() if n != "unchanged"}
+        test_cmp = {n: compare(b["test"], base["test"]) for n, b in branches.items() if n != "unchanged"}
+        carried = decide(val_cmp, self.s) if val_cmp else None
+        if test_cmp:
+            decide(test_cmp, self.s)  # fills holm_p; the decision is val's
+        baseline = [e.get("score") for r in base["runs"] for e in journal(r)
+                    if e.get("event") == "final_evaluation" and e.get("action") == "baseline_test"]
+        val_items = len(base["val"][0]) if base["val"] else 0
+        result: dict[str, Any] = {
+            "cycle": cycle, "start": start, "structure_state": state,
+            "branches": {n: {"kind": b["kind"], "anchor": b.get("anchor"), "mode": b["mode"],
+                             "runs": [str(r) for r in b["runs"]],
+                             "new_step_applied": b["new_step_applied"],
+                             "val_mean": [round(statistics.fmean(v.values()), 4) if v else None
+                                          for v in b["val"]],
+                             "test_mean": [round(statistics.fmean(t.values()), 4) if t else None
+                                           for t in b["test"]]}
+                         for n, b in branches.items()},
+            "val_comparison": val_cmp, "test_comparison": test_cmp,
+            "flagged_no_new_step_edit": sorted(n for n, b in branches.items()
+                                               if not b["new_step_applied"]),
+            "test_rerun_noise": baseline,
+            "power": power_line(val_items),
+            "carried": carried,
+        }
+        if carried:
+            result["carried_package"] = self.carry(branches[carried]["runs"],
+                                                   f"stk_c{cycle}_carry")
+        return result
+
+    # outputs
+    def write(self) -> None:
+        (self.out / "report.json").write_text(json.dumps(self.report, indent=2, default=str))
+        rows = chart_rows(self.report)
+        lines = ["cycle,branch,kind,seed,rollouts,best_val"]
+        lines += [",".join(str(v) for v in row) for row in rows]
+        (self.out / "chart.csv").write_text("\n".join(lines) + "\n")
+        (self.out / "chart.svg").write_text(chart_svg(rows, self.report))
+        (self.out / "report.md").write_text(report_md(self.report))
+
+
+def chart_rows(report: Mapping[str, Any]) -> list[tuple[Any, ...]]:
+    rows = []
+    for c in report.get("cycles") or ():
+        for name, b in c["branches"].items():
+            for seed, run in enumerate(b["runs"]):
+                for x, y in checkpoint_curve(Path(run)):
+                    rows.append((c["cycle"], name, b["kind"], seed, x, y))
+    return rows
+
+
+def chart_svg(rows: Sequence[tuple[Any, ...]], report: Mapping[str, Any]) -> str:
+    """One line per (cycle, branch): best val so far, averaged over seeds per checkpoint
+    index, against mean cumulative train + val item rollouts. Cycles are offset on x."""
+    w, h, pad = 760, 420, 50
+    series: dict[tuple[int, str], dict[int, list[tuple[float, float]]]] = {}
+    seen: dict[tuple[int, str, int], int] = {}
+    for cycle, name, _kind, seed, x, y in rows:
+        k = (cycle, name, seed)
+        idx = seen[k] = seen.get(k, -1) + 1
+        series.setdefault((cycle, name), {}).setdefault(idx, []).append((x, y))
+    lines, offset, xmax, ymax = [], 0.0, 1.0, 1.0
+    for cycle in sorted({c for c, _ in series}):
+        width = 0.0
+        for (c, name), points in sorted(series.items()):
+            if c != cycle:
+                continue
+            pts = [(offset + statistics.fmean(p[0] for p in v), statistics.fmean(p[1] for p in v))
+                   for _, v in sorted(points.items())]
+            width = max(width, max((p[0] for p in pts), default=0.0) - offset)
+            lines.append((cycle, name, pts))
+        offset += width
+    for _, _, pts in lines:
+        xmax = max([xmax] + [p[0] for p in pts])
+        ymax = max([ymax] + [p[1] for p in pts])
+    palette = ["#4a5568", "#2b6cb0", "#c05621", "#2f855a", "#6b46c1", "#b83280"]
+    names = sorted({n for _, n, _ in lines}, key=lambda n: (n != "unchanged", n))
+
+    def sx(x: float) -> float:
+        return pad + (w - 2 * pad) * x / xmax
+
+    def sy(y: float) -> float:
+        return h - pad - (h - 2 * pad) * y / ymax
+
+    out = [f'<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" '
+           'font-family="sans-serif" font-size="11">',
+           f'<rect width="{w}" height="{h}" fill="white"/>',
+           f'<text x="{pad}" y="20">best val so far (a running max; rises even with no real '
+           'effect), mean over seeds</text>',
+           f'<text x="{pad}" y="{h - 12}">cumulative train + val item rollouts (smoke and '
+           'memory rollouts not counted)</text>']
+    for cycle, name, pts in lines:
+        color = palette[names.index(name) % len(palette)]
+        path = " ".join(f"{sx(x):.1f},{sy(y):.1f}" for x, y in pts)
+        out.append(f'<polyline fill="none" stroke="{color}" stroke-width="2" points="{path}">'
+                   f'<title>cycle {cycle} {name}</title></polyline>')
+    for i, name in enumerate(names):
+        color = palette[i % len(palette)]
+        out.append(f'<text x="{w - 170}" y="{40 + 14 * i}" fill="{color}">{name}</text>')
+    out.append("</svg>")
+    return "\n".join(out)
+
+
+def report_md(report: Mapping[str, Any]) -> str:
+    out = [f"# Structure, then knobs: {report['mode']}", "",
+           f"Settings: `{json.dumps(report['settings'])}`", ""]
+    for c in report.get("cycles") or ():
+        out += [f"## Cycle {c['cycle']} (from {c['start']})", "", c["power"], "",
+                "| branch | kind | re-rolled val per seed | test per seed | val diff | net items "
+                "| Holm p (val) | test diff | Holm p (test) |",
+                "|---|---|---|---|---|---|---|---|---|"]
+        for name, b in c["branches"].items():
+            v, t = c["val_comparison"].get(name, {}), c["test_comparison"].get(name, {})
+            out.append(f"| {name} | {b['kind']} | {b['val_mean']} | {b['test_mean']} | "
+                       f"{v.get('mean_diff', '')} | {v.get('net_items', '')} | "
+                       f"{v.get('holm_p', '')} | {t.get('mean_diff', '')} | {t.get('holm_p', '')} |")
+        out += ["", f"Carried: {c['carried'] or 'none (stop)'}",
+                f"Flagged (no new-step edit applied): {c['flagged_no_new_step_edit'] or 'none'}",
+                f"Test rerun noise (baseline_test per seed): {c['test_rerun_noise']}", ""]
+    return "\n".join(out)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    parser.add_argument("--mode", required=True)
+    parser.add_argument("--profile", required=True)
+    parser.add_argument("--out", required=True, type=Path)
+    parser.add_argument("--project", type=Path, default=Path("."))
+    for f in fields(Settings):
+        if f.name in ("batch_size", "selection"):
+            continue
+        parser.add_argument("--" + f.name.replace("_", "-"), dest=f.name, type=type(f.default),
+                            default=f.default)
+    args = parser.parse_args(argv)
+    settings = Settings(**{f.name: getattr(args, f.name) for f in fields(Settings)
+                           if f.name not in ("batch_size", "selection")})
+    report = Driver(args.mode, args.profile, args.out.resolve(), args.project.resolve(),
+                    settings).run()
+    print(json.dumps({"out": str(args.out), "carried": [c.get("carried") for c in report["cycles"]]}))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

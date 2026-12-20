@@ -1,0 +1,266 @@
+"""The structure-then-knobs driver (scripts/structure_then_knobs.py): its reading of run
+folders, its statistics and carry rule, and its resume, on fixture journals. The
+driver's runs are ordinary `refactory` commands; here a fake runner writes the folders
+they would leave."""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import sys
+from pathlib import Path
+
+import pytest
+
+SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "structure_then_knobs.py"
+spec = importlib.util.spec_from_file_location("structure_then_knobs", SCRIPT)
+stk = importlib.util.module_from_spec(spec)
+sys.modules["structure_then_knobs"] = stk  # dataclasses look their module up
+spec.loader.exec_module(stk)  # type: ignore[union-attr]
+
+
+def _write(run: Path, events: list[dict], config: dict | None = None) -> Path:
+    run.mkdir(parents=True, exist_ok=True)
+    (run / "journal.jsonl").write_text("".join(json.dumps(e) + "\n" for e in events))
+    (run / "config.json").write_text(json.dumps(config or {"mode": "m/x", "seed": 0}))
+    return run
+
+
+def _tuned(run: Path, *, val: dict[str, float], test: dict[str, float], seed: int = 0,
+           winner: str = "w", config: dict | None = None, edits: list | None = None) -> Path:
+    events = [
+        {"event": "candidate", "id": "s", "edits": []},
+        {"event": "candidate", "id": winner, "edits": edits or []},
+        {"event": "train_records", "id": "s", "records": [{}, {}]},
+        {"event": "part_result", "id": winner, "part": "val",
+         "result": {"item_scores": [[k, v, 1] for k, v in val.items()]}},
+        {"event": "checkpoint", "applied": winner, "best_val": sum(val.values()) / len(val)},
+        {"event": "bound", "bound": "patience_exhausted"},
+        {"event": "part_result", "id": winner, "part": "test",
+         "result": {"item_scores": [[k, v, 1] for k, v in test.items()]}},
+        {"event": "final_evaluation", "action": "baseline_test", "score": 0.1},
+        {"event": "final_evaluation", "action": "best_test", "candidate": winner},
+    ]
+    _write(run, events, {"mode": "m/x", "seed": seed, **(config or {})})
+    (run / "reroll.json").write_text(json.dumps({"item_scores": val}))
+    return run
+
+
+# ── reading runs ──────────────────────────────────────────────────────────
+
+
+def test_best_test_follows_the_named_candidate_even_when_it_is_the_seed(tmp_path):
+    run = _write(tmp_path / "r", [
+        {"event": "part_result", "id": "seed", "part": "test",
+         "result": {"item_scores": [["a", 1.0, 1]]}},
+        {"event": "part_result", "id": "other", "part": "test",
+         "result": {"item_scores": [["a", 0.0, 1]]}},
+        {"event": "final_evaluation", "action": "best_test", "candidate": "seed"}])
+    assert stk.best_test_items(run) == {"a": 1.0}
+    assert not stk.test_done(_write(tmp_path / "none", []))
+
+
+def test_the_chart_csv_equals_the_journal_checkpoints(tmp_path):
+    run = _tuned(tmp_path / "r", val={"a": 1.0, "b": 0.0}, test={"c": 1.0})
+    assert stk.checkpoint_curve(run) == [(4, 0.5)]  # 2 train records + 2 val items
+
+
+def test_a_rescore_part_result_is_not_counted_in_the_chart(tmp_path):
+    run = _write(tmp_path / "r", [
+        {"event": "part_result", "part": "val", "result": {"item_scores": [["a", 1, 1]]}},
+        {"event": "part_result", "part": "val",
+         "result": {"rescore": True, "item_scores": [["a", 1, 1]]}},
+        {"event": "checkpoint", "best_val": 1.0}])
+    assert stk.checkpoint_curve(run) == [(1, 1.0)]
+
+
+def test_the_new_step_edit_must_be_applied(tmp_path):
+    applied = _tuned(tmp_path / "a", val={"a": 1.0}, test={},
+                     edits=[{"op": "set_knob", "name": "new_task", "value": "x"}])
+    other = _tuned(tmp_path / "b", val={"a": 1.0}, test={},
+                   edits=[{"op": "set_knob", "name": "old_task", "value": "x"}])
+    assert stk.applied_new_step_edit(applied, {"new_task"})
+    assert not stk.applied_new_step_edit(other, {"new_task"})
+    assert stk.applied_new_step_edit(other, set())  # unchanged branch: nothing to check
+
+
+def test_tuning_runs_with_different_settings_are_refused(tmp_path):
+    a = _tuned(tmp_path / "a", val={"a": 1.0}, test={}, seed=0, config={"epochs": 6})
+    b = _tuned(tmp_path / "b", val={"a": 1.0}, test={}, seed=1, config={"epochs": 6})
+    stk.check_identical_settings([a, b])  # mode and seed are exempt
+    c = _tuned(tmp_path / "c", val={"a": 1.0}, test={}, seed=2, config={"epochs": 5})
+    with pytest.raises(SystemExit, match="epochs"):
+        stk.check_identical_settings([a, c])
+
+
+# ── statistics and the carry rule ─────────────────────────────────────────
+
+
+def test_compare_pairs_by_item_and_survives_a_dropped_item():
+    structured = [{"a": 1.0, "b": 1.0, "c": 1.0}, {"a": 1.0, "b": 0.0}]
+    unchanged = [{"b": 0.0, "a": 0.0, "c": 0.0}, {"a": 0.0, "b": 0.0, "c": 0.0}]
+    result = stk.compare(structured, unchanged)
+    # seed means: a 1-0, b 0.5-0, c 1-0 (seed 2 lacked c)
+    assert result["n_paired"] == 3
+    assert result["net_items"] == 2.5
+    assert result["per_seed_deltas"] == [1.0, 0.5]
+
+
+def _cmp(mean, p, net):
+    return {"mean_diff": mean, "p_value": p, "net_items": net}
+
+
+def test_carry_needs_holm_a_positive_mean_and_the_noise_bar():
+    s = stk.Settings(noise_bar_items=4)
+    # Holm over two: 0.01*2 = 0.02 < 0.10 -> carried
+    assert stk.decide({"agent_0": _cmp(0.2, 0.01, 8), "code_1": _cmp(0.1, 0.5, 4)}, s) == "agent_0"
+    # below the noise bar
+    assert stk.decide({"agent_0": _cmp(0.2, 0.01, 3), "code_1": _cmp(0.1, 0.5, 4)}, s) is None
+    # negative, even with the noise bar off
+    assert stk.decide({"agent_0": _cmp(-0.2, 0.01, -8)}, stk.Settings(noise_bar_items=-99)) is None
+    # Holm: 0.06*2 = 0.12 >= 0.10 although raw p passes
+    assert stk.decide({"agent_0": _cmp(0.2, 0.06, 8), "code_1": _cmp(0.1, 0.9, 4)}, s) is None
+    # two pass: the larger mean is carried
+    both = {"agent_0": _cmp(0.2, 0.01, 8), "code_1": _cmp(0.3, 0.01, 9)}
+    assert stk.decide(both, s) == "code_1"
+    assert both["agent_0"]["holm_p"] == 0.02
+
+
+def test_the_median_seed_is_carried():
+    assert stk.median_seed([0.5, 0.2, 0.9]) == 0
+    assert stk.median_seed([0.5, 0.2, 0.9, 0.7]) == 0  # lower median of four
+
+
+def test_the_power_line_names_the_val_size():
+    assert "38 val items" in stk.power_line(38) and "28-31%" in stk.power_line(38)
+
+
+def test_settings_are_validated():
+    with pytest.raises(SystemExit):
+        stk.Settings(removals=4, variants=3).validate()
+    with pytest.raises(SystemExit):
+        stk.Settings(schedule="sometimes").validate()
+    assert stk.Settings(schedule="alternate").tune_epochs == 3
+    assert stk.Settings().tune_epochs == 6
+
+
+# ── the driver end to end, with a fake runner ─────────────────────────────
+
+
+class FakeCli:
+    """Writes the folders the commands would leave. ``scores`` maps a mode to its
+    per-item val/test scores; ``fail_final_eval`` keeps final-eval from scoring test."""
+
+    def __init__(self, scores: dict[str, dict[str, float]], kept: list[dict],
+                 fail_final_eval: bool = False, unfinished: bool = False) -> None:
+        self.scores, self.kept, self.calls = scores, kept, []
+        self.fail_final_eval, self.unfinished = fail_final_eval, unfinished
+
+    def __call__(self, args: list[str]) -> str:
+        self.calls.append(args)
+        verb = args[0]
+        if verb == "optimize":
+            run = Path(args[args.index("--runs-root") + 1])
+            mode = args[1]
+            if "--strategy" in args:
+                _write(run, [
+                    {"event": "candidate", "id": "p", "state": {"graph": {"nodes": {"a": {}}}}},
+                    *[{"event": "candidate", "id": k["candidate"],
+                       "state": {"graph": {"nodes": {"a": {}, k["candidate"]: {}}}}}
+                      for k in self.kept],
+                    {"event": "strategy_state", "state": {"kept": self.kept}},
+                    {"event": "bound", "bound": "structure_complete"}])
+                return ""
+            seed = int(args[args.index("--seed") + 1]) if "--seed" in args else 0
+            items = self.scores[mode]
+            if self.unfinished and not (run / "journal.jsonl").is_file():
+                _write(run, [{"event": "candidate", "id": "s", "edits": []}],
+                       {"mode": mode, "seed": seed})
+                return ""
+            _tuned(run, val=items, test=items, seed=seed, config={"mode": mode})
+            (run / "reroll.json").unlink()
+            if self.fail_final_eval:
+                lines = (run / "journal.jsonl").read_text().splitlines()[:-1]
+                (run / "journal.jsonl").write_text("\n".join(lines) + "\n")
+        elif verb == "final-eval":
+            return ""
+        elif verb == "rescore":
+            run = Path(args[args.index("--run") + 1])
+            mode = json.loads((run / "config.json").read_text())["mode"]
+            return json.dumps({"item_scores": self.scores[mode]})
+        return ""
+
+
+def _driver(tmp_path, fake, **settings):
+    s = stk.Settings(schedule="alternate", seeds=2, cycles=1, variants=2, removals=0,
+                     noise_bar_items=1, **settings)
+    d = stk.Driver("pkg/m", "base", tmp_path / "out", tmp_path, s, runner=fake)
+    d.profiles = lambda: ("base-stk-structure", "base-stk-tune")  # type: ignore[method-assign]
+    d.adopt = lambda run, name, cand: f"{name}/m"  # type: ignore[method-assign]
+    return d
+
+
+ITEMS_LOW = {str(i): 0.0 for i in range(12)}
+ITEMS_HIGH = {str(i): 1.0 for i in range(12)}
+
+
+def test_the_driver_carries_a_structure_that_beats_unchanged(tmp_path):
+    fake = FakeCli({"pkg/m": ITEMS_LOW, "stk_c1_0/m": ITEMS_HIGH, "stk_c1_1/m": ITEMS_LOW},
+                   kept=[{"candidate": "c0", "kind": "agent", "anchor": "insert"},
+                         {"candidate": "c1", "kind": "code", "anchor": "insert"}])
+    report = _driver(tmp_path, fake).run()
+    cycle = report["cycles"][0]
+    assert cycle["carried"] == "agent_0"
+    assert cycle["val_comparison"]["agent_0"]["net_items"] == 12
+    assert cycle["val_comparison"]["code_1"]["net_items"] == 0
+    out = tmp_path / "out"
+    assert (out / "chart.svg").is_file() and (out / "report.md").is_file()
+    csv = (out / "chart.csv").read_text().splitlines()
+    assert csv[0] == "cycle,branch,kind,seed,rollouts,best_val" and len(csv) == 1 + 3 * 2
+    tunes = [c for c in fake.calls if c[0] == "optimize" and "--strategy" not in c]
+    assert len(tunes) == 3 * 2
+    assert all("--profile" in c and c[c.index("--profile") + 1] == "base-stk-tune" for c in tunes)
+
+
+def test_the_driver_stops_when_no_structure_beats_unchanged(tmp_path):
+    fake = FakeCli({"pkg/m": ITEMS_HIGH, "stk_c1_0/m": ITEMS_LOW},
+                   kept=[{"candidate": "c0", "kind": "agent", "anchor": "insert"}])
+    report = _driver(tmp_path, fake).run()
+    assert report["cycles"][0]["carried"] is None
+
+
+def test_the_driver_resumes_without_rerunning_finished_runs(tmp_path):
+    fake = FakeCli({"pkg/m": ITEMS_LOW, "stk_c1_0/m": ITEMS_HIGH},
+                   kept=[{"candidate": "c0", "kind": "agent", "anchor": "insert"}])
+    _driver(tmp_path, fake).run()
+    first = len(fake.calls)
+    again = FakeCli(fake.scores, fake.kept)
+    _driver(tmp_path, again).run()
+    assert [c[0] for c in again.calls] == [], again.calls[:3]
+    assert first > 0
+
+
+def test_a_run_without_test_scores_is_resumed_then_final_evaluated_then_fails(tmp_path):
+    fake = FakeCli({"pkg/m": ITEMS_LOW, "stk_c1_0/m": ITEMS_HIGH},
+                   kept=[{"candidate": "c0", "kind": "agent", "anchor": "insert"}],
+                   fail_final_eval=True)
+    with pytest.raises(SystemExit, match="no test scores"):
+        _driver(tmp_path, fake).run()
+    assert any(c[0] == "final-eval" for c in fake.calls)
+
+
+def test_an_unfinished_search_is_resumed_before_final_eval(tmp_path):
+    fake = FakeCli({"pkg/m": ITEMS_LOW, "stk_c1_0/m": ITEMS_HIGH},
+                   kept=[{"candidate": "c0", "kind": "agent", "anchor": "insert"}],
+                   unfinished=True)
+    _driver(tmp_path, fake).run()
+    resumed = [c for c in fake.calls if c[0] == "optimize" and "--resume" in c]
+    assert resumed and not any(c[0] == "final-eval" for c in fake.calls)
+
+
+def test_settings_are_fixed_for_the_life_of_an_out_folder(tmp_path):
+    fake = FakeCli({"pkg/m": ITEMS_LOW, "stk_c1_0/m": ITEMS_HIGH},
+                   kept=[{"candidate": "c0", "kind": "agent", "anchor": "insert"}])
+    _driver(tmp_path, fake).run()
+    with pytest.raises(SystemExit, match="other settings"):
+        _driver(tmp_path, FakeCli(fake.scores, fake.kept), patience=5).run()
