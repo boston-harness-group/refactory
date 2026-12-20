@@ -52,9 +52,17 @@ def _anchor_op(edits: Sequence[Mapping[str, Any]], tally: Mapping[str, Any]) -> 
     return None
 
 
-def _unfrozen_text_knobs(state: Mapping[str, Any], node_ids: set[str]) -> list[str]:
-    """Unfrozen text knobs bound to any of ``node_ids``, from knob bindings."""
+def _unfrozen_text_knobs(
+    state: Mapping[str, Any], node_ids: set[str],
+    parent_state: Mapping[str, Any] | None = None,
+) -> list[str]:
+    """Unfrozen text knobs bound to any of ``node_ids``, from knob bindings.
+
+    When ``parent_state`` is given, only knobs the parent did not have count:
+    a new node that lists an existing parent knob gains nothing tunable.
+    """
     knobs_dict = (state or {}).get("knobs") or {}
+    parent_knobs = set(((parent_state or {}).get("knobs") or {}).keys()) if parent_state else set()
     nodes = _nodes(state)
     found: list[str] = []
     for nid in sorted(node_ids):
@@ -63,6 +71,8 @@ def _unfrozen_text_knobs(state: Mapping[str, Any], node_ids: set[str]) -> list[s
             continue
         for field_name, knob_name in node.get("field_bindings") or ():
             if field_name not in ("prompt_template", "system_prompt_template", "code"):
+                continue
+            if parent_state is not None and knob_name in parent_knobs:
                 continue
             entry = knobs_dict.get(knob_name)
             if not isinstance(entry, Mapping):
@@ -74,8 +84,9 @@ def _unfrozen_text_knobs(state: Mapping[str, Any], node_ids: set[str]) -> list[s
             if kind == "str":
                 if knob_name not in found:
                     found.append(knob_name)
-        # Also check knobs listed on the node directly
         for knob_name in node.get("knobs") or ():
+            if parent_state is not None and knob_name in parent_knobs:
+                continue
             entry = knobs_dict.get(knob_name)
             if not isinstance(entry, Mapping):
                 continue
@@ -103,7 +114,8 @@ def step_kind(state: Mapping[str, Any], node_ids: set[str],
     nodes = _nodes(state)
     has_gate = False
     has_agent = False
-    has_code = False
+    has_explicit_code = False
+    has_op = False
     has_fork_join = False
     has_data = False
     for nid in sorted(node_ids):
@@ -119,9 +131,9 @@ def step_kind(state: Mapping[str, Any], node_ids: set[str],
             if node.get("code") or any(
                 f == "code" for f, _k in (node.get("field_bindings") or ())
             ):
-                has_code = True
+                has_explicit_code = True
             else:
-                has_agent = True
+                has_op = True
         elif nk in ("fork", "join"):
             has_fork_join = True
         elif nk == "data":
@@ -130,15 +142,35 @@ def step_kind(state: Mapping[str, Any], node_ids: set[str],
         return "parallel"
     if has_data or anchor in ("loop",):
         return "loop/retry"
-    if has_gate and not has_agent and not has_code:
+    if has_gate and not has_agent and not has_explicit_code and not has_op:
         return "judge/gate"
-    if has_code:
+    if has_explicit_code:
         return "code"
-    if has_gate and has_agent:
-        return "judge/gate"
     if has_agent:
         return "agent"
+    if has_gate:
+        return "judge/gate"
+    if has_op:
+        return "code"
     return "unknown"
+
+
+def candidate_kind(
+    edits: Sequence[Mapping[str, Any]],
+    parent_state: Mapping[str, Any],
+    applied_state: Mapping[str, Any],
+) -> tuple[str | None, str]:
+    """The anchor operator and kind of a structural candidate.
+
+    Returns ``(anchor, kind)`` where *kind* is ``"removal"`` when the candidate
+    removed steps, or the ``step_kind`` of the added nodes otherwise.
+    """
+    tally = edit_count(list(edits), parent_state)
+    anchor = _anchor_op(list(edits), tally)
+    added = set(_nodes(applied_state)) - set(_nodes(parent_state))
+    if not added:
+        return anchor, "removal"
+    return anchor, step_kind(applied_state, added, anchor)
 
 
 def check_structure(
@@ -175,17 +207,14 @@ def check_structure(
 
     if is_removal:
         return _check_removal(anchor, added, removed, protected, applied_state, parent_state)
-    reasons = _check_addition(anchor, added, removed, applied_state, tally, edits_list)
+    reasons = _check_addition(anchor, added, removed, applied_state, tally, edits_list,
+                              parent_state)
     if reasons:
         return reasons
 
     # Kinds-differ: refuse a duplicate kind so the repair pipeline can fix it.
     if kept_kinds is not None and added:
         kind = step_kind(applied_state, added, anchor)
-        if kind == "code" and "code" in kept_kinds:
-            return [f"E-structure-kind: a {kind} variant is already kept "
-                    f"(kinds taken: {', '.join(sorted(kept_kinds))}); "
-                    "propose a different kind of step"]
         if kind in kept_kinds:
             return [f"E-structure-kind: a {kind} variant is already kept "
                     f"(kinds taken: {', '.join(sorted(kept_kinds))}); "
@@ -200,9 +229,10 @@ def _check_addition(
     applied_state: Mapping[str, Any],
     tally: Mapping[str, Any],
     edits_list: Sequence[Mapping[str, Any]],
+    parent_state: Mapping[str, Any] | None = None,
 ) -> list[str]:
     """Check an addition: adds ≥1 step, removes none, anchor on additive list,
-    new step has an unfrozen text knob."""
+    new step has an unfrozen text knob (that the parent did not already have)."""
     if not added:
         return [f"E-structure: an addition must add at least one step, but none were added "
                 f"(anchor: {anchor})"]
@@ -223,7 +253,7 @@ def _check_addition(
         return [f"E-structure: operator {anchor!r} is not allowed as an addition"]
 
     # Per-candidate check: new step has at least one unfrozen text knob
-    text_knobs = _unfrozen_text_knobs(applied_state, added)
+    text_knobs = _unfrozen_text_knobs(applied_state, added, parent_state)
     if not text_knobs:
         return [f"E-structure: the new step(s) {', '.join(sorted(added))} have no unfrozen "
                 f"text knob to tune (anchor: {anchor})"]

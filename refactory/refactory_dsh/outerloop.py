@@ -216,10 +216,7 @@ class Run:
         structure_mode = getattr(self._loop, "structure_step", None)
         if isinstance(outcome, list) or not structure_mode:
             return outcome
-        from refactory_dsh.optim.structure_check import (
-            _anchor_op, _nodes, check_structure, step_kind,
-        )
-        from refactory_dsh.optim.edit_count import count as edit_count
+        from refactory_dsh.optim.structure_check import check_structure
         kept_kinds = getattr(self._loop, "kept_kinds", None)
         reasons = check_structure(
             outcome.own_edits(),
@@ -231,12 +228,6 @@ class Run:
         )
         if reasons:
             return reasons
-        if kept_kinds is not None:
-            added = set(_nodes(outcome.state)) - set(_nodes(parent.state))
-            if added:
-                tally = edit_count(outcome.own_edits(), parent.state)
-                anchor = _anchor_op(outcome.own_edits(), tally)
-                kept_kinds.add(step_kind(outcome.state, added, anchor))
         return outcome
 
     # ── the expensive primitive ────────────────────────────────────────────

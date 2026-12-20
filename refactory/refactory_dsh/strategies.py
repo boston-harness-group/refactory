@@ -833,6 +833,9 @@ class StructureStep(Loop):
     _variants: int = 3
     _removals: int = 1
 
+    #: Total propose calls across both phases.
+    _MAX_PROPOSE_CALLS = 6
+
     def configure(self, *, model: Any = None, model_name: str = "",
                   provider: str = "auto", **options: Any) -> None:
         super().configure(model=model, model_name=model_name, provider=provider,
@@ -842,6 +845,7 @@ class StructureStep(Loop):
         if self._removals > self._variants:
             raise ValueError(
                 f"removals ({self._removals}) must be <= variants ({self._variants})")
+        self.config.prior_runs = 0
 
     def _seed_population(self, seed: Candidate) -> None:
         """No swept starting population: structural candidates are the search."""
@@ -849,10 +853,8 @@ class StructureStep(Loop):
     def score_last_batch(self, run: Run | None = None) -> None:
         """Nothing is left to score."""
 
-    #: At most this many extra propose calls when slots are still open after
-    #: install returns fewer candidates than wanted (kind-duplicate refusals
-    #: that the repair could not fix, or simple budget exhaustion).
-    _MAX_EXTRA_PROPOSE = 2
+    def batch_size(self, run: Run) -> int:
+        return self._open_slots
 
     def _addition_guidance(self, kept_kinds: set[str]) -> str:
         parts = ["Propose exactly one structural addition (one new step)."]
@@ -866,11 +868,32 @@ class StructureStep(Loop):
         return ("Propose exactly one removal (a single `remove` operation). "
                 "Do not add any step.")
 
+    @staticmethod
+    def _has_legal_removal(seed: Candidate, protected: tuple[str, ...]) -> bool:
+        """Whether at least one non-protected step can be removed."""
+        from refactory_dsh.optim.structure_check import _nodes, check_structure
+        from refactory_dsh.nn import edits as nn_edits
+        from refactory_dsh.nn.core_ops import on_graph_data
+        for step in sorted(_nodes(seed.state)):
+            if step in protected:
+                continue
+            edit = {"op": "remove", "step": step}
+            with on_graph_data():
+                reason = nn_edits.precheck(edit, seed.state)
+                if reason:
+                    continue
+                try:
+                    applied = nn_edits.apply(edit, seed.state)
+                except Exception:
+                    continue
+            reasons = check_structure([edit], seed.state, applied,
+                                      protected=protected, is_removal=True)
+            if not reasons:
+                return True
+        return False
+
     def strategy(self, run: Run) -> None:
-        from refactory_dsh.optim.structure_check import (
-            _anchor_op, _nodes, step_kind,
-        )
-        from refactory_dsh.optim.edit_count import count as edit_count
+        from refactory_dsh.optim.structure_check import candidate_kind
 
         seed = run.seed()
         if not seed.evaluated and run.budget_left() > 0:
@@ -878,58 +901,65 @@ class StructureStep(Loop):
 
         additions_wanted = self._variants - self._removals
         removals_wanted = self._removals
+        total_calls = 0
 
         # ── collect additions ────────────────────────────────────────────
         kept_additions: list[Candidate] = []
         kept_kinds: set[str] = set()
         self.structure_step = "addition"
         self.kept_kinds = kept_kinds
-        extra_calls = 0
 
         while len(kept_additions) < additions_wanted and run.budget_left() > 0:
+            if total_calls >= self._MAX_PROPOSE_CALLS:
+                break
+            self._open_slots = additions_wanted - len(kept_additions)
             self.strategy_decision = {
                 "purpose": self._addition_guidance(kept_kinds),
             }
-            still_needed = additions_wanted - len(kept_additions)
-            proposals = self.propose(run, [seed], still_needed)
+            proposals = self.propose(run, [seed], self._open_slots)
             candidates = self.install(run, proposals, [seed])
-            any_accepted = False
+            total_calls += 1
             for candidate in candidates:
-                added = set(_nodes(candidate.state)) - set(_nodes(seed.state))
-                tally = edit_count(candidate.own_edits(), seed.state)
-                anchor = _anchor_op(candidate.own_edits(), tally)
-                kind = step_kind(candidate.state, added, anchor)
-                if kind in kept_kinds or (kind == "code" and "code" in kept_kinds):
-                    continue
-                any_accepted = True
+                _anchor, kind = candidate_kind(
+                    candidate.own_edits(), seed.state, candidate.state)
                 kept_additions.append(candidate)
                 kept_kinds.add(kind)
                 run.keep(candidate)
                 if len(kept_additions) >= additions_wanted:
                     break
-            extra_calls += 1
-            if extra_calls > self._MAX_EXTRA_PROPOSE or not any_accepted:
-                break
 
         # ── collect removals ─────────────────────────────────────────────
         kept_removals: list[Candidate] = []
         no_legal_removal = False
         if removals_wanted > 0 and run.budget_left() > 0:
-            self.structure_step = "removal"
-            self.kept_kinds = None  # type: ignore[assignment]
-            self.strategy_decision = {
-                "purpose": self._removal_guidance(),
-            }
-            proposals = self.propose(run, [seed], removals_wanted)
-            candidates = self.install(run, proposals, [seed])
-            for candidate in candidates:
-                kept_removals.append(candidate)
-                run.keep(candidate)
-                if len(kept_removals) >= removals_wanted:
-                    break
-            if not kept_removals:
-                no_legal_removal = True
+            no_legal_removal = not self._has_legal_removal(
+                seed, getattr(self, "protected", ()))
+            if no_legal_removal:
                 run.log("structure_step: no legal removal exists; additions only")
+            else:
+                self.structure_step = "removal"
+                self.kept_kinds = None  # type: ignore[assignment]
+                # Give the removal phase its own repair allowance.
+                repair_calls = getattr(self.optimizer, "_repair_calls", None)
+                if isinstance(repair_calls, dict):
+                    repair_calls.pop(0, None)
+                while (len(kept_removals) < removals_wanted
+                       and run.budget_left() > 0
+                       and total_calls < self._MAX_PROPOSE_CALLS):
+                    self._open_slots = removals_wanted - len(kept_removals)
+                    self.strategy_decision = {
+                        "purpose": self._removal_guidance(),
+                    }
+                    proposals = self.propose(run, [seed], self._open_slots)
+                    candidates = self.install(run, proposals, [seed])
+                    total_calls += 1
+                    if not candidates:
+                        break
+                    for candidate in candidates:
+                        kept_removals.append(candidate)
+                        run.keep(candidate)
+                        if len(kept_removals) >= removals_wanted:
+                            break
 
         self.structure_step = None  # type: ignore[assignment]
         self.kept_kinds = None  # type: ignore[assignment]
@@ -938,10 +968,8 @@ class StructureStep(Loop):
         # ── journal ──────────────────────────────────────────────────────
         journal_entries: list[dict[str, Any]] = []
         for candidate in all_kept:
-            added = set(_nodes(candidate.state)) - set(_nodes(seed.state))
-            tally = edit_count(candidate.own_edits(), seed.state)
-            anchor = _anchor_op(candidate.own_edits(), tally)
-            kind = step_kind(candidate.state, added, anchor) if added else "removal"
+            anchor, kind = candidate_kind(
+                candidate.own_edits(), seed.state, candidate.state)
             journal_entries.append({
                 "candidate": candidate.id,
                 "kind": kind,
@@ -955,6 +983,7 @@ class StructureStep(Loop):
             "additions_kept": len(kept_additions),
             "removals_wanted": removals_wanted,
             "removals_kept": len(kept_removals),
+            "propose_calls": total_calls,
         }
         run.save_strategy_state()
         run.log(f"structure_step: kept {len(all_kept)} candidates "
