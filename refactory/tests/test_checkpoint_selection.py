@@ -1467,6 +1467,11 @@ def test_the_adopt_line_and_the_last_line_compare_on_one_split(tmp_path, monkeyp
         f"Adopted as p: val score {winner['score']} vs 0.5. Run it: refactory run p/m")
     assert adopted_line(payload, {**report, "seed_val": None}).startswith(
         f"Adopted as p: val score {winner['score']} vs n/a.")
+    # A strategy with its own gate (SkillOpt, GEPA) keeps no seed val score: still no
+    # train score beside a val winner.
+    no_seed_val = {k: v for k, v in report.items() if k != "seed_val"}
+    assert adopted_line(payload, no_seed_val).startswith(
+        f"Adopted as p: val score {winner['score']} vs n/a.")
     assert adopted_line({**payload, "score_basis": "train"}, report).startswith(
         f"Adopted as p: score {winner['score']} vs 0.3.")
     assert "(started at n/a)" in _next_step({**report, "seed_val": None}, loop.root)

@@ -74,10 +74,12 @@ class ConsoleError(RuntimeError):
 def adopted_line(payload: dict[str, Any], report: dict[str, Any]) -> str:
     """The one line ``refactory adopt`` prints: the winner's score against the seed's, on
     one split (a gated winner's score is its val score, so the seed's val score)."""
-    on_val = payload.get("score_basis") == "val" and "seed_val" in report
-    started = report.get("seed_val" if on_val else "seed_score")
+    on_val = payload.get("score_basis") == "val"
+    # A val winner beside the seed's train score would mix splits: n/a when the run kept
+    # no seed val score (SkillOpt, GEPA).
+    started = report.get("seed_val") if on_val else report.get("seed_score")
     return (f"Adopted as {payload['package']}: {'val ' if on_val else ''}score {payload['score']}"
-            + (f" vs {'n/a' if started is None and on_val else started}"
+            + (f" vs {'n/a' if started is None else started}"
                if started is not None or on_val else "")
             + f". Run it: refactory run {payload['mode']}")
 
