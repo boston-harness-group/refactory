@@ -120,6 +120,9 @@ def _other_value(knob: Knob, current: Any, rng: random.Random) -> Any:
 
 class _EvaluateMixin:
 
+    #: Set by `refactory rescore`: its val rollout is a re-roll, marked ``rescore``.
+    _reroll: bool = False
+
     def _evaluate(
         self, candidate: Candidate, *, seed: int | None = None, items: list[str] | None = None,
         gold_feedback: bool = False,
@@ -486,12 +489,16 @@ class _EvaluateMixin:
                if measurements.get("metric_means") else {}),
             **({"infeasible": measurements["infeasible"]}
                if measurements.get("infeasible") else {}),
+            # A re-roll after the run (`refactory rescore`): journaled once, marked,
+            # and never read by selection, reporting or feasibility.
+            **({"rescore": True} if self._reroll else {}),
         }
         with self._state_lock:
             self._part_results.setdefault(candidate.id, {}).setdefault(part, []).append(
                 occasion_public
             )
-            self._settle_feasibility(candidate)
+            if not self._reroll:
+                self._settle_feasibility(candidate)
             self._journal("part_result", id=candidate.id, part=part, seed=seed,
                           result=occasion_public)
             if not measurements.get("cached_from"):

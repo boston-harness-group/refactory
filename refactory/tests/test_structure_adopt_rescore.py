@@ -423,32 +423,19 @@ def test_rescore_seed_candidate(val_run):
 
 
 def test_signflip_pairs_by_item_id_not_position():
-    """Mutation: pairing by position instead of item id gives wrong results.
-    Two dicts with the same keys in different insertion order must give the
-    same result, and dicts with disjoint keys must drop items, not pair by
-    position."""
-    scores_a = {"z": 1.0, "a": 0.0}
-    scores_b = {"a": 1.0, "z": 0.0}
-    result = signflip_twosided(scores_a, scores_b)
-    assert result["n_paired"] == 2
-    assert result["n_dropped"] == 0
-    # By id: diffs z=1.0, a=-1.0 → mean_diff=0, |sum|=0, p=1.0
-    # By position (insertion order): diffs z-a=0.0, a-z=-1.0 → wrong
-    assert abs(result["mean_diff"]) < 1e-9
-    assert abs(result["p_value"] - 1.0) < 1e-9
+    """Only the shared id is paired, whatever the order or the other keys."""
+    result = signflip_twosided({"a": 5.0, "b": 1.0}, {"c": 9.0, "b": 0.0})
+    assert (result["n_paired"], result["n_dropped"]) == (1, 2)
+    assert result["mean_diff"] == 1.0
 
 
 def test_signflip_mc_is_two_sided():
-    """Mutation: removing abs() in the MC branch makes it one-sided.
-    A strong negative shift (a < b on every item) has a small p two-sided
-    but p ≈ 1 one-sided (testing for positive shift)."""
-    scores_a = {str(i): 0.0 for i in range(25)}
-    scores_b = {str(i): 1.0 for i in range(25)}
-    result = signflip_twosided(scores_a, scores_b)
-    assert result["mean_diff"] < 0
-    assert result["p_value"] < 0.01, (
-        "a uniform negative shift should be detected two-sided"
-    )
+    """25 non-zero differences (Monte Carlo): 15 of +1, 10 of -1. The exact two-sided
+    p is 2 * P(Binomial(25, 1/2) >= 15) = 0.4244; one-sided would be about 0.21."""
+    a = {str(i): (1.0 if i < 15 else 0.0) for i in range(25)}
+    b = {str(i): (0.0 if i < 15 else 1.0) for i in range(25)}
+    assert abs(signflip_twosided(a, b)["p_value"] - 0.4244) < 0.03
+    assert abs(signflip_twosided(b, a)["p_value"] - 0.4244) < 0.03
 
 
 def test_rescore_cli_returns_zero(val_run):
@@ -459,15 +446,40 @@ def test_rescore_cli_returns_zero(val_run):
     assert rc == 0, "rescore via CLI should succeed"
 
 
-def test_rescore_cli_needs_final_scoring(val_run):
-    """Rescore via CLI works with spent caps because of final_scoring;
-    without it the evaluate would refuse."""
+def test_rescore_runs_with_the_search_rollout_cap_spent(tmp_path):
+    """The re-roll is scored inside final_scoring, so a spent rollout cap (which val
+    scoring does check) does not refuse it."""
+    from refactory_dsh.cli import main as cli_main
+    from refactory_dsh.loop import Loop, LoopConfig
+
+    parts = tmp_path / "parts.json"
+    parts.write_text(json.dumps({"train": ["easy_1", "easy_2", "easy_3"],
+                                 "val": ["easy_4", "easy_5"]}))
+    root = tmp_path / "run"
+    loop = Loop("sympy_pack/exact",
+                LoopConfig(epochs=3, batch_size=2, seed=0, optimizer="random",
+                           runs_root=root, max_rollouts=6,
+                           parts_manifest=str(parts), holdout=0.0),
+                project=ROOT)
+    loop.run()
+    assert loop.rollouts >= 6
+    assert cli_main(["rescore", "--run", str(root), "--candidate", "best", "--force"]) == 0
+
+
+def test_rescore_refuses_a_run_from_another_commit(val_run, tmp_path, capsys):
+    """The commit guard final-eval uses: a run recorded at another commit is refused
+    without --force."""
+    import shutil
+
     from refactory_dsh.cli import main as cli_main
 
-    config_data = json.loads((val_run / "config.json").read_text())
-    assert config_data.get("max_evaluations", 0) > 0
-    rc = cli_main(["rescore", "--run", str(val_run), "--candidate", "best", "--force"])
-    assert rc == 0
+    copy = tmp_path / "run"
+    shutil.copytree(val_run, copy)
+    report = json.loads((copy / "report.json").read_text())
+    report.setdefault("run_record", {}).setdefault("git", {})["commit"] = "0" * 40
+    (copy / "report.json").write_text(json.dumps(report))
+    assert cli_main(["rescore", "--run", str(copy), "--candidate", "best"]) == 1
+    assert "commit mismatch" in capsys.readouterr().err
 
 
 def test_console_passes_candidate(tmp_path):

@@ -2004,6 +2004,7 @@ def _cmd_rescore(args: argparse.Namespace) -> int:
               file=sys.stderr)
         return 1
 
+    loop._reroll = True  # noqa: SLF001 - journaled marked, outside selection
     with run.final_scoring():
         run.evaluate(candidate, part="val")
 
@@ -2012,10 +2013,6 @@ def _cmd_rescore(args: argparse.Namespace) -> int:
         print(f"refactory: no val results recorded for {candidate_id}", file=sys.stderr)
         return 1
     latest = results[-1]
-    # Mark this occasion so resumed loops do not count it in val selection
-    # or reporting (_val_results, _val_occasion_mean filter it out).
-    latest["rescore"] = True
-    _mark_rescore_in_journal(run_dir, candidate_id)
     item_scores = {str(entry[0]): float(entry[1])
                    for entry in (latest.get("item_scores") or [])}
     output = {
@@ -2027,24 +2024,6 @@ def _cmd_rescore(args: argparse.Namespace) -> int:
     }
     print(json.dumps(output))
     return 0
-
-
-def _mark_rescore_in_journal(run_dir: Path, candidate_id: str) -> None:
-    """Add ``"rescore": true`` to the last val part_result for *candidate_id*
-    so a resumed loop's ``_part_results`` carries the flag."""
-    journal = run_dir / "journal.jsonl"
-    lines = journal.read_text().splitlines()
-    for i in range(len(lines) - 1, -1, -1):
-        entry = json.loads(lines[i])
-        if (entry.get("event") == "part_result"
-                and entry.get("id") == candidate_id
-                and entry.get("part") == "val"):
-            result = entry.get("result")
-            if isinstance(result, dict):
-                result["rescore"] = True
-                lines[i] = json.dumps(entry)
-            break
-    journal.write_text("\n".join(lines) + "\n")
 
 
 if __name__ == "__main__":  # pragma: no cover - the entry point
