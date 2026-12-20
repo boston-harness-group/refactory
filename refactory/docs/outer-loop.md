@@ -31,7 +31,7 @@ Key flags:
 | flag | what it sets |
 |---|---|
 | `--optimizer <name>` | how candidates are proposed: `random`, `autoresearch`, `hill_climb`, `evolutionary`, `archive`, `islands`, `map_elites`, or one a package contributes |
-| `--strategy <name>` | which outer loop drives the search: `default`, `best_of_n`, `reflective`, `tree_search`, `staged_curriculum`, `adaptive_meta`, `autoscientists`, `research_then_optimize`, or one a package contributes |
+| `--strategy <name>` | which outer loop drives the search: `default`, `best_of_n`, `reflective`, `tree_search`, `staged_curriculum`, `adaptive_meta`, `autoscientists`, `research_then_optimize`, `structure_step`, or one a package contributes |
 | `--profile <name>` | a saved, immutable set of settings (see [optimization profiles](optimization-profiles.md)) |
 | `--resume` | continue from the journal in the run directory |
 
@@ -176,8 +176,8 @@ run.
 
 The built-in strategies are `default`, `best_of_n`, `reflective`,
 `reflective_sampler`, `tree_search`, `staged_curriculum`, `adaptive_meta`,
-`autoscientists` and `research_then_optimize`. Packages may contribute more: SkillOpt
-and GEPA each register their own strategy.
+`autoscientists`, `research_then_optimize` and `structure_step`. Packages may
+contribute more: SkillOpt and GEPA each register their own strategy.
 
 A new optimization method (a strategy, a parent picker, or a proposer) is a package
 that composes the core building blocks. See [Adding an optimization
@@ -845,8 +845,9 @@ items are shown, picked or analysed does not change.
   shared request (`ProposalContext.render`), so every outer loop that asks the model
   proposer gets it: the default loop (alone, in a portfolio or under a parent picker),
   `best_of_n`, `reflective`, `reflective_sampler`, `adaptive_meta`, `tree_search`,
-  `staged_curriculum`, `research_then_optimize` and `autoscientists`. The SkillOpt
-  package strategy writes its own text-only requests and is unchanged.
+  `staged_curriculum`, `research_then_optimize`, `autoscientists` and
+  `structure_step`. The SkillOpt package strategy writes its own text-only requests
+  and is unchanged.
 - **Answer rules.** Built from the run's edit catalogue and the node schema, with
   placeholders only. When the run permits a structural op, the rules show a structural
   example (an op that puts a new node after an existing step, its `node` built from the

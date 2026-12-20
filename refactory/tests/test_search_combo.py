@@ -241,9 +241,14 @@ def _gated(loop: Loop) -> set[str]:
     return set(loop._gate_accepted) | set(loop._gate_rejected)
 
 
+#: structure_step is a one-shot structural proposer: it does not iterate or
+#: evaluate, so the combo tests (which assert iterating evaluation) skip it.
+_NON_ITERATING = {"structure_step"}
 GATED_STRATEGIES = [n for n in strategies.names()
-                    if n not in ("best_of_n", "autoscientists", "reflective")]
+                    if n not in ("best_of_n", "autoscientists", "reflective")
+                    and n not in _NON_ITERATING]
 UNGATED_STRATEGIES = ["best_of_n", "autoscientists", "reflective"]
+_ITERATING_STRATEGIES = [n for n in strategies.names() if n not in _NON_ITERATING]
 
 
 @pytest.fixture(scope="module")
@@ -267,7 +272,7 @@ def shared_run(tmp_path_factory: pytest.TempPathFactory) -> Any:
 # ── 1. every strategy x {random, autoresearch} ─────────────────────────────
 
 
-@pytest.mark.parametrize("name", strategies.names())
+@pytest.mark.parametrize("name", _ITERATING_STRATEGIES)
 def test_every_strategy_runs_with_the_model_proposer_and_its_edits_score(shared_run, name):
     """The model's edits are applied to the candidate the request showed, evaluated,
     and (under the gate) judged by it: the best candidate carries more than one of the
@@ -292,7 +297,7 @@ def test_every_strategy_runs_with_the_model_proposer_and_its_edits_score(shared_
             f"{name}: no model edit was ever edited again")
 
 
-@pytest.mark.parametrize("name", strategies.names())
+@pytest.mark.parametrize("name", _ITERATING_STRATEGIES)
 def test_every_strategy_runs_with_the_random_proposer(tmp_path, name):
     """The random sampler under every strategy: children are made, evaluated and
     (where the gate runs) judged; no strategy asks a model it does not need."""
@@ -309,7 +314,7 @@ def test_every_strategy_runs_with_the_random_proposer(tmp_path, name):
         assert {c.id for c in children} & _gated(loop), "the gate judged no child"
 
 
-@pytest.mark.parametrize("name", strategies.names())
+@pytest.mark.parametrize("name", _ITERATING_STRATEGIES)
 def test_every_strategy_runs_with_the_portfolio(tmp_path, name):
     """``portfolio: prompt+pipeline`` under every strategy: every round that asks for
     levels gets one candidate per level asked, and both kinds are evaluated."""
@@ -490,7 +495,7 @@ def test_an_ungated_run_scores_its_last_proposals(tmp_path, picker):
         int(v["rollouts"]) for v in loop._smoke_verdicts.values())
 
 
-@pytest.mark.parametrize("name", strategies.names())
+@pytest.mark.parametrize("name", _ITERATING_STRATEGIES)
 def test_no_strategy_leaves_its_last_round_unscored_without_the_gate(shared_run, name):
     """Every strategy, ungated: a search that ends on its epoch limit scores what its
     last epoch proposed (strategies that drive their own epochs -- reflective,

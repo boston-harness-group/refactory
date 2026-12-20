@@ -301,7 +301,7 @@ The run command is the package README's own, from the project folder. A halted r
 | `--epochs <n>` | *advanced:* rounds of propose → validate → evaluate → select | 2 |
 | `--batch-size <n>` | *advanced:* candidates proposed per epoch | 4 |
 | `--optimizer <name>` | *advanced:* how candidates are proposed: `random`, `hill_climb`, `evolutionary`, `archive`, `islands`, `map_elites`, `pareto`, `autoresearch`, or one a package contributes | `autoresearch` |
-| `--strategy <name>` | *advanced:* which outer loop drives the search: `default`, `best_of_n`, `reflective`, `reflective_sampler`, `tree_search`, `staged_curriculum`, `adaptive_meta`, `autoscientists`, `research_then_optimize`, `skillopt`, `gepa`, or one a package contributes | the harness's own (`default`) |
+| `--strategy <name>` | *advanced:* which outer loop drives the search: `default`, `best_of_n`, `reflective`, `reflective_sampler`, `tree_search`, `staged_curriculum`, `adaptive_meta`, `autoscientists`, `research_then_optimize`, `structure_step`, `skillopt`, `gepa`, or one a package contributes | the harness's own (`default`) |
 | `--evaluator walker\|dsh` | *advanced:* which runtime scores a candidate: fast in-process (with op retry and per-op timeout enabled), or the one that ships | `walker` |
 | `--preset <name>` | *advanced:* which edits are allowed: `broad`, `conservative`, `knob_only` | `broad` |
 | `--profile <name>` / `--profile-version <n>` | *advanced:* load an immutable saved configuration; explicit overrides remain visible in the snapshot | none / latest |

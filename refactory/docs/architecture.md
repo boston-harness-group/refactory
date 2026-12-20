@@ -272,7 +272,7 @@ python -c "import refactory_dsh.strategies as S, refactory_dsh.optim as O; \
 print('loops  ', S.names()); print('propose', O.names())"
 # loops   ['adaptive_meta', 'autoscientists', 'best_of_n', 'default', 'reflective',
 #          'reflective_sampler', 'research_then_optimize', 'staged_curriculum',
-#          'tree_search']
+#          'structure_step', 'tree_search']
 # propose ['archive', 'autoresearch', 'evolutionary', 'hill_climb', 'islands',
 #          'map_elites', 'random']
 ```

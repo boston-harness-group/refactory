@@ -5,7 +5,8 @@ Active only in a structure step. Enforces:
 - the anchor operator is on the additive list (or removal list for removals);
 - an addition adds ≥1 step and removes none of the parent's steps;
 - a removal is one ``remove`` that adds no step, removes ≥1, touches no protected step;
-- each addition's new step has at least one unfrozen text knob (from knob bindings).
+- each addition's new step has at least one unfrozen text knob (from knob bindings);
+- when ``kept_kinds`` is given, a duplicate kind is refused (at most one code variant).
 """
 
 from __future__ import annotations
@@ -147,11 +148,13 @@ def check_structure(
     *,
     protected: Sequence[str] = (),
     is_removal: bool = False,
+    kept_kinds: frozenset[str] | None = None,
 ) -> list[str]:
     """Check whether a proposal is a legal structural change.
 
     Returns an empty list when it passes; a list of reason strings (mechanics
-    refusals) when it does not.
+    refusals) when it does not.  When ``kept_kinds`` is given, an addition
+    whose kind duplicates one already kept is refused with ``E-structure-kind``.
     """
     tally = edit_count(list(edits_list), parent_state)
 
@@ -172,7 +175,22 @@ def check_structure(
 
     if is_removal:
         return _check_removal(anchor, added, removed, protected, applied_state, parent_state)
-    return _check_addition(anchor, added, removed, applied_state, tally, edits_list)
+    reasons = _check_addition(anchor, added, removed, applied_state, tally, edits_list)
+    if reasons:
+        return reasons
+
+    # Kinds-differ: refuse a duplicate kind so the repair pipeline can fix it.
+    if kept_kinds is not None and added:
+        kind = step_kind(applied_state, added, anchor)
+        if kind == "code" and "code" in kept_kinds:
+            return [f"E-structure-kind: a {kind} variant is already kept "
+                    f"(kinds taken: {', '.join(sorted(kept_kinds))}); "
+                    "propose a different kind of step"]
+        if kind in kept_kinds:
+            return [f"E-structure-kind: a {kind} variant is already kept "
+                    f"(kinds taken: {', '.join(sorted(kept_kinds))}); "
+                    "propose a different kind of step"]
+    return []
 
 
 def _check_addition(

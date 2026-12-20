@@ -563,6 +563,74 @@ def test_structure_step_removals_le_variants():
             project=".")
 
 
+def test_structure_step_removals_zero(tmp_path):
+    """removals == 0 means additions only."""
+    from refactory_dsh import strategies
+    from refactory_dsh.loop import LoopConfig
+    loop = strategies.create(
+        "structure_step", "circle_packing/adaptive",
+        LoopConfig(epochs=1, batch_size=4, optimizer="random", seed=1,
+                   runs_root=tmp_path / "run"),
+        strategy_options={"variants": 2, "removals": 0},
+        project=".")
+    report = loop.run()
+    assert report["bound"] == "structure_complete"
+    state = loop.strategy_state_dict()
+    assert state["removals_wanted"] == 0
+    assert state["removals_kept"] == 0
+
+
+def test_kinds_differ_deterministic():
+    """Two code inserts and an agent insert through Run.mechanics with kept_kinds.
+
+    The first code insert passes (kept_kinds empty), the second is refused with
+    E-structure-kind (code already taken), and the agent insert passes (different kind).
+    """
+    from refactory_dsh.outerloop import Run
+
+    seed = _seed()
+    applier = sf.Applier(sf.seeds()["fuzz_fork_join"])
+
+    loop = SimpleNamespace(
+        optimizer=applier.optimizer,
+        invariants=applier.invariants,
+        config=SimpleNamespace(frozen=()),
+        population=[seed],
+        _original_seed_state=applier.seed_state,
+        protected=applier.protected,
+        graders=applier.graders,
+        structure_step="addition",
+        kept_kinds=set(),
+    )
+    loop.permitted_ops = lambda: None
+    loop._tried = lambda: []
+
+    run = Run(_loop=loop)
+    code_text = 'def main(inputs): return {"result": "ok"}'
+
+    # First code insert: passes, updates kept_kinds
+    p1 = Proposal(edit={"op": "insert", "after": "decide", "kind": "code",
+                        "text": code_text, "takes_over": "decide"}, parent=seed.id)
+    out1 = run.mechanics(p1, seed)
+    assert isinstance(out1, Candidate), f"first code insert should pass: {out1}"
+    assert "code" in loop.kept_kinds
+
+    # Second code insert: refused with E-structure-kind
+    p2 = Proposal(edit={"op": "insert", "after": "decide", "kind": "code",
+                        "text": code_text, "takes_over": "decide"}, parent=seed.id)
+    out2 = run.mechanics(p2, seed)
+    assert isinstance(out2, list), "second code insert should be refused"
+    assert any("E-structure-kind" in r for r in out2), \
+        f"expected E-structure-kind, got: {out2}"
+
+    # Agent insert: passes (different kind)
+    p3 = Proposal(edit={"op": "insert", "after": "decide", "kind": "agent",
+                        "text": "Review.", "takes_over": "decide"}, parent=seed.id)
+    out3 = run.mechanics(p3, seed)
+    assert isinstance(out3, Candidate), f"agent insert should pass: {out3}"
+    assert "agent" in loop.kept_kinds
+
+
 def test_structure_step_strategy_e2e(tmp_path):
     """The strategy runs end-to-end with the random optimizer."""
     from refactory_dsh import strategies
@@ -576,6 +644,16 @@ def test_structure_step_strategy_e2e(tmp_path):
         project=".")
     report = loop.run()
     assert report["bound"] == "structure_complete"
+
+
+# ── repair integration ───────────────────────────────────────────────────
+
+
+def test_structure_codes_are_repairable():
+    """E-structure and E-structure-kind are repairable so the slim repair can fix them."""
+    from refactory_dsh.optim.repair import repairable
+    assert repairable(["E-structure: test reason"])
+    assert repairable(["E-structure-kind: a code variant is already kept"])
 
 
 # ── existing strategies unchanged ────────────────────────────────────────
