@@ -183,9 +183,11 @@ class FakeCli:
     per-item val/test scores; ``fail_final_eval`` keeps final-eval from scoring test."""
 
     def __init__(self, scores: dict[str, dict[str, float]], kept: list[dict],
-                 fail_final_eval: bool = False, unfinished: bool = False) -> None:
+                 fail_final_eval: bool = False, unfinished: bool = False,
+                 structure_exit: int = 0) -> None:
         self.scores, self.kept, self.calls = scores, kept, []
         self.fail_final_eval, self.unfinished = fail_final_eval, unfinished
+        self.structure_exit = structure_exit
 
     def __call__(self, args: list[str]) -> str:
         self.calls.append(args)
@@ -201,6 +203,9 @@ class FakeCli:
                       for k in self.kept],
                     {"event": "strategy_state", "state": {"kept": self.kept}},
                     {"event": "bound", "bound": "structure_complete"}])
+                if self.structure_exit:
+                    # As the CLI does: the run ended, but it names no winner.
+                    raise SystemExit(f"refactory optimize failed ({self.structure_exit})")
                 return ""
             seed = int(args[args.index("--seed") + 1]) if "--seed" in args else 0
             items = self.scores[mode]
@@ -254,6 +259,22 @@ def test_the_driver_carries_a_structure_that_beats_unchanged(tmp_path):
     tunes = [c for c in fake.calls if c[0] == "optimize" and "--strategy" not in c]
     assert len(tunes) == 3 * 2
     assert all("--profile" in c and c[c.index("--profile") + 1] == "base-stk-tune" for c in tunes)
+
+
+def test_a_structure_step_that_ended_goes_on_although_it_exits_nonzero(tmp_path):
+    fake = FakeCli({"pkg/m": ITEMS_LOW, "stk_c1_0/m": ITEMS_HIGH},
+                   kept=[{"candidate": "c0", "kind": "agent", "anchor": "insert"}],
+                   structure_exit=1)
+    report = _driver(tmp_path, fake).run()
+    assert report["cycles"][0]["carried"] == "agent_0"
+
+
+def test_a_search_that_fails_before_it_ends_stops_the_driver(tmp_path):
+    def broken(args):
+        raise SystemExit("refactory optimize failed (1)")
+    d = _driver(tmp_path, broken)
+    with pytest.raises(SystemExit, match="optimize failed"):
+        d.optimize("pkg/m", "p", tmp_path / "r")
 
 
 def test_the_driver_stops_when_no_structure_beats_unchanged(tmp_path):

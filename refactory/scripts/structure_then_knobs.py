@@ -302,8 +302,15 @@ class Driver:
         if any(e.get("event") == "bound" for e in journal(run)):
             return run  # its search ended; `finish` sees to test scoring
         resume = ["--resume"] if (run / "journal.jsonl").is_file() else []
-        self.run_cli(["optimize", mode, "--profile", profile, "--project", str(self.project),
-                      "--runs-root", str(run), *resume, *extra])
+        try:
+            self.run_cli(["optimize", mode, "--profile", profile, "--project", str(self.project),
+                          "--runs-root", str(run), *resume, *extra])
+        except SystemExit:
+            # A search that reached its end can still exit 1: the code reports the
+            # winner's audit, and a structure step names no winner. Its journal says
+            # whether the search ended; test scoring and adopt check the rest.
+            if not any(e.get("event") == "bound" for e in journal(run)):
+                raise
         return run
 
     def finish(self, run: Path) -> None:
