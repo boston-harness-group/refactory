@@ -628,3 +628,62 @@ def test_reporting_and_paired_selection_skip_a_re_roll():
     selector = PairedSelector()
     selector._record_latest_item_scores("c", loop)
     assert selector.evidence.get("c") == {"a": [1.0]}
+
+
+
+@pytest.mark.parametrize("verb", ["rescore", "final-eval"])
+def test_a_reopened_run_gets_the_model_client_its_config_describes(
+        val_run, tmp_path, monkeypatch, verb):
+    """The model proposer (the default) refuses a loop built with no model client, so
+    a run reopened by final-eval or rescore is given the client its saved config's
+    resolved profile describes, on the same routes."""
+    import shutil
+
+    import refactory_dsh.loop as loop_module
+    from refactory_dsh.cli import main as cli_main
+    from refactory_dsh.model import DshModelClient
+
+    copy = tmp_path / "run"
+    shutil.copytree(val_run, copy)
+    config = json.loads((copy / "config.json").read_text())
+    routes = {"worker_backend": "claude_code", "provider": "", "model": "m-1"}
+    config["optimizer"] = "autoresearch"
+    config["resolved_profile"] = {**(config.get("resolved_profile") or {}),
+                                  "settings": {**config, **routes}}
+    (copy / "config.json").write_text(json.dumps(config))
+    seen = {}
+
+    class Built(Exception):
+        pass
+
+    def capture(mode_id, config, project=None, model=None, **_):
+        seen["model"] = model
+        raise Built
+
+    monkeypatch.setattr(loop_module, "Loop", capture)
+    args = ["--candidate", "best"] if verb == "rescore" else []
+    assert cli_main([verb, "--run", str(copy), *args, "--force"]) == 1
+    model = seen["model"]
+    assert isinstance(model, DshModelClient)
+    assert {k: model.context()[k] for k in routes} == routes
+
+
+def test_a_reopened_run_whose_proposer_asks_no_model_gets_no_client(
+        val_run, monkeypatch):
+    """A run built with no model client (the random proposer) reopens as it was
+    built: a client it never had would change its evaluation context."""
+    import refactory_dsh.loop as loop_module
+    from refactory_dsh.cli import main as cli_main
+
+    seen = {}
+
+    class Built(Exception):
+        pass
+
+    def capture(mode_id, config, project=None, model=None, **_):
+        seen["model"] = model
+        raise Built
+
+    monkeypatch.setattr(loop_module, "Loop", capture)
+    assert cli_main(["rescore", "--run", str(val_run), "--candidate", "best", "--force"]) == 1
+    assert seen == {"model": None}

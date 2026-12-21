@@ -1867,7 +1867,7 @@ def _cmd_final_eval(args: argparse.Namespace) -> int:
     from refactory_dsh.loop import Loop
 
     try:
-        loop = Loop(mode_id, config, project=Path("."))
+        loop = Loop(mode_id, config, project=Path("."), model=_reopened_client(config_data))
     except Exception as exc:  # noqa: BLE001
         print(f"refactory: could not create loop: {exc}", file=sys.stderr)
         return 1
@@ -1949,6 +1949,16 @@ def _check_code_commit(run_dir: Path) -> str | None:
     return None
 
 
+def _reopened_client(config_data: dict[str, Any]) -> Any:
+    """The model client a reopened run needs: the one its config describes when its
+    optimizer asks a model (``Loop`` refuses that optimizer without one), else none,
+    as the run was built (a client it never had would change its evaluation context)."""
+    if config_data.get("optimizer", "autoresearch") != "autoresearch":
+        return None
+    from refactory_dsh.model import saved_run_client
+    return saved_run_client(config_data)
+
+
 def _cmd_rescore(args: argparse.Namespace) -> int:
     """Re-score a candidate on val as a fresh rollout."""
     run_dir = Path(args.run_dir).resolve()
@@ -1984,7 +1994,7 @@ def _cmd_rescore(args: argparse.Namespace) -> int:
 
     from refactory_dsh.loop import Loop
     try:
-        loop = Loop(mode_id, config, project=Path("."))
+        loop = Loop(mode_id, config, project=Path("."), model=_reopened_client(config_data))
     except Exception as exc:  # noqa: BLE001
         print(f"refactory: could not create loop: {exc}", file=sys.stderr)
         return 1

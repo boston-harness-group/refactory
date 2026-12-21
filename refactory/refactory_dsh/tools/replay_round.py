@@ -99,22 +99,13 @@ def build_loop(copy_dir: Path, project: Path, client: Any = None) -> Any:
     """The run's loop, resumed on the copy, with its recorded model route (or ``client``)."""
     from refactory_dsh import strategies
     from refactory_dsh.loop import LoopConfig
-    from refactory_dsh.model import DshModelClient
+    from refactory_dsh.model import saved_run_client
 
     saved = json.loads((copy_dir / "config.json").read_text())
     config = LoopConfig.from_dict({**saved, "runs_root": str(copy_dir), "resume": True,
                                    "print_events": False})
     if client is None:
-        snapshot = config.resolved_profile or {}
-        settings = snapshot.get("settings") or saved
-        client = DshModelClient(
-            routes_resolved=True,
-            routing_provenance=(snapshot.get("worker_configuration") or {}).get("provenance"),
-            **{key: settings[key] for key in (
-                "worker_backend", "provider", "model", "effort", "permission_mode",
-                "setting_sources", "role_routes", "node_routes", "provider_config")
-               if key in settings},
-            **({"claude_executable": ce} if (ce := settings.get("claude_executable")) else {}))
+        client = saved_run_client({**saved, "resolved_profile": config.resolved_profile})
     return strategies.create(config.strategy, saved["mode"], config,
                              strategy_options=config.strategy_options, project=project,
                              model=client)
