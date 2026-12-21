@@ -102,18 +102,36 @@ def strategy_state(run: Path) -> dict[str, Any]:
 
 
 def best_test_items(run: Path) -> dict[str, float] | None:
-    """The winner's test scores by item id, from the final evaluation's best_test
-    (which names the seed when the seed won)."""
+    """The winner's test scores by item id. The final evaluation journals
+    ``best_test`` with the candidate it rolled out, or ``best_test_reused`` (no
+    candidate) when the seed won: then the seed's ``baseline_test`` roll is the
+    winner's."""
     entries = journal(run)
-    best = [e for e in entries if e.get("event") == "final_evaluation"
-            and e.get("action") == "best_test"]
-    if not best:
+    finals = [e for e in entries if e.get("event") == "final_evaluation"]
+    named = {e.get("action"): e.get("candidate") for e in finals if e.get("candidate")}
+    actions = {e.get("action") for e in finals}
+    if "best_test" in named:
+        cid = named["best_test"]
+    elif "best_test_reused" in actions:
+        cid = named.get("baseline_test")
+    else:
         return None
-    cid = best[-1].get("candidate") or best[-1].get("from")
     for e in reversed(entries):
         if e.get("event") == "part_result" and e.get("part") == "test" and e.get("id") == cid:
             return {str(i): float(s) for i, s, *_ in (e["result"].get("item_scores") or ())}
     return None
+
+
+def unguarded(run: Path) -> list[str]:
+    """``--force`` for a run that recorded no code commit (a project folder outside
+    git): the commit guard has nothing to compare and refuses such a run outright.
+    A run that recorded a commit keeps the guard."""
+    try:
+        report = json.loads((run / "report.json").read_text())
+    except (OSError, json.JSONDecodeError):
+        return ["--force"]
+    commit = ((report.get("run_record") or {}).get("git") or {}).get("commit")
+    return [] if commit else ["--force"]
 
 
 def test_done(run: Path) -> bool:
@@ -298,7 +316,7 @@ class Driver:
             self.run_cli(["optimize", mode, "--project", str(self.project), "--resume",
                           "--runs-root", str(run)])
         if not test_done(run):
-            self.run_cli(["final-eval", "--run", str(run)])
+            self.run_cli(["final-eval", "--run", str(run), *unguarded(run)])
         if not test_done(run):
             raise SystemExit(f"{run} has no test scores after resume and final-eval")
 
@@ -315,7 +333,8 @@ class Driver:
     def reroll(self, run: Path) -> dict[str, float]:
         cached = run / "reroll.json"
         if not cached.is_file():
-            out = self.run_cli(["rescore", "--run", str(run), "--candidate", "best"])
+            out = self.run_cli(["rescore", "--run", str(run), "--candidate", "best",
+                                *unguarded(run)])
             cached.write_text(out.strip().splitlines()[-1])
         return {str(k): float(v) for k, v in json.loads(cached.read_text())["item_scores"].items()}
 

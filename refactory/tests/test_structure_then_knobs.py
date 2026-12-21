@@ -49,15 +49,46 @@ def _tuned(run: Path, *, val: dict[str, float], test: dict[str, float], seed: in
 # ── reading runs ──────────────────────────────────────────────────────────
 
 
-def test_best_test_follows_the_named_candidate_even_when_it_is_the_seed(tmp_path):
+def test_best_test_follows_the_named_candidate(tmp_path):
     run = _write(tmp_path / "r", [
         {"event": "part_result", "id": "seed", "part": "test",
-         "result": {"item_scores": [["a", 1.0, 1]]}},
-        {"event": "part_result", "id": "other", "part": "test",
          "result": {"item_scores": [["a", 0.0, 1]]}},
-        {"event": "final_evaluation", "action": "best_test", "candidate": "seed"}])
+        {"event": "part_result", "id": "best", "part": "test",
+         "result": {"item_scores": [["a", 1.0, 1]]}},
+        {"event": "final_evaluation", "step_type": "test_eval", "action": "baseline_test",
+         "score": 0.0, "candidate": "seed"},
+        {"event": "final_evaluation", "step_type": "test_eval", "action": "best_test",
+         "score": 1.0, "candidate": "best"}])
     assert stk.best_test_items(run) == {"a": 1.0}
     assert not stk.test_done(_write(tmp_path / "none", []))
+
+
+def test_a_seed_that_won_takes_its_baseline_roll(tmp_path):
+    # The shape FinalEvaluation journals when the seed is the best (lab run, 12-21):
+    # best_test is reused from baseline_test and names no candidate; the final
+    # (latest checkpoint) is a different candidate.
+    run = _write(tmp_path / "r", [
+        {"event": "part_result", "id": "latest", "part": "test",
+         "result": {"item_scores": [["a", 0.0, 1]]}},
+        {"event": "part_result", "id": "seed", "part": "test",
+         "result": {"item_scores": [["a", 1.0, 1]]}},
+        {"event": "final_evaluation", "step_type": "test_eval", "action": "baseline_test",
+         "score": 1.0, "candidate": "seed"},
+        {"event": "final_evaluation", "step_type": "test_eval",
+         "action": "best_test_reused", "score": 1.0},
+        {"event": "final_evaluation", "step_type": "test_eval", "action": "final_test",
+         "score": 0.0, "candidate": "latest"}])
+    assert stk.best_test_items(run) == {"a": 1.0}
+
+
+def test_the_commit_guard_is_lifted_only_for_a_run_without_a_commit(tmp_path):
+    run = tmp_path / "r"
+    run.mkdir()
+    assert stk.unguarded(run) == ["--force"]
+    (run / "report.json").write_text(json.dumps({"run_record": {"git": {"commit": None}}}))
+    assert stk.unguarded(run) == ["--force"]
+    (run / "report.json").write_text(json.dumps({"run_record": {"git": {"commit": "abc"}}}))
+    assert stk.unguarded(run) == []
 
 
 def test_the_chart_csv_equals_the_journal_checkpoints(tmp_path):
@@ -217,6 +248,9 @@ def test_the_driver_carries_a_structure_that_beats_unchanged(tmp_path):
     assert (out / "chart.svg").is_file() and (out / "report.md").is_file()
     csv = (out / "chart.csv").read_text().splitlines()
     assert csv[0] == "cycle,branch,kind,seed,rollouts,best_val" and len(csv) == 1 + 3 * 2
+    # The fixture runs record no commit: every rescore lifts the commit guard.
+    rescores = [c for c in fake.calls if c[0] == "rescore"]
+    assert rescores and all("--force" in c for c in rescores)
     tunes = [c for c in fake.calls if c[0] == "optimize" and "--strategy" not in c]
     assert len(tunes) == 3 * 2
     assert all("--profile" in c and c[c.index("--profile") + 1] == "base-stk-tune" for c in tunes)
@@ -246,7 +280,7 @@ def test_a_run_without_test_scores_is_resumed_then_final_evaluated_then_fails(tm
                    fail_final_eval=True)
     with pytest.raises(SystemExit, match="no test scores"):
         _driver(tmp_path, fake).run()
-    assert any(c[0] == "final-eval" for c in fake.calls)
+    assert any(c[0] == "final-eval" and "--force" in c for c in fake.calls)
 
 
 def test_an_unfinished_search_is_resumed_before_final_eval(tmp_path):
