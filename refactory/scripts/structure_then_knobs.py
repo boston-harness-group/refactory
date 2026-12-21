@@ -277,12 +277,13 @@ class Driver:
         from refactory_dsh import profiles
 
         base = dict(profiles.load(self.project, self.base)["settings"])
-        common = {"prior_runs": 0, "selection": self.s.selection, "max_rollouts": None,
-                  "batch_size": self.s.batch_size}
-        tune = {**base, **common, "allowed_ops": ["set_knob"],
+        common = {"prior_runs": 0, "max_rollouts": None, "batch_size": self.s.batch_size}
+        tune = {**base, **common, "allowed_ops": ["set_knob"], "selection": self.s.selection,
                 "early_stop_patience": self.s.patience if self.s.schedule == "saturate" else 0,
                 "max_evaluations": self.s.tune_epochs * self.s.batch_size + 2}
-        structure = {**base, **common}
+        # The structure step keeps candidates itself; checkpoint is the default loop's
+        # alone, so its run takes the selection its strategy defaults to.
+        structure = {**base, **common, "selection": ""}
         names = []
         for role, spec in (("structure", structure), ("tune", tune)):
             name = f"{self.base}-stk-{role}"

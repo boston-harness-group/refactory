@@ -298,3 +298,17 @@ def test_settings_are_fixed_for_the_life_of_an_out_folder(tmp_path):
     _driver(tmp_path, fake).run()
     with pytest.raises(SystemExit, match="other settings"):
         _driver(tmp_path, FakeCli(fake.scores, fake.kept), patience=5).run()
+
+
+def test_only_the_tuning_profile_names_checkpoint_selection(tmp_path):
+    """checkpoint is the default loop's alone (a structure_step run is refused with
+    it), so the structure profile leaves selection to its strategy's default."""
+    from refactory_dsh import profiles
+    from refactory_dsh.loop.config import default_selection
+
+    profiles.save(tmp_path, "base", {"settings": {"selection": "checkpoint"}})
+    s = stk.Settings(schedule="saturate", seeds=1, cycles=1)
+    structure, tune = stk.Driver("pkg/m", "base", tmp_path / "out", tmp_path, s).profiles()
+    picked = profiles.load(tmp_path, structure)["settings"]["selection"]
+    assert picked in ("", default_selection("structure_step", "autoresearch"))
+    assert profiles.load(tmp_path, tune)["settings"]["selection"] == "checkpoint"

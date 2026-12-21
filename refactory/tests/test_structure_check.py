@@ -833,6 +833,23 @@ def test_structure_step_scores_only_its_parent(tmp_path):
     assert not [e for e in _journal(loop) if e.get("event") == "part_result"]
 
 
+def test_structure_step_runs_no_post_training_evaluation_under_a_val_gate(
+        tmp_path, monkeypatch):
+    """A run with val items gates by default; the structure step still scores nothing
+    at its end (no last-batch val gating, no test scoring): the tuning runs do."""
+    from refactory_dsh.outerloop import Run
+
+    loop = _combo_loop(tmp_path, variants=1, removals=0,
+                       model=StructureModel([[AGENT_INSERT]]), run=False)
+    loop.config.val_gate = True
+    called = []
+    monkeypatch.setattr(type(loop), "_finish_gated_search",
+                        lambda self, run: called.append(run))
+    monkeypatch.setattr(type(loop), "_unevaluated", lambda self: ["pending"])
+    loop.finish_strategy(Run(_loop=loop))
+    assert called == []
+
+
 def test_no_legal_removal_is_decided_in_code(tmp_path):
     """With every step protected, no removal is asked for and the state says so;
     without, a removal is legal."""

@@ -857,6 +857,10 @@ class StructureStep(Loop):
     def score_last_batch(self, run: Run | None = None) -> None:
         """Nothing is left to score."""
 
+    def finish_strategy(self, run: Run) -> None:
+        """No post-training evaluation, val gate or not: the kept candidates are
+        adopted and tuned, and the tuning runs are the ones scored on val and test."""
+
     def batch_size(self, run: Run) -> int:
         """One slot at a time, so each kept kind is known before the next is asked."""
         return 1
