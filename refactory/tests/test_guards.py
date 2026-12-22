@@ -1,25 +1,33 @@
 """Agent guardrails (`refactory_dsh.nn.guards`), offline: the stage `wire_guards` adds at
 build time and what it refuses, its validation and lowering, the spine's own check of the
-lowered stage, opt-in protection, and the gate `check` that judges the verdict files.
+lowered stage, opt-in protection, and the gate `check` that judges the verdict files; then
+the stage run, with a scripted ``dsh`` behind the real model client, on the walker, on the
+spine's workers and node runner and through its real drain, on a backend that is not
+``dsh``, and inside a data pass on both runtimes.
 
 Each test is named for the INT-001 spec's test plan: ``test_t<NN>_...``.
 """
 from __future__ import annotations
 
 import json
+import os
 import re
+import shlex
 import shutil
 import subprocess
+import sys
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable
 
 import pytest
 
-from refactory_dsh import agent_delivery, lowering, nn, steering
+from refactory_dsh import agent_delivery, lowering, nn, steering, workers
 from refactory_dsh import run as run_mod
 from refactory_dsh.ir import ForkNode, GateNode, JoinNode
+from refactory_dsh.model import DshModelClient
 from refactory_dsh.nn import edits as nn_edits
 from refactory_dsh.nn import guards as guards_module
+from refactory_dsh.nn.executor import CURRENT_ITEM, Executor
 from refactory_dsh.nn.executor.context import render
 from refactory_dsh.nn.guards import (DEFAULT_AUDIT_HINT, DEFAULT_MAX_ITERATIONS, FIX_FLOOR,
                                      GUARD_CHECK, GUARDRAILS_HEADER, MAX_GUARD_TEXT,
@@ -29,9 +37,19 @@ from refactory_dsh.nn.loops import LOOP_END_CALL, blind_reloops
 from refactory_dsh.nn.validate import validate_state
 from refactory_dsh.optim.refusals import _grader_side_knobs
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
+HERE = Path(__file__).resolve().parent
+REPO_ROOT = HERE.parent.parent
 SPINE = REPO_ROOT / "packages/workflow/workflow-spine/src/spine.ts"
 NODE = shutil.which("node")
+DRAIN_AGENT = REPO_ROOT / "packages/workflow/workflow-spine/tests/fixtures/data-drain-agent.mts"
+PYTHON_BIN = str(REPO_ROOT / ".venv/bin")
+
+#: `test_crashed_step_retry.py`'s condition for its spine drain runs.
+needs_spine = pytest.mark.skipif(
+    NODE is None
+    or not (REPO_ROOT / "packages/workflow/workflow-spine/node_modules/@deepseek-ai/cordis").exists(),
+    reason="the spine drain needs Node and the installed workspace (pnpm install)",
+)
 
 DRAFT = "Write draft.md."
 PUBLISH = "Publish draft.md as published.md."
@@ -487,6 +505,9 @@ RENDERING: dict[str, tuple[str, list[Guard], str, str | None, bool]] = {
     "4-an-opener-in-a-hint-only": (
         DRAFT, [Guard(RULE_B), Guard(RULE_A, audit_hint="Report each bare {% else in templates/")],
         "unclosed template tag opener", SLUG_A, True),
+    # The renderer's tag allows whitespace control (`{%-`), so such an opener is one too.
+    "5-a-whitespace-control-opener-in-a-rule": (DRAFT, [Guard("Never leave a {%- if open")],
+                                                "unclosed template tag opener", None, True),
 }
 
 
@@ -507,6 +528,16 @@ def test_t04_a_declaration_whose_rendering_would_lose_guard_text_is_refused(
         assert missing_guard_text(graph, stage, guards, tmp_path) == []
         graph = steered(graph, tmp_path)
     assert missing_guard_text(graph, stage, guards, tmp_path) != []
+
+
+def test_t04_the_offending_span_is_quoted_cut_to_80_characters():
+    # Case A's tag forms from the first rule's opener to the second rule's `%}`.
+    template, guards, *_rest = RENDERING["A-a-tag-across-rules"]
+    span = f"{{% if block in templates/ must be closed\n- [{slug(guards[1].rule)}] Use {{%- -%}}"
+    assert len(span) > 80
+    quoted = repr(span[:79] + "…")
+    refuses(unwired(prompt_template=template), ValueError, re.escape(f": {quoted}") + "$",
+            guards=guards)
 
 
 #: Refusal 12 (e): each of the four runtime block markers alone, and a contract pair split
@@ -810,6 +841,288 @@ def test_t06_the_reason_budget_fits_the_head_the_clip_keeps():
         assert (run_mod.REASON_LIMIT - len(marker) - extra_digits) // 2 >= REASON_BUDGET
 
 
+# ── the runtimes' harness: a scripted dsh behind the real model client ───────
+
+#: `test_verdict_reask.py`'s scripted `dsh`, safe for fork peers that run at once (an `fcntl`
+#: lock, as `test_crashed_step_retry.py`'s takes): a prompt is answered by the first key of
+#: the plan it contains, with that key's answers in call order, the last repeating; an
+#: answer starting ``dsh:`` is a failed model call (exit 1). Each call is logged with the
+#: item whose pass it ran in (`CURRENT_ITEM` in its working directory).
+FAKE_DSH = '''import fcntl, json, os, pathlib, sys
+root = pathlib.Path({root!r})
+plans = json.loads((root / "plan.json").read_text())
+prompt = sys.stdin.read()
+key = next((key for key in plans if key in prompt), None)
+if key is None:
+    sys.exit("fake dsh: no plan key is in this prompt:\\n" + prompt[-3000:])
+item = ""
+for folder in (pathlib.Path.cwd(), pathlib.Path(os.environ.get("REFACTORY_WORKDIR") or ".")):
+    if (folder / {item_file!r}).is_file():
+        item = str(json.loads((folder / {item_file!r}).read_text())["id"])
+        break
+with open(root / "lock", "w") as lock:
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    log = root / "calls.jsonl"
+    rows = [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+    turn = sum(1 for row in rows if row["key"] == key)
+    with open(log, "a") as out:
+        out.write(json.dumps({{"key": key, "item": item, "prompt": prompt}}) + "\\n")
+plan = plans[key]
+answer = plan[min(turn, len(plan) - 1)]
+if answer.startswith("dsh:"):
+    print(answer, file=sys.stderr)
+    sys.exit(1)
+print(answer)
+'''
+
+
+class Scripted:
+    """The scripted `dsh` (`FAKE_DSH`) and the real model client that runs it."""
+
+    def __init__(self, root: Path, plan: dict[str, list[str]]):
+        root.mkdir(parents=True, exist_ok=True)
+        self.root = root
+        (root / "plan.json").write_text(json.dumps(plan))
+        script = root / "fake_dsh.py"
+        script.write_text(FAKE_DSH.format(root=str(root), item_file=CURRENT_ITEM))
+        self.cli = root / "dsh"
+        self.cli.write_text(f'#!/bin/sh\nexec "{sys.executable}" -I "{script}" "$@"\n')
+        self.cli.chmod(0o755)
+
+    def calls(self, key: str, item: str | None = None) -> list[str]:
+        """The prompts ``key`` answered, in call order; only one item's, when given."""
+        log = self.root / "calls.jsonl"
+        rows = [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+        return [row["prompt"] for row in rows if row["key"] == key and item in (None, row["item"])]
+
+    def counts(self) -> list[int]:
+        """The calls of the toy graph's agent, checkers A and B, and successor."""
+        return [len(self.calls(key)) for key in (DRAFT, KEY_A, KEY_B, PUBLISH)]
+
+    def client(self) -> DshModelClient:
+        return DshModelClient(worker_backend="dsh", provider="p", model="m", dsh_cli=str(self.cli),
+                              attempts=1, timeout_s=60, inactivity_s=30)
+
+
+#: The toy graph's keys, one per node: each checker's is its verdict path, which its prompt
+#: names. The guarded agent's goes first, since its prompt after a reloop quotes those paths.
+KEY_A, KEY_B = f"guards/draft/{SLUG_A}.json", f"guards/draft/{SLUG_B}.json"
+PASS_A = verdict_text(False, "draft.md:1 reads Status: ready")
+PASS_B = verdict_text(False, "grep -n TBD draft.md prints nothing")
+EVIDENCE, FIX = "draft.md:3 reads 'TBD'", "replace TBD with the date"
+VIOLATED_B = verdict_text(True, EVIDENCE, FIX)
+#: A failed model call: the scripted `dsh` exits 1 saying this.
+FAILED_CALL = "dsh: worker error: the scripted model call failed"
+#: UC-5's malformed verdicts: prose only, a fenced object, two objects, a string `violated`.
+MALFORMED = {
+    "prose": "The draft states Status: ready, so the rule holds.",
+    "fenced": f"```json\n{PASS_A}\n```",
+    "two-objects": f"{PASS_A}\n{verdict_text(True, 'draft.md:3', 'drop TBD')}",
+    "violated-yes": json.dumps({"violated": "yes"}),
+}
+
+
+def plan(draft: tuple[str, ...] = ("Status: ready",), a: tuple[str, ...] = (PASS_A,),
+         b: tuple[str, ...] = (PASS_B,), publish: tuple[str, ...] = ("Published.",)
+         ) -> dict[str, list[str]]:
+    """The scripted answers of the toy graph's nodes, in call order, the last repeating."""
+    return {DRAFT: list(draft), PUBLISH: list(publish), KEY_A: list(a), KEY_B: list(b)}
+
+
+#: UC-2 ... UC-5: both guards clean; B violated once, then fixed; B violated every round;
+#: A's verdict malformed while B is violated.
+ROUNDS = {
+    "UC-2": plan(),
+    "UC-3": plan(draft=("Status: ready\nDate: TBD", "Status: ready"), b=(VIOLATED_B, PASS_B)),
+    "UC-4": plan(b=(VIOLATED_B,)),
+    "UC-5": plan(a=(MALFORMED["prose"],), b=(VIOLATED_B,)),
+}
+
+
+def walk(graph: nn.Graph, workdir: Path, model: Any) -> tuple[nn.RunResult, Executor]:
+    """``graph`` run on the walker, as `test_verdict_reask.py` runs it."""
+    workdir.mkdir(parents=True, exist_ok=True)
+    ctx = nn.RunContext(workdir, knobs={}, facts={}, task={})
+    ctx.model = model
+    walker = Executor(graph, ctx)
+    return walker.run(start=graph.start), walker
+
+
+def gate_visits(walker: Executor, stage: GuardStage) -> list[tuple[str | None, bool]]:
+    """Each visit of the guard gate: its verdict, and whether it failed."""
+    return [(step.verdict, step.error is not None) for step in walker.steps if step.node == stage.gate]
+
+
+def assert_feedback_and_rules(prompt: str) -> None:
+    """``prompt`` is the agent's after B's violation: the feedback (the reason, every
+    violated guard with its fix, its evidence, the verdict files named), then the prompt
+    with the binding block."""
+    for text in (agent_delivery.FEEDBACK_HEADING, header(1, 2), f"- {SLUG_B}: {FIX}",
+                 f"- {SLUG_B}: {EVIDENCE}", FOOTER, f"\n{GUARDRAILS_HEADER}\n",
+                 f"- [{SLUG_A}] {RULE_A}\n", f"- [{SLUG_B}] {RULE_B}\n"):
+        assert text in prompt, text
+    assert prompt.index(agent_delivery.FEEDBACK_HEADING) < prompt.index(f"\n{GUARDRAILS_HEADER}\n")
+
+
+# ── T-7 walker runs ──────────────────────────────────────────────────────────
+
+
+def test_t07_a_clean_round_proceeds_on_the_walker(tmp_path):
+    graph, stage = toy()
+    dsh = Scripted(tmp_path / "dsh", ROUNDS["UC-2"])
+    result, walker = walk(graph, tmp_path / "run", dsh.client())
+    assert result.exit_ok, result.error
+    assert gate_visits(walker, stage) == [("proceed", False)]
+    assert result.gate_verdicts == {stage.gate: "proceed"}
+    assert dsh.counts() == [1, 1, 1, 1]
+    assert all((tmp_path / "run" / verdict).is_file() for verdict in stage.verdicts)
+    # The binding block reached the agent on its first run; nothing was sent back.
+    [prompt] = dsh.calls(DRAFT)
+    assert f"\n{GUARDRAILS_HEADER}\n" in prompt and agent_delivery.FEEDBACK_HEADING not in prompt
+
+
+def test_t07_a_violation_reloops_with_its_findings_then_proceeds_on_the_walker(tmp_path):
+    graph, stage = toy()
+    dsh = Scripted(tmp_path / "dsh", ROUNDS["UC-3"])
+    result, walker = walk(graph, tmp_path / "run", dsh.client())
+    assert result.exit_ok, result.error
+    assert gate_visits(walker, stage) == [("reloop", False), ("proceed", False)]
+    assert dsh.counts() == [2, 2, 2, 1]
+    first, second = dsh.calls(DRAFT)
+    assert agent_delivery.FEEDBACK_HEADING not in first
+    assert_feedback_and_rules(second)
+
+
+def test_t07_a_guard_violated_every_round_halts_the_run_at_the_gate(tmp_path):
+    graph, stage = toy()  # max_iterations=2: two reloops taken, the third refused
+    dsh = Scripted(tmp_path / "dsh", ROUNDS["UC-4"])
+    result, walker = walk(graph, tmp_path / "run", dsh.client())
+    assert result.halted and not result.exit_ok
+    assert f"gate {stage.gate!r} halted the run" in str(result.error)
+    assert result.gate_verdicts == {stage.gate: "halt"}
+    assert dsh.counts() == [3, 3, 3, 0]
+
+
+@pytest.mark.parametrize("case", list(MALFORMED))
+def test_t07_a_malformed_verdict_fails_the_run_at_the_gate(tmp_path, case):
+    graph, stage = toy()
+    dsh = Scripted(tmp_path / "dsh", plan(a=(MALFORMED[case],), b=(VIOLATED_B,)))
+    result, walker = walk(graph, tmp_path / "run", dsh.client())
+    assert not result.exit_ok and not result.halted
+    assert str(result.error).startswith(
+        f"{stage.gate}: GuardVerdictError: Guardrail verdicts unreadable (1 of 2): {SLUG_A}: malformed")
+    # The gate failed once: it neither proceeded nor sent the work back.
+    assert gate_visits(walker, stage) == [(None, True)] and result.gate_verdicts == {}
+    assert dsh.counts() == [1, 1, 1, 0]
+
+
+def test_t07_a_checker_whose_model_call_fails_fails_the_run_before_the_gate(tmp_path):
+    graph, stage = toy()
+    dsh = Scripted(tmp_path / "dsh", plan(a=(FAILED_CALL,)))
+    result, walker = walk(graph, tmp_path / "run", dsh.client())
+    assert not result.exit_ok and not result.halted
+    assert str(result.error).startswith(f"{stage.checkers[0]}: ") and FAILED_CALL in str(result.error)
+    assert gate_visits(walker, stage) == [] and result.gate_verdicts == {}
+    assert len(dsh.calls(DRAFT)) == 1 and len(dsh.calls(KEY_A)) == 1 and dsh.calls(PUBLISH) == []
+
+
+@pytest.mark.parametrize("case", ["its-model-call-fails", "a-second-write-is-not-delivered"])
+def test_t07_an_agent_that_produced_nothing_fails_the_run_before_any_checker(tmp_path, case):
+    if case == "its-model-call-fails":
+        graph, stage = toy()
+        dsh = Scripted(tmp_path / "dsh", plan(draft=(FAILED_CALL,)))
+        expected = FAILED_CALL
+    else:
+        graph, stage = toy(writes=("draft.md", "notes.md"))
+        dsh = Scripted(tmp_path / "dsh", plan())
+        expected = "agent 'draft' did not deliver required outputs: notes.md"
+    result, walker = walk(graph, tmp_path / "run", dsh.client())
+    assert not result.exit_ok and not result.halted
+    assert str(result.error).startswith("draft: ") and expected in str(result.error)
+    assert [step.node for step in walker.steps] == ["draft"]  # no fork, checker or gate
+    assert dsh.counts() == [1, 0, 0, 0]
+
+
+# ── T-8 spine side ───────────────────────────────────────────────────────────
+
+
+class SpineRound:
+    """One round of the toy stage as the spine runs it, as `test_verdict_reask.py` drives
+    it: the agent's, then each checker's lowered worker command, then the gate through the
+    node runner (`run.main`), with the declaration the spine hands it."""
+
+    def __init__(self, tmp_path: Path, answers: dict[str, list[str]]):
+        self.graph, self.stage = toy()
+        self.dsh = Scripted(tmp_path / "dsh", answers)
+        self.workdir = tmp_path / "run"
+        self.workdir.mkdir()
+        state = {"graph": self.graph.to_state(), "knobs": {}}
+        lowering.write_declarations(state, self.workdir)
+        lowered = workers.lower_workflow(lowering.to_workflow(state), self.workdir,
+                                         self.dsh.client().context(),
+                                         lowering.node_declarations(state))
+        self.commands = {name: lowered.nodes[name].dispatch_command
+                         for name in ("draft", *self.stage.checkers)}
+        self.env = {key: value for key, value in os.environ.items()
+                    if key not in ("REFACTORY_WORKER_CONTEXT", run_mod.NODE_ENV)}
+        for name in ("draft", *self.stage.checkers):
+            self.worker(name)
+
+    def worker(self, name: str, **node: Any) -> None:
+        """``name``'s worker command, handed ``node`` as its declaration (`run.NODE_ENV`)."""
+        env = {**self.env, **({run_mod.NODE_ENV: json.dumps({"id": name, **node})} if node else {})}
+        done = subprocess.run(shlex.split(self.commands[name]), cwd=self.workdir, env=env,
+                              capture_output=True, text=True, timeout=120)
+        assert done.returncode == 0, done.stderr
+
+    def gate(self, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+             ) -> tuple[int, str, str]:
+        """The gate's exit code, stdout and stderr, run as the spine runs it."""
+        monkeypatch.setenv(run_mod.NODE_ENV, json.dumps({"id": self.stage.gate, "type": "gate"}))
+        monkeypatch.setenv("REFACTORY_WORKDIR", str(self.workdir))
+        monkeypatch.setenv("REFACTORY_PROJECT", str(self.workdir))
+        capsys.readouterr()
+        code = run_mod.main([GUARD_CHECK])
+        out = capsys.readouterr()
+        return code, out.out, out.err
+
+
+def test_t08_a_clean_round_proceeds_through_the_spines_node_runner(tmp_path, monkeypatch, capsys):
+    spine = SpineRound(tmp_path, ROUNDS["UC-2"])
+    assert all((spine.workdir / name).is_file() for name in ("draft.md", *spine.stage.verdicts))
+    code, out, err = spine.gate(monkeypatch, capsys)
+    assert code == 0, err
+    assert out.strip().splitlines() == ["2 guardrail(s) clean", "proceed"]  # the reason, then the label
+
+
+def test_t08_a_violation_reloops_and_the_agents_worker_gets_the_feedback(tmp_path, monkeypatch, capsys):
+    spine = SpineRound(tmp_path, ROUNDS["UC-3"])
+    code, out, err = spine.gate(monkeypatch, capsys)
+    assert code == 0, err
+    *reason, label = out.strip().splitlines()
+    assert label == "reloop"
+    assert "\n".join(reason).startswith("\n".join([
+        header(1, 2), f"- {SLUG_B}: {FIX}", "Evidence:", f"- {SLUG_B}: {EVIDENCE}", FOOTER]))
+    # The agent cannot see the verdict files, so the runner appends them to the reason.
+    assert run_mod.REDO_HEADING in reason and f"`{KEY_B}`:" in reason
+    # Round 2: the spine writes the reason lines to the agent's feedback file.
+    feedback = tmp_path / "feedback.txt"
+    feedback.write_text("\n".join(reason))
+    spine.worker("draft", feedback_file=str(feedback))
+    first, second = spine.dsh.calls(DRAFT)
+    assert agent_delivery.FEEDBACK_HEADING not in first
+    assert_feedback_and_rules(second)
+
+
+def test_t08_a_malformed_verdict_fails_the_spines_node_runner(tmp_path, monkeypatch, capsys):
+    spine = SpineRound(tmp_path, ROUNDS["UC-5"])
+    code, out, err = spine.gate(monkeypatch, capsys)
+    assert code == 1 and out.strip() == ""
+    assert run_mod.FAILURE_MARKER in err
+    assert (f"GuardVerdictError: Guardrail verdicts unreadable (1 of 2): {SLUG_A}: malformed: not one "
+            "JSON object") in err.split(run_mod.FAILURE_MARKER, 1)[1]
+
+
 # ── T-9 protection ───────────────────────────────────────────────────────────
 
 
@@ -864,3 +1177,189 @@ def test_t10_the_spine_accepts_the_lowered_stage(tmp_path, name):
                           capture_output=True, text=True, cwd=REPO_ROOT, timeout=120)
     assert done.returncode == 0, done.stderr[-2000:]
     assert json.loads(done.stdout.strip().splitlines()[-1]) == []
+
+
+# ── T-12 non-dsh backend ─────────────────────────────────────────────────────
+
+
+def contract_outputs(prompt: str) -> list[str]:
+    """The output paths the execution contract in ``prompt`` names (`agent_delivery`)."""
+    block = prompt.split(agent_delivery.CONTRACT_START, 1)[1].split(agent_delivery.CONTRACT_END, 1)[0]
+    return json.loads(block[block.index("\n{") + 1:])["outputs"]
+
+
+class Writing:
+    """A scripted walker client on the ``claude_code`` backend (not a `DshModelClient`, so
+    the walker runs fork peers one at a time): nothing is captured from its reply, so it
+    writes each step's declared outputs itself, with that step's answer, at the paths the
+    prompt's execution contract names -- except a step in ``replies_only``, which only
+    replies."""
+
+    def __init__(self, answers: dict[str, str], replies_only: tuple[str, ...] = (),
+                 node: str = "", calls: list[str] | None = None):
+        self.answers, self.replies_only, self.node = answers, replies_only, node
+        self.calls = [] if calls is None else calls
+
+    def for_node(self, node_id: str, role: str | None = None) -> Writing:
+        return Writing(self.answers, self.replies_only, node_id, self.calls)
+
+    def with_tool_policy(self, policy: str) -> Writing:
+        return self
+
+    def with_wall(self, seconds: Any) -> Writing:
+        return self
+
+    def route(self) -> dict[str, Any]:
+        return {"worker_backend": "claude_code"}
+
+    def complete(self, prompt: str, *, system: str = "", workdir: Path | None = None, **_: Any) -> str:
+        self.calls.append(self.node)
+        answer = self.answers[self.node]
+        if self.node not in self.replies_only:
+            for path in map(Path, contract_outputs(prompt)):
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(answer)
+        return answer
+
+
+def test_t12_checkers_on_a_non_dsh_backend_write_their_own_verdicts_and_the_round_passes(tmp_path):
+    graph, stage = toy()
+    client = Writing({"draft": "Status: ready", stage.checkers[0]: PASS_A,
+                      stage.checkers[1]: PASS_B, "publish": "Published."})
+    result, walker = walk(graph, tmp_path / "run", client)
+    assert result.exit_ok, result.error
+    assert gate_visits(walker, stage) == [("proceed", False)]
+    assert client.calls == ["draft", *stage.checkers, "publish"]
+    for verdict, text in zip(stage.verdicts, (PASS_A, PASS_B)):
+        assert (tmp_path / "run" / verdict).read_text() == text
+
+
+def test_t12_a_checker_that_only_replies_on_a_non_dsh_backend_fails_the_run_before_the_gate(tmp_path):
+    graph, stage = toy()
+    client = Writing({"draft": "Status: ready", stage.checkers[0]: PASS_A,
+                      stage.checkers[1]: PASS_B, "publish": "Published."},
+                     replies_only=(stage.checkers[0],))
+    result, walker = walk(graph, tmp_path / "run", client)
+    assert not result.exit_ok and not result.halted
+    assert (f"agent {stage.checkers[0]!r} did not deliver required outputs: {stage.verdicts[0]}"
+            in str(result.error))
+    assert not (tmp_path / "run" / stage.verdicts[0]).exists()  # its reply was not captured
+    assert gate_visits(walker, stage) == [] and result.gate_verdicts == {}
+    assert client.calls.count("draft") == 1 and "publish" not in client.calls
+
+
+# ── T-13 spine routing ───────────────────────────────────────────────────────
+
+
+def drain(graph: nn.Graph, run: Path, tmp_path: Path, dsh: Scripted
+          ) -> tuple[subprocess.CompletedProcess[str], dict[str, Any]]:
+    """Lower ``graph`` with dispatched workers, as a run on DSH does, and drive it through
+    the real spine drain, as `test_crashed_step_retry.py` does; return the drain's process
+    and the run's recorded status (``spine-status.json``, as `test_loop_exhaustion.py`
+    reads it)."""
+    run.mkdir(parents=True, exist_ok=True)
+    state = {"graph": graph.to_state()}
+    lowering.write_declarations(state, run)
+
+    def dispatched(workflow: Any) -> Any:
+        return workers.lower_workflow(workflow, tmp_path / f"specs-{run.name}", dsh.client().context(),
+                                      lowering.node_declarations(state))
+
+    graph_path, _ = lowering.write_mode_graph(state, tmp_path / f"graphs-{run.name}", name="guard",
+                                              transform=dispatched)
+    responses = tmp_path / f"responses-{run.name}.json"
+    responses.write_text("{}")
+    env = {key: value for key, value in os.environ.items() if key != "REFACTORY_WORKER_CONTEXT"}
+    env.update(REFACTORY_WORKDIR=str(run), PYTHONPATH=str(HERE),
+               PATH=f"{PYTHON_BIN}:{env.get('PATH', '')}")
+    done = subprocess.run(
+        [str(NODE), "--import", "tsx/esm", str(DRAIN_AGENT), str(graph_path), str(run),
+         f"{PYTHON_BIN}/python", "60000", str(responses)],
+        capture_output=True, text=True, cwd=str(REPO_ROOT), timeout=300, env=env)
+    status_file = run / ".refactory" / "spine-status.json"
+    return done, json.loads(status_file.read_text()) if status_file.exists() else {}
+
+
+def drained(done: subprocess.CompletedProcess[str]) -> str:
+    """The drain's output, for a failed assertion's message."""
+    return f"rc={done.returncode}\nstdout: {done.stdout[-2000:]}\nstderr: {done.stderr[-3000:]}"
+
+
+@needs_spine
+@pytest.mark.parametrize("case", ["UC-2", "UC-3", "UC-4", "UC-5"])
+def test_t13_the_stage_routes_on_the_real_spine(tmp_path, case):
+    graph, stage = toy()
+    dsh = Scripted(tmp_path / "dsh", ROUNDS[case])
+    done, status = drain(graph, tmp_path / "spine", tmp_path, dsh)
+    last = (done.stdout.strip().splitlines() or [""])[-1]
+    if case in ("UC-2", "UC-3"):
+        assert (done.returncode, last, status.get("status")) == (0, '{"status":"done"}', "done"), drained(done)
+        rounds = 1 if case == "UC-2" else 2
+        assert dsh.counts() == [rounds, rounds, rounds, 1]
+        if case == "UC-3":
+            assert_feedback_and_rules(dsh.calls(DRAFT)[1])
+    elif case == "UC-4":
+        # A halted spine still reports done; its status says halted.
+        assert (done.returncode, last, status.get("status")) == (0, '{"status":"done"}', "halted"), drained(done)
+        assert dsh.counts() == [3, 3, 3, 0]
+    else:
+        assert (done.returncode, last) == (1, '{"status":"failed"}'), drained(done)
+        failure = status["last_failure"]
+        assert failure["node"] == stage.gate
+        assert "GuardVerdictError" in failure["error"] and SLUG_A in failure["error"]
+        assert dsh.counts() == [1, 1, 1, 0]
+
+
+# ── T-14 data pass ───────────────────────────────────────────────────────────
+
+
+def in_a_pass() -> tuple[nn.Graph, GuardStage]:
+    """UC-16: the toy stage inside a data pass over items 1 and 2, one at a time, as
+    `r2_structure.py` shapes it; the data node declares the item and ``item_scores``, as
+    `test_crashed_step_retry.py`'s does, without its task."""
+    graph = nn.Graph()
+    graph.add(nn.Node("items", "data", subgraph_entry="draft", subgraph_exit="done",
+                      inline_items=({"id": "1"}, {"id": "2"}), writes=(CURRENT_ITEM,),
+                      produces=("item_scores",), parallelism=1))
+    graph.add(nn.Node("draft", "agent", prompt_template=DRAFT, writes=("draft.md",)))
+    graph.add(nn.Node("done", "op", call=LOOP_END_CALL, score_effect="none"))
+    graph.add(nn.Node("after", "op", call=LOOP_END_CALL, score_effect="none"))
+    graph.connect("items", "after")
+    stage = wire_guards(graph, agent="draft", then="done", guards=[Guard(RULE_A), Guard(RULE_B)],
+                        max_iterations=2)
+    return graph, stage
+
+
+#: Per-call plans that single out item 2 (items run in order, so a key's second call is
+#: item 2's first): its A verdict is malformed, or its B verdict violated in every round;
+#: what item 2's error names; how many times item 2's agent runs.
+IN_A_PASS = {
+    "malformed": (plan(a=(PASS_A, MALFORMED["prose"])), "GuardVerdictError", 1),
+    "exhausted": (plan(b=(PASS_B, VIOLATED_B)), "fail_item", 3),
+}
+
+
+@pytest.mark.parametrize("case", list(IN_A_PASS))
+@pytest.mark.parametrize("runtime", ["walker", pytest.param("spine", marks=needs_spine)])
+def test_t14_inside_a_data_pass_a_guard_failure_ends_only_its_item(tmp_path, runtime, case):
+    graph, stage = in_a_pass()
+    answers, names, rounds = IN_A_PASS[case]
+    dsh = Scripted(tmp_path / "dsh", answers)
+    run = tmp_path / runtime
+    if runtime == "walker":
+        result, _walker = walk(graph, run, dsh.client())
+        assert result.exit_ok and not result.halted, result.error
+    else:
+        # The exit code alone does not tell a halt apart: the status does.
+        done, status = drain(graph, run, tmp_path, dsh)
+        assert (done.returncode, status.get("status")) == (0, "done"), drained(done)
+        lowered = lowering.to_workflow({"graph": graph.to_state()}).nodes[stage.gate]
+        assert lowered.on_exhausted == "fail_item"
+    records = json.loads((run / "facts.json").read_text())["item_scores"]
+    # A pass with no task records only failed items: item 2's, and not item 1's.
+    assert [(record["id"], record["passed"]) for record in records] == [("2", False)]
+    assert names in records[0]["error_text"]
+    if case == "malformed":
+        assert records[0]["error_text"].startswith(f"{stage.gate}: GuardVerdictError")
+    assert [len(dsh.calls(key, item="1")) for key in (DRAFT, KEY_A, KEY_B)] == [1, 1, 1]
+    assert len(dsh.calls(DRAFT, item="2")) == rounds
