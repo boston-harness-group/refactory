@@ -2,6 +2,11 @@
 
 Each release lists what changed, and the behaviour changes a user would notice. Release candidates are measured on a fresh clone before they are tagged (the README's commands, plus the outer-loop runs in its Results table).
 
+## Unreleased
+
+### Restored
+- **The `v1/` tree (remote-factory) is back on main**, byte for byte as it was before #856 removed it. Its release builds and pull requests work from main again. Refactory does not import it.
+
 ## v0.6.1 — 2026-12-14
 
 ### Fixed
