@@ -829,6 +829,8 @@ class StructureStep(Loop):
     name = "structure_step"
     requires_model = True
     normal_ends = ("epochs", "structure_complete")
+    #: Its result is the kept candidates, not a winner: reaching its end is success.
+    names_winner = False
     accepted_options: tuple[str, ...] | None = ("variants", "removals")
     _variants: int = 3
     _removals: int = 1

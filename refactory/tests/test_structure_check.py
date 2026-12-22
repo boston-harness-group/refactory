@@ -850,6 +850,37 @@ def test_structure_step_runs_no_post_training_evaluation_under_a_val_gate(
     assert called == []
 
 
+def _gated_structure_run(tmp_path, monkeypatch, strategy=None):
+    """A structure step whose ranking is empty, as under the val gate on the lab (its
+    kept candidates are smoked, never gated): it names no winner."""
+    from combo_mode import Combo
+    from test_loop import _patch_mode
+    from refactory_dsh.strategies import StructureStep
+
+    if strategy is not None:
+        monkeypatch.setattr(StructureStep, "strategy", strategy)
+    monkeypatch.setattr(StructureStep, "leaderboard", lambda self, limit=None: [])
+    loop = _combo_loop(tmp_path, variants=1, removals=0,
+                       model=StructureModel([[AGENT_INSERT]]), run=False)
+    with _patch_mode(Combo):
+        loop.run()
+    return json.loads((loop.root / "report.json").read_text())
+
+
+def test_a_structure_step_that_reaches_its_end_succeeds(tmp_path, monkeypatch):
+    """It hands on kept candidates, not a winner: `refactory optimize` exits 0."""
+    report = _gated_structure_run(tmp_path, monkeypatch)
+    assert report["best"] is None
+    assert report["exit_ok"] is True and report["error"] is None, report["error"]
+
+
+def test_a_structure_step_that_ends_elsewhere_fails(tmp_path, monkeypatch):
+    report = _gated_structure_run(tmp_path, monkeypatch,
+                                  strategy=lambda self, run: run.stop("budget_cut"))
+    assert report["exit_ok"] is False
+    assert "budget_cut" in report["error"]
+
+
 def test_no_legal_removal_is_decided_in_code(tmp_path):
     """With every step protected, no removal is asked for and the state says so;
     without, a removal is legal."""

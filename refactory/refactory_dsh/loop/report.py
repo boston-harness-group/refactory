@@ -779,10 +779,14 @@ class _ReportMixin:
         # G32: a run whose every proposal round failed is not a success.
         proposer = self._proposer_health()
 
+        # A strategy whose job is not to name a winner (the structure step, which hands
+        # its kept candidates to later runs) succeeds by reaching its normal end.
+        names_winner = getattr(self, "names_winner", True)
         exit_ok = (
-            best is not None and audit.get("winner") == best.id
-            and audit.get("status") in ("measured", "not_applicable", "unmeasured")
-            and not audit.get("overfit")
+            (best is not None and audit.get("winner") == best.id
+             and audit.get("status") in ("measured", "not_applicable", "unmeasured")
+             and not audit.get("overfit")
+             if names_winner else self.bound in self.normal_ends)
             and not proposer.get("all_failed")
             and strategy_error is None
         )
@@ -797,6 +801,8 @@ class _ReportMixin:
                 None if exit_ok else
                 strategy_error if strategy_error else
                 proposer.get("finding", "every optimizer call failed") if proposer.get("all_failed") else
+                f"the search ended on {self.bound or 'no bound'}, not a normal end"
+                if not names_winner else
                 NO_FEASIBLE if unmet else
                 "no successfully evaluated candidate is eligible to win" if best is None else
                 f"the winner overfit ({_holdout_line(audit)})" if audit.get("overfit") else

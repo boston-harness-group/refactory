@@ -43,6 +43,8 @@ def _tuned(run: Path, *, val: dict[str, float], test: dict[str, float], seed: in
     ]
     _write(run, events, {"mode": "m/x", "seed": seed, **(config or {})})
     (run / "reroll.json").write_text(json.dumps({"item_scores": val}))
+    # As on the lab: a project folder outside git records no commit.
+    (run / "report.json").write_text(json.dumps({"run_record": {"git": {"commit": None}}}))
     return run
 
 
@@ -84,11 +86,19 @@ def test_a_seed_that_won_takes_its_baseline_roll(tmp_path):
 def test_the_commit_guard_is_lifted_only_for_a_run_without_a_commit(tmp_path):
     run = tmp_path / "r"
     run.mkdir()
-    assert stk.unguarded(run) == ["--force"]
+    assert stk.unguarded(run) == []  # no report: unknown, the guard decides
     (run / "report.json").write_text(json.dumps({"run_record": {"git": {"commit": None}}}))
     assert stk.unguarded(run) == ["--force"]
     (run / "report.json").write_text(json.dumps({"run_record": {"git": {"commit": "abc"}}}))
     assert stk.unguarded(run) == []
+
+
+def test_best_test_reads_the_first_test_pass(tmp_path):
+    run = _tuned(tmp_path / "r", val={"a": 1.0}, test={"c": 1.0})
+    with (run / "journal.jsonl").open("a") as f:
+        f.write(json.dumps({"event": "part_result", "id": "w", "part": "test",
+                            "result": {"item_scores": [["c", 0.0, 1]]}}) + "\n")
+    assert stk.best_test_items(run) == {"c": 1.0}
 
 
 def test_the_chart_csv_equals_the_journal_checkpoints(tmp_path):
@@ -124,14 +134,19 @@ def test_tuning_runs_with_different_settings_are_refused(tmp_path):
         stk.check_identical_settings([a, c])
 
 
-def _profile(mode: str, *, routing: str = "r1", epochs: int = 6) -> dict:
+def _profile(mode: str, *, routing: str = "r1", epochs: int = 6, inputs: str = "x",
+             contract: str = "c", task: str = "t") -> dict:
     """A resolved profile shaped as `profiles.resolve` writes it (lab run, 12-22)."""
     return {"schema_version": 1, "profile": "p", "mode": mode, "context_hash": f"h-{mode}",
             "settings": {"epochs": epochs}, "worker_configuration": {"model": "m"},
+            "contract": contract,
             "evaluation_context": {"mode": mode, "seed_state": f"s-{mode}",
                                    "implementation": f"i-{mode}",
-                                   "dependencies": {"snippet": f"d-{mode}"} if "c1" in mode else {},
-                                   "routing": routing, "inputs": "x", "settings": {"epochs": epochs}}}
+                                   "dependencies": {"task:pkg": task,
+                                                    **({"snippet": f"d-{mode}"}
+                                                       if "c1" in mode else {})},
+                                   "routing": routing, "inputs": inputs, "contract": contract,
+                                   "settings": {"epochs": epochs}}}
 
 
 def test_branches_tuning_different_packages_share_settings(tmp_path):
@@ -141,7 +156,8 @@ def test_branches_tuning_different_packages_share_settings(tmp_path):
     stk.check_identical_settings(runs)  # only what describes each package differs
 
 
-@pytest.mark.parametrize("changed", [{"routing": "r2"}, {"epochs": 5}])
+@pytest.mark.parametrize("changed", [{"routing": "r2"}, {"epochs": 5}, {"inputs": "y"},
+                                     {"contract": "d"}, {"task": "t2"}])
 def test_a_branch_tuned_with_other_settings_is_refused_despite_the_profile_exemption(
         tmp_path, changed):
     a = _tuned(tmp_path / "a", val={"a": 1.0}, test={},
@@ -213,10 +229,10 @@ class FakeCli:
 
     def __init__(self, scores: dict[str, dict[str, float]], kept: list[dict],
                  fail_final_eval: bool = False, unfinished: bool = False,
-                 structure_exit: int = 0) -> None:
+                 structure_end: str = "structure_complete") -> None:
         self.scores, self.kept, self.calls = scores, kept, []
         self.fail_final_eval, self.unfinished = fail_final_eval, unfinished
-        self.structure_exit = structure_exit
+        self.structure_end = structure_end
 
     def __call__(self, args: list[str]) -> str:
         self.calls.append(args)
@@ -230,11 +246,12 @@ class FakeCli:
                     *[{"event": "candidate", "id": k["candidate"],
                        "state": {"graph": {"nodes": {"a": {}, k["candidate"]: {}}}}}
                       for k in self.kept],
-                    {"event": "strategy_state", "state": {"kept": self.kept}},
-                    {"event": "bound", "bound": "structure_complete"}])
-                if self.structure_exit:
-                    # As the CLI does: the run ended, but it names no winner.
-                    raise SystemExit(f"refactory optimize failed ({self.structure_exit})")
+                    *([{"event": "strategy_state", "state": {
+                        "kept": self.kept, "additions_wanted": 2, "removals_wanted": 1,
+                        "additions_kept": sum(k["kind"] != "removal" for k in self.kept),
+                        "removals_kept": sum(k["kind"] == "removal" for k in self.kept)}}]
+                      if self.structure_end == "structure_complete" else []),
+                    {"event": "bound", "bound": self.structure_end}])
                 return ""
             seed = int(args[args.index("--seed") + 1]) if "--seed" in args else 0
             items = self.scores[mode]
@@ -290,12 +307,53 @@ def test_the_driver_carries_a_structure_that_beats_unchanged(tmp_path):
     assert all("--profile" in c and c[c.index("--profile") + 1] == "base-stk-tune" for c in tunes)
 
 
-def test_a_structure_step_that_ended_goes_on_although_it_exits_nonzero(tmp_path):
-    fake = FakeCli({"pkg/m": ITEMS_LOW, "stk_c1_0/m": ITEMS_HIGH},
+def test_a_structure_step_that_did_not_finish_stops_the_driver(tmp_path):
+    """Not "no structure helps": a crashed structure step saved no kept list."""
+    fake = FakeCli({"pkg/m": ITEMS_LOW},
                    kept=[{"candidate": "c0", "kind": "agent", "anchor": "insert"}],
-                   structure_exit=1)
-    report = _driver(tmp_path, fake).run()
-    assert report["cycles"][0]["carried"] == "agent_0"
+                   structure_end="CancelledError: model client closed")
+    with pytest.raises(SystemExit, match="structure step ended on 'CancelledError"):
+        _driver(tmp_path, fake).run()
+    assert not any(c[0] == "optimize" and "--strategy" not in c for c in fake.calls)
+
+
+@pytest.mark.parametrize("bounds, ended", [
+    (["patience_exhausted"], True), (["epochs"], True), (["evaluations"], True),
+    (["rollouts"], True), (["structure_complete"], True), ([], False),
+    (["CancelledError: closed"], False), (["patience_exhausted", ""], False),
+    (["", "epochs"], True)])
+def test_only_a_normal_end_counts_as_a_finished_search(tmp_path, bounds, ended):
+    run = _write(tmp_path / "r", [{"event": "bound", "bound": b} for b in bounds])
+    assert stk.search_ended(run) is ended
+
+
+def test_a_search_cut_short_is_resumed_before_test_scoring(tmp_path):
+    calls: list[list[str]] = []
+    run = _write(tmp_path / "r", [{"event": "candidate", "id": "s", "edits": []},
+                                  {"event": "bound", "bound": "CancelledError: closed"}],
+                 {"mode": "pkg/m", "seed": 0})
+    d = _driver(tmp_path, calls.append)
+    with pytest.raises(SystemExit, match="no test scores"):
+        d.finish(run)
+    assert [c[0] for c in calls] == ["optimize", "final-eval"]
+    assert "--resume" in calls[0]
+    calls.clear()
+    d.optimize("pkg/m", "p", run)
+    assert calls and "--resume" in calls[0]
+
+
+def test_the_report_says_what_the_structure_step_kept_and_a_removal_tie(tmp_path):
+    fake = FakeCli({"pkg/m": ITEMS_LOW, "stk_c1_0/m": ITEMS_LOW, "stk_c1_1/m": ITEMS_LOW},
+                   kept=[{"candidate": "c0", "kind": "agent", "anchor": "insert"},
+                         {"candidate": "c1", "kind": "removal", "anchor": "remove"}])
+    _driver(tmp_path, fake).run()
+    md = (tmp_path / "out" / "report.md").read_text()
+    assert "Structure step kept 1/2 additions and 1/1 removals" in md
+    assert "Removal removal_1: no detected loss, with 12 val items" in md
+    svg = (tmp_path / "out" / "chart.svg").read_text()
+    assert svg.count("</circle>") == 6  # re-rolled val and test, per branch
+    assert svg.count(" re-rolled val 0.") == 3 and svg.count(" test 0.") == 3
+    assert svg.count("<title>plateau stop</title>") == 3
 
 
 def test_a_search_that_fails_before_it_ends_stops_the_driver(tmp_path):
