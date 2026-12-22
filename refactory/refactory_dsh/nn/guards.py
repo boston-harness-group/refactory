@@ -66,11 +66,12 @@ files. Only on the ``dsh`` backend is a checker that left its file unwritten giv
 final reply instead, which must then be that one bare object; on ``claude_code``,
 ``codex`` and ``openshell`` an unwritten verdict fails the checker.
 
-**Failures stop the work.** A missing or malformed verdict fails the gate with a
-`GuardVerdictError` naming it, even when other guards report violations; a checker that
-fails (it crashes, times out or delivers no fresh verdict) fails the fork, and the gate is
-never visited. Either fails the run, and running out of reloops halts it. Inside a data
-pass each of these ends only that item, never its siblings or the run.
+**Failures stop the work.** A checker that crashes, times out or delivers no fresh verdict
+fails the fork before the gate runs. The gate's required reads also block it if a verdict
+file is absent. If `check` encounters a missing or malformed verdict, it raises
+`GuardVerdictError` naming it, even when other guards report violations. Running out of
+reloops halts the run. Inside a data pass each of these ends only that item, never its
+siblings or the run.
 
 **Feedback.** A reloop hands the agent the gate's reason: every violated guard with its
 fix, their evidence while space allows, and that each checker's full verdict is its file
