@@ -1,4 +1,4 @@
-"""Agent guardrails, live (INT-001 spec SD-14, UC-12): the spec's toy guard stage run on the
+"""Agent guardrails, live (``guardrails_contract.md``, SD-14 and UC-12): the toy stage runs on the
 walker with this machine's own model route, ``DshModelClient()`` (``dsh --profile headless``).
 
 Marked ``integration`` only: it runs with ``--run-integration``, keeping the real DSH home

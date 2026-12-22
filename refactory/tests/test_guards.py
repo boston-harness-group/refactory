@@ -5,7 +5,7 @@ the stage run, with a scripted ``dsh`` behind the real model client, on the walk
 spine's workers and node runner and through its real drain, on a backend that is not
 ``dsh``, and inside a data pass on both runtimes.
 
-Each test is named for the INT-001 spec's test plan: ``test_t<NN>_...``.
+The ``test_t<NN>_...`` identifiers map to ``guardrails_contract.md`` in this directory.
 """
 from __future__ import annotations
 
@@ -239,7 +239,6 @@ def test_t01_checkers_take_the_agents_inputs_outputs_and_settings():
     stage = wire_guards(graph, agent="draft", then="done", guards=[Guard(RULE_A)])
     assert graph.nodes[stage.gate].max_iterations == DEFAULT_MAX_ITERATIONS == 3
     checker = graph.nodes[stage.checkers[0]]
-    # The agent's reads, then its writes, in order, each once.
     assert checker.reads == ("brief.md", "notes.md", "draft.md")
     assert (checker.role, checker.route, checker.timeout_s) == ("writer", {"model": "m-1"}, 600)
 
@@ -1042,7 +1041,7 @@ def test_t07_a_malformed_verdict_fails_the_run_at_the_gate(tmp_path, case):
     assert not result.exit_ok and not result.halted
     assert str(result.error).startswith(
         f"{stage.gate}: GuardVerdictError: Guardrail verdicts unreadable (1 of 2): {SLUG_A}: malformed")
-    # The gate failed once: it neither proceeded nor sent the work back.
+    # A failed gate visit is recorded as (None, True).
     assert gate_visits(walker, stage) == [(None, True)] and result.gate_verdicts == {}
     assert dsh.counts() == [1, 1, 1, 0]
 
@@ -1070,7 +1069,7 @@ def test_t07_an_agent_that_produced_nothing_fails_the_run_before_any_checker(tmp
     result, walker = walk(graph, tmp_path / "run", dsh.client())
     assert not result.exit_ok and not result.halted
     assert str(result.error).startswith("draft: ") and expected in str(result.error)
-    assert [step.node for step in walker.steps] == ["draft"]  # no fork, checker or gate
+    assert [step.node for step in walker.steps] == ["draft"]
     assert dsh.counts() == [1, 0, 0, 0]
 
 
@@ -1123,7 +1122,7 @@ def test_t08_a_clean_round_proceeds_through_the_spines_node_runner(tmp_path, mon
     assert all((spine.workdir / name).is_file() for name in ("draft.md", *spine.stage.verdicts))
     code, out, err = spine.gate(monkeypatch, capsys)
     assert code == 0, err
-    assert out.strip().splitlines() == ["2 guardrail(s) clean", "proceed"]  # the reason, then the label
+    assert out.strip().splitlines() == ["2 guardrail(s) clean", "proceed"]
 
 
 def test_t08_a_violation_reloops_and_the_agents_worker_gets_the_feedback(tmp_path, monkeypatch, capsys):
