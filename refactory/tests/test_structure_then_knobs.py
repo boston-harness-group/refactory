@@ -345,11 +345,9 @@ def test_a_search_cut_short_is_resumed_before_test_scoring(tmp_path):
                                   {"event": "bound", "bound": "CancelledError: closed"}],
                  {"mode": "pkg/m", "seed": 0})
     d = _driver(tmp_path, calls.append)
-    with pytest.raises(SystemExit, match="no test scores"):
+    with pytest.raises(SystemExit, match="its search did not end; it is not test-scored"):
         d.finish(run)
-    assert [c[0] for c in calls] == ["optimize", "final-eval"]
-    assert "--resume" in calls[0]
-    calls.clear()
+    assert calls == []
     with pytest.raises(SystemExit, match="its search did not end"):
         d.optimize("pkg/m", "p", run)  # this runner ends nothing
     assert calls and "--resume" in calls[0]

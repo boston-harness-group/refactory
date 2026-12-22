@@ -403,14 +403,12 @@ class Driver:
         return run
 
     def finish(self, run: Path) -> None:
-        """A tuning run reaches test scoring: resume an unfinished search first, then
-        final-eval a finished one; a run still without test scores fails."""
+        """A finished tuning run (`optimize` saw to its end) reaches test scoring:
+        final-eval it when it has none; a run still without test scores fails."""
         if test_done(run):
             return
         if not search_ended(run):
-            mode = json.loads((run / "config.json").read_text())["mode"]
-            self.run_cli(["optimize", mode, "--project", str(self.project), "--resume",
-                          "--runs-root", str(run)])
+            raise SystemExit(f"{run}: its search did not end; it is not test-scored")
         if not test_done(run):
             self.run_cli(["final-eval", "--run", str(run), *unguarded(run)])
         if not test_done(run):
