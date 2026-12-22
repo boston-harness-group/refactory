@@ -831,6 +831,35 @@ def test_t06_the_reason_degrades_with_the_number_violated(tmp_path, length, ever
     assert evidence.endswith("…") and len(evidence) - 1 >= FIX_FLOOR and set(evidence[:-1]) == {"E"}
 
 
+@pytest.mark.parametrize("count, room", [(2, 1), (2, 2), (3, 1), (3, 2), (3, 3), (19, 1), (19, 18),
+                                         (19, 19)])
+def test_t06_evidence_that_is_only_an_ellipsis_keeps_the_reason_within_the_budget(tmp_path, count,
+                                                                                   room):
+    """Every violated guard's evidence is the one character ``…``, and the fixes, whole, leave
+    exactly ``room`` characters for the evidence texts. With less room than guards a share is
+    0, and nothing fits in 0 characters, not even ``…`` (which would read as the whole
+    evidence): the evidence is left out and the reason stays within `REASON_BUDGET`. With a
+    character each, every ``…`` is shown whole and the reason fills the budget exactly."""
+    names = [chr(ord("a") + i) for i in range(count)]
+    line = len("- a: \n")  # a slug line's prefix and newline, once for its fix, once for its evidence
+    fixes = (REASON_BUDGET - len(header(count, count)) - 1 - len(FOOTER) - 2 * count * line
+             - len("\nEvidence:") - room)
+    sizes = [fixes // count + (i < fixes % count) for i in range(count)]
+    ctx = gate_context(tmp_path, {name: verdict_text(True, "…", "F" * size)
+                                  for name, size in zip(names, sizes)})
+    reason = check(ctx).reason
+    assert len(reason) <= REASON_BUDGET
+    lines = reason.splitlines()
+    assert lines[0] == header(count, count) and lines[-1] == FOOTER
+    assert fix_lines(reason) == [(name, "F" * size) for name, size in zip(names, sizes)]
+    if room < count:
+        assert "Evidence:" not in lines
+        assert len(reason) == REASON_BUDGET - len("\nEvidence:") - count * line - room
+    else:
+        assert lines[count + 1:-1] == ["Evidence:", *(f"- {name}: …" for name in names)]
+        assert len(reason) == REASON_BUDGET
+
+
 def test_t06_the_reason_budget_fits_the_head_the_clip_keeps():
     for total in (run_mod.REASON_LIMIT + 1, 10**5, 10**6, 10**7):
         text = "R" * REASON_BUDGET + "x" * (total - REASON_BUDGET)
@@ -955,12 +984,14 @@ def gate_visits(walker: Executor, stage: GuardStage) -> list[tuple[str | None, b
 
 def assert_feedback_and_rules(prompt: str) -> None:
     """``prompt`` is the agent's after B's violation: the feedback (the reason, every
-    violated guard with its fix, its evidence, the verdict files named), then the prompt
-    with the binding block."""
+    violated guard with its fix, then its evidence, the verdict files named), then the
+    prompt with the binding block."""
     for text in (agent_delivery.FEEDBACK_HEADING, header(1, 2), f"- {SLUG_B}: {FIX}",
                  f"- {SLUG_B}: {EVIDENCE}", FOOTER, f"\n{GUARDRAILS_HEADER}\n",
                  f"- [{SLUG_A}] {RULE_A}\n", f"- [{SLUG_B}] {RULE_B}\n"):
         assert text in prompt, text
+    assert (prompt.index(f"- {SLUG_B}: {FIX}") < prompt.index("Evidence:")
+            < prompt.index(f"- {SLUG_B}: {EVIDENCE}"))
     assert prompt.index(agent_delivery.FEEDBACK_HEADING) < prompt.index(f"\n{GUARDRAILS_HEADER}\n")
 
 

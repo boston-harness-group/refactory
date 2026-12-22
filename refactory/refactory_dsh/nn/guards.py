@@ -505,14 +505,16 @@ def _one_line(text: str) -> str:
 
 
 def _cut(text: str, size: int) -> str:
-    """``text`` in at most ``size`` characters, a cut marked by a last ``…``."""
-    return text if len(text) <= size else text[:max(size - 1, 0)] + "…"
+    """``text`` in at most ``size`` characters, a cut marked by a last ``…``; cut to 0
+    characters it is empty, since even the mark would not fit."""
+    return text if len(text) <= size else (text[:size - 1] + "…" if size > 0 else "")
 
 
 def _fair(texts: list[str], space: int) -> list[str]:
     """``texts`` within ``space`` characters together: all whole when they fit, else a
     max-min fair share each -- shortest first, each at most an even share of what is left,
-    so a short text's unused share goes to the longer ones -- every cut marked ``…``."""
+    so a short text's unused share goes to the longer ones -- every cut marked ``…`` (a
+    share of 0 leaves the text empty)."""
     if sum(map(len, texts)) <= space:
         return list(texts)
     shares = [0] * len(texts)
