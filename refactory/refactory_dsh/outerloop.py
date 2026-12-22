@@ -77,6 +77,19 @@ class OuterLoopError(RuntimeError):
     """A search cannot proceed. Always names what is wrong."""
 
 
+class SearchBudgetSpent(OuterLoopError):
+    """The search's own budget (``max_rollouts``, ``max_evaluations``) refused an
+    evaluation. It ends the search, not the run: ``reason`` (``"rollouts"`` or
+    ``"evaluations"``) is the bound a strategy stops with, and the final val and test
+    scoring still runs (``Run.final_scoring``, outside those caps)."""
+
+    REASONS = ("rollouts", "evaluations")
+
+    def __init__(self, message: str, reason: str) -> None:
+        super().__init__(message)
+        self.reason = reason
+
+
 class BudgetStopped(OuterLoopError):
     """A time or token budget refused or cut an evaluation before it finished.
 
@@ -102,6 +115,14 @@ def train_batch_seed(seed: int, epoch: int, batch_idx: int = 0) -> int:
     run's own ``seed``. Used by SkillOpt and by the default loop with ``val_gate``.
     """
     return seed + epoch * 1000 + batch_idx + 1
+
+
+def _search_rollout_cap(loop: Any) -> int | None:
+    """``max_rollouts`` while the search runs; ``None`` (no cap) inside
+    ``Run.final_scoring``, whose val and test rollouts the cap never refuses."""
+    if getattr(loop, "_final_scoring", False):
+        return None
+    return getattr(loop.config, "max_rollouts", None)
 
 
 @dataclass
@@ -214,7 +235,8 @@ class Run:
         with the answer, where the mode has a train-feedback node and its Task says what
         to tell (`refactory_dsh.feedback`): SkillOpt's training rollouts.
 
-        Refused once the evaluation or rollout budget is spent, for every part.
+        Refused (``SearchBudgetSpent``) once the evaluation or rollout budget is spent,
+        for every part, except inside ``final_scoring``: the caps bound the search only.
         """
         loop = self._loop
         manifest = getattr(loop, '_parts_manifest', None)
@@ -222,17 +244,17 @@ class Run:
             raise OuterLoopError(f"unknown part {part!r}; expected 'train', 'val' or 'test'")
         if gold_feedback and part != "train":
             raise OuterLoopError(f"gold feedback is for train evaluations only, not {part!r}")
-        max_rollouts = getattr(loop.config, "max_rollouts", None)
+        max_rollouts = _search_rollout_cap(loop)
         if max_rollouts is not None and loop.rollouts >= max_rollouts:
-            raise OuterLoopError(
+            raise SearchBudgetSpent(
                 f"the rollout budget is spent ({loop.rollouts} of {max_rollouts}); "
-                "a strategy must ask budget_left() before evaluating"
+                "a strategy must ask budget_left() before evaluating", "rollouts"
             )
         if part == "train":
             if loop.evaluations >= loop.config.max_evaluations:
-                raise OuterLoopError(
+                raise SearchBudgetSpent(
                     "the evaluation budget is spent; a strategy must ask budget_left() "
-                    "before evaluating"
+                    "before evaluating", "evaluations"
                 )
             if items is not None:
                 if manifest is not None:
@@ -277,7 +299,9 @@ class Run:
     def final_scoring(self) -> Iterator[None]:
         """Score inside it in the budget's ``final_validation`` phase: the end-of-run
         val and test scoring (``FinalEvaluation``) may spend ``validation_reserve_s``
-        and ``validation_reserve_tokens``, which the search's own work leaves alone."""
+        and ``validation_reserve_tokens``, which the search's own work leaves alone.
+        ``max_rollouts`` caps the search only: rollouts scored inside it still count
+        toward ``rollouts`` but are never refused by the cap."""
         loop = self._loop
         before = getattr(loop, "_final_scoring", False)
         loop._final_scoring = True  # noqa: SLF001 - the harness owns the budget phase
@@ -412,18 +436,18 @@ class Run:
                     total_rollouts += 1
 
         with loop._state_lock:
-            max_rollouts = getattr(loop.config, "max_rollouts", None)
+            max_rollouts = _search_rollout_cap(loop)
             if train_count > 0:
                 if loop.evaluations + train_count > loop.config.max_evaluations:
-                    raise OuterLoopError(
+                    raise SearchBudgetSpent(
                         "the evaluation budget is spent; a strategy must ask budget_left() "
-                        "before evaluating"
+                        "before evaluating", "evaluations"
                     )
             if max_rollouts is not None:
                 if loop.rollouts + total_rollouts > max_rollouts:
-                    raise OuterLoopError(
+                    raise SearchBudgetSpent(
                         f"the rollout budget is spent ({loop.rollouts} of {max_rollouts}); "
-                        "a strategy must ask budget_left() before evaluating"
+                        "a strategy must ask budget_left() before evaluating", "rollouts"
                     )
             # Pre-increment evaluations for train requests so concurrent
             # budget_left() calls see the reservation.

@@ -4248,3 +4248,15 @@ def test_only_the_train_rollout_asks_for_gold_feedback(tmp_path, monkeypatch):
     assert {flag for part, sampled, flag in asked if part != "train" or sampled} <= {False}
     assert any(part != "train" for part, _f in written)
     assert all(part == "train" for part, flag in written if flag)
+
+
+@pytest.mark.parametrize("cap", [10, 20, 30])
+def test_a_spent_rollout_cap_ends_training_and_still_scores_test(tmp_path, cap):
+    """``max_rollouts`` caps SkillOpt's training, not its final scoring: a rollout the
+    cap refuses (``SearchBudgetSpent``) ends training on ``rollouts`` instead of
+    raising out of the run, and the final evaluation still scores test."""
+    parts = _write_parts(tmp_path / "parts", test=True)
+    _strategy, report = _run_loop(tmp_path, config_overrides={
+        "max_rollouts": cap, "parts_manifest": str(parts)})
+    figures = report["strategy_report"]
+    assert figures["test_eval"] == "done", figures

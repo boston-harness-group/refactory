@@ -1051,3 +1051,15 @@ def test_writeback_fallback_is_recorded_in_adopted_json(finished_run, tmp_path, 
     assert "writeback" in adopted, ".adopted.json must record the writeback outcome"
     assert adopted["writeback"]["minimal"] is False
     assert "reason" in adopted["writeback"]
+
+
+def test_adopt_passes_the_winners_score_basis_on(finished_run, tmp_path, monkeypatch):
+    """A gated winner's score is its val score (``score_basis: "val"``): ``adopt`` passes
+    that on, so ``refactory adopt``'s line sets it beside the seed's val score."""
+    from refactory_dsh import adopt as adopt_module
+
+    picked = adopt_module.best
+    monkeypatch.setattr(adopt_module, "best",
+                        lambda root, *a, **k: {**picked(root, *a, **k), "score_basis": "val"})
+    result = adopt(finished_run, as_name="adopted_basis", project=tmp_path)
+    assert result["score_basis"] == "val"

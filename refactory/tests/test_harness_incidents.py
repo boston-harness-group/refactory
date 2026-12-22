@@ -584,6 +584,22 @@ def test_a_rerun_never_takes_the_run_past_its_rollout_budget(tmp_path):
     assert entry["reran"] == 0 and entry["not_scored"] == ["t2"], entry
 
 
+def test_the_final_scoring_reruns_an_incident_past_the_search_cap(tmp_path):
+    """The same spent cap inside the final scoring (``Run.final_scoring``): the cap is the
+    search's, so the incident is run again rather than left out."""
+    dsh = Dsh(tmp_path / "dsh")
+    dsh.plan({"/t2_&level 5.": "GRADER_DOWN", "level": "right"})
+    with _patch_mode(Probe):
+        loop = _interrupted_loop(tmp_path, dsh, [[]], max_rollouts=8)  # type: ignore[arg-type]
+        loop._final_scoring = True  # as inside ``Run.final_scoring``
+        try:
+            loop.run()
+        except Exception:  # noqa: BLE001 - the record stands
+            pass
+    entry = _incidents(loop, "train")[0]
+    assert entry["reran"] >= 1, entry
+
+
 def test_an_unstarted_sandbox_is_the_one_harness_incident_class():
     """`snippet.SandboxUnavailable` (and `NoSandbox`) is a `model.HarnessIncident`, so its
     text crossing a process is known by its class name (`model.HARNESS_INCIDENT_CLASSES`)."""

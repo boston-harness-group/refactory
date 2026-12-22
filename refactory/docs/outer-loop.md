@@ -285,7 +285,8 @@ val score. `selection` says how it selects:
   reruns, a val result already held for the child (a resumed run), another candidate
   still waiting for a gate decision (a resumed run), a parts manifest with no val, or a
   model client other than `DshModelClient` (whose calls leave no worker receipt to tell
-  the two runs' spend apart). The report's headline compares the seed's val checkpoint (`seed_val`,
+  the two runs' spend apart). Under every selection the report's headline, and the last line
+  `refactory optimize` prints, compare the seed's val score (`seed_val`,
   `n/a` when it has none) with the winner's (`best_score`), and the seed's train score
   (`seed_score`) with the winner's (`best_train_score`), said to be on different samples
   when `train_minibatch` scored them on different epochs' items.
@@ -457,9 +458,11 @@ rollouts, tokens, wall-clock). The SkillOpt strategy keeps its own gate.
   candidate on test with `seed`; a best or final that is the seed reuses the seed's
   test score (one rollout, its delta exactly 0), as a final that is the best reuses the
   best's. Before this, a seed that won was rolled out twice and its delta was rollout
-  noise. A run that ends on a spent evaluation, rollout, time or
-  token budget, or a person's stop, scores neither the last proposals nor the test part,
-  as SkillOpt; the report keeps the real stop reason (a spent budget wins over an early
+  noise. A run whose search spends its evaluation or rollout budget (`max_evaluations`,
+  `max_rollouts`) still runs the final evaluation, outside those caps: they bound the
+  search, not its scoring. The proposals the budget left unscored stay unscored. A run
+  that ends on a spent time or token budget with no validation reserve scores neither the
+  last proposals nor the test part, as SkillOpt; the report keeps the real stop reason (a spent budget wins over an early
   stop in the same epoch) and says why it skipped. The report's `strategy_report`
   holds `final_selection`, `baseline_test`, `best_test`, `final_test` and the two deltas
   (`test_eval` says `done`, `skipped` or `incomplete`, and `test_eval_reason` why). The
@@ -578,7 +581,8 @@ recovered, or NOT SCORED), `report.json` `harness_incidents` (each evaluation's 
 those recovered and those not scored) and a line in `report.md`, and the request's "Item
 results" ("N item(s) (...) had a harness incident and are not scored"; listed once, read
 as no failure, as a harness timeout below). The seed cache does not replay an evaluation
-with one. Each rerun item is a rollout (none past `max_rollouts`), and its tokens and cost
+with one. Each rerun item is a rollout (none past `max_rollouts` during the search; the
+final val and test scoring is outside that cap), and its tokens and cost
 are its trial's. A mode with no `item_scores` fact keeps its incidents in its score, and
 the run warns once (`harness_incident_kept`); the request says each such item once as a
 harness incident the mode keeps, never as a harness timeout. A rerun never takes the run
@@ -1999,10 +2003,10 @@ through `FinalEvaluation` as SkillOpt is (`eval_test`, on by default). The repor
   - `--max-evaluations` (64 by default) counts evaluations, about two per iteration.
     The run warns at the start when that limit would end the search first.
   - The report's `stopped_by` names the budget that ended the search.
-  - Refactory refuses every rollout, test included, once `--max-rollouts` is spent. To
-    keep headroom for the test rollouts, set `max_metric_calls` below it: twice the test
-    part's size, plus a val rollout for the overshoot. Without that headroom the test
-    phase ends `incomplete`, as SkillOpt's does.
+  - `--max-rollouts` caps the search only: once it is spent Refactory refuses the
+    search's rollouts, but the final val and test scoring still runs, outside the cap
+    (its rollouts count in `rollouts`). For a hard total, lower the cap by twice the test
+    part's size plus a val rollout.
 - **Options.** The other options are GEPA's own, with GEPA's defaults:
   - `seed` (the run's `--seed`; GEPA's default is 0)
   - `reflection_minibatch_size` (3)

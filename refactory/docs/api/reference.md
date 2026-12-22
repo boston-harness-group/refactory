@@ -492,6 +492,7 @@ The two extension points: what proposes, and what runs the search.
 | class | `OuterLoopError` | `` |
 | class | `RoundStopped` | `(accepted: 'list[Any]', rejected: 'list[Any]', error: 'Exception') -> 'None'` |
 | class | `Run` | `(_loop: 'Any', log_lines: 'list[str]' = <factory>, stopped: 'str \| None' = None) -> None` |
+| class | `SearchBudgetSpent` | `(message: 'str', reason: 'str') -> 'None'` |
 | class | `ValidationGate` | `(*, seed: 'int \| None' = None) -> 'None'` |
 | class | `Verdict` | `(accepted: 'bool', score: 'float', cached: 'bool', incumbent: 'float', best: 'bool') -> None` |
 | function | `run_strategy` | `(loop: 'Any') -> 'dict[str, Any]'` |
@@ -504,6 +505,7 @@ The two extension points: what proposes, and what runs the search.
 - **`OuterLoopError`** — A search cannot proceed. Always names what is wrong.
 - **`RoundStopped`** — A rollout refused part way through :meth:`ValidationGate.judge_round`: the
 - **`Run`** — Everything a search strategy is built from.
+- **`SearchBudgetSpent`** — The search's own budget (``max_rollouts``, ``max_evaluations``) refused an
 - **`ValidationGate`** — Accept a candidate only on a strict val improvement, and keep the best on val.
 - **`Verdict`** — What :meth:`ValidationGate.judge` decided about one candidate.
 - **`run_strategy`** — Run an outer loop and return its report, with the bound it stopped for.
@@ -1210,6 +1212,7 @@ Driving a run from a GUI: the catalogue, a live run, and what it produced.
 | kind | name | signature |
 |---|---|---|
 | class | `ConsoleError` | `` |
+| function | `adopted_line` | `(payload: 'dict[str, Any]', report: 'dict[str, Any]') -> 'str'` |
 | function | `artifacts` | `(run_root: 'Path', *, contents: 'bool' = False) -> 'dict[str, Any]'` |
 | function | `candidate` | `(run_root: 'Path', candidate_id: 'str') -> 'dict[str, Any]'` |
 | function | `catalogue` | `(*, project: 'Path \| None' = None) -> 'list[dict[str, Any]]'` |
@@ -1229,6 +1232,7 @@ Driving a run from a GUI: the catalogue, a live run, and what it produced.
 | function | `stop` | `(run_root: 'Path') -> 'dict[str, Any]'` |
 
 - **`ConsoleError`** — The request cannot be served, and why.
+- **`adopted_line`** — The one line ``refactory adopt`` prints: the winner's score against the seed's, on
 - **`artifacts`** — What the run left, and — when asked — what is in it.
 - **`candidate`** — One candidate, with what it changed against the parent it came from.
 - **`catalogue`** — Every mode a run can be started from, with the surface it exposes.

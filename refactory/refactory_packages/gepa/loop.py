@@ -51,11 +51,11 @@ Mapping to refactory:
   would eat into them ends the search instead. ``max_evaluations`` (64 by default)
   counts ``Run.evaluate`` calls, about two per iteration; the run warns at the start
   when it would bind first, and the report's ``stopped_by`` says which budget did.
-- Refactory refuses every rollout, test included, once ``max_rollouts`` is spent, so
-  a search that spends it leaves the test phase ``incomplete`` (SkillOpt's too). Set
-  ``max_metric_calls`` below ``max_rollouts`` to keep headroom for test: twice the test
-  part's size (the seed and the result; once when the seed is the result), plus a
-  minibatch or a val rollout for the last iteration's overshoot.
+- ``max_rollouts`` caps the search only: once it is spent Refactory refuses the
+  search's rollouts, but the final val and test scoring still runs outside the cap
+  (``Run.final_scoring``; its rollouts count). For a hard total, lower the cap by twice
+  the test part's size (the seed and the result; once when the seed is the result),
+  plus a minibatch or a val rollout for the last iteration's overshoot.
 
 Defaults (``api.py:46-103``):
   - seed = the run's ``--seed``    (GEPA's is 0, ``api.py:94``; the ``seed`` option sets it)

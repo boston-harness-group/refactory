@@ -977,8 +977,22 @@ def test_the_rescore_only_starts_where_the_rollout_budget_holds_it(tmp_path, mon
     children, train and val, and it (12 + 2 x 12 + 8 = 44), so it never crowds out a
     child's scoring or judging, and the run never spends past the cap or past what it
     spends without the re-score; without room it spends exactly the same."""
-    from refactory_dsh.loop import Loop
+    from contextlib import contextmanager
 
+    from refactory_dsh.loop import Loop
+    from refactory_dsh.outerloop import Run
+
+    # The search's own rollouts: the final scoring runs outside ``max_rollouts``.
+    searched: dict[Path, int] = {}
+    scoring = Run.final_scoring
+
+    @contextmanager
+    def final_scoring(self):  # type: ignore[no-untyped-def]
+        searched.setdefault(self._loop.root, self._loop.rollouts)
+        with scoring(self):
+            yield
+
+    monkeypatch.setattr(Run, "final_scoring", final_scoring)
     loop, rescores = _rescore_run(tmp_path / "with", monkeypatch, [[(5, 7), (5, 6)], []],
                                   max_rollouts=cap, max_concurrent_evaluations=3,
                                   max_evaluations=60)
@@ -986,12 +1000,13 @@ def test_the_rescore_only_starts_where_the_rollout_budget_holds_it(tmp_path, mon
     baseline, none = _rescore_run(tmp_path / "without", monkeypatch, [[(5, 7), (5, 6)], []],
                                   max_rollouts=cap, max_concurrent_evaluations=3,
                                   max_evaluations=60)
+    spent, spent_without = (searched.get(run.root, run.rollouts) for run in (loop, baseline))
     assert none == []
     assert bool(rescores) == (12 + 2 * 12 + 8 <= cap), (cap, rescores)
     if rescores:
-        assert loop.rollouts <= max(cap, baseline.rollouts)
+        assert spent <= max(cap, spent_without)
     else:
-        assert loop.rollouts == baseline.rollouts
+        assert spent == spent_without
     assert loop._gate_rejected == baseline._gate_rejected, "the same children judged"
 
 
