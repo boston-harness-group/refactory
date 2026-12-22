@@ -44,7 +44,8 @@ def _tuned(run: Path, *, val: dict[str, float], test: dict[str, float], seed: in
     _write(run, events, {"mode": "m/x", "seed": seed, **(config or {})})
     (run / "reroll.json").write_text(json.dumps({"item_scores": val}))
     # As on the lab: a project folder outside git records no commit.
-    (run / "report.json").write_text(json.dumps({"run_record": {"git": {"commit": None}}}))
+    (run / "report.json").write_text(json.dumps({"exit_ok": True, "error": None,
+                                                 "run_record": {"git": {"commit": None}}}))
     return run
 
 
@@ -229,10 +230,10 @@ class FakeCli:
 
     def __init__(self, scores: dict[str, dict[str, float]], kept: list[dict],
                  fail_final_eval: bool = False, unfinished: bool = False,
-                 structure_end: str = "structure_complete") -> None:
+                 structure_end: str = "structure_complete", save_state: bool = True) -> None:
         self.scores, self.kept, self.calls = scores, kept, []
         self.fail_final_eval, self.unfinished = fail_final_eval, unfinished
-        self.structure_end = structure_end
+        self.structure_end, self.save_state = structure_end, save_state
 
     def __call__(self, args: list[str]) -> str:
         self.calls.append(args)
@@ -250,15 +251,20 @@ class FakeCli:
                         "kept": self.kept, "additions_wanted": 2, "removals_wanted": 1,
                         "additions_kept": sum(k["kind"] != "removal" for k in self.kept),
                         "removals_kept": sum(k["kind"] == "removal" for k in self.kept)}}]
-                      if self.structure_end == "structure_complete" else []),
+                      if self.structure_end == "structure_complete" and self.save_state else []),
                     {"event": "bound", "bound": self.structure_end}])
+                ok = self.structure_end == "structure_complete"
+                (run / "report.json").write_text(json.dumps(
+                    {"exit_ok": ok, "error": None if ok else self.structure_end}))
+                if not ok:  # as the CLI does
+                    raise SystemExit("refactory optimize failed (1)")
                 return ""
             seed = int(args[args.index("--seed") + 1]) if "--seed" in args else 0
             items = self.scores[mode]
             if self.unfinished and not (run / "journal.jsonl").is_file():
                 _write(run, [{"event": "candidate", "id": "s", "edits": []}],
                        {"mode": mode, "seed": seed})
-                return ""
+                raise SystemExit("refactory optimize failed (-9)")  # killed mid-search
             _tuned(run, val=items, test=items, seed=seed, config={"mode": mode})
             (run / "reroll.json").unlink()
             if self.fail_final_eval:
@@ -312,9 +318,15 @@ def test_a_structure_step_that_did_not_finish_stops_the_driver(tmp_path):
     fake = FakeCli({"pkg/m": ITEMS_LOW},
                    kept=[{"candidate": "c0", "kind": "agent", "anchor": "insert"}],
                    structure_end="CancelledError: model client closed")
-    with pytest.raises(SystemExit, match="structure step ended on 'CancelledError"):
+    with pytest.raises(SystemExit, match="optimize failed"):
         _driver(tmp_path, fake).run()
     assert not any(c[0] == "optimize" and "--strategy" not in c for c in fake.calls)
+
+
+def test_a_structure_step_without_a_kept_list_stops_the_driver(tmp_path):
+    fake = FakeCli({"pkg/m": ITEMS_LOW}, kept=[], save_state=False)
+    with pytest.raises(SystemExit, match="saved no kept list"):
+        _driver(tmp_path, fake).run()
 
 
 @pytest.mark.parametrize("bounds, ended", [
@@ -338,8 +350,41 @@ def test_a_search_cut_short_is_resumed_before_test_scoring(tmp_path):
     assert [c[0] for c in calls] == ["optimize", "final-eval"]
     assert "--resume" in calls[0]
     calls.clear()
-    d.optimize("pkg/m", "p", run)
+    with pytest.raises(SystemExit, match="its search did not end"):
+        d.optimize("pkg/m", "p", run)  # this runner ends nothing
     assert calls and "--resume" in calls[0]
+
+
+def _failed_report(run: Path, error: str) -> None:
+    (run / "report.json").write_text(json.dumps({"exit_ok": False, "error": error,
+                                                 "run_record": {"git": {"commit": None}}}))
+
+
+def test_a_rerun_driver_refuses_a_finished_run_that_failed(tmp_path):
+    """The first launch stops on the run's exit 1; a second launch must not take the
+    run as tuned because its journal ended and holds test scores."""
+    run = _tuned(tmp_path / "r", val={"a": 1.0}, test={"a": 1.0})
+    _failed_report(run, "every optimizer call failed")
+    calls: list[list[str]] = []
+    with pytest.raises(SystemExit, match="every optimizer call failed"):
+        _driver(tmp_path, calls.append).optimize("pkg/m", "p", run)
+    assert calls == []
+
+
+def test_an_overfit_tuning_run_is_kept_and_recorded(tmp_path):
+    def cli(args):
+        out = fake(args)
+        if args[0] == "optimize" and "--strategy" not in args and "stk_c1_0" in args[1]:
+            _failed_report(Path(args[args.index("--runs-root") + 1]),
+                           "the winner overfit (val 0.9, test 0.1)")
+            raise SystemExit("refactory optimize failed (1)")
+        return out
+    fake = FakeCli({"pkg/m": ITEMS_LOW, "stk_c1_0/m": ITEMS_HIGH},
+                   kept=[{"candidate": "c0", "kind": "agent", "anchor": "insert"}])
+    report = _driver(tmp_path, cli).run()
+    cycle = report["cycles"][0]
+    assert len(cycle["overfit_runs"]) == 2 and all("agent_0" in r for r in cycle["overfit_runs"])
+    assert "Runs whose winner overfit" in (tmp_path / "out" / "report.md").read_text()
 
 
 def test_the_report_says_what_the_structure_step_kept_and_a_removal_tie(tmp_path):
@@ -395,7 +440,16 @@ def test_an_unfinished_search_is_resumed_before_final_eval(tmp_path):
     fake = FakeCli({"pkg/m": ITEMS_LOW, "stk_c1_0/m": ITEMS_HIGH},
                    kept=[{"candidate": "c0", "kind": "agent", "anchor": "insert"}],
                    unfinished=True)
-    _driver(tmp_path, fake).run()
+    stops = 0
+    while True:  # every tuning run is killed once; the driver is relaunched each time
+        try:
+            _driver(tmp_path, fake).run()
+            break
+        except SystemExit as stop:
+            assert "-9" in str(stop)
+            stops += 1
+            assert stops <= 4
+    assert stops == 4  # 2 branches x 2 seeds
     resumed = [c for c in fake.calls if c[0] == "optimize" and "--resume" in c]
     assert resumed and not any(c[0] == "final-eval" for c in fake.calls)
 

@@ -157,6 +157,32 @@ def test_seconds_per_item(run: Path) -> float | None:
     return None
 
 
+#: A finished run whose only failure is this is recorded, not fatal: the experiment
+#: compares every branch, and an overfit flag is a finding about one of them.
+OVERFIT = "the winner overfit"
+
+
+def overfit(run: Path) -> bool:
+    try:
+        error = json.loads((run / "report.json").read_text()).get("error") or ""
+    except (OSError, json.JSONDecodeError):
+        return False
+    return str(error).startswith(OVERFIT)
+
+
+def run_failure(run: Path) -> str | None:
+    """Why a run that ended failed, from its own report; None when it succeeded or
+    only its winner overfit."""
+    try:
+        report = json.loads((run / "report.json").read_text())
+    except (OSError, json.JSONDecodeError):
+        return "it left no readable report.json"
+    if report.get("exit_ok"):
+        return None
+    error = str(report.get("error") or "it reports exit_ok false")
+    return None if error.startswith(OVERFIT) else error
+
+
 def unguarded(run: Path) -> list[str]:
     """``--force`` for a run that recorded no code commit (a project folder outside
     git): the commit guard has nothing to compare and refuses such a run outright.
@@ -361,11 +387,19 @@ class Driver:
 
     # one step at a time; each skips work its folder already holds
     def optimize(self, mode: str, profile: str, run: Path, *extra: str) -> Path:
-        if search_ended(run):
-            return run  # `finish` sees to test scoring
-        resume = ["--resume"] if (run / "journal.jsonl").is_file() else []
-        self.run_cli(["optimize", mode, "--profile", profile, "--project", str(self.project),
-                      "--runs-root", str(run), *resume, *extra])
+        """Run a search to its end, or take one that already ended (a rerun of the
+        driver). Either way its own report decides whether it succeeded."""
+        if not search_ended(run):
+            resume = ["--resume"] if (run / "journal.jsonl").is_file() else []
+            try:
+                self.run_cli(["optimize", mode, "--profile", profile, "--project",
+                              str(self.project), "--runs-root", str(run), *resume, *extra])
+            except SystemExit:
+                if not search_ended(run) or run_failure(run) is not None:
+                    raise
+        failure = run_failure(run) if search_ended(run) else "its search did not end"
+        if failure:
+            raise SystemExit(f"{run} failed: {failure}")
         return run
 
     def finish(self, run: Path) -> None:
@@ -443,10 +477,8 @@ class Driver:
                              "--strategy-option", f"variants={self.s.variants}",
                              "--strategy-option", f"removals={self.s.removals}")
         state = strategy_state(srun)
-        if last_bound(srun) != "structure_complete" or "kept" not in state:
-            raise SystemExit(f"{srun}: the structure step ended on "
-                             f"{last_bound(srun) or 'nothing'!r} without saving what it kept; "
-                             "rerun the driver to resume it")
+        if "kept" not in state:  # its end and report were checked by `optimize`
+            raise SystemExit(f"{srun}: the structure step saved no kept list")
         states = {e["id"]: e.get("state") for e in journal(srun) if e.get("event") == "candidate"}
         parent = next(iter(states.values()), {}) or {}
         branches: dict[str, dict[str, Any]] = {"unchanged": {"mode": start, "kind": "unchanged",
@@ -494,6 +526,7 @@ class Driver:
             "flagged_no_new_step_edit": sorted(n for n, b in branches.items()
                                                if not b["new_step_applied"]),
             "test_rerun_noise": baseline,
+            "overfit_runs": [str(r) for r in all_runs if overfit(r)],
             "power": power_line(val_items),
             "carried": carried,
         }
@@ -655,7 +688,9 @@ def report_md(report: Mapping[str, Any]) -> str:
                            "(cost is not recorded per item)")
         out += ["", f"Carried: {c['carried'] or 'none (stop)'}",
                 f"Flagged (no new-step edit applied): {c['flagged_no_new_step_edit'] or 'none'}",
-                f"Test rerun noise (baseline_test per seed): {c['test_rerun_noise']}", ""]
+                f"Test rerun noise (baseline_test per seed): {c['test_rerun_noise']}",
+                f"Runs whose winner overfit (kept in the comparison): "
+                f"{c.get('overfit_runs') or 'none'}", ""]
     return "\n".join(out)
 
 
