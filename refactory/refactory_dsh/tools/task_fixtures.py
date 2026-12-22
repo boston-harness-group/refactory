@@ -191,7 +191,16 @@ def _declared_contract(task_ref: str) -> dict[str, Any]:
         "grader_fields": list(getattr(cls, "grader_fields", ()) or ()),
         "item_metadata": list(getattr(cls, "item_metadata", ()) or ()),
         "item_context": list(getattr(cls, "item_context", ()) or ()),
+        # What the Task says it measures (`objective.declaration`); None for none.
+        "objective": _declared_objective(cls),
     }
+
+
+def _declared_objective(cls: Any) -> Any:
+    from refactory_dsh import objective
+
+    declared = objective.declaration(cls)
+    return declared.to_dict() if declared is not None else None
 
 
 # ---------------------------------------------------------------------------

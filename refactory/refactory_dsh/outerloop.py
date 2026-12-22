@@ -1074,6 +1074,13 @@ class ValidationGate:
     when ``LoopConfig.val_gate`` is on. Its state is plain JSON
     (``state_dict``/``load_state_dict``), journaled with the strategy's own.
     Every rollout goes through ``Run.evaluate`` with ``seed``.
+
+    A candidate that broke a limit of the run's objective (``Candidate.infeasible``,
+    docs/objectives.md) is never accepted, never the best and never adopted, whatever
+    it scores: every decision asks ``eligible``. An incumbent that is not eligible (a
+    starting candidate over a limit) is replaced by the first eligible candidate
+    judged against it, whatever either scored, so the gate ends on the best candidate
+    within the limits under every selection rule.
     """
 
     def __init__(self, *, seed: int | None = None) -> None:
@@ -1083,6 +1090,24 @@ class ValidationGate:
         self.current_score: float = 0.0
         self.best_id: str | None = None
         self.best_score: float = 0.0
+
+    @staticmethod
+    def eligible(candidate: Candidate | None) -> bool:
+        """Whether a candidate may be accepted, be the best or be adopted: it broke no
+        limit of the run's objective (``Candidate.infeasible``, `loop.config.feasible`).
+        The one place the gate decides it. ``None`` (a candidate the search does not
+        hold) is eligible: nothing says it broke a limit."""
+        from refactory_dsh.loop.config import feasible
+
+        return candidate is None or feasible(candidate)
+
+    @staticmethod
+    def held(run: Any, candidate_id: str | None) -> Candidate | None:
+        """The candidate the run holds under ``candidate_id`` (``Run.candidate``), for
+        asking ``eligible`` of an incumbent the gate knows by id; ``None`` when there
+        is none, or the run cannot say (a stand-in run)."""
+        find = getattr(run, "candidate", None)
+        return find(candidate_id) if callable(find) and candidate_id else None
 
     @staticmethod
     def val_score(run: Run, candidate: Candidate) -> float:
@@ -1147,8 +1172,12 @@ class ValidationGate:
         score, cached = self.score(run, candidate)
         incumbent_id = self.current_id if against is None else against.id
         shared = self.shared(run, [candidate.id, incumbent_id])
-        accepted = (shared[candidate.id] > shared[incumbent_id] if shared is not None
-                    else score > incumbent)
+        # An eligible candidate replaces an incumbent that is not, whatever either scored.
+        replaces = not self.eligible(against if against is not None
+                                     else self.held(run, incumbent_id))
+        accepted = self.eligible(candidate) and (
+            replaces or (shared[candidate.id] > shared[incumbent_id] if shared is not None
+                         else score > incumbent))
         best = False
         if accepted:
             self.current_id, self.current_score = candidate.id, score
@@ -1187,8 +1216,10 @@ class ValidationGate:
             return shared[candidate.id] if shared is not None else score
 
         bar = shared[self.current_id] if shared is not None else incumbent  # type: ignore[index]
+        # An eligible candidate beats a current one that is not, whatever either scored.
+        replaces = not self.eligible(self.held(run, self.current_id))
         better = [(index, candidate, score) for index, (candidate, score) in enumerate(scored)
-                  if compared(candidate, score) > bar]
+                  if self.eligible(candidate) and (replaces or compared(candidate, score) > bar)]
         winner = None
         if better:
             recs = item_records or {}
@@ -1228,28 +1259,40 @@ class ValidationGate:
 
         For a candidate a strategy derives from the current one and accepts by its
         own rule (SkillOpt's slow update). ``remember`` caches that score for it.
+        A candidate that is not ``eligible`` is not carried.
         """
+        if not self.eligible(candidate):
+            return
         self.current_id = candidate.id
         if remember:
             self.cache[candidate.id] = self.current_score
 
-    def adopt(self, candidate_id: str, score: float) -> None:
+    def adopt(self, candidate_id: str, score: float, *, run: Run) -> None:
         """Make the candidate both current and best at ``score``, without a rollout.
 
         For a strategy that picks its result by its own rule rather than the gate's
         strict-improvement one (GEPA's best on the Pareto set), before
-        ``FinalEvaluation`` scores it on test.
+        ``FinalEvaluation`` scores it on test. A candidate that is not ``eligible``
+        (looked up in ``run``) is not adopted: the gate stays as it was.
         """
+        if not self.eligible(self.held(run, candidate_id)):
+            return
         self.current_id = self.best_id = candidate_id
         self.current_score = self.best_score = float(score)
         self.cache.setdefault(candidate_id, float(score))
 
-    def offer_best(self, candidate_id: str, score: float, *, run: Run | None = None) -> bool:
-        """Make the candidate the best on val if ``score`` beats the best's: with ``run``,
-        on the items both were scored on when a harness incident left one out of either
-        (`shared`)."""
+    def offer_best(self, candidate_id: str, score: float, *, run: Run) -> bool:
+        """Make the candidate the best on val if ``score`` beats the best's, on the items
+        both were scored on when a harness incident left one out of either (`shared`).
+        One that is not ``eligible`` (looked up in ``run``) never becomes the best, and
+        an eligible one replaces a best that is not, whatever either scored."""
+        if not self.eligible(self.held(run, candidate_id)):
+            return False
+        if self.best_id != candidate_id and not self.eligible(self.held(run, self.best_id)):
+            self.best_id, self.best_score = candidate_id, score
+            return True
         shared = (self.shared(run, [candidate_id, self.best_id])
-                  if run is not None and self.best_id is not None else None)
+                  if self.best_id is not None else None)
         if (shared[candidate_id] > shared[self.best_id] if shared is not None  # type: ignore[index]
                 else score > self.best_score):
             self.best_id, self.best_score = candidate_id, score

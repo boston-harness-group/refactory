@@ -46,6 +46,7 @@ from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
+from refactory_dsh import objective
 from refactory_dsh.feedback import FIRST_ATTEMPT_WRONG, clear_told_wrong, told_wrong
 from refactory_dsh.paths import project_root, project_for_nodes
 from refactory_dsh.nn import Node
@@ -113,11 +114,7 @@ def score_component_tasks(
         except Exception:
             continue
         if verdict is not None:
-            results[comp_name] = {
-                "id": item_id,
-                "passed": verdict.passed,
-                "score": verdict.score,
-            }
+            results[comp_name] = {"id": item_id, **objective.graded(comp_task, verdict)}
     return results
 
 #: The declaration key the data node's own fields travel under.
@@ -785,6 +782,7 @@ def make_item_record(
     metadata: dict[str, Any] | None = None,
     pass_dir: Path | None = None,
     outputs_of: Callable[[str], Iterable[str]] | None = None,
+    task: Any = None,
 ) -> dict[str, Any] | None:
     """Build a per-item record for one evaluated item.
 
@@ -800,7 +798,12 @@ def make_item_record(
 
     **Success path** (error is None, verdict is not None): ``{"id", "passed", "score"}``;
     an item its gold feedback told was wrong (`feedback.told_wrong`) fails with score 0,
-    its grade after that feedback under ``gold_feedback``.
+    its grade after that feedback under ``gold_feedback``. When ``task`` (the Task that
+    gave the verdict) declares metrics, the record also carries the item's ``metrics``,
+    ``components`` and ``constraints_broken``, its ``score`` is its primary metric's value
+    and a broken constraint fails it (`objective.graded`). A grader that reported other
+    names than its Task declares raises `objective.ObjectiveMismatch`: the run's error,
+    which no record path may turn into a failed item.
     **Failure path** (error is not None): ``{"id", "passed": False, "score": 0.0,
     "error_text", "error_kind"}``.
     **No-verdict path** (error is None, verdict is None): ``None`` — the Task chose
@@ -848,22 +851,27 @@ def make_item_record(
     if verdict is None:
         return None
     missing = missing_steps(pass_dir) if pass_dir is not None else {}
-    passed, score = verdict.passed, verdict.score
+    grade = objective.graded(task, verdict)
+    if grade.get("constraints_broken") and not base.get("fail_reason"):
+        base["fail_reason"] = "broke constraint: " + ", ".join(grade["constraints_broken"])
     told = told_wrong(pass_dir) if pass_dir is not None else 0
     if told:
         # A train item is scored on its first attempt (`feedback.SCORING`): told it was
         # wrong, it fails, however the turns that feedback bought end.
-        passed, score = False, 0.0
-        after = "right" if verdict.passed else "still wrong"
+        after = "right" if grade["passed"] else "still wrong"
         base["fail_reason"] = "; ".join(part for part in (
             f"{FIRST_ATTEMPT_WRONG} ({after} after gold feedback)", base.get("fail_reason"))
             if part)
-        base["gold_feedback"] = {"told_wrong": told, "passed_after": verdict.passed,
-                                 "score_after": verdict.score}
+        base["gold_feedback"] = {"told_wrong": told, "passed_after": grade["passed"],
+                                 "score_after": grade["score"]}
+        grade = {**grade, "passed": False, "score": 0.0}
+        if "metrics" in grade:
+            # The score is the primary metric's value, so that is zeroed with it.
+            primary = objective.declaration(task).primary
+            grade["metrics"] = {**grade["metrics"], primary: 0.0}
     return {
         "id": item_id,
-        "passed": passed,
-        "score": score,
+        **grade,
         "error_text": None,
         "error_kind": None,
         **base,
@@ -1085,6 +1093,14 @@ def write_source(
 ALL_FAIL_EXIT_CODE = 7
 
 
+#: ``end``'s exit code when a grader reported other names than its Task declares
+#: (`objective.ObjectiveMismatch`). The spine reads no meaning into it: it records any
+#: failed ``end`` but the all-fail one as a failed item through ``end --failed``, which
+#: refuses again while the run's record of the mismatch stands
+#: (`objective.record_mismatch`), and a refused ``end --failed`` fails the node.
+MISMATCH_EXIT_CODE = 8
+
+
 class ItemsError(RuntimeError):
     """A data node cannot be iterated: named, because the node id alone is not a reason."""
 
@@ -1173,6 +1189,7 @@ def _write_facts(workdir: Path, fact: str, scores: list[dict[str, Any]]) -> None
 
 def command_list(node: Node, workdir: Path) -> dict[str, Any]:
     """How many items the node iterates, and what they are called."""
+    objective.clear_mismatch(workdir)  # a pass opens: an earlier one's record is history
     items = items_of(node, workdir)
     return {
         "count": len(items),
@@ -1270,6 +1287,7 @@ def command_prepare(
     Without one, the node is reset here, once, before any item begins -- a reset in
     item 0's ``begin`` would race the other items' ``begin``.
     """
+    objective.clear_mismatch(workdir)  # a pass opens: an earlier one's record is history
     if fallback is not None:
         from refactory_dsh.run import edit_facts
 
@@ -1479,6 +1497,12 @@ def command_end(
     # F4 parity: when the caller says the item's subgraph failed, skip verify
     # and write a failure record directly, as the walker does.
     if failed_reason is not None:
+        mismatch = objective.recorded_mismatch(workdir)
+        if mismatch is not None:
+            # The spine records an ``end`` that failed as a failed item, through this
+            # path: while the run records that its Task's grader reported other names
+            # than the Task declares, that is the run's error, never a failed item.
+            raise objective.ObjectiveMismatch(mismatch["error"])
         exc = RuntimeError(failed_reason)
         instance = instance_of(item)
         exchanges = _read_and_clear_exchanges(pass_dir)
@@ -1580,20 +1604,26 @@ def command_end(
         prediction = verdict.details
     else:
         prediction = ""
-    record = make_item_record(
-        item_id, verdict,
-        exchanges=exchanges,
-        prediction=prediction,
-        label=str(instance.metadata.get("label", "")) if instance.metadata.get("label") is not None else None,
-        label_text=str(instance.metadata.get("label_text", "")) if instance.metadata.get("label_text") is not None else None,
-        fail_reason=verdict.details if not verdict.passed and verdict.details else None,
-        metadata=metadata,
-        pass_dir=pass_dir,
-    )
+    try:
+        record = make_item_record(
+            item_id, verdict,
+            exchanges=exchanges,
+            prediction=prediction,
+            label=str(instance.metadata.get("label", "")) if instance.metadata.get("label") is not None else None,
+            label_text=str(instance.metadata.get("label_text", "")) if instance.metadata.get("label_text") is not None else None,
+            fail_reason=verdict.details if not verdict.passed and verdict.details else None,
+            metadata=metadata,
+            pass_dir=pass_dir,
+            task=task,
+        )
+        component_records = score_component_tasks(node, pass_dir, item)
+    except objective.ObjectiveMismatch as exc:
+        objective.record_mismatch(workdir, node.id, exc)
+        raise
     _sk = _scores_key(node, workdir)
     if record is not None and _sk:
         _write_facts(workdir, _sk, [record])
-    for _cn, _cr in score_component_tasks(node, pass_dir, item).items():
+    for _cn, _cr in component_records.items():
         _ck = f"{_cn}__item_scores"
         if _ck in node.produces:
             _write_facts(workdir, _ck, [_cr])
@@ -1892,6 +1922,9 @@ def main(argv: list[str] | None = None) -> int:
         # distinguish it from other end failures (Ask 3).
         print(f"{type(exc).__name__}: {exc}", file=sys.stderr)
         return ALL_FAIL_EXIT_CODE
+    except objective.ObjectiveMismatch as exc:
+        print(f"{type(exc).__name__}: {exc}", file=sys.stderr)
+        return MISMATCH_EXIT_CODE
     except (ItemsError, TaskError) as exc:
         print(f"{type(exc).__name__}: {exc}", file=sys.stderr)
         return 1

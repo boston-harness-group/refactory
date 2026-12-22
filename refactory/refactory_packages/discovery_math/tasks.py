@@ -13,6 +13,7 @@ google-deepmind/alphaevolve_results).
 """
 from __future__ import annotations
 
+import dataclasses
 import itertools
 import json
 import math
@@ -20,7 +21,9 @@ from fractions import Fraction
 from pathlib import Path
 from typing import Any, Mapping
 
-from refactory_dsh.tasks import Dataset, ScorerOutput, Task, ToolEnvironment, Verdict
+from refactory_dsh.tasks import (
+    Dataset, Metric, ScorerOutput, Task, ToolEnvironment, Verdict,
+)
 
 from . import interpreter
 
@@ -349,10 +352,30 @@ _tool_env = ToolEnvironment(
 
 # ── Task subclasses ───────────────────────────────────────────────────────
 
+def _valid_or_broken(scorer: Any) -> Any:
+    """``scorer``, with a construction it found invalid reported as breaking the Task's
+    ``valid`` constraint. For these scorers ``passed`` means valid (module docstring):
+    each returns ``passed=False`` with score 0 for a construction that breaks a rule, and
+    ``passed=True`` with the ratio to the best known value for one that keeps them all."""
+    def scored(item: dict, output: ScorerOutput) -> Verdict:
+        verdict = scorer(item, output)
+        return verdict if verdict.passed else dataclasses.replace(
+            verdict, constraints_broken=("valid",))
+    return scored
+
+
 class CirclePackingTask(Task):
     """Circle packing: 26 circles in the unit square, maximise sum of radii."""
 
     name = "circle_packing"
+    # As graded by `score_circle_packing`: the sum of the radii over
+    # ``CIRCLE_PACKING_BEST`` for a valid packing; any broken rule returns 0.
+    metrics = {"ratio_to_best": Metric(
+        "the sum of the 26 radii divided by the best known sum (2.6359830849); 1.0 "
+        "matches it", "maximize")}
+    constraints = {"valid": (
+        "construction.json holds exactly 26 circles [x, y, r] of finite numbers with "
+        "r >= 0, each inside the unit square and no two overlapping (tolerance 1e-9)")}
     item_fields = ("problem", "starting_program")
     graded_files = ("construction.json",)
     grader_fields: tuple[str, ...] = ()
@@ -362,13 +385,22 @@ class CirclePackingTask(Task):
         ds = _DiscoveryDataset(
             "circle_packing", CIRCLE_PACKING_PROBLEM,
             CIRCLE_PACKING_PROGRAM, "circle_packing.json")
-        super().__init__(ds, scorer=_score_circle_packing)
+        super().__init__(ds, scorer=_valid_or_broken(_score_circle_packing))
 
 
 class HeilbronnTask(Task):
     """Heilbronn: 13 points, maximise min triangle area / hull area."""
 
     name = "heilbronn"
+    # As graded by `score_heilbronn`: the smallest triangle's area over the convex
+    # hull's, over ``HEILBRONN_BEST``, for a valid point set; any broken rule returns 0.
+    metrics = {"ratio_to_best": Metric(
+        "the smallest area of a triangle of three of the 13 points, divided by the area "
+        "of their convex hull, divided by the best known value (0.030936889...); 1.0 "
+        "matches it", "maximize")}
+    constraints = {"valid": (
+        "construction.json holds exactly 13 distinct points [x, y] of finite numbers "
+        "whose convex hull has a nonzero area")}
     item_fields = ("problem", "starting_program")
     graded_files = ("construction.json",)
     grader_fields: tuple[str, ...] = ()
@@ -378,7 +410,7 @@ class HeilbronnTask(Task):
         ds = _DiscoveryDataset(
             "heilbronn", HEILBRONN_PROBLEM,
             HEILBRONN_PROGRAM, "heilbronn.json")
-        super().__init__(ds, scorer=_score_heilbronn)
+        super().__init__(ds, scorer=_valid_or_broken(_score_heilbronn))
 
 
 class C2Task(Task):
@@ -389,6 +421,16 @@ class C2Task(Task):
     """
 
     name = "c2"
+    # As graded by `score_c2`: C2 of the clipped, rescaled samples over ``C2_BEST``
+    # for a valid function; any broken rule returns 0.
+    metrics = {"ratio_to_best": Metric(
+        "C2 of the sampled function (the squared L2 norm of its autoconvolution over "
+        "the product of that autoconvolution's L1 and sup norms) divided by the best "
+        "known value (0.96359); 1.0 matches it", "maximize")}
+    constraints = {"valid": (
+        "construction.json holds a nonempty values list of finite numbers, none below "
+        "-1e-6 and at least one positive once negatives are clipped to 0, with an "
+        "integer length equal to its count")}
     item_fields = ("problem", "starting_program")
     graded_files = ("construction.json",)
     grader_fields: tuple[str, ...] = ()
@@ -398,4 +440,4 @@ class C2Task(Task):
         ds = _DiscoveryDataset(
             "c2", C2_PROBLEM,
             C2_PROGRAM, "c2.json")
-        super().__init__(ds, scorer=_score_c2)
+        super().__init__(ds, scorer=_valid_or_broken(_score_c2))

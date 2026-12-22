@@ -229,6 +229,11 @@ def normalize(settings: dict[str, Any], project: Path | None = None) -> dict[str
         parse_setting(judge)
     except ValueError as error:
         raise ProfileError(str(error)) from error
+    from refactory_dsh.objective import ObjectiveError, run_limits
+    try:
+        run_limits(result.get("objective"))
+    except ObjectiveError as error:
+        raise ProfileError(str(error)) from error
     minibatch = result.get("train_minibatch")
     if isinstance(minibatch, bool) or not isinstance(minibatch, int) or minibatch < 0:
         raise ProfileError("train_minibatch must be a nonnegative integer (0 is the whole train part)")
@@ -461,7 +466,10 @@ def _evaluation_fields(settings: dict[str, Any]) -> dict[str, Any]:
         # How many drafts the proposer writes per call; it scores nothing.
         "proposal_drafts",
         # Which ranker picks among drafts; it scores nothing.
-        "proposal_ranker")}
+        "proposal_ranker",
+        # Limits decide which candidates may be kept; no item scores differently
+        # (the primary metric is the Task's own).
+        "objective")}
     # A run that sets no settings sources digests as it did before the field existed,
     # so a run started then still resumes; one that sets them binds its evidence to them.
     if not fields.get("setting_sources"):
@@ -715,7 +723,7 @@ def add_arguments(parser: Any) -> None:
         flag = "--" + ("preset" if key == "edit_preset" else key.replace("_", "-"))
         # provider_config travels in the project file and saved profile
         # snapshots, not as a command-line object.
-        if key in ("knobs", "frozen", "allowed_ops", "role_routes", "node_routes", "provider_config", "strategy_options"):
+        if key in ("knobs", "frozen", "allowed_ops", "role_routes", "node_routes", "provider_config", "strategy_options", "objective"):
             continue
         # A path given as ~/... is stored expanded: a route's executable is absolute.
         kind = os.path.expanduser if key == "claude_executable" else float if key in ("holdout", "max_elapsed_s", "validation_reserve_s") else int if isinstance(value, int) or key in ("max_tokens", "max_rollouts", "max_items_in_flight") else str

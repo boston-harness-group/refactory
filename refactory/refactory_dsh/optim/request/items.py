@@ -368,6 +368,15 @@ def _trajectory(record: dict[str, Any], text_chars: int = _WHOLE,
         errors_said=errors_said)
 
 
+def _components_cell(record: Mapping[str, Any]) -> str:
+    """An item's component values as its Task's grader reported them (``name value``,
+    in name order), and the constraints it broke; empty when it reports none."""
+    parts = [f"{name} {fmt_score(value)}"
+             for name, value in sorted((record.get("components") or {}).items())]
+    broken = record.get("constraints_broken") or ()
+    return ", ".join([*parts, *(f"broke {name}" for name in broken)])
+
+
 def _outcome(record: dict[str, Any]) -> str:
     return ("passed" if record.get("passed") else
             "failed with an error" if record.get("error_text") else "answered wrong")
@@ -846,11 +855,12 @@ def _trajectories(records: Sequence[dict[str, Any]], *, budget: int = TRAJECTORY
         from ..analysts import metadata_text as _meta_text
 
         lines += ["", "### Every item",
-                  _table_filled(["item", "outcome", "expected", "predicted", "grader",
-                                 "error", "group", "first wrong step", "history"],
+                  _table_filled(["item", "outcome", "expected", "predicted", "components",
+                                 "grader", "error", "group", "first wrong step", "history"],
                          [[r.get("id"), _outcome(r),
                            _clip(_expected(r), _TABLE_CELL_CHARS),
                            _clip(r.get("prediction"), _TABLE_CELL_CHARS),
+                           _components_cell(r),
                            _clip(r.get("fail_reason") if not r.get("passed") else "",
                                  _TABLE_CELL_CHARS),
                            _clip(r.get("error_text"), _TABLE_CELL_CHARS),
@@ -871,11 +881,12 @@ def _trajectories(records: Sequence[dict[str, Any]], *, budget: int = TRAJECTORY
     # pass's); an item shown in full below says it in its heading. Like every empty column,
     # left out when no item has one.
     lines += ["", "### Every item",
-              _table_filled(["item", "outcome", "expected", "predicted", "grader", "error",
-                             "history"],
+              _table_filled(["item", "outcome", "expected", "predicted", "components",
+                             "grader", "error", "history"],
                      [[r.get("id"), _outcome(r),
                        _clip(_expected(r, label_only=id(r) in full), _TABLE_CELL_CHARS),
                        _clip(r.get("prediction"), _TABLE_CELL_CHARS),
+                       _components_cell(r),
                        _clip(r.get("fail_reason") if not r.get("passed") else "", _TABLE_CELL_CHARS),
                        "(below)" if id(r) in full and r.get("error_text") else
                        _clip(r.get("error_text"), _TABLE_CELL_CHARS),

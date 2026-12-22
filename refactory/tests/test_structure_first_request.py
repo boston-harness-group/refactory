@@ -97,7 +97,8 @@ def _section(text: str, heading: str) -> str:
 
 
 def test_the_request_leads_with_the_graph_and_ends_with_one_reference():
-    text = _ctx3(analysis={"findings": FINDINGS, "batches": []}, parsimony=0.0).render()
+    text = _ctx3(analysis={"findings": FINDINGS, "batches": []}, parsimony=0.0,
+                 objective=SAID).render()
     heads = _headings(text)
     order = ["What the score measures", "The pipeline you may edit",
              "What the analysts found, ranked", "Each step's settings",
@@ -174,64 +175,63 @@ def test_the_structure_guidance_paragraph_is_kind_neutral():
     assert feedback.STRUCTURE_GUIDANCE in composed
 
 
-# ── (c) the compute policy follows the scoring settings ───────────────────────
+# ── (c) the score block is the declared objective, the same in every call ─────
+
+#: A run's objective as its Tasks declare it (`refactory_dsh.objective.said`).
+SAID = ["- The score is `accuracy`: 1 when the answer is right",
+        "- The run's score is its mean over the items; higher is better.",
+        "- Winners are picked by the score; nothing else counts."]
 
 
-def test_the_compute_policy_says_no_size_cost():
+def test_the_score_block_is_the_declared_objective_and_nothing_else():
     def said(**fields: Any) -> str:
         text = ProposalContext(**fields).render()
         return _section(text, "What the score measures") if "## What the score measures" in text else ""
 
-    mean = said(parsimony=0.0, score_is_item_mean=True)
-    assert ("Compute policy: cost is not a reason for or against a change in this run; "
-            "per-item cost is reported separately.") in mean
-    assert "size cost" not in mean
-    other = said(parsimony=0.0)
-    assert "Compute policy: cost is not a reason for or against a change in this run." in other
-    assert "size cost" not in other
-    assert said() == "", "unknown scoring settings say nothing"
-    assert "Compute policy" not in base.objective_text(0.0, item_mean=True)
-    assert base.objective_with_policy(0.0).count("Compute policy") == 1
+    assert said(objective=SAID).strip().splitlines() == SAID
+    assert "Compute policy" not in said(objective=SAID) and "cost" not in said(objective=SAID)
+    assert said() == said(parsimony=0.0, score_is_item_mean=True) == "", (
+        "without a declared objective nothing is said about the score")
+    assert base.objective_text(SAID) == "\n".join(SAID)
 
 
-def test_every_call_that_weighs_a_change_says_the_same_compute_policy(tmp_path):
+def test_every_call_that_weighs_a_change_says_the_same_objective(tmp_path):
     """The analysts (failure and success), their merges, the memory pass and the step
-    review say the proposer's compute-policy sentence, from one place, once each; a success
-    analyst is told a pattern is no reason to avoid adding steps."""
+    review say the proposer's score block, from one place, once each; a success analyst is
+    told a pattern is no reason to avoid adding steps."""
     from pathlib import Path
 
-    from refactory_dsh import strategies
+    from refactory_dsh import objective, strategies
     from refactory_dsh.loop import LoopConfig
     from refactory_dsh.optim import memory as memory_mod
 
-    policy = base.compute_policy(0.0, item_mean=True, gated=True)
-    ctx = ProposalContext(parsimony=0.0, score_is_item_mean=True, mode_name="m",
-                          selection="validation")
+    block = base.objective_text(SAID, gated="validation")
+    assert block.startswith("\n".join(SAID)) and "validation gate" in block
+    ctx = ProposalContext(objective=SAID, mode_name="m", selection="validation")
     requests = [analysts.analyst_prompt(ctx, kind, 1, 1, [_rec("i1", 0.0)], "pipeline")
                 for kind in ("failure", "success")]
     requests += [analysts.merge_prompt(ctx, step, [[], []], 1, "pipeline")
                  for step in ("failure", "success", "final")]
-    requests.append(feedback.review_prompt(
+    requests.append(ctx.render())
+    for text in requests:
+        assert text.count(block) == 1, text[:300]
+    review = feedback.review_prompt(
         {"step": "s", "candidate": "c", "kind": "insert", "samples": []}, "m",
-        policy=policy))
+        policy=base.objective_text(SAID))
+    assert review.count("\n".join(SAID)) == 1
+    # The loop hands the memory pass the objective its mode's Task declares.
     loop = strategies.create("default", "livemath/solver", LoopConfig(
         epochs=1, batch_size=1, optimizer="random", seed=1, runs_root=tmp_path,
         ), project=Path("."))
+    loop.init()
+    declared = "\n".join(objective.said(loop.declared))
+    assert declared and loop._objective().startswith(declared)
     memory_text = memory_mod.build_prompt(
         epoch=1, mode_name="m", prev={"id": "a"}, curr={"id": "a"}, changes=[],
         previous_note="", entries=[], objective=loop._objective())[0]
-    assert memory_text.count(base.compute_policy(
-        0.0, item_mean=bool(loop._score_is_item_mean),
-        gated=bool(loop.selection_mode()))) == 1
-    for text in [*requests, memory_text]:
-        assert text.count("Compute policy") == 1, text[:300]
-    for text in requests:
-        assert text.count(policy) == 1, text[:300]
-    said = ProposalContext(parsimony=0.0, score_is_item_mean=True,
-                           selection="validation").render()
-    assert said.count(policy) == 1
+    assert memory_text.count(declared) == 1
     assert "Do not propose changes" in analysts.system("success")
-    assert "Compute policy" not in analysts.system("success")
+    assert "score measures" not in analysts.system("success")
 
 
 # ── structural evidence in plain words ─────────────────────────────────────────
@@ -345,7 +345,7 @@ def test_the_attribution_survives_the_analyst_stage_into_the_request():
 
 def test_the_new_wording_names_no_task_or_dataset():
     text = _ctx3(analysis={"findings": FINDINGS, "batches": []}, parsimony=0.0,
-                 score_is_item_mean=True, structure_guidance=True,
+                 objective=SAID, structure_guidance=True,
                  traces=[{"structural": {"structural_candidates": 0}}]).render().lower()
     new = " ".join([_section(text, "the pipeline you may edit"),
                     _section(text, "what the score measures"),
@@ -402,7 +402,7 @@ def test_every_model_proposer_strategy_gets_the_graph_first_request(
         assert "Parameters you may move" not in text
         assert "Few well-argued changes" not in text
         assert "neither kind is the safer default" in " ".join(text.split())
-        assert "Compute policy:" in text
+        assert "## What the score measures\n- The score is `" in text
     evidence = [_section(r.text, "Evidence from the traces") for r in model.requests]
     assert any("| structural changes |" in e for e in evidence), name
     assert all("structural_yield" not in e for e in evidence), name
@@ -440,7 +440,7 @@ def test_the_skillopt_strategy_builds_its_own_requests_from_none_of_this():
     import refactory_packages.skillopt as skillopt
 
     shared = {"ProposalContext", "answer_instructions", "composition_section",
-              "bundle_instructions", "objective_text", "objective_lines", "compute_policy",
+              "bundle_instructions", "objective_text", "objective_lines",
               "structural_text", "STRUCTURE_GUIDANCE", "analysts", "feedback", "base"}
     for path in Path(skillopt.__file__).parent.glob("*.py"):
         for node in ast.walk(ast.parse(path.read_text())):

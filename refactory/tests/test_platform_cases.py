@@ -53,6 +53,8 @@ class Tool(nn.Mode):
                           writes=("verdict.json",), produces=("score",)))
         return graph
 
+    metrics = {{"score": nn.Metric("the score the tool's work step reports", "maximize")}}
+
     def score(self, run):
         return float(run.facts["score"])
 '''

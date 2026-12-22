@@ -580,6 +580,7 @@ def _valid_package(name: str) -> dict[str, str]:
             " writes=('best.json',), produces=('best',)))\n"
             "        g.connect('start', 'finish')\n"
             "        return g\n"
+            "    metrics = {'best': nn.Metric('the value the finish step reports', 'maximize')}\n"
             "    def score(self, run):\n"
             "        return float(run.facts['best'])\n"
         ),

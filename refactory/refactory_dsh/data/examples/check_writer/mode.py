@@ -20,6 +20,10 @@ class WriteCheck(nn.Mode):
 
     name = "write_check"
     description = "write a check script that fails on purpose on a defect and passes once the fix is applied"
+    # As computed by `score`: 1 for the claim verdict ``resolved``, else 0.
+    metrics = {"resolved": nn.Metric(
+        "1 when the written check fails on the defect and passes on the fix; 0 "
+        "otherwise, the honest \"not reproducible\" included", "maximize")}
     #: The new check script and nothing else (`ops.judge` checks the diff).
     output_scope = ("checks/",)
 
