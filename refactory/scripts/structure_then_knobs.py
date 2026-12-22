@@ -168,9 +168,28 @@ def applied_new_step_edit(run: Path, new_knobs: set[str]) -> bool:
     return False
 
 
+#: What a run's resolved profile records about the package it tunes, which is meant to
+#: differ between branches: its name, graph, code, the code it imports, and their hash.
+PACKAGE_FIELDS = frozenset({"mode", "context_hash"})
+PACKAGE_CONTEXT_FIELDS = frozenset({"mode", "seed_state", "implementation", "dependencies"})
+
+
+def _settings_only(config: Mapping[str, Any]) -> dict[str, Any]:
+    profile = config.get("resolved_profile")
+    if not isinstance(profile, Mapping):
+        return dict(config)
+    kept = {k: v for k, v in profile.items() if k not in PACKAGE_FIELDS}
+    context = kept.get("evaluation_context")
+    if isinstance(context, Mapping):
+        kept["evaluation_context"] = {k: v for k, v in context.items()
+                                      if k not in PACKAGE_CONTEXT_FIELDS}
+    return {**config, "resolved_profile": kept}
+
+
 def check_identical_settings(runs: Sequence[Path]) -> None:
-    """Every tuning run of a cycle has the same config.json but for the exempt keys."""
-    configs = [json.loads((r / "config.json").read_text()) for r in runs]
+    """Every tuning run of a cycle has the same config.json but for the exempt keys and
+    what its resolved profile records about the package being tuned."""
+    configs = [_settings_only(json.loads((r / "config.json").read_text())) for r in runs]
     if not configs:
         return
     keys = set().union(*configs) - SETTINGS_EXEMPT

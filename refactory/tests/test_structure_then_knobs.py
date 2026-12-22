@@ -124,6 +124,35 @@ def test_tuning_runs_with_different_settings_are_refused(tmp_path):
         stk.check_identical_settings([a, c])
 
 
+def _profile(mode: str, *, routing: str = "r1", epochs: int = 6) -> dict:
+    """A resolved profile shaped as `profiles.resolve` writes it (lab run, 12-22)."""
+    return {"schema_version": 1, "profile": "p", "mode": mode, "context_hash": f"h-{mode}",
+            "settings": {"epochs": epochs}, "worker_configuration": {"model": "m"},
+            "evaluation_context": {"mode": mode, "seed_state": f"s-{mode}",
+                                   "implementation": f"i-{mode}",
+                                   "dependencies": {"snippet": f"d-{mode}"} if "c1" in mode else {},
+                                   "routing": routing, "inputs": "x", "settings": {"epochs": epochs}}}
+
+
+def test_branches_tuning_different_packages_share_settings(tmp_path):
+    runs = [_tuned(tmp_path / m, val={"a": 1.0}, test={},
+                   config={"mode": m, "resolved_profile": _profile(m)})
+            for m in ("stk_c0/steps", "stk_c1_0/steps", "stk_c1_1/steps")]
+    stk.check_identical_settings(runs)  # only what describes each package differs
+
+
+@pytest.mark.parametrize("changed", [{"routing": "r2"}, {"epochs": 5}])
+def test_a_branch_tuned_with_other_settings_is_refused_despite_the_profile_exemption(
+        tmp_path, changed):
+    a = _tuned(tmp_path / "a", val={"a": 1.0}, test={},
+               config={"mode": "stk_c0/steps", "resolved_profile": _profile("stk_c0/steps")})
+    b = _tuned(tmp_path / "b", val={"a": 1.0}, test={},
+               config={"mode": "stk_c1_0/steps",
+                       "resolved_profile": _profile("stk_c1_0/steps", **changed)})
+    with pytest.raises(SystemExit, match="resolved_profile"):
+        stk.check_identical_settings([a, b])
+
+
 # ── statistics and the carry rule ─────────────────────────────────────────
 
 
