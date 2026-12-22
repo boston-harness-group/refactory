@@ -280,8 +280,8 @@ class FakeCli:
 
 
 def _driver(tmp_path, fake, **settings):
-    s = stk.Settings(schedule="alternate", seeds=2, cycles=1, variants=2, removals=0,
-                     noise_bar_items=1, **settings)
+    s = stk.Settings(**{"schedule": "alternate", "seeds": 2, "cycles": 1, "variants": 2,
+                        "removals": 0, "noise_bar_items": 1, **settings})
     d = stk.Driver("pkg/m", "base", tmp_path / "out", tmp_path, s, runner=fake)
     d.profiles = lambda: ("base-stk-structure", "base-stk-tune")  # type: ignore[method-assign]
     d.adopt = lambda run, name, cand: f"{name}/m"  # type: ignore[method-assign]
@@ -412,6 +412,43 @@ def test_the_driver_stops_when_no_structure_beats_unchanged(tmp_path):
                    kept=[{"candidate": "c0", "kind": "agent", "anchor": "insert"}])
     report = _driver(tmp_path, fake).run()
     assert report["cycles"][0]["carried"] is None
+
+
+def test_keep_going_runs_every_cycle_from_the_tuned_unchanged_branch(tmp_path):
+    fake = FakeCli({"pkg/m": ITEMS_HIGH, "stk_c1_0/m": ITEMS_LOW,
+                    "stk_c1_carry/m": ITEMS_HIGH, "stk_c2_0/m": ITEMS_LOW},
+                   kept=[{"candidate": "c0", "kind": "agent", "anchor": "insert"}])
+    report = _driver(tmp_path, fake, cycles=2, keep_going=True).run()
+    assert [c["cycle"] for c in report["cycles"]] == [1, 2]
+    assert [c["carried"] for c in report["cycles"]] == [None, None]
+    assert [c.get("continued") for c in report["cycles"]] == ["unchanged", "unchanged"]
+    assert report["cycles"][1]["start"] == "stk_c1_carry/m"
+    md = (tmp_path / "out" / "report.md").read_text()
+    assert md.count("Carried: none (continued with the tuned unchanged branch)") == 2
+
+
+def test_without_keep_going_a_cycle_with_no_carry_ends_the_run(tmp_path):
+    fake = FakeCli({"pkg/m": ITEMS_HIGH, "stk_c1_0/m": ITEMS_LOW},
+                   kept=[{"candidate": "c0", "kind": "agent", "anchor": "insert"}])
+    report = _driver(tmp_path, fake, cycles=2).run()
+    assert len(report["cycles"]) == 1 and "carried_package" not in report["cycles"][0]
+
+
+def test_keep_going_is_a_cli_switch(monkeypatch):
+    seen = []
+
+    class Stop(Exception):
+        pass
+
+    def fake(mode, profile, out, project, settings):
+        seen.append(settings.keep_going)
+        raise Stop
+
+    monkeypatch.setattr(stk, "Driver", fake)
+    for argv in (["--keep-going"], ["--no-keep-going"], []):
+        with pytest.raises(Stop):
+            stk.main(["--mode", "m", "--profile", "p", "--out", "o", *argv])
+    assert seen == [True, False, False]
 
 
 def test_the_driver_resumes_without_rerunning_finished_runs(tmp_path):

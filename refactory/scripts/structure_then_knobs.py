@@ -67,6 +67,9 @@ class Settings:
     tune_rounds: int = 3
     carry_alpha: float = 0.10
     noise_bar_items: float = 4.0
+    # When no structure is carried: stop (False), or start the next cycle from the
+    # tuned unchanged branch (True), so knob gains build up and every cycle runs.
+    keep_going: bool = False
 
     # Fixed in v1 (spec, "Review of the owner additions"): not options.
     batch_size: int = 4
@@ -459,7 +462,7 @@ class Driver:
             result = self.cycle(cycle, start, structure_profile, tune_profile)
             self.report["cycles"].append(result)
             self.write()
-            if not result.get("carried"):
+            if not result.get("carried_package"):
                 break
             start = result["carried_package"]
         self.write()
@@ -531,6 +534,9 @@ class Driver:
         if carried:
             result["carried_package"] = self.carry(branches[carried]["runs"],
                                                    f"stk_c{cycle}_carry")
+        elif self.s.keep_going:
+            result["continued"] = "unchanged"
+            result["carried_package"] = self.carry(base["runs"], f"stk_c{cycle}_carry")
         return result
 
     # outputs
@@ -684,7 +690,7 @@ def report_md(report: Mapping[str, Any]) -> str:
                 saved = statistics.fmean(base_secs) - statistics.fmean(secs)
                 out.append(f"Removal {name}: {saved:.0f} s per test item saved vs unchanged "
                            "(cost is not recorded per item)")
-        out += ["", f"Carried: {c['carried'] or 'none (stop)'}",
+        out += ["", f"Carried: {c['carried'] or ('none (continued with the tuned unchanged branch)' if c.get('continued') else 'none (stop)')}",
                 f"Flagged (no new-step edit applied): {c['flagged_no_new_step_edit'] or 'none'}",
                 f"Test rerun noise (baseline_test per seed): {c['test_rerun_noise']}",
                 f"Runs whose winner overfit (kept in the comparison): "
@@ -700,6 +706,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--project", type=Path, default=Path("."))
     for f in fields(Settings):
         if f.name in ("batch_size", "selection"):
+            continue
+        if isinstance(f.default, bool):
+            parser.add_argument("--" + f.name.replace("_", "-"), dest=f.name,
+                                action=argparse.BooleanOptionalAction, default=f.default)
             continue
         parser.add_argument("--" + f.name.replace("_", "-"), dest=f.name, type=type(f.default),
                             default=f.default)
