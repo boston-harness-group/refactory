@@ -27,7 +27,9 @@ step's prompt names it when it is non-empty (`swe_port.skill_section`).
 
 Run settings, as swe's and frozen: each step's turn cap is upstream's 50 (one ``max_turns``
 knob bound to every step's route), each Bash command's timeout 60 s and its output cut at
-10,000 characters. Four capped sessions may use up to 200 turns where swe's one uses 50:
+10,000 characters. Each step also has a wall-time cap of `STEP_TIMEOUT_S` (5 minutes, so
+about 20 minutes an item), in line with how papers that optimize agents on SpreadsheetBench
+bound a task; a step that runs over fails, and its item is a miss. Four capped sessions may use up to 200 turns where swe's one uses 50:
 the item's ``final.json`` records each step's turns and their total (`steps_ops.finalize`)
 so cost against swe is measured, and ``tool_calls.json`` keeps every step's calls.
 
@@ -50,6 +52,8 @@ STEPS_OPS = "refactory_packages.spreadsheetbench_v2.steps_ops"
 #: The run settings every step's route takes, swe's frozen knobs.
 TURNS_KNOB, TIMEOUT_KNOB, OUTPUT_KNOB = (swe_mode.TURNS_KNOB, swe_mode.TIMEOUT_KNOB,
                                          swe_mode.OUTPUT_KNOB)
+#: Each step's wall-time cap (`nn.Node.timeout_s`). A step over it fails and is not retried.
+STEP_TIMEOUT_S = 300
 #: What every step's workspace holds from prepare (copies of these pass files).
 BASE_READS = swe_mode.WORKSPACE_READS
 #: What each step reads besides `BASE_READS`, and what it writes after its reply: the
@@ -149,7 +153,7 @@ class Steps(nn.Mode):
                           system_prompt_template=swe_port.SYSTEM_TEMPLATE,
                           tools=swe_port.TOOLS, workspace="scratch",
                           reads=(*BASE_READS, *STEP_READS[step]), writes=step_writes(step),
-                          role="solver", retry=SOLVE_RETRY,
+                          role="solver", retry=SOLVE_RETRY, timeout_s=STEP_TIMEOUT_S,
                           knobs=(task_knob(step), system_prompt_knob(step), TURNS_KNOB,
                                  TIMEOUT_KNOB, OUTPUT_KNOB),
                           field_bindings=(("prompt_template", task_knob(step)),

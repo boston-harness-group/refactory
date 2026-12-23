@@ -87,7 +87,7 @@
       "tools": [
         "Bash"
       ],
-      "timeout": null,
+      "timeout": 300,
       "max_iterations": 1,
       "post_checks": [],
       "retry": {
@@ -128,7 +128,7 @@
       "tools": [
         "Bash"
       ],
-      "timeout": null,
+      "timeout": 300,
       "max_iterations": 1,
       "post_checks": [],
       "retry": {
@@ -170,7 +170,7 @@
       "tools": [
         "Bash"
       ],
-      "timeout": null,
+      "timeout": 300,
       "max_iterations": 1,
       "post_checks": [],
       "retry": {
@@ -259,7 +259,7 @@
       "tools": [
         "Bash"
       ],
-      "timeout": null,
+      "timeout": 300,
       "max_iterations": 1,
       "post_checks": [],
       "retry": {
