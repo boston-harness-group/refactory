@@ -484,6 +484,10 @@ rollouts, tokens, wall-clock). The SkillOpt strategy keeps its own gate.
   - **Train vs holdout:** that audit uses the same fixed threshold and the same seed
     rule; it has no seed holdout score to subtract, so an optimized winner's whole gap
     counts.
+- **Test at the end (`final_test`).** On by default: a run scores test once, at its
+  end (the seed and the winner). A driver that chains several runs into one experiment
+  sets it off for its inner runs, so test is not touched until the experiment's final
+  winner is scored, once, with `refactory rescore --part test`.
 - **Early stop.** `early_stop_patience: N` (0, off, by default) stops the run after N
   epochs in a row whose gating did not raise the best val score.
   `early_stop_at_full_val` on stops it once the best val score reaches 1.0. The first
