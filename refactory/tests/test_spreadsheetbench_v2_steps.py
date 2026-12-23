@@ -106,14 +106,14 @@ def test_the_seed_graph_is_four_sealed_steps_in_a_row():
         step: swe_mode.Swe().claude_code_versions()["solve"] for step in STEPS}
 
 
-def test_every_step_has_the_five_minute_wall_cap_and_no_retry_on_it():
-    """Each step is capped at `STEP_TIMEOUT_S` (about 20 minutes an item); a step over it
+def test_every_step_has_the_fifteen_minute_wall_cap_and_no_retry_on_it():
+    """Each step is capped at `STEP_TIMEOUT_S` (15 minutes); a step over it
     fails and is not run again, so the cap bounds the item."""
     graph = steps_mode.Steps().build()
-    assert steps_mode.STEP_TIMEOUT_S == 300
+    assert steps_mode.STEP_TIMEOUT_S == 900
     for step in STEPS:
         node = graph.nodes[step]
-        assert node.timeout_s == 300, step
+        assert node.timeout_s == 900, step
         assert "timeout" not in ((node.retry or {}).get("on") or ()), step
 
 

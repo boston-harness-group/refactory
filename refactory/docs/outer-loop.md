@@ -2487,7 +2487,9 @@ through the run's evaluator (the walker, or the spine through the lowering). An 
 fails with an error (`optim.base.pipeline_item_errors`: `<node>: <Kind>: <message>` on
 both runtimes), or a run that fails before any item, refuses the candidate `E-smoke`,
 naming the error, the step and the item; it is a mechanics refusal, so the slim repair call
-below may fix it, and the fix is smoked again. An interrupted run, a harness timeout or
+below may fix it, and the fix is smoked again. An item a step stopped at its own declared
+`timeout_s` is a miss, not an error: it does not refuse the candidate (its train score
+counts it). An interrupted run, a harness timeout or
 incident, and a spent budget are inconclusive and pass; with no evaluation left
 (`max_evaluations`) it does not run. Its items count as rollouts (toward `max_rollouts`,
 which it never exceeds), not as an evaluation; its records are no

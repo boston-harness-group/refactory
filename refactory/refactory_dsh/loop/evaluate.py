@@ -1383,8 +1383,9 @@ class _EvaluateMixin:
         mechanics refusal: the slim repair call may fix it, and its fix is smoked again.
 
         One trial, gold feedback off, the seed the candidate's train run will use, in
-        ``runs/<id>/occasions/smoke_<n>``. An interrupted run, a harness timeout or
-        incident, and a spent budget are inconclusive and pass; with no evaluation left
+        ``runs/<id>/occasions/smoke_<n>``. An item stopped at a node's declared
+        ``timeout_s`` is no error here (its train score counts it). An interrupted run,
+        a harness timeout or incident, and a spent budget are inconclusive and pass; with no evaluation left
         (``max_evaluations``), or no room in ``max_rollouts``, it does not run. Its records
         are no train records (no item history, no traces); its items count as rollouts,
         not as an evaluation. Journaled (``smoke``), so a resumed run never smokes a graph twice.
@@ -1452,7 +1453,10 @@ class _EvaluateMixin:
         if (measurements.get("budget_stopped") or not measurements.get("count")
                 or self._interruption(result)):
             return "inconclusive", []
-        errors = pipeline_item_errors(result.item_records or ())
+        # A step stopped at its own declared ``timeout_s`` is a miss the score counts,
+        # not a mechanics error: a slow item near the wall must not refuse every child.
+        errors = pipeline_item_errors([r for r in (result.item_records or ())
+                                       if r.get("error_kind") != "declared_timeout"])
         if errors:
             return "failed", errors
         if not result.exit_ok and not result.item_records:
