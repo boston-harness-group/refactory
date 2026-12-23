@@ -722,6 +722,50 @@ def item_history(outcomes: Sequence[tuple[str, bool]]) -> str:
             f"graph{'' if graphs == 1 else 's'}" + (", flaky" if flips >= 2 or mixed else ""))
 
 
+def _timeout_detail(record: Mapping[str, Any]) -> list[str]:
+    """For an item with no model exchanges, show timeout detail from missing_steps
+    and worker data: which step timed out, its declared timeout_s, the actual elapsed
+    time, and its last ~5 tool calls."""
+    missing = record.get("missing_steps") or {}
+    if not missing:
+        return []
+    lines: list[str] = []
+    for step_name, info in sorted(missing.items()):
+        if not isinstance(info, dict):
+            continue
+        cause = info.get("cause", "")
+        if cause != "declared_timeout":
+            continue
+        declared = info.get("timeout_s")
+        elapsed = info.get("elapsed_s")
+        last_calls = info.get("last_tool_calls") or []
+        parts = [f"Step `{step_name}` stopped at its declared timeout"]
+        if declared is not None:
+            parts.append(f"(timeout_s={declared}")
+            if elapsed is not None:
+                parts.append(f", ran {elapsed:.1f}s)")
+            else:
+                parts.append(")")
+        elif elapsed is not None:
+            parts.append(f"(ran {elapsed:.1f}s)")
+        lines.append(" ".join(parts))
+        if last_calls:
+            lines.append(f"Last {len(last_calls)} tool call(s):")
+            for call in last_calls[-5:]:
+                if isinstance(call, dict):
+                    name = call.get("name", "?")
+                    args_text = str(call.get("args", ""))[:120]
+                    lines.append(f"  - {name}({args_text})")
+                else:
+                    lines.append(f"  - {str(call)[:140]}")
+    if not lines:
+        for step_name, info in sorted(missing.items()):
+            if isinstance(info, dict):
+                cause = info.get("cause", "unknown")
+                lines.append(f"Step `{step_name}` missing (cause: {cause})")
+    return lines
+
+
 def render_item(record: Mapping[str, Any], *, input_keys: Sequence[str],
                 outcome: str, expected: str, metadata: str, choices: Sequence[str],
                 prompts: bool = True, prompt_chars: int = _WHOLE, reply_chars: int = _WHOLE,
@@ -833,7 +877,12 @@ def render_item(record: Mapping[str, Any], *, input_keys: Sequence[str],
                  (f"{node}'s prompt (step {number})", exchange.get("prompt"), ranges, visible)
                  if shown else None)
     if not exchanges:
-        lines.append("(no step recorded a model call for this item)")
+        # Show timeout detail from worker data when available.
+        timeout_detail = _timeout_detail(record)
+        if timeout_detail:
+            lines += timeout_detail
+        else:
+            lines.append("(no step recorded a model call for this item)")
     return "\n".join(lines)
 
 

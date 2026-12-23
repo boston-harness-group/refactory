@@ -850,7 +850,6 @@ class StructureStep(Loop):
         super().__init__(*args, **kwargs)
         # Isolated from earlier runs and shown what makes a step pay off; set here so
         # the run's config.json records what it uses.
-        self.config.prior_runs = 0
         self.config.structure_guidance = True
 
     def _seed_population(self, seed: Candidate) -> None:

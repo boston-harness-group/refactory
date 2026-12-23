@@ -806,7 +806,7 @@ def test_structure_step_requests_are_bounded_and_carry_the_guidance(tmp_path):
 
 
 def test_structure_step_isolated_from_prior_runs_and_unswept(tmp_path):
-    """prior_runs 0 and no swept starting population, under the random optimizer with
+    """prior_runs inherits the default (3) and no swept starting population, under the random optimizer with
     a batch of 4 (whose default sweep would add non-structural candidates)."""
     from refactory_dsh import strategies
     from refactory_dsh.loop import LoopConfig
@@ -817,9 +817,9 @@ def test_structure_step_isolated_from_prior_runs_and_unswept(tmp_path):
                    runs_root=tmp_path / "run"),
         project=".")
     loop.run()
-    assert loop.config.prior_runs == 0
+    assert loop.config.prior_runs == 3
     recorded = json.loads((loop.root / "config.json").read_text())
-    assert recorded["prior_runs"] == 0 and recorded["structure_guidance"] is True
+    assert recorded["prior_runs"] == 3 and recorded["structure_guidance"] is True
     kept = {k["candidate"] for k in loop.strategy_state_dict()["kept"]}
     assert {c.id for c in loop.population[1:]} == kept
 

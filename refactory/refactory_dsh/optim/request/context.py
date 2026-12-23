@@ -644,6 +644,10 @@ class ProposalContext:
                     ],
                 ),
             ]
+            # Structural memory: show every structural change already tried.
+            struct_lines = _structural_history_lines(self.prior_runs)
+            if struct_lines:
+                lines += ["", "## Structural changes tried", *struct_lines]
         if self.rejections:
             lines += [
                 "",
@@ -1073,6 +1077,36 @@ def levels_instructions(levels: Sequence[str], *, code_nodes: bool = False) -> l
             *[f"- {_level_text(level, code_nodes)}" for level in levels],
             "The search evaluates every one of them on validation and keeps what wins; do "
             "not choose between them, and do not leave one out."]
+
+
+def _structural_history_lines(prior_runs: Sequence[Mapping[str, Any]]) -> list[str]:
+    """Render the structural changes tried in prior runs. Facts and evidence only."""
+    lines: list[str] = []
+    for run in prior_runs:
+        history = run.get("structural_history") or []
+        if not history:
+            continue
+        run_path = run.get("path", "?")
+        lines.append(f"From `{run_path}`:")
+        for entry in history:
+            kind = entry.get("kind", "?")
+            refused = entry.get("refused", False)
+            status = "refused" if refused else "accepted"
+            val = entry.get("val")
+            desc = f"- {kind} ({status})"
+            if val is not None:
+                desc += f", val={val}"
+            refusal_text = entry.get("refusal_text", "")
+            if refused and refusal_text:
+                desc += f": {refusal_text[:200]}"
+            effect = entry.get("per_item_effect")
+            if effect:
+                fixed = len(effect.get("fixed") or [])
+                broken = len(effect.get("broken") or [])
+                unchanged = len(effect.get("unchanged") or [])
+                desc += f" [fixed {fixed}, broken {broken}, unchanged {unchanged}]"
+            lines.append(desc)
+    return lines
 
 
 def _summary_section(summary: Mapping[str, Any] | None) -> list[str]:

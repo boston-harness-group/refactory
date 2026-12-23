@@ -214,7 +214,7 @@ def _reslotted(state: Mapping[str, Any], node: Node, fact: str, section: str) ->
 
 
 def _place_all(build: _Steps, facts: Sequence[str], *, after: str, to: str | None = None,
-               guarded: bool = False) -> None:
+               guarded: bool = False, files: Sequence[str] = ()) -> None:
     """`_place` each fact, readers from the first model step after ``after`` on. A 'to'
     whose reader never runs after ``after`` is refused: the output would never reach it."""
     if to is not None and facts:
@@ -233,8 +233,61 @@ def _place_all(build: _Steps, facts: Sequence[str], *, after: str, to: str | Non
         if readers and readers[0] == after:
             readers = readers[1:]
         build.add(_place(build.state, fact, readers=readers, to=to, guarded=guarded))
+    # Wire each extra file the new step writes into the downstream step's reads.
+    if files:
+        _wire_files(build, list(files), after=after, to=to)
 
 
 def _new_facts(nodes: Sequence[dict[str, Any]]) -> list[str]:
     """The facts a new step makes for later steps (not its collect step's)."""
     return list(nodes[-1].get("produces") or ()) if nodes else []
+
+
+def _wire_files(build: _Steps, files: list[str], *, after: str,
+                to: str | None = None) -> None:
+    """Add each of ``files`` to the ``reads`` of the downstream step that receives
+    the new step's text output."""
+    graph = build.graph
+    readers = _readers_from(graph, after, build.state)
+    if readers and readers[0] == after:
+        readers = readers[1:]
+    target_id: str | None = None
+    if to is not None and to in graph.nodes:
+        target_id = to
+    elif to is not None:
+        owners = [n.id for n in graph.nodes.values()
+                  if _task_knob(n) == to or to in _filled_text_knobs(n, build.state)]
+        if owners:
+            target_id = owners[0]
+    if target_id is None and readers:
+        target_id = readers[0]
+    if target_id is None:
+        return
+    node = graph.nodes.get(target_id)
+    if node is None:
+        return
+    current_reads = list(node.reads)
+    new_reads = [f for f in files if f not in current_reads]
+    if not new_reads:
+        return
+    new_state = node.to_state()
+    new_state["reads"] = current_reads + new_reads
+    build.add(_respec(build.state, target_id, new_state))
+
+
+def _new_files(nodes: Sequence[dict[str, Any]]) -> list[str]:
+    """The files a new step writes that need explicit wiring to downstream reads.
+
+    Excludes: (1) a file whose base name matches a produces fact (backed by that fact),
+    and (2) the step's standard first output file ``<id>.txt`` (already carried through
+    the step's fact or its edge).  Only additional files like ``audit_report.md`` need
+    explicit wiring."""
+    if not nodes:
+        return []
+    step = nodes[-1]
+    writes = list(step.get("writes") or ())
+    facts = set(step.get("produces") or ())
+    step_id = str(step.get("id") or "")
+    standard = {f"{step_id}.txt"} if step_id else set()
+    return [f for f in writes
+            if f not in standard and f.rsplit(".", 1)[0] not in facts]
