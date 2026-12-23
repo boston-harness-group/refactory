@@ -189,14 +189,18 @@ class Run:
         ``dry_run_code`` False skips running new code on recorded inputs): the catalogue (an unknown or unpermitted operation), then
         `Optimizer.attempt` with this run's invariants, frozen knobs, tried states,
         protected and grading steps. The request's "What this graph allows" asks it for
-        each edit it lists (`Loop._graph_facts`), so the facts are what an attempt says."""
+        each edit it lists (`Loop._graph_facts`), so the facts are what an attempt says.
+
+        When ``_loop.structure_step`` is set (a string: ``"addition"`` or ``"removal"``),
+        the structural check runs after the existing mechanics and refuses proposals that
+        are not a legal single structural change."""
         # Unknown and unpermitted are two facts with two fixes; see Loop._refinement.
         reason = proposal_refusal(
             proposal, permitted=self._loop.permitted_ops(),
             max_edits=getattr(self._loop.optimizer, "max_edits", None))
         if reason:
             return reason
-        return self._loop.optimizer.attempt(
+        outcome = self._loop.optimizer.attempt(
             proposal,
             parent,
             self._loop.invariants,
@@ -209,6 +213,22 @@ class Run:
             record=record,
             dry_run_code=dry_run_code,
         )
+        structure_mode = getattr(self._loop, "structure_step", None)
+        if isinstance(outcome, list) or not structure_mode:
+            return outcome
+        from refactory_dsh.optim.structure_check import check_structure
+        kept_kinds = getattr(self._loop, "kept_kinds", None)
+        reasons = check_structure(
+            outcome.own_edits(),
+            parent.state,
+            outcome.state,
+            protected=getattr(self._loop, "protected", ()),
+            is_removal=(structure_mode == "removal"),
+            kept_kinds=frozenset(kept_kinds) if kept_kinds is not None else None,
+        )
+        if reasons:
+            return reasons
+        return outcome
 
     # ── the expensive primitive ────────────────────────────────────────────
     def evaluate(

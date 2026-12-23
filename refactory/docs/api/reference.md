@@ -545,7 +545,7 @@ Adopt a run's winner as a mode of its own.
 | kind | name | signature |
 |---|---|---|
 | class | `AdoptionError` | `` |
-| function | `adopt` | `(run_root: 'Path', *, as_name: 'str', project: 'Path \| None' = None, mode: 'str' = '', allow_overfit: 'bool' = False, flatten: 'bool' = False) -> 'dict[str, Any]'` |
+| function | `adopt` | `(run_root: 'Path', *, as_name: 'str', project: 'Path \| None' = None, mode: 'str' = '', allow_overfit: 'bool' = False, flatten: 'bool' = False, candidate: 'str \| None' = None) -> 'dict[str, Any]'` |
 | function | `best` | `(run_root: 'Path') -> 'dict[str, Any]'` |
 
 - **`AdoptionError`** — A winner cannot be adopted. Always names what is wrong.
@@ -603,6 +603,7 @@ The SRF strategies, as outer loops.
 | class | `ReflectiveSampler` | `(mode_id: 'str', config: 'LoopConfig \| None' = None, *, project: 'Path \| None' = None, model: 'Any' = None, optimizer: 'Optimizer \| None' = None) -> 'None'` |
 | class | `ResearchThenOptimize` | `(mode_id: 'str', config: 'LoopConfig \| None' = None, *, project: 'Path \| None' = None, model: 'Any' = None, optimizer: 'Optimizer \| None' = None) -> 'None'` |
 | class | `StagedCurriculum` | `(mode_id: 'str', config: 'LoopConfig \| None' = None, *, project: 'Path \| None' = None, model: 'Any' = None, optimizer: 'Optimizer \| None' = None) -> 'None'` |
+| class | `StructureStep` | `(*args: 'Any', **kwargs: 'Any') -> 'None'` |
 | class | `TreeArchive` | `(members: 'list[Candidate]' = <factory>, parents: 'dict[str, str]' = <factory>, children: 'dict[str, list[str]]' = <factory>) -> None` |
 | class | `TreeSearch` | `(*args: 'Any', **kwargs: 'Any') -> 'None'` |
 | function | `available` | `(project: 'Path \| None' = None) -> 'list[str]'` |
@@ -623,6 +624,7 @@ The SRF strategies, as outer loops.
 - **`ReflectiveSampler`** — SRF `shinka`: reflection inside sampling.
 - **`ResearchThenOptimize`** — SRF `autoresearch`: a pre-phase, then the loop.
 - **`StagedCurriculum`** — SRF `ai_sci_v2`: a staged curriculum, not a loop.
+- **`StructureStep`** — A structure step: try one structural change per candidate.
 - **`TreeArchive`** — A tree. A node's parent is the node it was expanded from.
 - **`TreeSearch`** — SRF `aide`: `policy → action_gate(draft|improve|debug) → tree_update`.
 - **`available`** — Every selectable strategy: the library's own and the packages'.

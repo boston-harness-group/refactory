@@ -733,6 +733,7 @@ def adopt(
     mode: str = "",
     allow_overfit: bool = False,
     flatten: bool = False,
+    candidate: str | None = None,
 ) -> dict[str, Any]:
     """Write the winner as a new package, honoring a legacy pending selection.
 
@@ -744,6 +745,10 @@ def adopt(
     ``declare()`` whole instead of writing the winner into the searched mode's code.
     A legacy finished-run Keep/Reject is recovered before selecting the winner;
     it changes selection records, without evaluating or proposing candidates.
+
+    When ``candidate`` is given, adopt that specific candidate instead of the
+    winner.  Allowed only for ``structure_step`` runs: the holdout requirement
+    is skipped, and the adoption is recorded as ``"unaudited"``.
     """
     run_root = Path(run_root)
     project = Path(project) if project is not None else project_for_nodes()
@@ -755,16 +760,28 @@ def adopt(
     if (registry.packages_root() / as_name).is_dir():
         raise AdoptionError(f"{as_name} is a built-in package name; choose another "
                             f"(for example `--as {as_name}_tuned`)")
-    from refactory_dsh.control import ControlError
-    from refactory_dsh.finished_control import recover_selection
-    from refactory_dsh.loop import LoopError
 
-    try:
-        recovered = recover_selection(run_root, project=project)
-    except (ControlError, LoopError, ValueError, OSError) as error:
-        raise AdoptionError(f"could not recover the pending selection: {error}") from error
-    winner = best(run_root)
-    _check_holdout(run_root, winner["candidate"], allow_overfit=allow_overfit)
+    named = candidate is not None
+    recovered = None
+    if named:
+        strategy = _read_strategy(run_root)
+        if strategy != "structure_step":
+            raise AdoptionError(
+                f"--candidate is allowed only for structure_step runs, "
+                f"not {strategy!r}"
+            )
+        winner = _candidate_by_id(run_root, candidate)
+    else:
+        from refactory_dsh.control import ControlError
+        from refactory_dsh.finished_control import recover_selection
+        from refactory_dsh.loop import LoopError
+
+        try:
+            recovered = recover_selection(run_root, project=project)
+        except (ControlError, LoopError, ValueError, OSError) as error:
+            raise AdoptionError(f"could not recover the pending selection: {error}") from error
+        winner = best(run_root)
+        _check_holdout(run_root, winner["candidate"], allow_overfit=allow_overfit)
     if not mode:
         for entry in _journal_entries(run_root):
             if entry.get("event") == "start" and entry.get("mode"):
@@ -827,20 +844,24 @@ def adopt(
             mode_source = _mode_source(package, mode_name, winner["state"], project)
             writeback_report = {"minimal": False, "reason": written}
         (destination / MODE_FILE).write_text(mode_source)
+        adopted_record: dict[str, Any] = {
+            "adopted_from": mode,
+            "run": str(run_root),
+            "candidate": winner["candidate"],
+            "score": winner["score"],
+            "edits": winner["edits"],
+            "writeback": writeback_report,
+        }
+        if named:
+            adopted_record["audit"] = "unaudited"
+        else:
+            adopted_record["resolved_profile"] = (
+                json.loads((run_root / "resolved-profile.json").read_text())
+                if (run_root / "resolved-profile.json").is_file() else None)
+            adopted_record["holdout"] = json.loads(
+                (run_root / "holdout.json").read_text())
         (destination / ADOPTED).write_text(
-            json.dumps(
-                {
-                    "adopted_from": mode,
-                    "run": str(run_root),
-                    "candidate": winner["candidate"],
-                    "score": winner["score"],
-                    "edits": winner["edits"],
-                    "writeback": writeback_report,
-                    "resolved_profile": json.loads((run_root / "resolved-profile.json").read_text()) if (run_root / "resolved-profile.json").is_file() else None,
-                    "holdout": json.loads((run_root / "holdout.json").read_text()),
-                },
-                indent=2,
-            )
+            json.dumps(adopted_record, indent=2)
         )
     except Exception:
         import shutil
@@ -882,6 +903,48 @@ def adopt(
     if not writeback_report["minimal"]:
         result["note"] = (FLATTENED_NOTE if flatten
                           else f"{FALLBACK_NOTE}: {writeback_report['reason']}")
+    if named:
+        result["audit"] = "unaudited"
     if recovered is not None:
         result["recovered_control"] = recovered
     return result
+
+
+def _candidate_by_id(
+    run_root: Path, candidate_id: str
+) -> dict[str, Any]:
+    """A specific candidate by its id, with the state the run recorded for it."""
+    entries = _journal_entries(run_root)
+    for entry in entries:
+        if (entry.get("event") == "candidate"
+                and str(entry.get("id") or "") == candidate_id
+                and isinstance(entry.get("state"), dict)):
+            scores = _score_by_id(entries)
+            score = scores.get(candidate_id)
+            return {
+                "run": str(run_root),
+                "candidate": candidate_id,
+                "score": score,
+                "edits": list(entry.get("edits") or ()),
+                "state": entry["state"],
+                **({"source": entry["source"]} if entry.get("source") else {}),
+                **({"class_name": entry["class_name"]} if entry.get("class_name") else {}),
+                **({"package": entry["package"]} if entry.get("package") else {}),
+                **({"run_inputs": entry["run_inputs"]} if entry.get("run_inputs") else {}),
+            }
+    raise AdoptionError(
+        f"no candidate {candidate_id!r} with a recorded state in {run_root}"
+    )
+
+
+def _read_strategy(run_root: Path) -> str:
+    """The strategy name from the run's config.json or journal."""
+    try:
+        return str(json.loads((run_root / "config.json").read_text()).get("strategy", "default"))
+    except (OSError, json.JSONDecodeError):
+        for entry in _journal_entries(run_root):
+            if entry.get("event") == "start":
+                return str((entry.get("config") or {}).get("strategy", "default"))
+    return "default"
+
+

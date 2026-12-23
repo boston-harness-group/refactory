@@ -120,6 +120,9 @@ def _other_value(knob: Knob, current: Any, rng: random.Random) -> Any:
 
 class _EvaluateMixin:
 
+    #: Set by `refactory rescore`: its val rollout is a re-roll, marked ``rescore``.
+    _reroll: bool = False
+
     def _evaluate(
         self, candidate: Candidate, *, seed: int | None = None, items: list[str] | None = None,
         gold_feedback: bool = False,
@@ -240,9 +243,10 @@ class _EvaluateMixin:
             "other number as a metric the Task reports (docs/objectives.md)")
 
     def _val_results(self, candidate_id: str) -> list[dict[str, Any]]:
-        """The candidate's finished val rollouts (one a budget stopped is none)."""
+        """The candidate's finished val rollouts (one a budget stopped is none).
+        CLI rescores are excluded: they are post-hoc and must not enter selection."""
         return [s for s in (self._part_results.get(candidate_id) or {}).get(task_module.VAL) or ()
-                if not s.get("budget_stopped")]
+                if not s.get("budget_stopped") and not s.get("rescore")]
 
     def _settle_feasibility(self, candidate: Candidate) -> None:
         """Set ``candidate.infeasible``: the limits its latest finished val rollout
@@ -485,12 +489,15 @@ class _EvaluateMixin:
                if measurements.get("metric_means") else {}),
             **({"infeasible": measurements["infeasible"]}
                if measurements.get("infeasible") else {}),
+            # A re-roll after the run (`refactory rescore`): journaled once, marked,
+            # and never read by selection, reporting or feasibility (`_val_results`).
+            **({"rescore": True} if self._reroll else {}),
         }
         with self._state_lock:
             self._part_results.setdefault(candidate.id, {}).setdefault(part, []).append(
                 occasion_public
             )
-            self._settle_feasibility(candidate)
+            self._settle_feasibility(candidate)  # reads _val_results: re-rolls skipped
             self._journal("part_result", id=candidate.id, part=part, seed=seed,
                           result=occasion_public)
             if not measurements.get("cached_from"):

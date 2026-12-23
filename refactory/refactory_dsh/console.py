@@ -1632,6 +1632,11 @@ def _parser() -> argparse.ArgumentParser:
         help="render the winner's build() and declare() whole, instead of writing it "
              "as the smallest change to the searched mode's code",
     )
+    take.add_argument(
+        "--candidate", default=None, metavar="ID",
+        help="adopt a named candidate instead of the winner; allowed only for "
+             "structure_step runs. No holdout.json needed.",
+    )
 
     add(sub.add_parser("stop", help="ask a run to stop"))
 
@@ -2267,12 +2272,14 @@ def main(argv: list[str] | None = None) -> int:
 
                 project = person_project()
             run_root = _root_for(args, project)
-            audit = holdout(run_root) or {}
+            cand = getattr(args, "candidate", None)
             payload = adopt_winner(
                 run_root, as_name=args.as_name, project=project,
                 allow_overfit=args.allow_overfit, flatten=args.flatten,
+                candidate=cand,
             )
-            payload["holdout"] = audit or None
+            if cand is None:
+                payload["holdout"] = holdout(run_root) or None
             # One line a person reads; stdout stays the one JSON object a caller parses.
             print(adopted_line(payload, _read_json(run_root / "report.json") or {}),
                   file=sys.stderr)

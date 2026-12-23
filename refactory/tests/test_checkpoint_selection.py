@@ -805,7 +805,10 @@ def test_a_checkpoint_request_says_no_val_score_and_does_not_mark_the_val_best(
 
 
 @pytest.mark.parametrize("strategy,optimizer,picker", [
-    *((name, "random", "") for name in strategies.names() if name != "default"),
+    # structure_step accepts only structural changes, so this knob-only climber
+    # leaves it no child; see test_structure_check.py.
+    *((name, "random", "") for name in strategies.names()
+      if name not in ("default", "structure_step")),
     ("default", "archive", ""), ("default", "random", "islands")])
 def test_every_built_in_strategy_is_smoked_and_shows_item_history(
         tmp_path, monkeypatch, strategy, optimizer, picker):

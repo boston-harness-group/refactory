@@ -63,9 +63,11 @@ def _val_occasion_mean(occasions: Sequence[dict[str, Any]]) -> float | None:
     scored every item this equals the mean of per-item means that evidence.py
     computes. An occasion where a harness incident left items out
     (evaluate.py) scores fewer items, and then the two can differ slightly.
+    CLI rescores are excluded: they are post-hoc and must not enter reporting.
     """
     scores = [o["score"] for o in occasions
-              if not o.get("budget_stopped") and o.get("score") is not None]
+              if not o.get("budget_stopped") and not o.get("rescore")
+              and o.get("score") is not None]
     return sum(scores) / len(scores) if scores else None
 
 
@@ -948,6 +950,10 @@ class _GatingMixin:
             self._write_state()
         if not run.has_part(task_module.TEST):
             final.skip(run, run.empty_part_reason(task_module.TEST), save)
+            return
+        if not getattr(self.config, "final_test", True):
+            final.skip(run, "final_test is off: only the experiment's final winner is "
+                       "scored on test (rescore --part test)", save)
             return
         self._reuse_final_selection(final, save)
         final.run(run, self._gate(), seed=self.config.seed, save=save)

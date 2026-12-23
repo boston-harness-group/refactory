@@ -677,6 +677,10 @@ class LoopConfig:
     #: on, each with a different seed. 1 (the default) is today's single pass;
     #: more gives a mean and 95% confidence interval in the report.
     test_passes: int = 1
+    #: Whether the run scores test at its end (``FinalEvaluation``'s test phases). Off,
+    #: the run ends after its search with no test rollout: an experiment that tests only
+    #: its final winner scores it once, later, with ``refactory rescore --part test``.
+    final_test: bool = True
     #: Self-ranked drafts per proposal call. When K > 1, the model writes K
     #: genuinely different candidate proposals, critiques each against the
     #: evidence, ranks them, and returns the best as the normal proposal output.

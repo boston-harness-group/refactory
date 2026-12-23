@@ -41,7 +41,8 @@ def test_every_srf_port_lands_in_exactly_one_bucket():
     """
     from refactory_dsh import optim
 
-    loops = [name for name in strategies.names() if name != "default"]
+    loops = [name for name in strategies.names()
+             if name != "default" and name not in strategies.NON_SRF_STRATEGIES]
     ports = strategies.SRF_OPTIMIZER_PORTS
 
     assert all(name in optim.names() for name in ports), (

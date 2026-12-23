@@ -2345,3 +2345,19 @@ class DshModelClient:
             finally:
                 if task_file is not None:
                     task_file.close()
+
+
+def saved_run_client(saved: Mapping[str, Any]) -> DshModelClient:
+    """The model client a run's saved ``config.json`` describes: the routes its
+    resolved profile settled, so a command that reopens the run (``final-eval``,
+    ``rescore``, a replayed round) rolls out and proposes on the same routes."""
+    snapshot = saved.get("resolved_profile") or {}
+    settings = snapshot.get("settings") or saved
+    return DshModelClient(
+        routes_resolved=True,
+        routing_provenance=(snapshot.get("worker_configuration") or {}).get("provenance"),
+        **{key: settings[key] for key in (
+            "worker_backend", "provider", "model", "effort", "permission_mode",
+            "setting_sources", "role_routes", "node_routes", "provider_config")
+           if key in settings},
+        **({"claude_executable": ce} if (ce := settings.get("claude_executable")) else {}))
