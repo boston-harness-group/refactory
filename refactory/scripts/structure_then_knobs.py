@@ -18,7 +18,11 @@ graph:
    averaged over seeds: a two-sided sign-flip test, Holm over the structures. A
    structure is carried forward when its Holm p is below ``carry_alpha``, its mean
    difference is positive, and it wins by at least ``noise_bar_items`` items net (the
-   bar from the one-time noise test). Otherwise the experiment stops.
+   bar from the one-time noise test). Otherwise the experiment stops (or, with
+   ``--keep-going``, continues from the tuned unchanged branch).
+5. **Test, once:** no run scores test at its end. When the cycles are done, the
+   starting graph and the final graph are each scored on test once
+   (``refactory rescore --part test``): select on val, test once.
 
 ``saturate`` first tunes the seed package to plateau (cycle 0) and starts from that.
 
@@ -105,30 +109,8 @@ def strategy_state(run: Path) -> dict[str, Any]:
     return dict(states[-1] or {}) if states else {}
 
 
-def best_test_items(run: Path) -> dict[str, float] | None:
-    """The winner's test scores by item id. The final evaluation journals
-    ``best_test`` with the candidate it rolled out, or ``best_test_reused`` (no
-    candidate) when the seed won: then the seed's ``baseline_test`` roll is the
-    winner's."""
-    entries = journal(run)
-    finals = [e for e in entries if e.get("event") == "final_evaluation"]
-    named = {e.get("action"): e.get("candidate") for e in finals if e.get("candidate")}
-    actions = {e.get("action") for e in finals}
-    if "best_test" in named:
-        cid = named["best_test"]
-    elif "best_test_reused" in actions:
-        cid = named.get("baseline_test")
-    else:
-        return None
-    for e in entries:  # the first test pass (later passes and rescores come after it)
-        if (e.get("event") == "part_result" and e.get("part") == "test" and e.get("id") == cid
-                and not (e.get("result") or {}).get("rescore")):
-            return {str(i): float(s) for i, s, *_ in (e["result"].get("item_scores") or ())}
-    return None
-
-
 def _search_ends() -> tuple[str, ...]:
-    """The ends after which a search is done and its test scoring may run: the loop's
+    """The ends after which a search is done and its results may be read: the loop's
     own (`gating.py`), and the structure step's. Any other bound (an error, a resume
     marker) leaves the search to be resumed."""
     from refactory_dsh.loop.gating import _GatingMixin
@@ -147,17 +129,22 @@ def search_ended(run: Path) -> bool:
     return last_bound(run) in _search_ends()
 
 
-def test_seconds_per_item(run: Path) -> float | None:
-    """Wall seconds per test item of the run's scored candidate (its first test pass)."""
-    items = best_test_items(run)
-    if not items:
-        return None
-    for e in journal(run):
+def reroll_seconds_per_item(run: Path) -> float | None:
+    """Wall seconds per val item of the winner's re-roll (the driver's one rollout of
+    the same items for every branch)."""
+    for e in reversed(journal(run)):
         r = e.get("result") or {}
-        if (e.get("event") == "part_result" and e.get("part") == "test" and not r.get("rescore")
-                and {str(i) for i, *_ in r.get("item_scores") or ()} == set(items)
-                and r.get("duration_s")):
-            return float(r["duration_s"]) / len(items)
+        if (e.get("event") == "part_result" and e.get("part") == "val" and r.get("rescore")
+                and r.get("item_scores") and r.get("duration_s")):
+            return float(r["duration_s"]) / len(r["item_scores"])
+    return None
+
+
+def seed_id(run: Path) -> str | None:
+    """The run's starting candidate (the first one, with no parent)."""
+    for e in journal(run):
+        if e.get("event") == "candidate" and not e.get("parent"):
+            return e.get("id")
     return None
 
 
@@ -197,10 +184,6 @@ def unguarded(run: Path) -> list[str]:
         return []  # unknown: the guard decides
     commit = ((report.get("run_record") or {}).get("git") or {}).get("commit")
     return [] if commit else ["--force"]
-
-
-def test_done(run: Path) -> bool:
-    return best_test_items(run) is not None
 
 
 def checkpoint_curve(run: Path) -> list[tuple[int, float]]:
@@ -372,7 +355,10 @@ class Driver:
         from refactory_dsh import profiles
 
         base = dict(profiles.load(self.project, self.base)["settings"])
-        common = {"prior_runs": 0, "max_rollouts": None, "batch_size": self.s.batch_size}
+        # No run scores test at its end: only the experiment's final graph (and its start)
+        # is scored on test, once, by `final_test` (select on val, test once).
+        common = {"prior_runs": 0, "max_rollouts": None, "batch_size": self.s.batch_size,
+                  "final_test": False}
         tune = {**base, **common, "allowed_ops": ["set_knob"], "selection": self.s.selection,
                 "early_stop_patience": self.s.patience if self.s.schedule == "saturate" else 0,
                 "max_evaluations": self.s.tune_epochs * self.s.batch_size + 2}
@@ -409,18 +395,6 @@ class Driver:
             raise SystemExit(f"{run} failed: {failure}")
         return run
 
-    def finish(self, run: Path) -> None:
-        """A finished tuning run (`optimize` saw to its end) reaches test scoring:
-        final-eval it when it has none; a run still without test scores fails."""
-        if test_done(run):
-            return
-        if not search_ended(run):
-            raise SystemExit(f"{run}: its search did not end; it is not test-scored")
-        if not test_done(run):
-            self.run_cli(["final-eval", "--run", str(run), *unguarded(run)])
-        if not test_done(run):
-            raise SystemExit(f"{run} has no test scores after resume and final-eval")
-
     def adopt(self, run: Path, name: str, candidate: str | None) -> str:
         from refactory_dsh import registry
 
@@ -455,13 +429,46 @@ class Driver:
             run = cycle_dir / "tune" / branch / f"s{seed}"
             self.optimize(mode, tune_profile, run, "--seed", str(seed),
                           "--epochs", str(self.s.tune_epochs))
-            self.finish(run)
             runs.append(run)
         return runs
 
-    def carry(self, runs: Sequence[Path], name: str) -> str:
+    def median_run(self, runs: Sequence[Path]) -> Path:
         vals = [statistics.fmean(self.reroll(r).values() or [0.0]) for r in runs]
-        return self.adopt(runs[median_seed(vals)], name, None)
+        return runs[median_seed(vals)]
+
+    def carry(self, runs: Sequence[Path], name: str) -> str:
+        return self.adopt(self.median_run(runs), name, None)
+
+    def test_items(self, run: Path, candidate: str, cache: str) -> dict[str, float]:
+        """One test rollout of ``candidate`` in ``run`` (``rescore --part test``),
+        cached in the run so a relaunched driver does not score test again."""
+        cached = run / cache
+        if not cached.is_file():
+            out = self.run_cli(["rescore", "--run", str(run), "--candidate", candidate,
+                                "--part", "test", *unguarded(run)])
+            cached.write_text(out.strip().splitlines()[-1])
+        return {str(k): float(v) for k, v in json.loads(cached.read_text())["item_scores"].items()}
+
+    def final_test(self) -> None:
+        """Test, once each: the starting graph and the experiment's final graph (the last
+        cycle's carried branch, else its tuned unchanged branch, at its median seed)."""
+        cycles = self.report["cycles"]
+        if not cycles:
+            return
+        first_runs = [Path(r) for r in (self.report.get("cycle0") or {}).get("runs")
+                      or cycles[0]["branches"]["unchanged"]["runs"]]
+        start_run = first_runs[0]
+        last = cycles[-1]
+        final_run = Path(last["final_run"])
+        start = self.test_items(start_run, seed_id(start_run) or "", "start-test.json")
+        final = self.test_items(final_run, "best", "final-test.json")
+        mean = lambda d: round(statistics.fmean(d.values()), 4) if d else None  # noqa: E731
+        self.report["test"] = {
+            "start": mean(start), "final": mean(final), "items": len(final),
+            "final_graph": last.get("carried_package")
+            or f"{last['final_branch']} of cycle {last['cycle']} (tuned)",
+            "final_run": str(final_run), "start_run": str(start_run),
+            "comparison": compare([final], [start]) if start and final else {}}
 
     def run(self) -> dict[str, Any]:
         self.s.validate()
@@ -471,7 +478,7 @@ class Driver:
         if self.s.schedule == "saturate":
             runs = self.tune(self.out / "cycle-0", "unchanged", start, tune_profile)
             start = self.carry(runs, f"{self.tag}_c0")
-            self.report["cycle0"] = {"package": start}
+            self.report["cycle0"] = {"package": start, "runs": [str(r) for r in runs]}
         for cycle in range(1, self.s.cycles + 1):
             result = self.cycle(cycle, start, structure_profile, tune_profile)
             self.report["cycles"].append(result)
@@ -479,6 +486,7 @@ class Driver:
             if not result.get("carried_package"):
                 break
             start = result["carried_package"]
+        self.final_test()
         self.write()
         return self.report
 
@@ -513,17 +521,11 @@ class Driver:
         check_identical_settings(all_runs)
         for branch in branches.values():
             branch["val"] = [self.reroll(r) for r in branch["runs"]]
-            branch["test"] = [best_test_items(r) or {} for r in branch["runs"]]
             branch["new_step_applied"] = all(applied_new_step_edit(r, branch["new_knobs"])
                                              for r in branch["runs"])
         base = branches["unchanged"]
         val_cmp = {n: compare(b["val"], base["val"]) for n, b in branches.items() if n != "unchanged"}
-        test_cmp = {n: compare(b["test"], base["test"]) for n, b in branches.items() if n != "unchanged"}
         carried = decide(val_cmp, self.s) if val_cmp else None
-        if test_cmp:
-            decide(test_cmp, self.s)  # fills holm_p; the decision is val's
-        baseline = [e.get("score") for r in base["runs"] for e in journal(r)
-                    if e.get("event") == "final_evaluation" and e.get("action") == "baseline_test"]
         val_items = len(base["val"][0]) if base["val"] else 0
         result: dict[str, Any] = {
             "cycle": cycle, "start": start, "structure_state": state,
@@ -532,18 +534,18 @@ class Driver:
                              "new_step_applied": b["new_step_applied"],
                              "val_mean": [round(statistics.fmean(v.values()), 4) if v else None
                                           for v in b["val"]],
-                             "test_mean": [round(statistics.fmean(t.values()), 4) if t else None
-                                           for t in b["test"]],
-                             "test_seconds_per_item": [test_seconds_per_item(r)
-                                                       for r in b["runs"]]}
+                             "reroll_seconds_per_item": [reroll_seconds_per_item(r)
+                                                         for r in b["runs"]]}
                          for n, b in branches.items()},
-            "val_comparison": val_cmp, "test_comparison": test_cmp,
+            "val_comparison": val_cmp,
             "flagged_no_new_step_edit": sorted(n for n, b in branches.items()
                                                if not b["new_step_applied"]),
-            "test_rerun_noise": baseline,
             "overfit_runs": [str(r) for r in all_runs if overfit(r)],
             "power": power_line(val_items),
             "carried": carried,
+            # The branch the next cycle starts from, and the run of it a final test reads.
+            "final_branch": carried or "unchanged",
+            "final_run": str(self.median_run(branches[carried or "unchanged"]["runs"])),
         }
         if carried:
             result["carried_package"] = self.carry(branches[carried]["runs"],
@@ -578,7 +580,8 @@ def chart_svg(rows: Sequence[tuple[Any, ...]], report: Mapping[str, Any]) -> str
     """One line per (cycle, branch): best val so far, averaged over seeds per checkpoint
     index, with the seed spread as a band, against mean cumulative train + val item
     rollouts. Cycles are offset on x and marked. At each line's end: the re-rolled val
-    (hollow), the test score (filled), a plateau stop, and the carried structure."""
+    (hollow), a plateau stop, and the carried structure. Test is scored once, for the
+    final graph only, and is in the report, not the chart."""
     w, h, pad = 760, 420, 50
     series: dict[tuple[int, str], dict[int, list[tuple[float, float]]]] = {}
     seen: dict[tuple[int, str, int], int] = {}
@@ -608,15 +611,14 @@ def chart_svg(rows: Sequence[tuple[Any, ...]], report: Mapping[str, Any]) -> str
         mean = lambda xs: statistics.fmean([x for x in xs if x is not None]) \
             if any(x is not None for x in xs) else None  # noqa: E731
         runs = [Path(r) for r in b.get("runs") or ()]
-        return {"val": mean(b.get("val_mean") or ()), "test": mean(b.get("test_mean") or ()),
+        return {"val": mean(b.get("val_mean") or ()),
                 "plateau": bool(runs) and all(last_bound(r) == "patience_exhausted"
                                               for r in runs),
                 "carried": (cycles.get(cycle) or {}).get("carried") == name}
 
     xmax = max([1.0] + [p[0] for _, _, pts in lines for p in pts])
     ymax = max([1e-9] + [p[3] for _, _, pts in lines for p in pts]
-               + [m[k] for c, n, _ in lines for m in [marks(c, n)] for k in ("val", "test")
-                  if m[k] is not None])
+               + [m["val"] for c, n, _ in lines for m in [marks(c, n)] if m["val"] is not None])
     palette = ["#4a5568", "#2b6cb0", "#c05621", "#2f855a", "#6b46c1", "#b83280"]
     names = sorted({n for _, n, _ in lines}, key=lambda n: (n != "unchanged", n))
 
@@ -633,7 +635,7 @@ def chart_svg(rows: Sequence[tuple[Any, ...]], report: Mapping[str, Any]) -> str
            'effect), mean over seeds; band = seed spread</text>',
            f'<text x="{pad}" y="{h - 12}">cumulative train + val item rollouts (smoke and '
            'memory rollouts not counted)</text>',
-           f'<text x="{pad}" y="34">hollow = re-rolled val, filled = test, '
+           f'<text x="{pad}" y="34">hollow = re-rolled val, '
            '&#215; = plateau stop, thick = carried</text>']
     for cycle, x0 in starts[1:]:
         out.append(f'<line x1="{sx(x0):.1f}" y1="{pad}" x2="{sx(x0):.1f}" y2="{h - pad}" '
@@ -661,9 +663,6 @@ def chart_svg(rows: Sequence[tuple[Any, ...]], report: Mapping[str, Any]) -> str
             out.append(f'<circle cx="{ex + 8:.1f}" cy="{sy(m["val"]):.1f}" r="4" fill="white" '
                        f'stroke="{color}" stroke-width="2"><title>{name} re-rolled val '
                        f'{m["val"]:.3f}</title></circle>')
-        if m["test"] is not None:
-            out.append(f'<circle cx="{ex + 16:.1f}" cy="{sy(m["test"]):.1f}" r="4" '
-                       f'fill="{color}"><title>{name} test {m["test"]:.3f}</title></circle>')
     for i, name in enumerate(names):
         color = palette[i % len(palette)]
         out.append(f'<text x="{w - 170}" y="{40 + 14 * i}" fill="{color}">{name}</text>')
@@ -676,20 +675,19 @@ def report_md(report: Mapping[str, Any]) -> str:
            f"Settings: `{json.dumps(report['settings'])}`", ""]
     for c in report.get("cycles") or ():
         out += [f"## Cycle {c['cycle']} (from {c['start']})", "", c["power"], "",
-                "| branch | kind | re-rolled val per seed | test per seed | val diff | net items "
-                "| Holm p (val) | test diff | Holm p (test) |",
-                "|---|---|---|---|---|---|---|---|---|"]
+                "| branch | kind | re-rolled val per seed | val diff | net items | Holm p (val) |",
+                "|---|---|---|---|---|---|"]
         for name, b in c["branches"].items():
-            v, t = c["val_comparison"].get(name, {}), c["test_comparison"].get(name, {})
-            out.append(f"| {name} | {b['kind']} | {b['val_mean']} | {b['test_mean']} | "
+            v = c["val_comparison"].get(name, {})
+            out.append(f"| {name} | {b['kind']} | {b['val_mean']} | "
                        f"{v.get('mean_diff', '')} | {v.get('net_items', '')} | "
-                       f"{v.get('holm_p', '')} | {t.get('mean_diff', '')} | {t.get('holm_p', '')} |")
+                       f"{v.get('holm_p', '')} |")
         st = c.get("structure_state") or {}
         out += ["", f"Structure step kept {st.get('additions_kept', 0)}/"
                 f"{st.get('additions_wanted', 0)} additions and {st.get('removals_kept', 0)}/"
                 f"{st.get('removals_wanted', 0)} removals"
                 + (" (no legal removal: additions only)" if st.get("no_legal_removal") else "")]
-        base_secs = [x for x in c["branches"].get("unchanged", {}).get("test_seconds_per_item")
+        base_secs = [x for x in c["branches"].get("unchanged", {}).get("reroll_seconds_per_item")
                      or () if x]
         for name, b in c["branches"].items():
             if b["kind"] != "removal":
@@ -699,16 +697,22 @@ def report_md(report: Mapping[str, Any]) -> str:
                 verdict = ("no detected loss, " + c["power"].removeprefix("power: ")
                            if v.get("mean_diff", -1) >= 0 else "a loss on val")
                 out.append(f"Removal {name}: {verdict}; not acted on")
-            secs = [x for x in b.get("test_seconds_per_item") or () if x]
+            secs = [x for x in b.get("reroll_seconds_per_item") or () if x]
             if secs and base_secs:
                 saved = statistics.fmean(base_secs) - statistics.fmean(secs)
-                out.append(f"Removal {name}: {saved:.0f} s per test item saved vs unchanged "
+                out.append(f"Removal {name}: {saved:.0f} s per val item saved vs unchanged "
                            "(cost is not recorded per item)")
         out += ["", f"Carried: {c['carried'] or ('none (continued with the tuned unchanged branch)' if c.get('continued') else 'none (stop)')}",
                 f"Flagged (no new-step edit applied): {c['flagged_no_new_step_edit'] or 'none'}",
-                f"Test rerun noise (baseline_test per seed): {c['test_rerun_noise']}",
                 f"Runs whose winner overfit (kept in the comparison): "
                 f"{c.get('overfit_runs') or 'none'}", ""]
+    t = report.get("test")
+    if t:
+        out += ["## Test (scored once, at the end)", "",
+                f"Starting graph: {t['start']}; final graph ({t['final_graph']}): {t['final']} "
+                f"on {t['items']} test items; difference {t['comparison'].get('mean_diff', '')}, "
+                f"net items {t['comparison'].get('net_items', '')}, "
+                f"p {t['comparison'].get('p_value', '')}", ""]
     return "\n".join(out)
 
 

@@ -951,6 +951,10 @@ class _GatingMixin:
         if not run.has_part(task_module.TEST):
             final.skip(run, run.empty_part_reason(task_module.TEST), save)
             return
+        if not getattr(self.config, "final_test", True):
+            final.skip(run, "final_test is off: only the experiment's final winner is "
+                       "scored on test (rescore --part test)", save)
+            return
         self._reuse_final_selection(final, save)
         final.run(run, self._gate(), seed=self.config.seed, save=save)
 

@@ -52,38 +52,6 @@ def _tuned(run: Path, *, val: dict[str, float], test: dict[str, float], seed: in
 # ── reading runs ──────────────────────────────────────────────────────────
 
 
-def test_best_test_follows_the_named_candidate(tmp_path):
-    run = _write(tmp_path / "r", [
-        {"event": "part_result", "id": "seed", "part": "test",
-         "result": {"item_scores": [["a", 0.0, 1]]}},
-        {"event": "part_result", "id": "best", "part": "test",
-         "result": {"item_scores": [["a", 1.0, 1]]}},
-        {"event": "final_evaluation", "step_type": "test_eval", "action": "baseline_test",
-         "score": 0.0, "candidate": "seed"},
-        {"event": "final_evaluation", "step_type": "test_eval", "action": "best_test",
-         "score": 1.0, "candidate": "best"}])
-    assert stk.best_test_items(run) == {"a": 1.0}
-    assert not stk.test_done(_write(tmp_path / "none", []))
-
-
-def test_a_seed_that_won_takes_its_baseline_roll(tmp_path):
-    # The shape FinalEvaluation journals when the seed is the best (lab run, 12-21):
-    # best_test is reused from baseline_test and names no candidate; the final
-    # (latest checkpoint) is a different candidate.
-    run = _write(tmp_path / "r", [
-        {"event": "part_result", "id": "latest", "part": "test",
-         "result": {"item_scores": [["a", 0.0, 1]]}},
-        {"event": "part_result", "id": "seed", "part": "test",
-         "result": {"item_scores": [["a", 1.0, 1]]}},
-        {"event": "final_evaluation", "step_type": "test_eval", "action": "baseline_test",
-         "score": 1.0, "candidate": "seed"},
-        {"event": "final_evaluation", "step_type": "test_eval",
-         "action": "best_test_reused", "score": 1.0},
-        {"event": "final_evaluation", "step_type": "test_eval", "action": "final_test",
-         "score": 0.0, "candidate": "latest"}])
-    assert stk.best_test_items(run) == {"a": 1.0}
-
-
 def test_the_commit_guard_is_lifted_only_for_a_run_without_a_commit(tmp_path):
     run = tmp_path / "r"
     run.mkdir()
@@ -92,14 +60,6 @@ def test_the_commit_guard_is_lifted_only_for_a_run_without_a_commit(tmp_path):
     assert stk.unguarded(run) == ["--force"]
     (run / "report.json").write_text(json.dumps({"run_record": {"git": {"commit": "abc"}}}))
     assert stk.unguarded(run) == []
-
-
-def test_best_test_reads_the_first_test_pass(tmp_path):
-    run = _tuned(tmp_path / "r", val={"a": 1.0}, test={"c": 1.0})
-    with (run / "journal.jsonl").open("a") as f:
-        f.write(json.dumps({"event": "part_result", "id": "w", "part": "test",
-                            "result": {"item_scores": [["c", 0.0, 1]]}}) + "\n")
-    assert stk.best_test_items(run) == {"c": 1.0}
 
 
 def test_the_chart_csv_equals_the_journal_checkpoints(tmp_path):
@@ -234,6 +194,7 @@ class FakeCli:
         self.scores, self.kept, self.calls = scores, kept, []
         self.fail_final_eval, self.unfinished = fail_final_eval, unfinished
         self.structure_end, self.save_state = structure_end, save_state
+        self.start_test = {k: 0.0 for k in next(iter(scores.values()))}
 
     def __call__(self, args: list[str]) -> str:
         self.calls.append(args)
@@ -275,7 +236,12 @@ class FakeCli:
         elif verb == "rescore":
             run = Path(args[args.index("--run") + 1])
             mode = json.loads((run / "config.json").read_text())["mode"]
-            return json.dumps({"item_scores": self.scores[mode]})
+            part = args[args.index("--part") + 1] if "--part" in args else "val"
+            candidate = args[args.index("--candidate") + 1]
+            items = self.scores[mode]
+            if part == "test" and candidate != "best":  # the starting graph
+                items = self.start_test
+            return json.dumps({"part": part, "item_scores": items})
         return ""
 
 
@@ -339,15 +305,12 @@ def test_only_a_normal_end_counts_as_a_finished_search(tmp_path, bounds, ended):
     assert stk.search_ended(run) is ended
 
 
-def test_a_search_cut_short_is_resumed_before_test_scoring(tmp_path):
+def test_a_search_cut_short_is_resumed_not_read(tmp_path):
     calls: list[list[str]] = []
     run = _write(tmp_path / "r", [{"event": "candidate", "id": "s", "edits": []},
                                   {"event": "bound", "bound": "CancelledError: closed"}],
                  {"mode": "pkg/m", "seed": 0})
     d = _driver(tmp_path, calls.append)
-    with pytest.raises(SystemExit, match="its search did not end; it is not test-scored"):
-        d.finish(run)
-    assert calls == []
     with pytest.raises(SystemExit, match="its search did not end"):
         d.optimize("pkg/m", "p", run)  # this runner ends nothing
     assert calls and "--resume" in calls[0]
@@ -394,8 +357,8 @@ def test_the_report_says_what_the_structure_step_kept_and_a_removal_tie(tmp_path
     assert "Structure step kept 1/2 additions and 1/1 removals" in md
     assert "Removal removal_1: no detected loss, with 12 val items" in md
     svg = (tmp_path / "out" / "chart.svg").read_text()
-    assert svg.count("</circle>") == 6  # re-rolled val and test, per branch
-    assert svg.count(" re-rolled val 0.") == 3 and svg.count(" test 0.") == 3
+    assert svg.count("</circle>") == 3  # re-rolled val per branch; test is not charted
+    assert svg.count(" re-rolled val 0.") == 3 and " test 0." not in svg
     assert svg.count("<title>plateau stop</title>") == 3
 
 
@@ -462,15 +425,6 @@ def test_the_driver_resumes_without_rerunning_finished_runs(tmp_path):
     assert first > 0
 
 
-def test_a_run_without_test_scores_is_resumed_then_final_evaluated_then_fails(tmp_path):
-    fake = FakeCli({"pkg/m": ITEMS_LOW, "stk_out_c1_0/m": ITEMS_HIGH},
-                   kept=[{"candidate": "c0", "kind": "agent", "anchor": "insert"}],
-                   fail_final_eval=True)
-    with pytest.raises(SystemExit, match="no test scores"):
-        _driver(tmp_path, fake).run()
-    assert any(c[0] == "final-eval" and "--force" in c for c in fake.calls)
-
-
 def test_an_unfinished_search_is_resumed_before_final_eval(tmp_path):
     fake = FakeCli({"pkg/m": ITEMS_LOW, "stk_out_c1_0/m": ITEMS_HIGH},
                    kept=[{"candidate": "c0", "kind": "agent", "anchor": "insert"}],
@@ -509,6 +463,8 @@ def test_only_the_tuning_profile_names_checkpoint_selection(tmp_path):
     picked = profiles.load(tmp_path, structure)["settings"]["selection"]
     assert picked in ("", default_selection("structure_step", "autoresearch"))
     assert profiles.load(tmp_path, tune)["settings"]["selection"] == "checkpoint"
+    assert profiles.load(tmp_path, tune)["settings"]["final_test"] is False
+    assert profiles.load(tmp_path, structure)["settings"]["final_test"] is False
 
 
 def test_package_names_carry_the_output_folders_name(tmp_path):
@@ -547,3 +503,35 @@ def test_a_rerun_takes_its_own_adoption_without_adopting_again(tmp_path, monkeyp
                    runner=lambda args: calls.append(args) or "")
     assert d.adopt(run, "stk_out_c1_0", "c0") == "stk_out_c1_0/m"
     assert calls == []
+
+
+def test_only_the_start_and_the_final_graph_are_scored_on_test_once(tmp_path):
+    fake = FakeCli({"pkg/m": ITEMS_LOW, "stk_out_c1_0/m": ITEMS_HIGH, "stk_out_c1_1/m": ITEMS_LOW},
+                   kept=[{"candidate": "c0", "kind": "agent", "anchor": "insert"},
+                         {"candidate": "c1", "kind": "code", "anchor": "insert"}])
+    report = _driver(tmp_path, fake).run()
+    tests = [c for c in fake.calls if c[0] == "rescore" and "--part" in c
+             and c[c.index("--part") + 1] == "test"]
+    assert len(tests) == 2
+    final_run = report["cycles"][0]["final_run"]
+    assert report["cycles"][0]["final_branch"] == "agent_0" and "agent_0" in final_run
+    assert any(c[c.index("--run") + 1] == final_run and "best" in c for c in tests)
+    start = [c for c in tests if "best" not in c]
+    assert "unchanged" in start[0][start[0].index("--run") + 1]
+    assert not any(c[0] == "final-eval" for c in fake.calls)
+    t = report["test"]
+    assert (t["start"], t["final"], t["items"]) == (0.0, 1.0, 12)
+    assert t["final_graph"] == "stk_out_c1_carry/m"
+    md = (tmp_path / "out" / "report.md").read_text()
+    assert "## Test (scored once, at the end)" in md and "Starting graph: 0.0" in md
+    again = FakeCli(fake.scores, fake.kept)
+    _driver(tmp_path, again).run()
+    assert again.calls == []  # both test scores are cached
+
+
+def test_with_no_carry_the_final_graph_is_the_tuned_unchanged_branch(tmp_path):
+    fake = FakeCli({"pkg/m": ITEMS_HIGH, "stk_out_c1_0/m": ITEMS_LOW},
+                   kept=[{"candidate": "c0", "kind": "agent", "anchor": "insert"}])
+    report = _driver(tmp_path, fake).run()
+    assert report["cycles"][0]["final_branch"] == "unchanged"
+    assert report["test"]["final_graph"] == "unchanged of cycle 1 (tuned)"

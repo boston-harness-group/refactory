@@ -1051,7 +1051,7 @@ def build_parser() -> argparse.ArgumentParser:
     # ── rescore: re-roll a candidate on val ──
     rescore_parser = sub.add_parser(
         "rescore",
-        help="re-score a candidate on val as a fresh rollout",
+        help="re-score a candidate on val (or test) as a fresh rollout",
         description="Resume the run's loop and score the named candidate once "
                     "more on val. The result is journaled as a rescore event "
                     "with per-item scores keyed by item id.",
@@ -1060,6 +1060,9 @@ def build_parser() -> argparse.ArgumentParser:
                                 help="path to the existing run directory")
     rescore_parser.add_argument("--candidate", required=True, metavar="ID",
                                 help="candidate id to rescore ('best' for the winner)")
+    rescore_parser.add_argument("--part", choices=("val", "test"), default="val",
+                                help="the part to score on (default val; test scores a "
+                                     "final winner once, for a run made with final_test off)")
     rescore_parser.add_argument("--force", action="store_true",
                                 help="run even when the code commit differs from the current checkout")
 
@@ -1960,7 +1963,7 @@ def _reopened_client(config_data: dict[str, Any]) -> Any:
 
 
 def _cmd_rescore(args: argparse.Namespace) -> int:
-    """Re-score a candidate on val as a fresh rollout."""
+    """Re-score a candidate on val (or test, ``--part test``) as a fresh rollout."""
     run_dir = Path(args.run_dir).resolve()
     if not run_dir.is_dir():
         print(f"refactory: run directory not found: {run_dir}", file=sys.stderr)
@@ -2016,18 +2019,18 @@ def _cmd_rescore(args: argparse.Namespace) -> int:
 
     loop._reroll = True  # noqa: SLF001 - journaled marked, outside selection
     with run.final_scoring():
-        run.evaluate(candidate, part="val")
+        run.evaluate(candidate, part=args.part)
 
-    results = loop._part_results.get(candidate_id, {}).get("val", [])  # noqa: SLF001
+    results = loop._part_results.get(candidate_id, {}).get(args.part, [])  # noqa: SLF001
     if not results:
-        print(f"refactory: no val results recorded for {candidate_id}", file=sys.stderr)
+        print(f"refactory: no {args.part} results recorded for {candidate_id}", file=sys.stderr)
         return 1
     latest = results[-1]
     item_scores = {str(entry[0]): float(entry[1])
                    for entry in (latest.get("item_scores") or [])}
     output = {
         "candidate": candidate_id,
-        "part": "val",
+        "part": args.part,
         "score": latest.get("score"),
         "n_items": len(item_scores),
         "item_scores": item_scores,
