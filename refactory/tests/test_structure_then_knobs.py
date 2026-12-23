@@ -153,7 +153,7 @@ def _profile(mode: str, *, routing: str = "r1", epochs: int = 6, inputs: str = "
 def test_branches_tuning_different_packages_share_settings(tmp_path):
     runs = [_tuned(tmp_path / m, val={"a": 1.0}, test={},
                    config={"mode": m, "resolved_profile": _profile(m)})
-            for m in ("stk_c0/steps", "stk_c1_0/steps", "stk_c1_1/steps")]
+            for m in ("stk_out_c0/steps", "stk_out_c1_0/steps", "stk_out_c1_1/steps")]
     stk.check_identical_settings(runs)  # only what describes each package differs
 
 
@@ -162,10 +162,10 @@ def test_branches_tuning_different_packages_share_settings(tmp_path):
 def test_a_branch_tuned_with_other_settings_is_refused_despite_the_profile_exemption(
         tmp_path, changed):
     a = _tuned(tmp_path / "a", val={"a": 1.0}, test={},
-               config={"mode": "stk_c0/steps", "resolved_profile": _profile("stk_c0/steps")})
+               config={"mode": "stk_out_c0/steps", "resolved_profile": _profile("stk_out_c0/steps")})
     b = _tuned(tmp_path / "b", val={"a": 1.0}, test={},
-               config={"mode": "stk_c1_0/steps",
-                       "resolved_profile": _profile("stk_c1_0/steps", **changed)})
+               config={"mode": "stk_out_c1_0/steps",
+                       "resolved_profile": _profile("stk_out_c1_0/steps", **changed)})
     with pytest.raises(SystemExit, match="resolved_profile"):
         stk.check_identical_settings([a, b])
 
@@ -293,7 +293,7 @@ ITEMS_HIGH = {str(i): 1.0 for i in range(12)}
 
 
 def test_the_driver_carries_a_structure_that_beats_unchanged(tmp_path):
-    fake = FakeCli({"pkg/m": ITEMS_LOW, "stk_c1_0/m": ITEMS_HIGH, "stk_c1_1/m": ITEMS_LOW},
+    fake = FakeCli({"pkg/m": ITEMS_LOW, "stk_out_c1_0/m": ITEMS_HIGH, "stk_out_c1_1/m": ITEMS_LOW},
                    kept=[{"candidate": "c0", "kind": "agent", "anchor": "insert"},
                          {"candidate": "c1", "kind": "code", "anchor": "insert"}])
     report = _driver(tmp_path, fake).run()
@@ -372,12 +372,12 @@ def test_a_rerun_driver_refuses_a_finished_run_that_failed(tmp_path):
 def test_an_overfit_tuning_run_is_kept_and_recorded(tmp_path):
     def cli(args):
         out = fake(args)
-        if args[0] == "optimize" and "--strategy" not in args and "stk_c1_0" in args[1]:
+        if args[0] == "optimize" and "--strategy" not in args and "stk_out_c1_0" in args[1]:
             _failed_report(Path(args[args.index("--runs-root") + 1]),
                            "the winner overfit (val 0.9, test 0.1)")
             raise SystemExit("refactory optimize failed (1)")
         return out
-    fake = FakeCli({"pkg/m": ITEMS_LOW, "stk_c1_0/m": ITEMS_HIGH},
+    fake = FakeCli({"pkg/m": ITEMS_LOW, "stk_out_c1_0/m": ITEMS_HIGH},
                    kept=[{"candidate": "c0", "kind": "agent", "anchor": "insert"}])
     report = _driver(tmp_path, cli).run()
     cycle = report["cycles"][0]
@@ -386,7 +386,7 @@ def test_an_overfit_tuning_run_is_kept_and_recorded(tmp_path):
 
 
 def test_the_report_says_what_the_structure_step_kept_and_a_removal_tie(tmp_path):
-    fake = FakeCli({"pkg/m": ITEMS_LOW, "stk_c1_0/m": ITEMS_LOW, "stk_c1_1/m": ITEMS_LOW},
+    fake = FakeCli({"pkg/m": ITEMS_LOW, "stk_out_c1_0/m": ITEMS_LOW, "stk_out_c1_1/m": ITEMS_LOW},
                    kept=[{"candidate": "c0", "kind": "agent", "anchor": "insert"},
                          {"candidate": "c1", "kind": "removal", "anchor": "remove"}])
     _driver(tmp_path, fake).run()
@@ -408,27 +408,27 @@ def test_a_search_that_fails_before_it_ends_stops_the_driver(tmp_path):
 
 
 def test_the_driver_stops_when_no_structure_beats_unchanged(tmp_path):
-    fake = FakeCli({"pkg/m": ITEMS_HIGH, "stk_c1_0/m": ITEMS_LOW},
+    fake = FakeCli({"pkg/m": ITEMS_HIGH, "stk_out_c1_0/m": ITEMS_LOW},
                    kept=[{"candidate": "c0", "kind": "agent", "anchor": "insert"}])
     report = _driver(tmp_path, fake).run()
     assert report["cycles"][0]["carried"] is None
 
 
 def test_keep_going_runs_every_cycle_from_the_tuned_unchanged_branch(tmp_path):
-    fake = FakeCli({"pkg/m": ITEMS_HIGH, "stk_c1_0/m": ITEMS_LOW,
-                    "stk_c1_carry/m": ITEMS_HIGH, "stk_c2_0/m": ITEMS_LOW},
+    fake = FakeCli({"pkg/m": ITEMS_HIGH, "stk_out_c1_0/m": ITEMS_LOW,
+                    "stk_out_c1_carry/m": ITEMS_HIGH, "stk_out_c2_0/m": ITEMS_LOW},
                    kept=[{"candidate": "c0", "kind": "agent", "anchor": "insert"}])
     report = _driver(tmp_path, fake, cycles=2, keep_going=True).run()
     assert [c["cycle"] for c in report["cycles"]] == [1, 2]
     assert [c["carried"] for c in report["cycles"]] == [None, None]
     assert [c.get("continued") for c in report["cycles"]] == ["unchanged", "unchanged"]
-    assert report["cycles"][1]["start"] == "stk_c1_carry/m"
+    assert report["cycles"][1]["start"] == "stk_out_c1_carry/m"
     md = (tmp_path / "out" / "report.md").read_text()
     assert md.count("Carried: none (continued with the tuned unchanged branch)") == 2
 
 
 def test_without_keep_going_a_cycle_with_no_carry_ends_the_run(tmp_path):
-    fake = FakeCli({"pkg/m": ITEMS_HIGH, "stk_c1_0/m": ITEMS_LOW},
+    fake = FakeCli({"pkg/m": ITEMS_HIGH, "stk_out_c1_0/m": ITEMS_LOW},
                    kept=[{"candidate": "c0", "kind": "agent", "anchor": "insert"}])
     report = _driver(tmp_path, fake, cycles=2).run()
     assert len(report["cycles"]) == 1 and "carried_package" not in report["cycles"][0]
@@ -452,7 +452,7 @@ def test_keep_going_is_a_cli_switch(monkeypatch):
 
 
 def test_the_driver_resumes_without_rerunning_finished_runs(tmp_path):
-    fake = FakeCli({"pkg/m": ITEMS_LOW, "stk_c1_0/m": ITEMS_HIGH},
+    fake = FakeCli({"pkg/m": ITEMS_LOW, "stk_out_c1_0/m": ITEMS_HIGH},
                    kept=[{"candidate": "c0", "kind": "agent", "anchor": "insert"}])
     _driver(tmp_path, fake).run()
     first = len(fake.calls)
@@ -463,7 +463,7 @@ def test_the_driver_resumes_without_rerunning_finished_runs(tmp_path):
 
 
 def test_a_run_without_test_scores_is_resumed_then_final_evaluated_then_fails(tmp_path):
-    fake = FakeCli({"pkg/m": ITEMS_LOW, "stk_c1_0/m": ITEMS_HIGH},
+    fake = FakeCli({"pkg/m": ITEMS_LOW, "stk_out_c1_0/m": ITEMS_HIGH},
                    kept=[{"candidate": "c0", "kind": "agent", "anchor": "insert"}],
                    fail_final_eval=True)
     with pytest.raises(SystemExit, match="no test scores"):
@@ -472,7 +472,7 @@ def test_a_run_without_test_scores_is_resumed_then_final_evaluated_then_fails(tm
 
 
 def test_an_unfinished_search_is_resumed_before_final_eval(tmp_path):
-    fake = FakeCli({"pkg/m": ITEMS_LOW, "stk_c1_0/m": ITEMS_HIGH},
+    fake = FakeCli({"pkg/m": ITEMS_LOW, "stk_out_c1_0/m": ITEMS_HIGH},
                    kept=[{"candidate": "c0", "kind": "agent", "anchor": "insert"}],
                    unfinished=True)
     stops = 0
@@ -490,7 +490,7 @@ def test_an_unfinished_search_is_resumed_before_final_eval(tmp_path):
 
 
 def test_settings_are_fixed_for_the_life_of_an_out_folder(tmp_path):
-    fake = FakeCli({"pkg/m": ITEMS_LOW, "stk_c1_0/m": ITEMS_HIGH},
+    fake = FakeCli({"pkg/m": ITEMS_LOW, "stk_out_c1_0/m": ITEMS_HIGH},
                    kept=[{"candidate": "c0", "kind": "agent", "anchor": "insert"}])
     _driver(tmp_path, fake).run()
     with pytest.raises(SystemExit, match="other settings"):
@@ -509,3 +509,41 @@ def test_only_the_tuning_profile_names_checkpoint_selection(tmp_path):
     picked = profiles.load(tmp_path, structure)["settings"]["selection"]
     assert picked in ("", default_selection("structure_step", "autoresearch"))
     assert profiles.load(tmp_path, tune)["settings"]["selection"] == "checkpoint"
+
+
+def test_package_names_carry_the_output_folders_name(tmp_path):
+    d = stk.Driver("pkg/m", "base", tmp_path / "runs" / "cap-C", tmp_path, stk.Settings())
+    assert d.tag == "stk_cap_c"
+
+
+def _adopted(tmp_path, name, run, candidate):
+    pkg = tmp_path / ".factory" / "packages" / name
+    pkg.mkdir(parents=True)
+    (pkg / ".adopted.json").write_text(json.dumps({"run": str(run), "candidate": candidate}))
+
+
+def test_a_package_another_run_adopted_is_refused_not_reused(tmp_path):
+    _adopted(tmp_path, "stk_out_c1_0", tmp_path / "other-experiment", "c0")
+    calls = []
+    d = stk.Driver("pkg/m", "base", tmp_path / "out", tmp_path, stk.Settings(),
+                   runner=lambda args: calls.append(args) or "")
+    with pytest.raises(SystemExit, match="adopted from .*other-experiment"):
+        d.adopt(tmp_path / "out" / "cycle-1" / "structure", "stk_out_c1_0", "c0")
+    _adopted(tmp_path, "stk_out_c1_1", tmp_path / "out" / "cycle-1" / "structure", "c9")
+    with pytest.raises(SystemExit, match="candidate c9"):
+        d.adopt(tmp_path / "out" / "cycle-1" / "structure", "stk_out_c1_1", "c1")
+    assert calls == []
+
+
+def test_a_rerun_takes_its_own_adoption_without_adopting_again(tmp_path, monkeypatch):
+    from refactory_dsh import registry
+
+    run = tmp_path / "out" / "cycle-1" / "structure"
+    _adopted(tmp_path, "stk_out_c1_0", run, "c0")
+    monkeypatch.setattr(registry, "load", lambda name, project: type(
+        "P", (), {"modes": [type("M", (), {"name": "m"})()]})())
+    calls = []
+    d = stk.Driver("pkg/m", "base", tmp_path / "out", tmp_path, stk.Settings(),
+                   runner=lambda args: calls.append(args) or "")
+    assert d.adopt(run, "stk_out_c1_0", "c0") == "stk_out_c1_0/m"
+    assert calls == []

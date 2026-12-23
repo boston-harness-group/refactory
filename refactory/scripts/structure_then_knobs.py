@@ -40,6 +40,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import statistics
 import subprocess
 import sys
@@ -349,6 +350,9 @@ class Driver:
     def __init__(self, mode: str, profile: str, out: Path, project: Path, settings: Settings,
                  runner: Runner | None = None) -> None:
         self.mode, self.base, self.out, self.project, self.s = mode, profile, out, project, settings
+        #: The prefix of every package this driver adopts, from its output folder's name,
+        #: so two experiments in one project never share a package name.
+        self.tag = "stk_" + (re.sub(r"[^0-9a-z]+", "_", out.name.lower()).strip("_") or "run")
         self.run_cli = runner or cli_runner(project)
         self.report: dict[str, Any] = {"settings": asdict(settings), "mode": mode, "cycles": []}
 
@@ -421,7 +425,17 @@ class Driver:
         from refactory_dsh import registry
 
         target = self.project / ".factory" / "packages" / name
-        if not (target / ".adopted.json").is_file():
+        record = target / ".adopted.json"
+        if record.is_file():
+            # A rerun of this driver takes its own adoption; any other package of that
+            # name (another experiment's) is refused, never tuned in this one's place.
+            rec = json.loads(record.read_text())
+            if (rec.get("run") != str(run)
+                    or (candidate is not None and rec.get("candidate") != candidate)):
+                raise SystemExit(f"package {name} was adopted from {rec.get('run')} "
+                                 f"candidate {rec.get('candidate')}, not {run} "
+                                 f"candidate {candidate}; use another --out folder name")
+        else:
             args = ["adopt", "--run", str(run), "--as", name, "--project", str(self.project)]
             args += ["--candidate", candidate] if candidate else ["--allow-overfit"]
             self.run_cli(args)
@@ -456,7 +470,7 @@ class Driver:
         start = self.mode
         if self.s.schedule == "saturate":
             runs = self.tune(self.out / "cycle-0", "unchanged", start, tune_profile)
-            start = self.carry(runs, "stk_c0")
+            start = self.carry(runs, f"{self.tag}_c0")
             self.report["cycle0"] = {"package": start}
         for cycle in range(1, self.s.cycles + 1):
             result = self.cycle(cycle, start, structure_profile, tune_profile)
@@ -489,7 +503,7 @@ class Driver:
             child = states.get(kept["candidate"]) or {}
             added = set(_nodes(child)) - set(_nodes(parent))
             branches[name] = {
-                "mode": self.adopt(srun, f"stk_c{cycle}_{i}", kept["candidate"]),
+                "mode": self.adopt(srun, f"{self.tag}_c{cycle}_{i}", kept["candidate"]),
                 "kind": kept["kind"], "anchor": kept.get("anchor"),
                 "new_knobs": set(_unfrozen_text_knobs(child, added, parent))}
         all_runs: list[Path] = []
@@ -533,10 +547,10 @@ class Driver:
         }
         if carried:
             result["carried_package"] = self.carry(branches[carried]["runs"],
-                                                   f"stk_c{cycle}_carry")
+                                                   f"{self.tag}_c{cycle}_carry")
         elif self.s.keep_going:
             result["continued"] = "unchanged"
-            result["carried_package"] = self.carry(base["runs"], f"stk_c{cycle}_carry")
+            result["carried_package"] = self.carry(base["runs"], f"{self.tag}_c{cycle}_carry")
         return result
 
     # outputs
