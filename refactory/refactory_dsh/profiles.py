@@ -456,7 +456,7 @@ def _evaluation_fields(settings: dict[str, Any]) -> dict[str, Any]:
         "max_concurrent_evaluations", "max_items_in_flight",
         "early_stop_patience", "early_stop_at_full_val", "train_minibatch",
         "selection", "pool_size",
-        "paired_alpha", "test_passes",
+        "paired_alpha", "test_passes", "final_test",
         # What the proposer is shown, not how anything is scored (optim.feedback,
         # optim.analysts).
         "run_ledger", "lessons", "step_review", "structure_guidance",

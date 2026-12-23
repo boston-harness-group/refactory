@@ -687,3 +687,38 @@ def test_a_reopened_run_whose_proposer_asks_no_model_gets_no_client(
     monkeypatch.setattr(loop_module, "Loop", capture)
     assert cli_main(["rescore", "--run", str(val_run), "--candidate", "best", "--force"]) == 1
     assert seen == {"model": None}
+
+
+def test_final_test_off_scores_no_test_and_rescore_tests_the_winner_once(tmp_path, capsys):
+    """With final_test off the run ends with no test rollout and still succeeds; then
+    `rescore --part test` scores the winner, and only it, on test."""
+    from refactory_dsh.cli import main as cli_main
+    from refactory_dsh.loop import Loop, LoopConfig
+
+    parts = tmp_path / "parts.json"
+    parts.write_text(json.dumps({"train": ["easy_1", "easy_2", "easy_3"],
+                                 "val": ["easy_4", "easy_5"], "test": ["easy_6", "easy_7"]}))
+    root = tmp_path / "run"
+    Loop("sympy_pack/exact",
+         LoopConfig(epochs=1, batch_size=2, seed=0, optimizer="random", runs_root=root,
+                    max_evaluations=4, parts_manifest=str(parts), holdout=0.0,
+                    final_test=False),
+         project=ROOT).run()
+
+    events = [json.loads(line) for line in (root / "journal.jsonl").read_text().splitlines()]
+    assert not [e for e in events if e.get("event") == "part_result" and e.get("part") == "test"]
+    skipped = [e for e in events if e.get("event") == "final_evaluation"
+               and e.get("step_type") == "test_eval"]
+    assert skipped and skipped[-1]["action"] == "skipped"
+    assert "final_test is off" in skipped[-1]["reason"]
+    assert json.loads((root / "report.json").read_text())["exit_ok"] is True
+
+    capsys.readouterr()
+    assert cli_main(["rescore", "--run", str(root), "--candidate", "best", "--part", "test",
+                     "--force"]) == 0
+    out = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    # This toy task keeps no per-item records, so only the score is checked here.
+    assert out["part"] == "test" and out["score"] is not None
+    events = [json.loads(line) for line in (root / "journal.jsonl").read_text().splitlines()]
+    tests = [e for e in events if e.get("event") == "part_result" and e.get("part") == "test"]
+    assert [e.get("id") for e in tests] == [out["candidate"]]
