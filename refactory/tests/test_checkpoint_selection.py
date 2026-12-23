@@ -727,6 +727,30 @@ def test_a_smoke_failure_is_refused_repaired_and_smoked_again(tmp_path, monkeypa
         assert smoke_dir in runs, "the smoke run went through the spine"
 
 
+def test_a_smoke_item_stopped_at_its_declared_timeout_is_a_miss_not_a_refusal():
+    """An item a step stopped at its own declared ``timeout_s`` scores a miss on train; it
+    is no mechanics error, so a slow item near the wall does not refuse every child. A
+    real error beside it still fails the check."""
+    from types import SimpleNamespace
+
+    timed_out = {"id": "s1", "passed": False, "score": 0.0, "error_kind": "declared_timeout",
+                 "error_text": "inspect: DeclaredTimeout: model session timed out at its "
+                               "node's declared timeout_s (300s) after 300s"}
+    passed = {"id": "s2", "passed": True, "score": 1.0}
+    crashed = {"id": "s3", "passed": False, "score": 0.0, "error_kind": "failed",
+               "error_text": "work: KeyError: 'level'"}
+    probe = SimpleNamespace(_interruption=lambda result: False)
+    measured = {"count": 2}
+
+    def outcome(*records):  # type: ignore[no-untyped-def]
+        result = SimpleNamespace(item_records=list(records), exit_ok=True, error=None)
+        return Loop._smoke_outcome(probe, result, measured)  # type: ignore[arg-type]
+
+    assert outcome(timed_out, passed) == ("passed", [])
+    state, errors = outcome(timed_out, crashed)
+    assert state == "failed" and [e["item"] for e in errors] == ["s3"]
+
+
 def test_a_person_reads_what_was_applied_and_a_failed_smoke_check():
     """The progress lines: each round's checkpoint (applied, its val score, a new best),
     the epoch's applied/not-applied counts, and a smoke check only when it failed."""
