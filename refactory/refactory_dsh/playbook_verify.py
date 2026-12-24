@@ -8,17 +8,18 @@ not resolve, a skill whose frontmatter is not the agentskills form; a root ``AGE
 over `L0_MAX_BYTES`; an area guide's legacy block missing from a sibling ``CLAUDE.md``
 that does not import it; a rule copy that differs from a fresh render (`playbook_render`).
 
-Reported, not failed (exit 0): a lesson whose anchored code changed since its
-``last_verified_sha`` (stale: re-read the claim, then ``--stamp`` it), and one whose sha is
-not in this branch's history (``unverifiable: re-verify <id>``; main is squash-merged, so
-a sha from a side branch is never diffed).
+Reported, not failed (exit 0): a lesson whose anchored code changed since it was last
+verified (stale: re-read the claim, then ``--stamp`` it; the commit that landed the stamp
+counts as the re-read, `stamped_at`), one whose ``last_verified_sha`` is not in this
+branch's history (``unverifiable: re-verify <id>``; main is squash-merged, so a sha from a
+side branch is never diffed), and evidence that is a link (unchecked offline). A deprecated
+lesson's anchors are not checked: deprecating is how a lesson whose code is gone expires.
 """
 from __future__ import annotations
 
 import json
 import posixpath
 import re
-import subprocess
 from collections import defaultdict
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -26,11 +27,11 @@ from typing import Any
 from urllib.parse import unquote, urlsplit
 
 from refactory_dsh import playbook_render
-from refactory_dsh.changed_functions import changed_functions, parse_diff
+from refactory_dsh.changed_functions import changed_functions, git_stdout, parse_diff
 from refactory_dsh.playbook_anchors import parse_anchor, read_source, resolve, slugs
 from refactory_dsh.playbook_items import (
-    EVIDENCE_COMMIT, EVIDENCE_DOC, EVIDENCE_PR, ID_PATTERN, SKILLS_DIR, evidence_kind,
-    l1_sources, lesson_path, load_bank, parse_lesson,
+    BANK_DIR, EVIDENCE_COMMIT, EVIDENCE_DOC, EVIDENCE_PR, ID_PATTERN, SKILLS_DIR, Lesson,
+    evidence_kind, l1_sources, lesson_path, load_bank, parse_lesson,
 )
 
 #: The root guide's size bound: the size it had when the playbook began. Curate, do not grow.
@@ -47,6 +48,8 @@ class VerifyReport:
     failures: list[str] = field(default_factory=list)
     stale: list[str] = field(default_factory=list)
     unverifiable: list[str] = field(default_factory=list)
+    #: Evidence that is a link, format-checked but not fetched offline.
+    unchecked: list[str] = field(default_factory=list)
     checked: dict[str, int] = field(default_factory=dict)
 
     @property
@@ -54,32 +57,30 @@ class VerifyReport:
         return not self.failures
 
 
-def _git(root: Path, *args: str) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True, timeout=120)
-
-
-def _is_ancestor(root: Path, sha: str, rev: str) -> bool:
-    return _git(root, "merge-base", "--is-ancestor", sha, rev).returncode == 0
+def is_ancestor(root: Path, sha: str, rev: str) -> bool:
+    return git_stdout(Path(root), "merge-base", "--is-ancestor", sha, rev) is not None
 
 
 def evidence_resolves(root: Path, entry: str, *, rev: str | None = None) -> bool:
     """Whether one evidence entry resolves offline in the working tree (or at commit *rev*).
 
     ``PR #N``: a first-parent commit titled ``(#N)``; ``commit <sha>``: a commit in the
-    history; ``<path>.md#<slug>``: a heading of that file. A URL is context and is not
-    fetched. The evaluator asks the same at a PR's parent, so a lesson citing that PR (or
+    history; ``<path>.md#<slug>``: a heading of that file. A link (a run, an issue) is
+    format-checked by the schema and not fetched: it counts here, and `verify` lists it as
+    unchecked. The evaluator asks the same at a PR's parent, so a lesson citing that PR (or
     a later one) is left out of its replay.
     """
     at = rev or "HEAD"
     kind = evidence_kind(entry)
     if kind == "pr":
         number = EVIDENCE_PR.match(entry).group("number")
-        found = _git(root, "log", "--first-parent", "-F", "--grep", f"(#{number})", "--format=%H", at)
-        return found.returncode == 0 and bool(found.stdout.strip())
+        found = git_stdout(Path(root), "log", "--first-parent", "-F", "--grep", f"(#{number})",
+                           "--format=%H", at)
+        return bool((found or "").strip())
     if kind == "commit":
         sha = EVIDENCE_COMMIT.match(entry).group("sha")
-        typed = _git(root, "cat-file", "-t", sha)
-        return typed.returncode == 0 and typed.stdout.strip() == "commit" and _is_ancestor(root, sha, at)
+        typed = git_stdout(Path(root), "cat-file", "-t", sha)
+        return (typed or "").strip() == "commit" and is_ancestor(root, sha, at)
     if kind == "doc":
         match = EVIDENCE_DOC.match(entry)
         text = read_source(root, match.group("path"), rev=rev)
@@ -235,27 +236,52 @@ def check_layers(root: Path) -> tuple[list[str], int]:
     return problems, len(files)
 
 
-def _staleness(root: Path, lessons: list, report: VerifyReport) -> None:
-    groups: dict[str, list] = defaultdict(list)
+def stamped_at(root: Path, lesson: Lesson) -> str | None:
+    """Where *lesson* was last re-read: the newest commit that set its ``last_verified_sha``,
+    or None when it was set in the working tree (a new lesson, or an uncommitted stamp).
+
+    A person stamps a lesson after re-reading it against the code in front of them, which
+    holds their own change to the anchored code. On a squash-merged main the sha the stamp
+    writes is the merge base (`stamp`), older than that change, so diffing from the sha alone
+    would report the lesson stale forever; the change the stamp landed with is the re-read.
+    """
+    rel = f"{BANK_DIR}/{lesson.id}.json"
+    committed = git_stdout(Path(root), "show", f"HEAD:{rel}")
+    try:
+        if committed is None or json.loads(committed).get("last_verified_sha") != lesson.last_verified_sha:
+            return None
+    except ValueError:
+        return None
+    found = git_stdout(Path(root), "log", "-1", "--format=%H", "-G", '"last_verified_sha"',
+                       "HEAD", "--", rel)
+    return (found or "").strip() or lesson.last_verified_sha
+
+
+def _staleness(root: Path, lessons: list[Lesson], report: VerifyReport) -> None:
+    groups: dict[str, list[Lesson]] = defaultdict(list)
     for lesson in lessons:
-        groups[lesson.last_verified_sha].append(lesson)
-    for sha, group in sorted(groups.items()):
-        exists = _git(root, "cat-file", "-e", f"{sha}^{{commit}}").returncode == 0
-        if not exists or not _is_ancestor(root, sha, "HEAD"):
+        sha = lesson.last_verified_sha
+        exists = git_stdout(root, "cat-file", "-e", f"{sha}^{{commit}}") is not None
+        if not exists or not is_ancestor(root, sha, "HEAD"):
             why = "is not a known commit" if not exists else "is not in this branch's history"
-            report.unverifiable += [f"unverifiable: re-verify {lesson.id} "
-                                    f"(last_verified_sha {sha[:12]} {why})" for lesson in group]
+            report.unverifiable.append(f"unverifiable: re-verify {lesson.id} "
+                                       f"(last_verified_sha {sha[:12]} {why})")
             continue
+        stamped = stamped_at(root, lesson)
+        if stamped is None:
+            continue  # re-read against the working tree just now
+        groups[stamped if is_ancestor(root, sha, stamped) else sha].append(lesson)
+    for since, group in sorted(groups.items()):
         anchored = sorted({parse_anchor(anchor)[0] for lesson in group for anchor in lesson.anchors})
-        diff = _git(root, "diff", sha, "--", *anchored).stdout if anchored else ""
-        entries = changed_functions(diff, root, sha) if diff.strip() else []
+        diff = (git_stdout(root, "diff", since, "--", *anchored) or "") if anchored else ""
+        entries = changed_functions(diff, root, since) if diff.strip() else []
         parsed = parse_diff(diff)
         for lesson in group:
             changed = [anchor for anchor in lesson.anchors
-                       if anchor_touched(root, anchor, entries, parsed, head_rev=None, base_rev=sha)]
+                       if anchor_touched(root, anchor, entries, parsed, head_rev=None, base_rev=since)]
             if changed:
                 report.stale.append(
-                    f"stale: {lesson.id}: {', '.join(changed)} changed since {sha[:12]}; re-read "
+                    f"stale: {lesson.id}: {', '.join(changed)} changed since {since[:12]}; re-read "
                     f"the claim, then uv run refactory playbook verify --stamp {lesson.id}")
 
 
@@ -266,12 +292,15 @@ def verify(root: Path, *, staleness: bool = True) -> VerifyReport:
     lessons, problems = load_bank(root)
     report.failures += problems
     for lesson in lessons:
-        for anchor in lesson.anchors:
+        # A deprecated lesson is expired: its anchors may be gone, which is why it was retired.
+        for anchor in lesson.anchors if lesson.status == "active" else ():
             if resolve(root, anchor) is None:
                 report.failures.append(f"lesson {lesson.id}: anchor no longer resolves: {anchor} "
                                        "(fix the anchor or deprecate the lesson in the same change)")
         for entry in lesson.evidence:
-            if evidence_kind(entry) != "url" and not evidence_resolves(root, entry):
+            if evidence_kind(entry) == "url":
+                report.unchecked.append(f"unchecked: {lesson.id}: {entry} (a link, not fetched offline)")
+            elif not evidence_resolves(root, entry):
                 report.failures.append(f"lesson {lesson.id}: evidence does not resolve: {entry}")
     layer_problems, files = check_layers(root)
     report.failures += layer_problems
@@ -289,10 +318,9 @@ def stamp(root: Path, ids: list[str], *, base: str) -> list[Path]:
     Raises ``ValueError`` for an unknown lesson or a base that does not resolve.
     """
     root = Path(root)
-    found = _git(root, "merge-base", "HEAD", base)
-    if found.returncode != 0 or not found.stdout.strip():
-        raise ValueError(f"no merge base between HEAD and {base!r}: {found.stderr.strip()}")
-    sha = found.stdout.strip()
+    sha = (git_stdout(root, "merge-base", "HEAD", base) or "").strip()
+    if not sha:
+        raise ValueError(f"no merge base between HEAD and {base!r}")
     written = []
     for lesson_id in ids:
         path = lesson_path(root, lesson_id)
@@ -313,6 +341,7 @@ def format_report(report: VerifyReport) -> str:
     lines += [f"FAIL {problem}" for problem in report.failures]
     lines += report.stale
     lines += report.unverifiable
+    lines += report.unchecked
     if report.failures:
         lines.append(f"{len(report.failures)} failure(s): fix them in this change.")
     else:

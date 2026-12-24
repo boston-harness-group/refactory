@@ -9,8 +9,14 @@ task (the PR's own message), then restores the PR's test files and runs its test
 Conditions: ``none`` (no guide at all), ``l0`` (the root guide), ``l0-l2`` (plus the area
 guides, their rule copies and the skills), ``all`` (plus the lessons, and the query's
 answer in the prompt). In ``all`` the query gets only the paths the task text names,
-never the files the PR changed, and a lesson is left out unless its evidence and anchors
-resolve at the parent, so no condition learns the answer from the future.
+never the files the PR changed, and a lesson is left out unless its evidence resolves
+offline at the parent (a link-only lesson cannot be dated, so it is left out too) and its
+anchors resolve there, so no lesson brings the answer from the future.
+
+The guides (L0 to L2) are today's, not the parent's: a guide changed after the parent
+can state the replayed PR's own rule. Each case records those files
+(``guides_after_parent``) and the summary counts the cases, so a reader can keep only
+the clean ones; replaying PRs merged after the guides' last change avoids it.
 
 This is not `replay_harness`: that scores a verifier's findings against a recorded log
 and has no test oracle, conditions, seeds, turns, tokens or time. Only its pattern of a
@@ -37,7 +43,7 @@ from pathlib import Path
 from typing import Any
 
 from refactory_dsh import detached_worktree
-from refactory_dsh.changed_functions import changed_functions
+from refactory_dsh.changed_functions import changed_functions, git_stdout
 from refactory_dsh.playbook_anchors import resolve
 from refactory_dsh.playbook_items import (
     BANK_DIR, CONDITIONS, SKILLS_DIR, evidence_kind, l1_sources, load_bank,
@@ -45,7 +51,7 @@ from refactory_dsh.playbook_items import (
 from refactory_dsh.playbook_propose import NotAMergedPR, pr_number
 from refactory_dsh.playbook_query import format_result, query
 from refactory_dsh.playbook_render import RULES_DIR
-from refactory_dsh.playbook_verify import evidence_resolves
+from refactory_dsh.playbook_verify import evidence_resolves, is_ancestor
 
 TESTS_DIR = "refactory/tests/"
 DEFAULT_PREFIX = "uv run --frozen python -m pytest -q -p no:cacheprovider"
@@ -85,14 +91,9 @@ class Trial:
     backend: str
 
 
-def _git(root: Path, *args: str) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True, timeout=120)
-
-
 def named_paths(root: Path, text: str, rev: str) -> tuple[str, ...]:
     """The repository files at *rev* that *text* names, by path or by file name."""
-    listed = _git(root, "ls-tree", "-r", "--name-only", rev)
-    files = listed.stdout.splitlines() if listed.returncode == 0 else []
+    files = (git_stdout(Path(root), "ls-tree", "-r", "--name-only", rev) or "").splitlines()
     known = set(files)
     found: set[str] = set()
     for token in _PATHLIKE.findall(text):
@@ -122,11 +123,11 @@ def select_cases(root: Path, shas: list[str], *, run_tests: TestRunner) -> list[
             number = pr_number(root, sha)
         except NotAMergedPR:
             continue
-        full = _git(root, "rev-parse", "--verify", f"{sha}^{{commit}}").stdout.strip()
-        parent = _git(root, "rev-parse", "--verify", f"{full}^").stdout.strip()
+        full = (git_stdout(root, "rev-parse", "--verify", f"{sha}^{{commit}}") or "").strip()
+        parent = (git_stdout(root, "rev-parse", "--verify", f"{full}^") or "").strip()
         if not parent:
             continue
-        diff = _git(root, "diff", parent, full).stdout
+        diff = git_stdout(root, "diff", parent, full) or ""
         with detached_worktree.detached(root, full) as head:
             entries = changed_functions(diff, head, parent) if diff.strip() else []
             tests = sorted({entry["function"] for entry in entries
@@ -138,9 +139,10 @@ def select_cases(root: Path, shas: list[str], *, run_tests: TestRunner) -> list[
             continue
         test_ids = tuple(_test_id(function) for function in tests)
         test_files = tuple(sorted({function.split("::", 1)[0] for function in tests}))
-        task = _git(root, "log", "-1", "--format=%B", full).stdout.strip()
+        task = (git_stdout(root, "log", "-1", "--format=%B", full) or "").strip()
         with detached_worktree.detached(root, parent) as before:
-            _git(before, "checkout", full, "--", *test_files)
+            if git_stdout(before, "checkout", full, "--", *test_files) is None:
+                continue
             if run_tests(before, list(test_ids)):
                 continue
         with detached_worktree.detached(root, full) as after:
@@ -178,8 +180,8 @@ def _usable_at_parent(checkout: Path, lessons: list, parent: str) -> list:
     for lesson in lessons:
         if lesson.status != "active":
             continue
-        if not all(evidence_resolves(checkout, entry, rev=parent)
-                   for entry in lesson.evidence if evidence_kind(entry) != "url"):
+        dated = [entry for entry in lesson.evidence if evidence_kind(entry) != "url"]
+        if not dated or not all(evidence_resolves(checkout, entry, rev=parent) for entry in dated):
             continue
         if not all(resolve(checkout, anchor, rev=parent) is not None for anchor in lesson.anchors):
             continue
@@ -217,6 +219,31 @@ def prepare(checkout: Path, condition: str, playbook_root: Path, case: ReplayCas
     answer = query(checkout, list(case.task_paths), phase="implement", lessons=usable)
     return ("Before you start, the playbook's answer for the files the task names "
             f"({', '.join(case.task_paths) or 'none named'}):\n" + format_result(answer))
+
+
+def guide_files(playbook_root: Path) -> list[str]:
+    """The L0 to L2 files the ``l0`` and ``l0-l2`` conditions overlay."""
+    root = Path(playbook_root)
+    files = [name for name in _AGENT_FILES if (root / name).is_file()]
+    for source in l1_sources(root):
+        folder = source.rsplit("/", 1)[0]
+        files += [f"{folder}/{name}" for name in _AGENT_FILES if (root / folder / name).is_file()]
+    for folder in (RULES_DIR, SKILLS_DIR):
+        files += sorted(path.relative_to(root).as_posix() for path in (root / folder).rglob("*")
+                        if path.is_file()) if (root / folder).is_dir() else []
+    return files
+
+
+def guides_after_parent(playbook_root: Path, case: ReplayCase) -> list[str]:
+    """The overlaid guide files last changed after *case*'s parent (or not committed)."""
+    root = Path(playbook_root)
+    late = []
+    for rel in guide_files(root):
+        last = (git_stdout(root, "log", "-1", "--format=%H", "HEAD", "--", rel) or "").strip()
+        changed = git_stdout(root, "status", "--porcelain", "--", rel)
+        if not last or (changed or "").strip() or not is_ancestor(root, last, case.parent):
+            late.append(rel)
+    return late
 
 
 def prompt_for(case: ReplayCase, extra: str) -> str:
@@ -278,13 +305,18 @@ def run_eval(root: Path, cases: list[ReplayCase], *, conditions: tuple[str, ...]
                 with detached_worktree.detached(root, case.parent) as checkout:
                     extra = prepare(checkout, condition, source, case)
                     receipt = agent_fn(prompt_for(case, extra), checkout) or {}
-                    _git(checkout, "checkout", case.sha, "--", *case.test_files)
+                    if case.test_files and git_stdout(checkout, "checkout", case.sha, "--",
+                                                      *case.test_files) is None:
+                        raise RuntimeError(f"cannot restore the tests of {case.sha[:12]} for the oracle")
                     resolved = bool(run_tests(checkout, list(case.test_ids)))
                 turns, tokens, wall = measures(receipt)
+                runtime = receipt.get("runtime") if isinstance(receipt.get("runtime"), dict) else {}
                 trials.append(Trial(sha=case.sha, condition=condition, seed=seed, resolved=resolved,
-                                    turns=turns, tokens=tokens, wall_s=wall, backend=backend))
+                                    turns=turns, tokens=tokens, wall_s=wall,
+                                    backend=str(runtime.get("backend") or backend)))
     return {"backend": backend, "conditions": list(conditions), "seeds": seeds,
-            "cases": [asdict(case) for case in cases],
+            "cases": [{**asdict(case), "guides_after_parent": guides_after_parent(source, case)}
+                      for case in cases],
             "trials": [asdict(trial) for trial in trials],
             "summary": summarize(trials, tuple(conditions))}
 
@@ -299,7 +331,9 @@ def _cell(stats: dict[str, Any], digits: int = 1) -> str:
 def format_summary(report: dict[str, Any]) -> str:
     lines = [f"backend: {report['backend']} (turns and tokens are measured only on dsh; "
              "unavailable values are left out of the means)",
-             f"{len(report['cases'])} case(s), {report['seeds']} seed(s)",
+             f"{len(report['cases'])} case(s), {report['seeds']} seed(s); "
+             f"{sum(1 for case in report['cases'] if case.get('guides_after_parent'))} case(s) "
+             "replayed with guides newer than their parent (see guides_after_parent)",
              "condition | n | resolve rate | turns | tokens | wall s"]
     for condition, row in report["summary"].items():
         rate = "unavailable" if row["resolve_rate"] is None else f"{row['resolve_rate']:.2f}"
@@ -351,7 +385,8 @@ def pytest_runner(prefix: str = DEFAULT_PREFIX, *, timeout_s: int = 1800) -> Tes
 
 def recent_prs(root: Path, last: int) -> list[str]:
     """The newest *last* first-parent commits titled ``(#N)``."""
-    listed = _git(root, "log", "--first-parent", "--format=%H %s", "-n", str(max(last * 5, 50)), "HEAD")
-    shas = [line.split(" ", 1)[0] for line in listed.stdout.splitlines()
+    listed = git_stdout(Path(root), "log", "--first-parent", "--format=%H %s", "-n",
+                        str(max(last * 5, 50)), "HEAD") or ""
+    shas = [line.split(" ", 1)[0] for line in listed.splitlines()
             if re.search(r"\(#\d+\)\s*$", line)]
     return shas[:last]

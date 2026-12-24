@@ -7,8 +7,10 @@ unified diff of lesson files only:
 - an update: an active lesson whose anchored code the PR changed gets
   ``last_verified_sha`` set to the commit, under a ``# update`` line asking for the
   claim to be re-read;
-- a deprecation: a lesson whose anchor resolved before the PR and not after it gets
-  ``status: deprecated``;
+- a deprecation: a lesson whose anchor resolved before the PR, not after it and not now
+  gets ``status: deprecated``;
+
+both only for a PR merged after the lesson was last verified, so a stamp never moves back;
 - an addition, only when asked: a draft ``pr-<N>-lesson.json`` citing ``PR #N``, anchored
   to the PR's changed functions, whose claim and why are TODO, so it fails the schema
   until a person writes them;
@@ -23,15 +25,14 @@ from __future__ import annotations
 
 import difflib
 import re
-import subprocess
 from dataclasses import replace
 from pathlib import Path
 
 from refactory_dsh import detached_worktree, playbook_feedback
-from refactory_dsh.changed_functions import changed_functions, is_test_path, parse_diff
+from refactory_dsh.changed_functions import changed_functions, git_stdout, is_test_path, parse_diff
 from refactory_dsh.playbook_anchors import resolve
 from refactory_dsh.playbook_items import BANK_DIR, Lesson, Scope, load_bank
-from refactory_dsh.playbook_verify import anchor_touched
+from refactory_dsh.playbook_verify import anchor_touched, is_ancestor, stamped_at
 
 _PR_TITLE = re.compile(r"\(#(\d+)\)\s*$")
 MAX_DRAFT_ANCHORS = 5
@@ -41,19 +42,15 @@ class NotAMergedPR(ValueError):
     """The commit is not a merged pull request (its title carries no ``(#N)``)."""
 
 
-def _git(root: Path, *args: str) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True, timeout=120)
-
-
 def pr_number(root: Path, sha: str) -> int:
     """The PR number in *sha*'s title. Raises `NotAMergedPR` otherwise."""
-    subject = _git(root, "log", "-1", "--format=%s", sha)
-    if subject.returncode != 0:
+    subject = git_stdout(Path(root), "log", "-1", "--format=%s", sha)
+    if subject is None:
         raise NotAMergedPR(f"{sha!r} is not a commit here")
-    match = _PR_TITLE.search(subject.stdout.strip())
+    match = _PR_TITLE.search(subject.strip())
     if not match:
         raise NotAMergedPR(f"{sha[:12]} is not a merged pull request: its title "
-                           f"{subject.stdout.strip()!r} carries no (#N)")
+                           f"{subject.strip()!r} carries no (#N)")
     return int(match.group(1))
 
 
@@ -64,9 +61,11 @@ def _diff(path: str, old: str | None, new: str) -> str:
                                         tofile=f"b/{path}"))
 
 
-def _draft(number: int, sha: str, entries: list[dict], parsed: dict) -> Lesson:
+def _draft(root: Path, number: int, sha: str, entries: list[dict], parsed: dict) -> Lesson:
+    # Only what the PR left in place: a function it removed is no anchor for a new lesson.
     functions = [entry["function"] for entry in entries
-                 if "::" in entry["function"] and not entry.get("test") and not entry.get("generated")]
+                 if "::" in entry["function"] and not entry.get("test") and not entry.get("generated")
+                 and resolve(root, entry["function"], rev=sha) is not None]
     files = sorted(path for path in parsed if not is_test_path(path))
     anchors = functions[:MAX_DRAFT_ANCHORS] or files[:MAX_DRAFT_ANCHORS] or ["AGENTS.md"]
     return Lesson(id=f"pr-{number}-lesson", scope=Scope(tuple(files) or ("**",), ("implement",)),
@@ -76,13 +75,28 @@ def _draft(number: int, sha: str, entries: list[dict], parsed: dict) -> Lesson:
                   last_verified_sha=sha, status="active")
 
 
+def _after_last_read(root: Path, lesson: Lesson, sha: str) -> bool:
+    """Whether merged commit *sha* came after the lesson was last verified.
+
+    The lesson was last read at its ``last_verified_sha``, or at the later commit that
+    landed its stamp (`playbook_verify.stamped_at`); a stamp still in the working tree is a
+    read just now. A PR at or before that point is already covered: proposing it would
+    move the stamp backwards.
+    """
+    stamped = stamped_at(root, lesson)
+    if stamped is None:
+        return False
+    read = stamped if is_ancestor(root, lesson.last_verified_sha, stamped) else lesson.last_verified_sha
+    return read != sha and is_ancestor(root, read, sha)
+
+
 def propose(root: Path, sha: str, *, add: bool = False, feedback: bool = False) -> str:
     """The proposed lesson changes for merged commit *sha*, as text; writes nothing."""
     root = Path(root)
     number = pr_number(root, sha)
-    full = _git(root, "rev-parse", "--verify", f"{sha}^{{commit}}").stdout.strip()
+    full = (git_stdout(root, "rev-parse", "--verify", f"{sha}^{{commit}}") or "").strip()
     parent = f"{full}^"
-    diff = _git(root, "diff", parent, full).stdout
+    diff = git_stdout(root, "diff", parent, full) or ""
     parsed = parse_diff(diff)
     with detached_worktree.detached(root, full) as checkout:
         entries = changed_functions(diff, checkout, parent) if diff.strip() else []
@@ -93,10 +107,12 @@ def propose(root: Path, sha: str, *, add: bool = False, feedback: bool = False) 
             path = f"{BANK_DIR}/{lesson.id}.json"
             notes: list[str] = []
             changed = lesson
-            if lesson.status == "active":
+            if lesson.status == "active" and _after_last_read(root, lesson, full):
+                # Gone in the PR and still gone now: a later change may have brought it back.
                 gone = [anchor for anchor in lesson.anchors
                         if resolve(checkout, anchor, rev=parent) is not None
-                        and resolve(checkout, anchor, rev=full) is None]
+                        and resolve(checkout, anchor, rev=full) is None
+                        and resolve(root, anchor) is None]
                 touched = [anchor for anchor in lesson.anchors
                            if anchor_touched(checkout, anchor, entries, parsed, head_rev=full,
                                              base_rev=parent)]
@@ -120,7 +136,7 @@ def propose(root: Path, sha: str, *, add: bool = False, feedback: bool = False) 
                 out += notes
                 out.append(_diff(path, old, changed.to_json()))
         if add:
-            draft = _draft(number, full, entries, parsed)
+            draft = _draft(checkout, number, full, entries, parsed)
             path = f"{BANK_DIR}/{draft.id}.json"
             if (root / path).exists():
                 out.append(f"# add: {path} already exists; edit it instead")

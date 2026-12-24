@@ -11,11 +11,10 @@ Markdown symbol is a heading id, made as the documentation tools make it
 from __future__ import annotations
 
 import re
-import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
-from refactory_dsh.changed_functions import git_show, python_spans, python_top_level_names
+from refactory_dsh.changed_functions import git_show, git_stdout, python_spans, python_top_level_names
 from refactory_dsh.playbook_items import ANCHOR_PATTERN
 from refactory_dsh.tools.gen_discovery import sections
 
@@ -60,12 +59,7 @@ def read_source(root: Path, path: str, *, rev: str | None = None) -> str | None:
 
 
 def _exists_at(root: Path, path: str, rev: str) -> bool:
-    try:
-        probe = subprocess.run(["git", "-C", str(root), "cat-file", "-e", f"{rev}:{path}"],
-                               capture_output=True, timeout=10)
-    except (OSError, subprocess.SubprocessError):
-        return False
-    return probe.returncode == 0
+    return git_stdout(Path(root), "cat-file", "-e", f"{rev}:{path}") is not None
 
 
 def python_symbols(path: str, text: str) -> list[Span]:

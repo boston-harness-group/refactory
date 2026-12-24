@@ -16,7 +16,7 @@ Area guide for `refactory/refactory_dsh/`. The root [AGENTS.md](../../AGENTS.md)
   [the command reference](../../refactory/docs/cli.md), a reviewed entry in
   [data/coverage.json](../../refactory/refactory_dsh/data/coverage.json), and `pnpm run docs:generate`.
 - A file that says it is generated and not to be edited is regenerated, never edited by
-  hand (`refactory/refactory_dsh/changed_functions.py::_GENERATED_MARK`).
+  hand (`refactory/refactory_dsh/changed_functions.py::GENERATED_MARK`).
 - A tool that works on a repository takes an explicit root (`--root`, or the git top
   level), never `refactory/refactory_dsh/paths.py::REPO_ROOT`, which is this checkout.
 - A module has one job; the big ones take small fixes only

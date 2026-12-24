@@ -30,7 +30,8 @@ _TS_EXTENSIONS = frozenset(('.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs'))
 
 #: A generated source file says so in its first lines ("Generated … Do not edit"), as
 #: ``gen_discovery`` writes ``generated-help.ts``. Nobody reviews its callers by hand.
-_GENERATED_MARK = re.compile(r'\bgenerated\b.*\bdo not edit\b', re.IGNORECASE)
+GENERATED_MARK = re.compile(r'\bgenerated\b.*\bdo not edit\b', re.IGNORECASE)
+_GENERATED_MARK = GENERATED_MARK
 _GENERATED_HEAD_LINES = 5
 
 
@@ -51,7 +52,7 @@ def is_generated(source_root: Path, path: str) -> bool:
             head = [next(handle, "") for _ in range(_GENERATED_HEAD_LINES)]
     except OSError:
         return False
-    return any(_GENERATED_MARK.search(line) for line in head)
+    return any(GENERATED_MARK.search(line) for line in head)
 
 
 def review_functions(entries: list[dict[str, Any]]) -> list[str]:
@@ -368,7 +369,7 @@ def format_changed_functions(entries: list[dict[str, Any]]) -> str:
     return "\n".join(lines)
 
 
-def _git(source_root: Path, *args: str) -> str | None:
+def git_stdout(source_root: Path, *args: str) -> str | None:
     """One git command's stdout in *source_root*, or None when it fails."""
     try:
         result = subprocess.run(["git", "-C", str(source_root), *args],
@@ -385,11 +386,11 @@ def merged_upstream(source_root: Path, base_ref: str) -> str | None:
     conflict, or delivery). Each such merge's other parent is history the run did not
     write, so the newest one marks where the run's own changes begin.
     """
-    merges = _git(source_root, "rev-list", "--first-parent", "--merges", f"{base_ref}..HEAD")
+    merges = git_stdout(source_root, "rev-list", "--first-parent", "--merges", f"{base_ref}..HEAD")
     for merge in (merges or "").split():
-        parents = (_git(source_root, "rev-list", "--parents", "-n", "1", merge) or "").split()[2:]
+        parents = (git_stdout(source_root, "rev-list", "--parents", "-n", "1", merge) or "").split()[2:]
         for parent in parents:
-            if _git(source_root, "merge-base", "--is-ancestor", parent, base_ref) is None:
+            if git_stdout(source_root, "merge-base", "--is-ancestor", parent, base_ref) is None:
                 return parent
     return None
 
@@ -436,7 +437,7 @@ def compute_and_write(
     entries = changed_functions(diff_text, source_root, base_ref) if diff_text.strip() else []
     upstream = merged_upstream(source_root, base_ref) if entries else None
     if upstream is not None:
-        upstream_diff = _git(source_root, "diff", upstream, "HEAD") or ""
+        upstream_diff = git_stdout(source_root, "diff", upstream, "HEAD") or ""
         entries = _own_entries(entries, changed_functions(upstream_diff, source_root, upstream))
     (workdir / "changed-functions.json").write_text(json.dumps(entries, indent=2) + "\n")
     return format_changed_functions(entries)

@@ -19,10 +19,11 @@ from __future__ import annotations
 
 import json
 import re
-import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+
+from refactory_dsh.changed_functions import git_stdout
 
 #: The lesson bank, relative to the repository root.
 BANK_DIR = "playbook/lessons"
@@ -44,11 +45,14 @@ _PATH = r"[A-Za-z0-9_.@-][A-Za-z0-9_.@/-]*"
 #: ``path::symbol`` (a dotted Python qualname, a TypeScript name or a Markdown slug) or a
 #: bare path, relative to the repository root.
 ANCHOR_PATTERN = re.compile(rf"^(?P<path>{_PATH})(?:::(?P<symbol>[A-Za-z0-9_$][A-Za-z0-9_$.-]*))?$")
-#: Evidence forms: a merged PR, a commit, a documentation heading, or a URL (context only).
+#: Evidence forms: a merged PR, a commit, a documentation heading, or a link (a run, an issue,
+#: a review), which is format-checked but not fetched.
 EVIDENCE_PR = re.compile(r"^PR #(?P<number>[1-9][0-9]*)$")
 EVIDENCE_COMMIT = re.compile(r"^commit (?P<sha>[0-9a-f]{7,40})$")
 EVIDENCE_DOC = re.compile(rf"^(?P<path>{_PATH}\.md)#(?P<slug>[A-Za-z0-9_-]+)$")
 EVIDENCE_URL = re.compile(r"^https://\S+$")
+#: A sentence boundary inside a claim: end punctuation followed by more text.
+_SENTENCE_BREAK = re.compile(r"[.!?]\s+\S")
 
 
 class LessonError(ValueError):
@@ -147,10 +151,10 @@ def parse_lesson(data: Any, *, stem: str) -> Lesson:
 
     Raises `LessonError` naming every problem: an unknown or missing field, a wrong type,
     an empty list, an id that is not kebab-case or not the file stem, an unknown phase or
-    status, a negative or non-integer counter, a claim that is not one line ending in "."
-    (or is still a TODO), an anchor not of the form ``path::symbol`` or ``path``, an
-    evidence entry not ``PR #N``, ``commit <sha>``, ``<path>.md#<slug>`` or ``https://…``,
-    or evidence made of URLs only.
+    status, a negative or non-integer counter, a claim that is not one sentence on one line
+    ending in "." (or is still a TODO), an anchor not of the form ``path::symbol`` or
+    ``path``, or an evidence entry not ``PR #N``, ``commit <sha>``, ``<path>.md#<slug>`` or
+    an ``https://`` link (a run link counts on its own).
     """
     if not isinstance(data, dict):
         raise LessonError(["a lesson must be a JSON object"])
@@ -194,7 +198,8 @@ def parse_lesson(data: Any, *, stem: str) -> Lesson:
                         problems.append(f"unknown phase {phase!r}; known: {', '.join(PHASES)}")
 
     claim = _text(data.get("claim"), "claim", problems) if "claim" in data else ""
-    if claim and ("\n" in claim.strip() or not claim.rstrip().endswith(".")):
+    if claim and ("\n" in claim.strip() or not claim.rstrip().endswith(".")
+                  or _SENTENCE_BREAK.search(claim.strip())):
         problems.append("claim must be one imperative sentence on one line, ending in '.'")
     why = _text(data.get("why"), "why", problems) if "why" in data else ""
 
@@ -210,9 +215,6 @@ def parse_lesson(data: Any, *, stem: str) -> Lesson:
         if kind is None:
             problems.append(f"evidence {entry!r} must be 'PR #N', 'commit <sha>', "
                             "'<path>.md#<slug>' or an https URL")
-    if evidence and all(kind == "url" for kind in kinds):
-        problems.append("evidence needs at least one PR, commit or documentation heading; "
-                        "a URL is context only")
 
     helpful = _counter(data.get("helpful"), "helpful", problems) if "helpful" in data else 0
     harmful = _counter(data.get("harmful"), "harmful", problems) if "harmful" in data else 0
@@ -262,36 +264,29 @@ def load_bank(root: Path) -> tuple[list[Lesson], list[str]]:
     return lessons, problems
 
 
-def _git(root: Path, *args: str) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True, timeout=60)
-
-
 def find_root(cwd: Path | None = None) -> Path:
     """The git top level of *cwd* (default: the current folder).
 
     Never ``paths.REPO_ROOT``: that is the installed refactory's checkout, and the
     playbook belongs to the repository being worked on. Raises ``LookupError`` outside git.
     """
-    try:
-        found = _git(Path(cwd or Path.cwd()), "rev-parse", "--show-toplevel")
-    except (OSError, subprocess.SubprocessError) as exc:
-        raise LookupError(f"git is not usable here: {exc}") from exc
-    if found.returncode != 0 or not found.stdout.strip():
+    found = git_stdout(Path(cwd or Path.cwd()), "rev-parse", "--show-toplevel")
+    if not (found or "").strip():
         raise LookupError("not inside a git repository: run from the repository, or give --root")
-    return Path(found.stdout.strip())
+    return Path(found.strip())
 
 
 def default_base(root: Path) -> str:
     """The base branch to compare with: ``origin/main`` when it resolves, else ``main``."""
-    probe = _git(root, "rev-parse", "--verify", "--quiet", "origin/main^{commit}")
-    return "origin/main" if probe.returncode == 0 else "main"
+    probe = git_stdout(root, "rev-parse", "--verify", "--quiet", "origin/main^{commit}")
+    return "origin/main" if probe is not None else "main"
 
 
 def l1_sources(root: Path) -> list[str]:
     """The nested ``AGENTS.md`` files (tracked, or new and not ignored); the root one is L0."""
-    listed = _git(root, "ls-files", "--cached", "--others", "--exclude-standard")
+    listed = git_stdout(root, "ls-files", "--cached", "--others", "--exclude-standard") or ""
     found = set()
-    for line in listed.stdout.splitlines() if listed.returncode == 0 else []:
+    for line in listed.splitlines():
         path = line.strip()
         if path.endswith("/AGENTS.md") and (Path(root) / path).is_file():
             found.add(path)

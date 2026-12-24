@@ -14,11 +14,11 @@ helpful-minus-harmful count, then the id, so the order is the same on every run.
 from __future__ import annotations
 
 import re
-import subprocess
 from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
 
+from refactory_dsh.changed_functions import git_stdout
 from refactory_dsh.playbook_anchors import resolve
 from refactory_dsh.playbook_items import Lesson, l1_sources, load_bank
 
@@ -114,9 +114,19 @@ def _governs(source: str, path: str) -> bool:
 
 
 def _graph_hint(graph: str) -> str:
+    if not Path(graph).is_dir():
+        return f"No code graph at {graph}; structure (L4) is not stored here, so read the code."
     return (f"Structure (L4) is not stored here; ask the code graph: "
             f"uv run refactory graph query WORDS... --graph {graph} "
             f"(or explain NAME, callers NAME, path A B)")
+
+
+def _covered(root: Path, target: str) -> list[str]:
+    """The paths a target stands for: itself, and for a folder every file under it."""
+    if not target or not (root / target).is_dir():
+        return [target]
+    listed = git_stdout(root, "ls-files", "--cached", "--others", "--exclude-standard", "--", target) or ""
+    return [target, *(line.strip() for line in listed.splitlines() if line.strip())]
 
 
 def query(root: Path, paths: list[str], *, phase: str | None = None, limit: int = 5,
@@ -130,6 +140,8 @@ def query(root: Path, paths: list[str], *, phase: str | None = None, limit: int 
     if lessons is None:
         lessons, problems = load_bank(root)
     l1 = [source for source in l1_sources(root) if any(_governs(source, path) for path in targets)]
+    # A folder target is every file under it, so its lessons agree with its area guides.
+    covered = sorted({path for target in targets for path in _covered(root, target)})
     scored: list[tuple[int, Lesson]] = []
     for lesson in lessons:
         if lesson.status != "active":
@@ -137,7 +149,7 @@ def query(root: Path, paths: list[str], *, phase: str | None = None, limit: int 
         if phase is not None and phase not in lesson.scope.phases:
             continue
         best = max((specificity(glob) for glob in lesson.scope.paths
-                    if any(match(glob, path) for path in targets)), default=None)
+                    if any(match(glob, path) for path in covered)), default=None)
         if best is not None:
             scored.append((best, lesson))
     scored.sort(key=lambda item: (-item[0], -(item[1].helpful - item[1].harmful), item[1].id))
@@ -153,13 +165,8 @@ def changed_paths(root: Path, base: str) -> list[str]:
     found: set[str] = set()
     for args in (("diff", "--name-only", f"{base}...HEAD"), ("diff", "--name-only", "HEAD"),
                  ("ls-files", "--others", "--exclude-standard")):
-        try:
-            result = subprocess.run(["git", "-C", str(root), *args], capture_output=True,
-                                    text=True, timeout=60)
-        except (OSError, subprocess.SubprocessError):
-            continue
-        if result.returncode == 0:
-            found.update(line.strip() for line in result.stdout.splitlines() if line.strip())
+        listed = git_stdout(Path(root), *args) or ""
+        found.update(line.strip() for line in listed.splitlines() if line.strip())
     return sorted(found)
 
 

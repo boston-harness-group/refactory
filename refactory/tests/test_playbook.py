@@ -159,7 +159,8 @@ def test_schema_rejects_bad_fields():
     ({}, "another-name", "must equal the file name"),
     ({"claim": "TODO: write it."}, "forget-in-finally", "claim is still a TODO"),
     ({"claim": "No final full stop"}, "forget-in-finally", "ending in '.'"),
-    ({"evidence": ["https://example.com/pr"]}, "forget-in-finally", "a URL is context only"),
+    ({"claim": "Do this. Then do that."}, "forget-in-finally", "one imperative sentence"),
+    ({"claim": "Is this a claim? It is not one sentence."}, "forget-in-finally", "one imperative sentence"),
     ({"evidence": ["see the PR"]}, "forget-in-finally", "must be 'PR #N'"),
     ({"anchors": ["../outside.py::x"]}, "forget-in-finally", "relative to the root"),
     ({"last_verified_sha": "main"}, "forget-in-finally", "last_verified_sha must be a commit sha"),
@@ -168,6 +169,18 @@ def test_schema_rejects_bad_values(over, stem, expected):
     with pytest.raises(LessonError) as raised:
         parse_lesson(lesson_data(**over), stem=stem)
     assert expected in str(raised.value)
+
+
+def test_schema_accepts_run_link_evidence(tmp_path):
+    run = "https://github.com/o/r/actions/runs/1"
+    assert parse_lesson(lesson_data(evidence=[run]), stem="forget-in-finally").evidence == (run,)
+    assert parse_lesson(lesson_data(claim="Use nn.edits.apply, e.g.for a knob."),
+                        stem="forget-in-finally")
+    repo, first = make_repo(tmp_path)
+    put_lesson(repo, last_verified_sha=first, evidence=[run])
+    report = verify(repo)
+    assert report.ok
+    assert report.unchecked == [f"unchecked: forget-in-finally: {run} (a link, not fetched offline)"]
 
 
 # ── anchors ──────────────────────────────────────────────────────────────────
@@ -206,6 +219,17 @@ def test_verify_fails_broken_anchor(tmp_path):
                for line in failures), failures
 
 
+def test_verify_skips_deprecated_anchor(tmp_path):
+    repo, first = make_repo(tmp_path)
+    write(repo, "pkg/core.py", CORE.replace("    def forget(self):", "    def renamed(self):"))
+    write(repo, "pkg/AGENTS.md", "# pkg\n")
+    playbook_render.write(repo)
+    assert not verify(repo).ok
+    put_lesson(repo, last_verified_sha=first, status="deprecated")
+    report = verify(repo)
+    assert report.failures == [] and report.stale == []
+
+
 def test_verify_fails_broken_schema(tmp_path):
     repo, first = make_repo(tmp_path)
     put_lesson(repo, id="second-lesson", status="retired", last_verified_sha=first)
@@ -241,6 +265,33 @@ def test_verify_reports_stale_item(tmp_path, capsys):
     code, out = run_cli(capsys, "playbook", "verify", "--root", str(repo))
     assert code == 0
     assert "stale: forget-in-finally" in out
+
+
+def test_verify_stamp_clears_stale(tmp_path, capsys):
+    repo, _ = make_repo(tmp_path)
+    git(repo, "checkout", "-q", "-b", "pr")
+    write(repo, "pkg/core.py", CORE.replace("            return 1\n        finally",
+                                            "            return 12\n        finally"))
+    commit(repo, "Change forget")
+    assert [line.split(":")[1].strip() for line in verify(repo).stale] == ["forget-in-finally"]
+    code, out = run_cli(capsys, "playbook", "verify", "--root", str(repo),
+                        "--stamp", "forget-in-finally", "--base", "main")
+    assert code == 0 and "stamped playbook/lessons/forget-in-finally.json" in out
+    merge_base = git(repo, "merge-base", "HEAD", "main")
+    lesson = json.loads((repo / "playbook/lessons/forget-in-finally.json").read_text())
+    assert lesson["last_verified_sha"] == merge_base
+    assert verify(repo).stale == [], "a stamp in the working tree is a re-read just now"
+    commit(repo, "Re-read the lesson")
+    assert verify(repo).stale == []
+    git(repo, "checkout", "-q", "main")
+    git(repo, "merge", "-q", "--squash", "pr")
+    commit(repo, "Change forget (#5)")
+    report = verify(repo)
+    assert report.ok and report.stale == [] and report.unverifiable == []
+    write(repo, "pkg/core.py", CORE.replace("            return 1\n        finally",
+                                            "            return 13\n        finally"))
+    commit(repo, "Change forget again (#6)")
+    assert [line.split(":")[1].strip() for line in verify(repo).stale] == ["forget-in-finally"]
 
 
 def test_verify_skips_unchanged(tmp_path):
@@ -334,6 +385,21 @@ def test_query_l1_files(tmp_path):
     assert query(repo, [str(repo / "pkg" / "core.py")]).l1 == ["pkg/AGENTS.md"]
 
 
+def test_query_folder_target(tmp_path, capsys):
+    repo, first = make_repo(tmp_path)
+    put_lesson(repo, id="deep-only", last_verified_sha=first,
+               scope={"paths": ["pkg/sub/**"], "phases": ["implement"]})
+    write(repo, "pkg/sub/mod.py", "X = 1\n")
+    for target in ("pkg", "pkg/", "./pkg"):
+        result = query(repo, [target], phase="implement")
+        assert result.l1 == ["pkg/AGENTS.md"]
+        assert [hit.lesson.id for hit in result.hits] == ["forget-in-finally", "deep-only"], target
+    assert [hit.lesson.id for hit in query(repo, ["pkg/sub"]).hits] == ["deep-only"]
+    assert query(repo, ["web"]).hits == []
+    code, out = run_cli(capsys, "playbook", "query", "pkg", "--root", str(repo))
+    assert code == 0 and "Lessons (2 of 2 that apply)" in out
+
+
 def test_query_scope_phase_limit(tmp_path):
     repo, first = make_repo(tmp_path)
     for number in range(6):
@@ -382,6 +448,10 @@ def test_query_flags_dead_anchor(tmp_path, capsys):
 def test_query_graph_pointer(tmp_path, capsys):
     repo, _ = make_repo(tmp_path)
     graph = tmp_path / "code-graph"
+    code, out = run_cli(capsys, "playbook", "--root", str(repo), "query", "pkg/core.py",
+                        "--graph", str(graph))
+    assert code == 0 and f"No code graph at {graph}" in out and "refactory graph query" not in out
+    graph.mkdir()
     code, out = run_cli(capsys, "playbook", "--root", str(repo), "query", "pkg/core.py",
                         "--graph", str(graph))
     assert code == 0 and f"refactory graph query WORDS... --graph {graph}" in out

@@ -1,8 +1,10 @@
 """A throwaway detached git worktree at one commit: add it, use it, remove it.
 
-One helper for every command that needs a commit's files without touching the
-person's checkout: the replayed verifier (`cli._replay_verifier_checkout`), the
-playbook's proposer (the head side of a merged PR) and its evaluator (a PR's parent).
+Shared by the commands that read one commit's files without touching the person's
+checkout: the replayed verifier (`cli._replay_verifier_checkout`), the playbook's proposer
+(the head side of a merged PR) and its evaluator (a PR's parent). The run's own
+worktrees (`worktree`, `repo_change`, `pin`, `base_check`) and `replay_harness`'s script
+keep their helpers: they set up more than a throwaway checkout.
 The worktree lives in its own temporary folder, so removing it never reaches the
 repository it came from. Hook managers are told not to run (`invocations.HOOK_SUPPRESS`):
 adding a worktree must not rewrite the person's shared git hooks.

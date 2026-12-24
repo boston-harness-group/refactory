@@ -104,10 +104,43 @@ def test_propose_deprecation(tmp_path):
     repo, _ = make_repo(tmp_path)
     write(repo, "pkg/core.py", CORE.replace("    def forget(self):\n        try:\n            return 1\n"
                                             "        finally:\n            pass\n\n", ""))
+    write(repo, "pkg/AGENTS.md", "# pkg\n")
+    playbook_render.write(repo)
     sha = commit(repo, "Remove forget (#3)")
+    assert not verify(repo).ok
     text = propose(repo, sha)
     assert "# deprecate forget-in-finally: PR #3 removed pkg/core.py::Store.forget" in text
     assert '+  "status": "deprecated"' in text
+    patch = tmp_path / "deprecate.diff"
+    patch.write_text(text)
+    git(repo, "apply", str(patch))
+    report = verify(repo)
+    assert report.ok, "applying the proposer's deprecation turns verify green"
+
+
+def test_propose_skips_deprecation_when_anchor_came_back(tmp_path):
+    repo, _ = make_repo(tmp_path)
+    write(repo, "pkg/core.py", CORE.replace("    def forget(self):", "    def renamed(self):"))
+    sha = commit(repo, "Rename forget (#3)")
+    write(repo, "pkg/core.py", CORE)
+    commit(repo, "Bring forget back (#4)")
+    assert '"status": "deprecated"' not in propose(repo, sha)
+
+
+def test_propose_older_pr(tmp_path):
+    repo, first = make_repo(tmp_path)
+    assert propose(repo, first).startswith("# no lesson changes proposed for PR #1")
+    sha = _touch_forget(repo, "Change forget (#3)")
+    patch = tmp_path / "update.diff"
+    patch.write_text(propose(repo, sha))
+    git(repo, "apply", str(patch))
+    commit(repo, "Re-read forget-in-finally (#4)")
+    write(repo, "pkg/core.py", CORE.replace("            return 1\n        finally",
+                                            "            return 14\n        finally"))
+    later = commit(repo, "Change forget again (#5)")
+    assert propose(repo, sha).startswith("# no lesson changes proposed for PR #3"), \
+        "a PR already covered by the stamp never moves it back"
+    assert f'+  "last_verified_sha": "{later}",' in propose(repo, later)
 
 
 def test_propose_add_stub(tmp_path):
@@ -218,6 +251,8 @@ def test_eval_excludes_leaks(tmp_path):
     put_lesson(repo, id="anchor-from-the-pr", anchors=["pkg/core.py::added_by_pr"], last_verified_sha=first)
     put_lesson(repo, id="only-other-file", anchors=["pkg/other.py::other"], last_verified_sha=first,
                scope={"paths": ["pkg/other.py"], "phases": ["implement"]})
+    put_lesson(repo, id="link-only", evidence=["https://github.com/o/r/actions/runs/9"],
+               last_verified_sha=first)
     playbook_render.write(repo)
     task = git(repo, "log", "-1", "--format=%B", sha)
     task_paths = playbook_eval.named_paths(repo, task, f"{sha}^")
@@ -227,7 +262,7 @@ def test_eval_excludes_leaks(tmp_path):
         text = prepare(checkout, "all", repo, case)
         lessons = {path.stem for path in (checkout / "playbook/lessons").glob("*.json")}
     assert "forget-in-finally" in text
-    for leaked in ("cites-the-pr", "cites-a-later-pr", "anchor-from-the-pr"):
+    for leaked in ("cites-the-pr", "cites-a-later-pr", "anchor-from-the-pr", "link-only"):
         assert leaked not in text and leaked not in lessons
     assert "only-other-file" in lessons and "only-other-file" not in text
 
@@ -265,14 +300,16 @@ def test_eval_oracle_stub_agent(tmp_path):
     assert rates == {"none": 0.0, "l0": 0.0, "l0-l2": 0.0, "all": 1.0}
     assert len(report["trials"]) == 8
     assert report["summary"]["all"]["tokens"]["mean"] == 100
+    assert report["cases"][0]["guides_after_parent"] == []
 
 
 def test_eval_unavailable_usage(tmp_path):
     repo, _ = make_repo(tmp_path)
     sha = _touch_forget(repo, "Change forget (#3)")
     case = _case(repo, sha, "Change forget")
-    receipts = iter([_receipt(None, 3, 2.0), _receipt(None, 5, 4.0),
-                     _receipt(None, 1, 1.0), _receipt(50, 2, 1.0)])
+    measured = {**_receipt(50, 2, 1.0), "runtime": {"backend": "dsh"}}
+    receipts = iter([_receipt(None, 3, 2.0), _receipt(None, 5, 4.0), _receipt(None, 1, 1.0), measured])
+    write(repo, "AGENTS.md", "# A guide newer than the replayed parent\n")
     report = run_eval(repo, [case], conditions=("none", "all"), seeds=2,
                       agent_fn=lambda prompt, cwd: next(receipts),
                       run_tests=lambda checkout, ids: True, backend="claude_code")
@@ -284,6 +321,9 @@ def test_eval_unavailable_usage(tmp_path):
     none_row = next(line for line in table.splitlines() if line.startswith("none |"))
     assert none_row.split(" | ")[4] == "unavailable"
     assert "backend: claude_code" in table
+    assert [trial["backend"] for trial in report["trials"]] == ["claude_code"] * 3 + ["dsh"]
+    assert report["cases"][0]["guides_after_parent"] == ["AGENTS.md"]
+    assert "1 case(s) replayed with guides newer than their parent" in table
 
 
 def test_eval_refuses_home_guide(tmp_path, monkeypatch, capsys):
