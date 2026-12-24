@@ -1132,8 +1132,8 @@ def _effect_text(effect: Mapping[str, Any]) -> str:
 def _structural_memory_lines(entries: Sequence[Mapping[str, Any]]) -> list[str]:
     """The structural changes tried (`structure_memory.structural_entries`), one line
     each, facts only: the edits in short, the steps added and removed with their
-    kinds, the status (refused, with the whole refusal; else passed the trial, kept by
-    the loop, scored on val) and the per-item effect against the parent, or that the
+    kinds, the status (refused, with the whole refusal; else passed the trial, how it
+    is kept, scored on val) and the per-item effect against the parent, or that the
     candidate was not scored. Entries of an earlier run (``run``, ``memory_from``)
     follow a line naming its folder."""
     from .objective import fmt_score
@@ -1166,7 +1166,7 @@ def _structural_memory_lines(entries: Sequence[Mapping[str, Any]]) -> list[str]:
             status.append(("passed the trial" if trial["outcome"] == "passed"
                            else f"trial {trial['outcome']}") + f" on {trial['items']} item(s)")
         if entry.get("kept"):
-            status.append("kept by the loop")
+            status.append(entry["kept"])
         if entry.get("val") is not None:
             parent_val = entry.get("parent_val")
             status.append(f"scored, val {fmt_score(entry['val'])}" + (

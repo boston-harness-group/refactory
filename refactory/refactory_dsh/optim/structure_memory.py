@@ -11,11 +11,18 @@ run's journal (`history.structural_history_from_paths`).
 from __future__ import annotations
 
 import statistics
-from typing import Any, Mapping, Sequence
+from typing import Any, Callable, Collection, Mapping, Sequence
 
 from refactory_dsh.optim.feedback import _node_kind, added_steps
 from refactory_dsh.optim.request.items import harness_timeout
 from refactory_dsh.optim.types import Candidate, Proposal, Rejection, _structural_edit
+
+#: What a candidate's place in its run's population means, as its entry says it: a
+#: structure step keeps the candidates it made; any other strategy holds every
+#: installed candidate, and its val gate applies some of them.
+KEPT_BY_STRUCTURE_STEP = "kept by the structure step"
+IN_POPULATION = "in the population"
+APPLIED_BY_GATE = "applied by the val gate"
 
 #: The edit ops that remove a step, with the field naming it.
 _REMOVALS = {"remove": "step", "remove_node": "id"}
@@ -58,10 +65,13 @@ def per_item_effect(parent_items: Mapping[str, Mapping[str, Any]],
     only one of them saw: two train minibatches differ): ``compared`` (how many, and
     ``parts``: how many from each part), and the ids ``fixed``, ``broken`` and
     ``unchanged`` by the Task's pass flag. Items with no pass flag on either side are
-    compared by score instead, under ``by_score`` (``up``, ``down``, ``same``)."""
+    compared by score instead, under ``by_score`` (``up``, ``down``, ``same``). The val
+    items among them are listed under ``val_items``, for `key_val_items`."""
     shared = sorted(set(parent_items) & set(child_items))
     effect: dict[str, Any] = {"compared": len(shared), "parts": {},
-                              "fixed": [], "broken": [], "unchanged": []}
+                              "fixed": [], "broken": [], "unchanged": [],
+                              "val_items": [item for item in shared
+                                            if child_items[item].get("part") == "val"]}
     by_score: dict[str, list[str]] = {"up": [], "down": [], "same": []}
     for item in shared:
         parent, child = parent_items[item], child_items[item]
@@ -81,6 +91,29 @@ def per_item_effect(parent_items: Mapping[str, Mapping[str, Any]],
     return effect
 
 
+def key_val_items(entries: Sequence[Mapping[str, Any]],
+                  key: Callable[[str], str]) -> list[dict[str, Any]]:
+    """``entries`` as a proposer may see them: every val item of a per-item effect under
+    ``key`` (the run's `loop.config.opaque_item_key`, as everywhere val items are shown)
+    in place of its id, so no val item can be named or targeted; train ids stay."""
+    keyed = []
+    for entry in entries:
+        effect = entry.get("per_item_effect")
+        if effect is not None:
+            val = set(effect["val_items"])
+
+            def shown(items: Sequence[str]) -> list[str]:
+                return [key(item) if item in val else item for item in items]
+
+            effect = {name: value for name, value in effect.items() if name != "val_items"}
+            effect.update({name: shown(effect[name]) for name in ("fixed", "broken", "unchanged")})
+            if "by_score" in effect:
+                effect["by_score"] = {name: shown(items)
+                                      for name, items in effect["by_score"].items()}
+        keyed.append({**entry, "per_item_effect": effect} if effect is not None else dict(entry))
+    return keyed
+
+
 def _steps(edit: Any) -> list[dict[str, Any]]:
     """A proposal's edits, one or a compound proposal's list (`Proposal.steps`)."""
     return [step for step in Proposal(edit=edit).steps if isinstance(step, dict)]
@@ -96,18 +129,21 @@ def _val(results: Sequence[Mapping[str, Any]] | None) -> float | None:
 def structural_entries(candidates: Sequence[Candidate], rejections: Sequence[Rejection],
                        train_records: Mapping[str, Sequence[Mapping[str, Any]]],
                        part_results: Mapping[str, Mapping[str, Sequence[Mapping[str, Any]]]],
-                       trials: Mapping[str, Mapping[str, Any]]) -> list[dict[str, Any]]:
+                       trials: Mapping[str, Mapping[str, Any]], *, kept: str,
+                       applied: Collection[str] = ()) -> list[dict[str, Any]]:
     """One entry per refused structural proposal, then per structural candidate, of one
     run: ``candidates`` (its population), ``rejections``, each candidate's
     ``train_records`` and ``part_results`` (by candidate id, as the loop holds and
-    journals them) and ``trials`` (its ``smoke`` records by candidate id).
+    journals them) and ``trials`` (its ``smoke`` records by candidate id). ``kept``
+    says what being in this run's population means (`KEPT_BY_STRUCTURE_STEP` or
+    `IN_POPULATION`), and ``applied`` names the candidates its val gate applied.
 
     A refused entry has ``edits``, ``refused`` and the whole ``refusal_text``, the
     steps its edits would remove (``removed``, kinds from the run's graphs) and
     ``repaired`` (the candidate a repair call made of it, or empty). A candidate's has
     ``candidate``, ``edits`` (its own), ``added`` and ``removed`` (``(id, kind)``
     against its parent's graph, `feedback.added_steps`), ``trial`` (the smoke outcome
-    and its item count, or ``None``), ``kept`` (it is in the population), ``val`` and
+    and its item count, or ``None``), ``kept`` (``kept``, or `APPLIED_BY_GATE`), ``val`` and
     ``parent_val`` (``None`` when not scored on val) and ``per_item_effect``
     (`per_item_effect`), which is ``None`` when the candidate has no scored item."""
     by_id = {c.id: c for c in candidates}
@@ -147,7 +183,7 @@ def structural_entries(candidates: Sequence[Candidate], rejections: Sequence[Rej
             "removed": added_steps(candidate.state, parent_state) if parent is not None else [],
             "trial": ({"outcome": str(trial.get("outcome")),
                        "items": len(trial.get("items") or ())} if trial else None),
-            "kept": True,
+            "kept": APPLIED_BY_GATE if candidate.id in applied else kept,
             "val": _val(val_results(candidate.id)),
             "parent_val": _val(val_results(parent.id)) if parent is not None else None,
             "per_item_effect": effect,

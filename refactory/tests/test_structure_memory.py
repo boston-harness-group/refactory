@@ -6,6 +6,7 @@ Each test fails when the behaviour it covers is reverted."""
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -46,7 +47,8 @@ def test_per_item_effect_compares_shared_items_only():
         {"a": item(True), "b": item(True), "c": item(False), "only-child": item(True),
          "v": item(True, "val")})
     assert effect == {"compared": 4, "parts": {"train": 3, "val": 1},
-                      "fixed": ["b", "v"], "broken": ["c"], "unchanged": ["a"]}
+                      "fixed": ["b", "v"], "broken": ["c"], "unchanged": ["a"],
+                      "val_items": ["v"]}
 
 
 def test_val_pass_is_the_tasks_flag_never_a_rule_on_the_score():
@@ -71,7 +73,10 @@ def test_val_pass_is_the_tasks_flag_never_a_rule_on_the_score():
 def test_in_run_effect_from_train_records_and_val_flags(tmp_path):
     """Driven through the default loop with a val gate: the request after a structural
     candidate was scored shows its status and its effect by item against its parent,
-    over train and val, from the Task's own pass flags."""
+    over train and val, from the Task's own pass flags. Train items are named; a val
+    item is shown only under the run's opaque key, never by its id."""
+    from refactory_dsh.loop.config import opaque_item_key
+
     def script(model: ComboModel, request: Any) -> list[dict[str, Any]]:
         if request.index:
             return []
@@ -84,12 +89,14 @@ def test_in_run_effect_from_train_records_and_val_flags(tmp_path):
     child = next(c for c in loop.population if c.parent)
     assert _section(model.requests[0].text, SECTION) == ""
     line = _section(model.requests[1].text, SECTION).strip()
+    v2 = opaque_item_key("v2", loop.item_key_secret)
+    assert not re.search(r"\bv[1-4]\b", line)
     assert line == (
         f"- candidate `{child.id}`: insert_after `extra_check` (agent) target `solve`; "
         "set_knob `solve__system_prompt`. Steps added: `extra_check` (agent). Status: "
-        "passed the trial on 1 item(s); kept by the loop; scored, val 0.25 (its parent 0). "
-        "Against its parent on the 10 items both were scored on (train 6, val 4): "
-        "fixed t2, v2; broken none; unchanged 8.")
+        "passed the trial on 1 item(s); applied by the val gate; scored, val 0.25 (its "
+        "parent 0). Against its parent on the 10 items both were scored on (train 6, val "
+        f"4): fixed t2, {v2}; broken none; unchanged 8.")
     # The flag journaled with the val result is the Task's.
     assert loop._part_results[child.id]["val"][0]["item_passed"] == [  # noqa: SLF001
         ["v1", False, 1], ["v2", True, 1], ["v3", False, 1], ["v4", False, 1]]
@@ -122,7 +129,7 @@ def test_second_structure_slot_sees_the_first(tmp_path):
         REFUSED_LINE,
         f"- candidate `{first.id}`: insert_after `extra_check` (agent) target `solve`. "
         "Steps added: `extra_check` (agent). Status: passed the trial on 1 item(s); "
-        "kept by the loop; not scored (trial run only)."]
+        "kept by the structure step; not scored (trial run only)."]
 
 
 def test_journal_gives_what_the_run_itself_showed(tmp_path):
@@ -154,7 +161,7 @@ def test_fresh_run_shows_no_history_of_sibling_runs(tmp_path):
         assert not [name for name in theirs if name in request]
 
 
-def _memory_run(tmp_path: Path, memory_from: str) -> StructureModel:
+def _memory_run(tmp_path: Path, memory_from: str) -> tuple[Any, StructureModel]:
     from combo_mode import Combo
     from refactory_dsh import strategies
     from refactory_dsh.loop import LoopConfig
@@ -170,30 +177,37 @@ def _memory_run(tmp_path: Path, memory_from: str) -> StructureModel:
             strategy_options={"variants": 1, "removals": 0, "memory_from": memory_from},
             project=".", model=model)
         loop.run()
-    return model
+    return loop, model
 
 
 def test_memory_from_shows_the_real_cycle(tmp_path):
     """With ``memory_from`` naming a real structure-step run, the first request shows
     that run's candidate as it was: the step added (from the graphs), the real anchor,
     the knob set, the trial, its val beside its parent's, and the items compared. The
-    journal predates pass flags, so the items are compared by score, and said so."""
+    journal predates pass flags, so the items are compared by score, and said so. Its
+    val items are shown under this run's opaque keys, never by id."""
+    from refactory_dsh.loop.config import opaque_item_key
+
     cycle = _fixture_run(tmp_path)
-    model = _memory_run(tmp_path, str(cycle))
-    assert _section(model.requests[0], SECTION).strip().splitlines() == [
+    loop, model = _memory_run(tmp_path, str(cycle))
+    section = _section(model.requests[0], SECTION).strip()
+    assert "sb2-" not in section
+    up, *down = (opaque_item_key(item, loop.item_key_secret) for item in (
+        "sb2-cfb8758aaca1", "sb2-2341d098a5ce", "sb2-2afa12b91d06", "sb2-cd2dc3f70a86"))
+    assert section.splitlines() == [
         f"From the earlier run `{cycle}`:",
         "- candidate `5c232cf5f13e`: insert `compare` (code) before `verify`; "
         "set_knob `verify__task`. Steps added: `compare` (code). Status: passed the "
-        "trial on 2 item(s); kept by the loop; scored, val 0.3158 (its parent 0.3684). "
-        "Against its parent on the 38 items both were scored on (val 38): 38 with no "
-        "pass flag recorded, compared by score: score up sb2-cfb8758aaca1; score down "
-        "sb2-2341d098a5ce, sb2-2afa12b91d06, sb2-cd2dc3f70a86; same score 34."]
+        "trial on 2 item(s); kept by the structure step; scored, val 0.3158 (its parent "
+        "0.3684). Against its parent on the 38 items both were scored on (val 38): 38 "
+        f"with no pass flag recorded, compared by score: score up {up}; score down "
+        f"{', '.join(down)}; same score 34."]
 
 
 def test_fixture_is_real_journal_lines():
     """The fixture holds only what the real run journaled: no rejection (it had none)."""
     events = [json.loads(line)["event"] for line in FIXTURE.read_text().splitlines()]
-    assert events == ["candidate", "train_records", "smoke", "candidate", "strategy_state",
+    assert events == ["start", "candidate", "train_records", "smoke", "candidate", "strategy_state",
                       "part_result", "part_result"]
 
 
@@ -216,7 +230,7 @@ def test_memory_from_is_checked_when_the_strategy_is_configured(tmp_path, make):
         _fixture_run(tmp_path, "cycle")
         with open(path / "journal.jsonl", "a") as journal:
             journal.write('{"event": "part_result", "id": "5c2')
-        error, match = ValueError, r"journal\.jsonl: line 8 is not readable JSON"
+        error, match = ValueError, r"journal\.jsonl: line 9 is not readable JSON"
     with _patch_mode(Combo), pytest.raises(error, match=match):
         strategies.create(
             "structure_step", "fake/combo",
@@ -238,13 +252,13 @@ def test_lines_say_steps_anchor_knob_and_status():
     lines = _structural_memory_lines([
         {"edits": [{"op": "remove", "step": "plan"}], "refused": True,
          "refusal_text": refusal, "removed": [("plan", "agent")], "repaired": ""},
-        {"candidate": "c1", "refused": False, "kept": True,
+        {"candidate": "c1", "refused": False, "kept": "kept by the structure step",
          "edits": [{"op": "insert", "before": "verify", "kind": "agent", "id": "restate"},
                    {"op": "set_knob", "name": "verify__task"}],
          "added": [("restate", "agent"), ("restate_inputs", "op")], "removed": [],
          "trial": {"outcome": "inconclusive", "items": 2}, "val": None, "parent_val": None,
          "per_item_effect": None},
-        {"candidate": "c2", "refused": False, "kept": True,
+        {"candidate": "c2", "refused": False, "kept": "in the population",
          "edits": [{"op": "remove", "step": "plan"}], "added": [],
          "removed": [("plan", "agent")], "trial": None, "val": 0.5, "parent_val": None,
          "per_item_effect": {"compared": 3, "parts": {"val": 3}, "fixed": ["i7"],
@@ -255,9 +269,10 @@ def test_lines_say_steps_anchor_knob_and_status():
         f"Status: refused: {refusal}",
         "- candidate `c1`: insert `restate` (agent) before `verify`; set_knob "
         "`verify__task`. Steps added: `restate` (agent), `restate_inputs` (op). Status: "
-        "trial inconclusive on 2 item(s); kept by the loop; not scored (trial run only).",
-        "- candidate `c2`: remove step `plan`. Steps removed: `plan` (agent). Status: kept "
-        "by the loop; scored, val 0.5. Against its parent on the 3 items both were scored "
+        "trial inconclusive on 2 item(s); kept by the structure step; not scored (trial "
+        "run only).",
+        "- candidate `c2`: remove step `plan`. Steps removed: `plan` (agent). Status: in "
+        "the population; scored, val 0.5. Against its parent on the 3 items both were scored "
         "on (val 3): fixed i7; broken i3; unchanged 1."]
     assert _structural_memory_lines([]) == []
 
@@ -278,11 +293,38 @@ def test_removed_step_and_refused_compound_proposal_from_the_run_records():
     refused = Rejection(1, {"edits": [{"op": "remove", "step": "solve"},
                                       {"op": "set_knob", "name": "k", "value": 1}]},
                         ["E-structure: protected"])
-    first, second = structural_entries([seed, child], [refused], {}, {}, {})
+    first, second = structural_entries([seed, child], [refused], {}, {}, {},
+                                       kept="in the population")
     assert first["refused"] and first["removed"] == [("solve", "agent")]
     assert first["refusal_text"] == "E-structure: protected" and len(first["edits"]) == 2
     assert (second["added"], second["removed"]) == ([], [("plan", "agent")])
     assert second["trial"] is None and second["per_item_effect"] is None
+    assert second["kept"] == "in the population"
+
+
+def test_kept_says_what_the_journal_says(tmp_path):
+    """What keeping means is read from the journal: a structure step's candidates are
+    kept by the structure step; a default-loop candidate is in the population, and
+    applied by the val gate when a ``checkpoint`` event says so."""
+    from refactory_dsh.history import structural_history_from_paths
+
+    def script(model: ComboModel, request: Any) -> list[dict[str, Any]]:
+        return [] if request.index else [{"edits": [AGENT, model.fix()["edit"]],
+                                          "rationale": "a new step"}]
+
+    _structure_run(tmp_path / "s")
+    assert {e["kept"] for e in structural_history_from_paths([tmp_path / "s" / "run"])
+            if not e["refused"]} == {"kept by the structure step"}
+    _run("default", tmp_path / "c", ComboModel(script), val_gate=True, epochs=2,
+         batch_size=1, selection="checkpoint")
+    journal = tmp_path / "c" / "run" / "journal.jsonl"
+    [entry] = structural_history_from_paths([journal.parent])
+    assert entry["kept"] == "applied by the val gate"
+    lines = [line for line in journal.read_text().splitlines()
+             if json.loads(line)["event"] != "checkpoint"]
+    journal.write_text("\n".join(lines) + "\n")
+    [entry] = structural_history_from_paths([journal.parent])
+    assert entry["kept"] == "in the population"
 
 
 # ── a step that ran out of time ────────────────────────────────────────────

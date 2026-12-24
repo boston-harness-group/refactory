@@ -53,7 +53,9 @@ from refactory_dsh.outerloop import (
 from refactory_dsh.paths import project_for_nodes, project_root
 from refactory_dsh.workers import StepRoutes
 
-from refactory_dsh.loop.config import NOT_APPLIED, _new_steps, _train_key, _values_before
+from refactory_dsh.loop.config import (
+    NOT_APPLIED, _new_steps, _train_key, _values_before, opaque_item_key,
+)
 from refactory_dsh.loop.evaluate import _new_wiring_warnings, _wiring_warnings
 
 
@@ -1216,13 +1218,24 @@ class _ContextMixin:
         of its own population, rejections, train records, val results and smoke
         records), then those of the earlier runs ``memory_from`` names, loaded when the
         strategy was configured (``StructureStep.configure``). This run only otherwise:
-        never another run's history."""
-        from refactory_dsh.optim.structure_memory import structural_entries
+        never another run's history. Val items are shown under this run's opaque keys
+        (`opaque_item_key`), never by id."""
+        from refactory_dsh.optim import structure_memory
 
-        return [*structural_entries(self.population, self.rejections,
-                                    self._train_item_records, self._part_results,
-                                    self._smoke_verdicts),
-                *getattr(self, "_memory_entries", ())]
+        structure_step = self.name == "structure_step"
+        applied = [c.id for c in self.population
+                   if self._gate_decision(c.id) in ("current", "kept")]
+        entries = structure_memory.structural_entries(
+            self.population, self.rejections, self._train_item_records, self._part_results,
+            self._smoke_verdicts, applied=applied,
+            kept=(structure_memory.KEPT_BY_STRUCTURE_STEP if structure_step
+                  else structure_memory.IN_POPULATION))
+        entries += getattr(self, "_memory_entries", ())
+        if not any(entry.get("per_item_effect") for entry in entries):
+            return entries  # no item to key: the run's secret is not made for nothing
+        secret = self.item_key_secret
+        return structure_memory.key_val_items(
+            entries, lambda item: opaque_item_key(item, secret))
 
     def _edited_candidate(self, board: list[Candidate]) -> Candidate | None:
         """The candidate this step edits: the strategy's, else the one ``optimizer_step``

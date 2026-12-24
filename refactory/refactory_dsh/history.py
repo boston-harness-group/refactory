@@ -285,7 +285,8 @@ def memory_paths(paths: Sequence[str | Path]) -> list[Path]:
 def structural_history_from_paths(paths: Sequence[str | Path]) -> list[dict[str, Any]]:
     """The structural changes earlier runs tried, from explicit run folders
     (``memory_from``): `optim.structure_memory.structural_entries` of each folder's
-    ``journal.jsonl``, each entry naming its folder under ``run``. A missing folder or
+    ``journal.jsonl``, each entry naming its folder under ``run`` (item ids as
+    journaled: `structure_memory.key_val_items` before a proposer sees them). A missing folder or
     journal (`memory_paths`) and a journal line that is not a JSON object
     (``ValueError``, with its line number) are errors, never skipped."""
     entries: list[dict[str, Any]] = []
@@ -298,8 +299,9 @@ def structural_history_from_paths(paths: Sequence[str | Path]) -> list[dict[str,
 def _structural_entries_from_journal(journal_path: Path) -> list[dict[str, Any]]:
     """`structural_entries` from a run's journal: its ``candidate``, ``rejection``,
     ``train_records``, ``part_result`` and ``smoke`` events, as the loop that wrote
-    them held them."""
-    from refactory_dsh.optim.structure_memory import structural_entries
+    them held them; its strategy from ``start``, and the candidates its val gate
+    applied from ``checkpoint``."""
+    from refactory_dsh.optim import structure_memory
     from refactory_dsh.optim.types import Candidate, Rejection
 
     candidates: dict[str, Candidate] = {}
@@ -307,6 +309,7 @@ def _structural_entries_from_journal(journal_path: Path) -> list[dict[str, Any]]
     train_records: dict[str, list[dict[str, Any]]] = {}
     part_results: dict[str, dict[str, list[dict[str, Any]]]] = {}
     trials: dict[str, dict[str, Any]] = {}
+    strategy, applied = "", set()
     with open(journal_path) as lines:
         for number, line in enumerate(lines, 1):
             if not line.strip():
@@ -337,8 +340,15 @@ def _structural_entries_from_journal(journal_path: Path) -> list[dict[str, Any]]
                     str(record.get("part")), []).append(dict(record.get("result") or {}))
             elif event == "smoke" and cid:
                 trials[cid] = record
-    return structural_entries(list(candidates.values()), rejections, train_records,
-                              part_results, trials)
+            elif event == "start":
+                strategy = str((record.get("config") or {}).get("strategy") or "")
+            elif event == "checkpoint" and record.get("applied"):
+                applied.add(str(record["applied"]))
+    return structure_memory.structural_entries(
+        list(candidates.values()), rejections, train_records, part_results, trials,
+        applied=applied,
+        kept=(structure_memory.KEPT_BY_STRUCTURE_STEP if strategy == "structure_step"
+              else structure_memory.IN_POPULATION))
 
 
 def _number(value: Any) -> float | None:
