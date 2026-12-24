@@ -873,9 +873,9 @@ def test_wire_files_refuses_when_no_reader():
     applier = sf.Applier(sf.seeds()["fuzz_draft_review"])
     state = applier.seed_state
     build = _Steps(state)
-    # Try to wire files after the last step (ship) — no reader
+    # Try to wire files with an explicit 'to' that can't be found — refused
     with pytest.raises(_Refused, match="no step reads"):
-        _wire_files(build, ["unreadable.md"], after="ship")
+        _wire_files(build, ["unreadable.md"], after="ship", to="nonexistent")
 
 
 def test_revise_path_under_in_proposal():

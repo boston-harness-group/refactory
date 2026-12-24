@@ -90,7 +90,6 @@ def _expand_branch(edit: dict, state: dict) -> list[dict]:
     build.add(_add_detached(nodes))
     build.add([{"op": "add_edge", "source": end, "target": join.id, "condition": None}])
     build.add(set_steps)
-    to = spec.get("to")
-    _place_all(build, _new_facts(nodes), after=join.id, to=to, guarded=settable,
-               files=_new_files(nodes) if to is not None else ())
+    _place_all(build, _new_facts(nodes), after=join.id, to=spec.get("to"), guarded=settable,
+               files=_new_files(nodes))
     return build.steps
