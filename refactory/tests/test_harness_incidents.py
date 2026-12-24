@@ -539,12 +539,12 @@ def test_a_code_node_raising_an_incident_is_its_own_failure(tmp_path, code):
     """A code node (candidate-written, run in the sandbox) that raises a harness incident
     by name or text: its items fail as the candidate's, never as harness incidents."""
     from refactory_dsh import snippet
-    from test_code_nodes import DIGEST, _accepted, _walk
+    from test_code_nodes import DIGEST, DIGEST_READ, _accepted, _walk
 
     if not snippet.available()[0]:
         pytest.skip("no snippet sandbox here")
     edit = {**DIGEST, "node": {**DIGEST["node"], "code": code}}
-    state = _accepted([edit])
+    state = _accepted([edit, DIGEST_READ])  # with its reader: an unread step is refused
     result, _model = _walk(state, tmp_path)
     failed = [r for r in result.item_records if r.get("error_text")]
     assert failed, result.item_records

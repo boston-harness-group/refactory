@@ -1291,9 +1291,13 @@
         ]
       },
       "expected": {
-        "accepted": true,
-        "candidate_digest": "247d19b7e7b63e28",
-        "candidate_id": "96f8f00620ec"
+        "accepted": false,
+        "codes": [
+          "E-unread"
+        ],
+        "reasons": [
+          "E-unread: nothing reads the output of new step 'meta_check', so it changes no result (rewire a later step to see it, in the same edits)"
+        ]
       },
       "parent_state_ref": "d26010bffa87dd90",
       "provenance": [

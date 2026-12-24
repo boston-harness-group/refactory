@@ -30,8 +30,17 @@ needs_sandbox = pytest.mark.skipif(not snippet.available()[0],
 
 LIVEMATH = "livemath/skill_graph"
 
+def _read_by_decide(*facts: str) -> dict:
+    """The edit that has ``decide``'s system prompt take ``facts`` in: a new step nothing
+    reads is refused, so each structural edit here comes with its reader."""
+    slots = " ".join("{{" + fact + "}}" for fact in facts)
+    return {"op": "set_knob", "name": "decide__system_prompt",
+            "patch": [{"kind": "append", "content": f"\nAlso: {slots}"}]}
+
+
 AGENT = {"op": "insert_after", "target": "compare",
          "node": {"id": "extra_check", "kind": "agent", "writes": ["extra_check.txt"],
+                  "produces": ["extra_check_notes"],
                   "prompt_template": "Check this:\n{{compare_prompt}}",
                   "system_prompt_template": "You check comparisons."}}
 CODE = {"op": "insert_after", "target": "compare",
@@ -41,7 +50,7 @@ CODE = {"op": "insert_after", "target": "compare",
                           "    return {'facts': {'compare_digest': "
                           "inp['files'].get('compare_notes.txt', '')[:100]}}\n")}}
 PARALLEL = {"op": "parallel", "target": "compare", "branches": [
-    {"id": "side_a", "kind": "agent", "writes": ["side_a.txt"],
+    {"id": "side_a", "kind": "agent", "writes": ["side_a.txt"], "produces": ["side_a_notes"],
      "prompt_template": "First angle on:\n{{compare_prompt}}"},
     {"id": "side_b", "kind": "op", "call": snippet.RUN, "inputs": ["compare_prompt"],
      "writes": ["side_b.txt"], "produces": ["side_b_len"],
@@ -50,14 +59,20 @@ PARALLEL = {"op": "parallel", "target": "compare", "branches": [
 ]}
 
 
-def _child_loop(tmp_path: Path, edit: dict) -> tuple[Loop, Candidate, list[str]]:
+#: What ``decide`` reads of each edit's new step.
+READERS = {"agent": _read_by_decide("extra_check_notes"), "code": _read_by_decide("compare_digest"),
+           "parallel": _read_by_decide("side_a_notes", "side_b_len")}
+
+
+def _child_loop(tmp_path: Path, edit: dict, reader: dict) -> tuple[Loop, Candidate, list[str]]:
     """A loop whose population holds the seed and the child ``edit`` makes of it (built
     by the loop's own proposal path), with the child as the candidate being edited."""
     loop = Loop(LIVEMATH, LoopConfig(runs_root=tmp_path / "run", optimizer="random"),
                 project=Path("."))
     seed = seed_candidate(loop.mode)
     loop.population.append(seed)
-    child = Run(_loop=loop).attempt(Proposal(edits=(edit,), rationale="r", parent=seed.id), seed)
+    child = Run(_loop=loop).attempt(
+        Proposal(edits=(edit, reader), rationale="r", parent=seed.id), seed)
     assert isinstance(child, Candidate), child
     loop.population.append(child)
     loop._editing_parent = child.id
@@ -67,9 +82,10 @@ def _child_loop(tmp_path: Path, edit: dict) -> tuple[Loop, Candidate, list[str]]
 
 
 @needs_sandbox
-@pytest.mark.parametrize("edit", [AGENT, CODE, PARALLEL], ids=["agent", "code", "parallel"])
-def test_the_next_request_for_a_structural_child_lists_its_new_knobs(tmp_path, edit):
-    loop, _child, new = _child_loop(tmp_path, edit)
+@pytest.mark.parametrize("name,edit", [("agent", AGENT), ("code", CODE), ("parallel", PARALLEL)],
+                         ids=["agent", "code", "parallel"])
+def test_the_next_request_for_a_structural_child_lists_its_new_knobs(tmp_path, name, edit):
+    loop, _child, new = _child_loop(tmp_path, edit, READERS[name])
     ctx = loop._context()  # raised KeyError: the knob was looked up in the seed only
     listed = {knob["name"]: knob for knob in ctx.knobs}
     for name in new:
@@ -96,6 +112,10 @@ def test_attribution_enumerates_a_knob_only_a_candidate_declares(tmp_path):
 # ── end to end: edit a kept structural child again ────────────────────────
 
 
+TOTAL = ("def main(inp):\n"
+         "    return {'facts': {'total': inp['facts']['value'] + inp['facts'].get('bonus', 0)}}\n")
+
+
 class _Counter(nn.Mode):
     """One op writes a number; the score adds a ``bonus`` fact when a step produces one."""
 
@@ -109,16 +129,22 @@ class _Counter(nn.Mode):
         graph = nn.Graph()
         graph.add(nn.Node("only", "op", call="loop_ops:write_number",
                           knobs=("step",), writes=("number.json",), produces=("value",)))
+        # The last step adds up what the steps before it made; a new step's ``bonus`` is
+        # read here once the step is rewired to see it (a step nothing reads is refused).
+        graph.add(nn.Node("total", "op", call=snippet.RUN, inputs=("value",),
+                          produces=("total",), code=TOTAL))
+        graph.connect("only", "total")
         return graph
 
     def score(self, run: nn.RunResult) -> float:
-        return float(run.facts["value"]) + float(run.facts.get("bonus", 0))
+        return float(run.facts["total"])
 
 
 BONUS = {"op": "insert_after", "target": "only",
          "node": {"id": "bonus", "kind": "op", "call": snippet.RUN, "inputs": ["value"],
                   "produces": ["bonus"],
                   "code": "def main(inp):\n    return {'facts': {'bonus': 1}}\n"}}
+BONUS_READ = {"op": "rewire", "step": "total", "sees": ["value", "bonus"]}
 BONUS_TWO = "def main(inp):\n    return {'facts': {'bonus': 5}}\n"
 
 
@@ -137,9 +163,8 @@ class _TwoStep(Optimizer):
         parent = next((p for p in parents if "bonus__code" in p.state["knobs"]), parents[0])
         if "bonus__code" in parent.state["knobs"]:
             edit = {"op": "set_knob", "name": "bonus__code", "value": BONUS_TWO}
-        else:
-            edit = BONUS
-        return [Proposal(edit=edit, parent=parent.id, rationale="scripted")]
+            return [Proposal(edit=edit, parent=parent.id, rationale="scripted")]
+        return [Proposal(edits=(BONUS, BONUS_READ), parent=parent.id, rationale="scripted")]
 
 
 @needs_sandbox

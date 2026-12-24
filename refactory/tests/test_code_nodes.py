@@ -124,6 +124,11 @@ DIGEST = {"op": "insert_after", "target": "compare",
                             "    return {'facts': {'compare_digest': 'DIGEST:' + '-'.join(words)},\n"
                             "            'files': {'digest.txt': str(len(words))}}\n")}}
 
+#: What reads the digest: ``decide``'s system prompt. A new step nothing reads is refused,
+#: so a test that only needs the code op in the graph adds this beside it.
+DIGEST_READ = {"op": "set_knob", "name": "decide__system_prompt",
+               "patch": [{"kind": "append", "content": "\nNotes digest: {{compare_digest}}"}]}
+
 #: An agent-verdict loop around ``decide``: decide -> read_answer (code op: the answer
 #: file as a fact) -> critic (agent) -> check (verdict gate); reloop -> decide.
 CRITIC_LOOP = [
@@ -154,13 +159,19 @@ CODE_GATE_LOOP = [
 
 #: Two notes steps at once after ``compare``, joined before ``notes_prompts``.
 PARALLEL = {"op": "parallel", "target": "compare", "branches": [
-    {"id": "side_a", "kind": "agent", "writes": ["side_a.txt"],
+    {"id": "side_a", "kind": "agent", "writes": ["side_a.txt"], "produces": ["side_a_notes"],
      "prompt_template": "First angle on:\n{{compare_prompt}}"},
     {"id": "side_b", "kind": "op", "call": snippet.RUN, "inputs": ["compare_prompt"],
      "writes": ["side_b.txt"], "produces": ["side_b_len"],
      "code": ("def main(inp):\n    text = inp['facts']['compare_prompt']\n"
               "    return {'facts': {'side_b_len': len(text)}, 'files': {'side_b.txt': text[:50]}}\n")},
 ]}
+
+
+#: What reads the two branches: ``decide``'s system prompt (as `DIGEST_READ`).
+PARALLEL_READ = {"op": "set_knob", "name": "decide__system_prompt",
+                 "patch": [{"kind": "append",
+                            "content": "\nSides: {{side_a_notes}} ({{side_b_len}})"}]}
 
 
 # ── the graph fields ──────────────────────────────────────────────────────
@@ -330,10 +341,10 @@ def test_e_secret_refuses_code_that_carries_a_grader_secret():
     secret = "the hidden correct choice text"
     edit = {**DIGEST, "node": {**DIGEST["node"],
                                "code": f"def main(inp):\n    return {{'facts': {{'compare_digest': {secret!r}}}}}\n"}}
-    refused = _propose([edit], secrets={secret})
+    refused = _propose([edit, DIGEST_READ], secrets={secret})
     assert refused and refused[0].startswith("E-secret") and secret not in refused[0], refused
     # The same value set later through the node's code knob is refused too.
-    state = _accepted([DIGEST])
+    state = _accepted([DIGEST, DIGEST_READ])
     applier = _applier()
     applier.optimizer.grader_secrets = frozenset({secret})
     parent = adopted_candidate(state)
@@ -438,7 +449,7 @@ def test_walker_code_verdict_gate_routes_on_computed_checks(tmp_path):
 
 @needs_sandbox
 def test_walker_parallel_builds_a_two_branch_fork_in_one_edit(tmp_path):
-    state = _accepted([PARALLEL])
+    state = _accepted([PARALLEL, PARALLEL_READ])
     graph = sf._graph_of(state)
     assert graph.nodes["compare_fork"].targets == ("side_a", "side_b")
     assert graph.nodes["compare_join"].sources == ("side_a", "side_b")
@@ -461,7 +472,7 @@ def test_parallel_refuses_branches_that_would_race():
 def test_lowering_hands_the_spine_the_same_code_node_declaration(tmp_path):
     """Spine: the declarations the runner reads carry the code node's spec as the walker
     builds it, its code read from the state's knob."""
-    state = _accepted(CODE_GATE_LOOP + [DIGEST])
+    state = _accepted(CODE_GATE_LOOP + [DIGEST, DIGEST_READ])
     declared = lowering.node_declarations(state)
     graph = sf._graph_of(state)
     knobs = sf._knob_values(state)
@@ -515,10 +526,10 @@ def test_spine_runner_prints_a_verdict_gates_reason_then_its_label(tmp_path, mon
 @needs_sandbox
 @needs_spine
 @pytest.mark.parametrize("name, edits", [
-    ("code op", [DIGEST]),
+    ("code op", [DIGEST, DIGEST_READ]),
     ("agent verdict gate", CRITIC_LOOP),
     ("code verdict gate", CODE_GATE_LOOP),
-    ("parallel", [PARALLEL]),
+    ("parallel", [PARALLEL, PARALLEL_READ]),
 ])
 def test_spine_runs_each_composition_as_the_walker_does(name, edits, monkeypatch):
     """Spine and walker: the fuzz harness's invariants with the spine on -- same op facts
@@ -660,7 +671,7 @@ def test_the_switch_compares_code_nodes_by_content_not_id():
                        allow_code_nodes=False)
     assert isinstance(refused, list) and refused[0].startswith("E-code-nodes"), refused
     seeded = _applier()
-    seeded.seed_state = _accepted([DIGEST])  # an author's seed with a code node
+    seeded.seed_state = _accepted([DIGEST, DIGEST_READ])  # an author's seed with a code node
     parent = seeded.seed_candidate()
     seeded.optimizer.allow_code_nodes = False
     rewrite = seeded.attempt(parent, {"op": "set_knob", "name": "digest__code",
@@ -675,7 +686,7 @@ def test_the_switch_compares_code_nodes_by_content_not_id():
 def test_parallel_fork_and_join_ids_avoid_the_branch_ids():
     branches = [{**PARALLEL["branches"][0], "id": "compare_fork", "writes": ["f.txt"]},
                 {**PARALLEL["branches"][1], "id": "compare_join"}]
-    state = _accepted([{**PARALLEL, "branches": branches}])
+    state = _accepted([{**PARALLEL, "branches": branches}, PARALLEL_READ])
     graph = sf._graph_of(state)
     fork = next(n for n in graph.nodes.values() if n.kind == "fork" and "compare_fork" in n.targets)
     join = next(n for n in graph.nodes.values() if n.kind == "join" and "compare_fork" in n.sources)

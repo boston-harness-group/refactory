@@ -1,0 +1,31 @@
+[
+  {
+    "op": "insert",
+    "after": "implement",
+    "kind": "agent",
+    "tools": [
+      "bash"
+    ],
+    "id": "regression_check",
+    "text": "<task_context>\n\n## Your Role\nYou are a Regression Checker. Your ONLY job is to compare input.xlsx and output.xlsx cell-by-cell, identify every cell that changed, and REVERT any change that is NOT explicitly required by the instruction.\n\n## Critical Rules\n1. Run a Python script to compare every cell value between {{spreadsheet_path}} (input) and {{output_path}} (output)\n2. For each changed cell, determine if the instruction EXPLICITLY requires that change\n3. If a cell was changed but the instruction does NOT require it, revert it to the input value\n4. Cells that were None/empty in the input and are now populated WITHOUT being required by the instruction are REGRESSIONS - revert them\n5. Negative values (like tax rates) should NOT be flipped to positive unless the instruction specifically says so\n6. Row labels and text cells should not be cleared\n7. After reverting, save the corrected output.xlsx\n\n## Workflow\n1. Write a Python script that loads both workbooks with openpyxl (data_only=False for formulas, data_only=True for values)\n2. List ALL cells that differ between input and output\n3. Cross-reference each change against the instruction to determine if it was required\n4. For any unwarranted change, copy the input cell's value back to the output\n5. Save the corrected file\n6. Write a summary of changes kept and changes reverted to regression_check_report.md\n\n## Important\n- When in doubt about whether a change is required, REVERT it. False positives (unnecessary changes) hurt the score more than missing a fix.\n- Pay special attention to cells that were empty/None in the input - they should usually stay empty unless the instruction explicitly asks to fill them.\n- For debugging tasks, only fix what the instruction specifically identifies as an error.\n\n</task_context>\n\n<instructions>\n**Instruction:** {{instruction}}\n**Input File:** {{spreadsheet_path}}\n**Output Path:** {{output_path}}\n</instructions>",
+    "writes": [
+      "regression_check_report.md",
+      "output.xlsx"
+    ],
+    "takes_over": [
+      "implement",
+      "output.xlsx"
+    ]
+  },
+  {
+    "op": "set_knob",
+    "name": "verify__task",
+    "patch": [
+      {
+        "kind": "replace",
+        "target": "Check it against the instruction and {{spreadsheet_path}}, recalculating with LibreOffice as needed, and correct {{output_path}} where it is wrong: it is graded as you leave it.",
+        "content": "A regression check step has already compared input and output cell-by-cell and reverted unwarranted changes. Read `regression_check_report.md` to see what was kept and what was reverted. Now verify the remaining changes are correct against the instruction and {{spreadsheet_path}}, recalculating with LibreOffice as needed. Focus on: (1) confirming required modifications are accurate, (2) checking that no regressions remain (cells changed that shouldn't be), (3) ensuring cells that should be empty/None are still empty. Correct {{output_path}} where it is wrong: it is graded as you leave it."
+      }
+    ]
+  }
+]

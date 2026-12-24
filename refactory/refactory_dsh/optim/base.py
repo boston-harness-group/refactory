@@ -26,7 +26,7 @@ from typing import Any, Sequence
 from refactory_dsh.nn import edits as nn_edits
 from refactory_dsh.nn import validate_state
 from refactory_dsh.nn.knob import Knob
-from refactory_dsh.nn.validate import Invariant
+from refactory_dsh.nn.validate import Invariant, score_facts
 
 from . import checks, repair
 from .refusals import (  # noqa: F401, E402
@@ -900,7 +900,9 @@ class Optimizer:
         from refactory_dsh.nn.core_ops import unread_by_bundle
 
         # The last state is the one wired (file_text steps reading a file are readers).
-        unread = unread_by_bundle(parent.state, [*prefixes[:-1], state], applied)
+        # A fact the mode's score reads (`fact_produced`) is read, though by no step.
+        unread = unread_by_bundle(parent.state, [*prefixes[:-1], state], applied,
+                                  scored=score_facts(invariants))
         if unread:
             return [f"E-unread: {unread}"]
         # A knob whose text reaches no step any more (an op fills it into a prompt nothing

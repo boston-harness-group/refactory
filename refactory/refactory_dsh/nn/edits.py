@@ -312,6 +312,10 @@ def _add_node(state: State, edit: dict) -> State:
         node = Node.from_state(node_state)
     except GraphError as exc:
         raise EditError(str(exc)) from exc
+    # Refuse writing the item's own input file from any path (fix 5d).
+    if node.kind in ("agent", "op") and "current_item.json" in node.writes:
+        raise EditError("a step cannot write 'current_item.json': that is the item's own input",
+                        code="E-precondition")
     kind, value = _position(edit.get("position"))
     graph = _graph(state)
     if node.id in graph.nodes:
@@ -419,11 +423,32 @@ def _add_edge(state: State, edit: dict) -> State:
     graph = _graph(state)
     source = _require(graph, edit.get("source"))
     target = _require(graph, edit.get("target"))
+    _refuse_idle_reloop(graph, source, target, edit.get("condition"))
     try:
         graph.connect(source.id, target.id, edit.get("condition"))
     except GraphError as exc:
         raise EditError(str(exc)) from exc
     return _finish(state, graph)
+
+
+def _refuse_idle_reloop(graph: Graph, gate: Node, target: Node, condition: Any) -> None:
+    """Refuse a gate's ``reloop`` edge straight back to the code step it follows: the
+    code alone runs again, on the same input and with no send-back reason, and makes the
+    same output, so the loop changes nothing. Every form of a loop adds its send-back
+    edge here (the one-line ``loop``, the written-out ``target`` and ``gate``, a bare
+    ``add_edge``), so it is refused wherever it enters. Any other op is an arbitrary call
+    (a timed evaluation, a model call) that may answer differently, and a send-back that
+    re-runs another step on its way is not this."""
+    from refactory_dsh.snippet import is_code_node
+
+    if gate.kind != "gate" or str(condition or "").strip().lower() != "reloop" \
+            or target.kind != "op" or not is_code_node(target):
+        return
+    if [e.target for e in graph.out_edges(target.id)] == [gate.id]:
+        raise EditError(
+            f"{target.id!r} is a code step and gate {gate.id!r} sends work straight back "
+            "to it: run again on the same input it makes the same output; loop a model "
+            "step instead", code="E-precondition")
 
 
 def _remove_edge(state: State, edit: dict) -> State:

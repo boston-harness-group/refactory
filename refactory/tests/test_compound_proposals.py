@@ -367,14 +367,18 @@ def test_a_new_node_and_its_prompt_knob_in_one_proposal_on_livemath():
     insert = {"op": "insert_after", "target": "precision", "node": node}
     prompt = {"op": "set_knob", "name": "check__system_prompt",
               "value": "You check the precision notes for a confirmation cascade."}
-    child = applier.attempt(seed, {"edits": [insert, prompt]}, {seed.id})
+    # What reads the check: a new step nothing reads is refused.
+    read = {"op": "set_knob", "name": "decide_task",
+            "patch": [{"kind": "append", "content": "\n\n{{check_fact}}"}]}
+    child = applier.attempt(seed, {"edits": [insert, prompt, read]}, {seed.id})
     assert isinstance(child, Candidate), child
     assert child.state["knobs"]["check__system_prompt"]["value"] == prompt["value"]
-    assert "check" in child.state["graph"]["nodes"] and child.own_edits() == [insert, prompt]
+    assert "check" in child.state["graph"]["nodes"]
+    assert child.own_edits() == [insert, prompt, read]
     assert sf.check_state(applier, child.state, walker=True) == []
     # The knob does not exist before the node: the other order is refused at edit 1.
-    refused = applier.attempt(seed, {"edits": [prompt, insert]}, {seed.id})
-    assert isinstance(refused, list) and "[edit 1 of 2: set_knob]" in refused[0], refused
+    refused = applier.attempt(seed, {"edits": [prompt, insert, read]}, {seed.id})
+    assert isinstance(refused, list) and "[edit 1 of 3: set_knob]" in refused[0], refused
 
 
 # ── review: per-edit refusals deeper in a list, dead edits, records ─────────

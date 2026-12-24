@@ -14,6 +14,8 @@ import json
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 import structure_fuzz as sf
 from refactory_dsh.loop import Loop, LoopConfig, _new_wiring_warnings
 from refactory_dsh.nn import edits as nn_edits
@@ -24,12 +26,30 @@ from refactory_dsh.optim.random_optimizer import AutoresearchOptimizer
 from refactory_dsh.outerloop import Run
 
 
-MODE = "circle_packing/adaptive"
-#: A step whose output nothing reads: a new op after ``accept`` writing a file of its own.
-ORPHAN = {"op": "insert_after", "target": "accept",
-          "node": {"id": "scribe", "kind": "op", "call": "refactory_dsh.nn.loops:loop_end",
-                   "writes": ["scribe.txt"], "score_effect": "none"}}
-KNOB = {"op": "set_knob", "name": "budget", "value": 4}
+MODE = "fake/combo"
+#: The shakedown's shape: a new step takes over ``solve`` and does not read what ``solve``
+#: wrote, so ``solve`` (a step that was already there) still runs with its output unread.
+#: The edit's own new step is read; a new step nothing reads is refused, not warned about.
+ORPHAN = {"op": "insert", "after": "solve", "kind": "agent", "text": "Answer again: {{question}}",
+          "takes_over": "solve", "sees": ["question"]}
+KNOB = {"op": "set_knob", "name": "solve__system_prompt", "value": "You answer items with care."}
+
+
+class _Solver:
+    """The run's model: every step's call gets the same short answer."""
+
+    def complete(self, prompt: str, *, system: str = "", **_: Any) -> str:
+        return "NO"
+
+
+@pytest.fixture(autouse=True)
+def _combo_mode():
+    """The loops here run the toy data pass ``prep -> solve`` (`combo_mode.Combo`)."""
+    from combo_mode import Combo
+    from test_loop import _patch_mode
+
+    with _patch_mode(Combo):
+        yield
 
 
 def _judge_taken_over() -> tuple[dict, dict]:
@@ -84,7 +104,8 @@ class _Answers:
 
 
 def _loop(tmp_path: Path, optimizer: Optimizer) -> Loop:
-    loop = Loop(MODE, LoopConfig(optimizer="random", runs_root=tmp_path), project=Path("."))
+    loop = Loop(MODE, LoopConfig(optimizer="random", runs_root=tmp_path), project=Path("."),
+                model=_Solver())
     loop.init()
     loop.optimizer = optimizer
     optimizer.trace_path = tmp_path / "optimizer_trace.jsonl"
@@ -105,22 +126,22 @@ def _journal(loop: Loop, event: str) -> list[dict]:
 
 def test_the_proposer_sees_the_warning_when_its_edit_applies_and_its_fix_is_the_candidate(
         tmp_path):
-    client = _Answers({"edits": [KNOB], "why": "the scribe was a mistake; a bigger budget instead"})
+    client = _Answers({"edits": [KNOB], "why": "the second answer was a mistake; a better prompt instead"})
     loop = _loop(tmp_path, AutoresearchOptimizer(client))
     parent = loop.population[0]
     outcome = Run(loop).attempt(Proposal(edit=ORPHAN, parent=parent.id, rationale="note it"),
                                 parent)
     assert isinstance(outcome, Candidate), outcome
-    # The fix is the candidate: no scribe, the knob changed.
-    assert "scribe" not in outcome.state["graph"]["nodes"]
-    assert outcome.state["knobs"]["budget"]["value"] == 4
+    # The fix is the candidate: no take-over step, the knob changed.
+    assert "solve_next" not in outcome.state["graph"]["nodes"]
+    assert outcome.state["knobs"]["solve__system_prompt"]["value"] == KNOB["value"]
     assert any(n.startswith("wiring warnings shown before it ran (W-unread-output): the "
                             "proposer changed the wiring") for n in outcome.notes), outcome.notes
     # The one call carried the warning, the proposal as written and the keep option.
     [prompt] = client.prompts
     assert "# Check the wiring of your proposal" in prompt
-    assert "- W-unread-output [scribe]: node 'scribe' writes 'scribe.txt'" in prompt
-    assert '"id": "scribe"' in prompt and "answer with an empty `edits` list" in prompt
+    assert "- W-unread-output [solve]: node 'solve' writes 'solve.txt'" in prompt
+    assert '"takes_over": "solve"' in prompt and "answer with an empty `edits` list" in prompt
     kinds = [t["kind"] for t in _trace(tmp_path)]
     assert kinds == ["wiring_review", "wiring_outcome"], kinds
     [review] = _journal(loop, "wiring_review")
@@ -128,12 +149,12 @@ def test_the_proposer_sees_the_warning_when_its_edit_applies_and_its_fix_is_the_
 
 
 def test_a_proposer_that_keeps_the_wiring_keeps_its_candidate_with_its_reason(tmp_path):
-    client = _Answers({"edits": [], "why": "scribe.txt is read by a later op that opens it"})
+    client = _Answers({"edits": [], "why": "solve.txt is read by a later op that opens it"})
     loop = _loop(tmp_path, AutoresearchOptimizer(client))
     parent = loop.population[0]
     outcome = Run(loop).attempt(Proposal(edit=ORPHAN, parent=parent.id), parent)
-    assert isinstance(outcome, Candidate) and "scribe" in outcome.state["graph"]["nodes"]
-    assert any("the proposer kept the change as it is; it said: scribe.txt is read by a later "
+    assert isinstance(outcome, Candidate) and "solve_next" in outcome.state["graph"]["nodes"]
+    assert any("the proposer kept the change as it is; it said: solve.txt is read by a later "
                "op" in n for n in outcome.notes), outcome.notes
     [review] = _journal(loop, "wiring_review")
     assert review["outcome"] == "kept" and review["remaining"] == review["warnings"]
@@ -144,7 +165,7 @@ def test_a_refused_fix_keeps_the_proposal_as_written(tmp_path):
     loop = _loop(tmp_path, AutoresearchOptimizer(client))
     parent = loop.population[0]
     outcome = Run(loop).attempt(Proposal(edit=ORPHAN, parent=parent.id), parent)
-    assert isinstance(outcome, Candidate) and "scribe" in outcome.state["graph"]["nodes"]
+    assert isinstance(outcome, Candidate) and "solve_next" in outcome.state["graph"]["nodes"]
     [review] = _journal(loop, "wiring_review")
     assert review["outcome"] == "fix_refused" and review["refused"]
 
@@ -160,7 +181,8 @@ def test_an_edit_that_adds_no_warning_is_not_asked_about(tmp_path):
 
 
 def test_an_optimizer_that_asks_no_model_keeps_the_change_and_it_is_still_said(tmp_path):
-    loop = Loop(MODE, LoopConfig(optimizer="random", runs_root=tmp_path), project=Path("."))
+    loop = Loop(MODE, LoopConfig(optimizer="random", runs_root=tmp_path), project=Path("."),
+                model=_Solver())
     loop.init()
     parent = loop.population[0]
     outcome = Run(loop).attempt(Proposal(edit=ORPHAN, parent=parent.id), parent)
@@ -175,7 +197,7 @@ def test_a_parent_picker_hands_the_review_to_its_proposer(tmp_path):
     loop = _loop(tmp_path, pair)
     parent = loop.population[0]
     outcome = Run(loop).attempt(Proposal(edit=ORPHAN, parent=parent.id), parent)
-    assert isinstance(outcome, Candidate) and "scribe" not in outcome.state["graph"]["nodes"]
+    assert isinstance(outcome, Candidate) and "solve_next" not in outcome.state["graph"]["nodes"]
     assert len(client.prompts) == 1
 
 
@@ -186,7 +208,7 @@ def test_a_resumed_run_does_not_ask_about_the_same_edit_again(tmp_path):
     first = Run(loop).attempt(Proposal(edit=ORPHAN, parent=parent.id), parent)
     assert isinstance(first, Candidate) and len(client.prompts) == 1
     again = Loop(MODE, LoopConfig(optimizer="random", runs_root=tmp_path, resume=True),
-                 project=Path("."))
+                 project=Path("."), model=_Solver())
     again.init()
     assert first.id in again._wiring_reviews
     other = _Answers({"edits": [], "why": "meant"})
@@ -211,7 +233,7 @@ class _Orphaning(Optimizer):
 
     def review_wiring(self, ctx, proposal, warnings, parent):  # type: ignore[no-untyped-def]
         self.shown.append(list(warnings))
-        self.last_wiring_answer = "a bigger budget instead"
+        self.last_wiring_answer = "a better prompt instead"
         return Proposal(edit=KNOB, parent=parent.id, rationale=proposal.rationale)
 
 
@@ -219,14 +241,15 @@ def test_in_a_loop_round_the_fixed_candidate_is_the_one_evaluated(tmp_path):
     """The same round: the warning is shown before the candidate is evaluated, and what
     is evaluated is the proposer's fix, never the orphaning edit."""
     loop = Loop(MODE, LoopConfig(epochs=1, batch_size=1, optimizer="random", seed=5,
-                                 runs_root=tmp_path), project=Path("."))
+                                 runs_root=tmp_path), project=Path("."), model=_Solver())
     loop.optimizer = optimizer = _Orphaning()
     loop.run()
     [shown] = optimizer.shown
-    assert shown[0].startswith("W-unread-output [scribe]")
+    assert shown[0].startswith("W-unread-output [solve]")
     children = [c for c in loop.population if c.parent is not None and c.evaluated]
-    assert children and all("scribe" not in c.state["graph"]["nodes"] for c in children)
-    assert any(c.state["knobs"]["budget"]["value"] == 4 for c in children)
+    assert children and all("solve_next" not in c.state["graph"]["nodes"] for c in children)
+    assert any(c.state["knobs"]["solve__system_prompt"]["value"] == KNOB["value"]
+               for c in children)
     from refactory_dsh.loop import JOURNAL
 
     events = [json.loads(line)["event"] for line in (loop.root / JOURNAL).read_text().splitlines()]
@@ -241,9 +264,9 @@ def test_a_resumed_run_keeps_a_fix_the_journal_holds(tmp_path):
     loop = _loop(tmp_path, AutoresearchOptimizer(client))
     parent = loop.population[0]
     first = Run(loop).attempt(Proposal(edit=ORPHAN, parent=parent.id), parent)
-    assert "scribe" not in first.state["graph"]["nodes"]
+    assert "solve_next" not in first.state["graph"]["nodes"]
     again = Loop(MODE, LoopConfig(optimizer="random", runs_root=tmp_path, resume=True),
-                 project=Path("."))
+                 project=Path("."), model=_Solver())
     again.init()
     other = _Answers()
     again.optimizer = AutoresearchOptimizer(other)

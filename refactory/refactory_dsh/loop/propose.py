@@ -836,10 +836,12 @@ class _ProposeMixin:
                         if isinstance(outcome, list):
                             repaired_from = list(outcome)
                             outcome = self._repair(run, proposal, parent, outcome)
+                    # _revise runs inside the _IN_PROPOSAL scope so placeholder
+                    # stripping is refused there too (fix 6).
+                    if outcome is None and repaired_from:
+                        outcome = self._revise(run, proposal, parent, repaired_from)
                 finally:
                     _IN_PROPOSAL.reset(proposal_token)
-                if outcome is None and repaired_from:
-                    outcome = self._revise(run, proposal, parent, repaired_from)
                 if isinstance(outcome, Candidate):
                     if outcome.id in accepted_ids:
                         # Two proposals in one batch that reach the same state. The

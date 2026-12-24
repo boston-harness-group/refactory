@@ -363,7 +363,9 @@ def test_a_budget_spent_in_the_last_epoch_leaves_the_last_batch_unscored(tmp_pat
             self.budget.record_usage("probe", 10_000)
 
     monkeypatch.setattr(Loop, "on_epoch_end", spend)
-    loop = Loop(MODE, _config(tmp_path, max_tokens=1_000), project=Path("."))
+    # Seed 6, whose last batch holds a knob edit: the default seed's only candidate there
+    # was `observe` added with add_node, which nothing reads and is refused now.
+    loop = Loop(MODE, _config(tmp_path, max_tokens=1_000, seed=6), project=Path("."))
     report = loop.run()
     assert "token budget exhausted" in str(report["bound"])
     assert report["unevaluated"], "the last batch was scored after the budget was spent"

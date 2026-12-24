@@ -102,20 +102,95 @@ def _item_count(records: Sequence[dict[str, Any]]) -> int:
 
 
 def _blocks_section(insertable: Sequence[dict[str, Any]],
-                    catalogue: Sequence[dict[str, Any]]) -> list[str]:
+                    catalogue: Sequence[dict[str, Any]],
+                    state: Mapping[str, Any] | None = None) -> list[str]:
     """Where a new node comes from: the mode's blocks, verbatim, when it declares any;
-    otherwise the node schema. Nothing when the run permits no structural op."""
+    otherwise the node schema. Nothing when the run permits no structural op. With the
+    request's graph as ``state``, a block no placement of which this graph takes is left
+    out, and one line says which and why (`insertable_here`)."""
     if not structural_ops(catalogue):
         return []
+    left_out: list[tuple[str, str]] = []
+    if state is not None and insertable:
+        insertable, left_out = insertable_here(state, insertable, catalogue)
+    note = ([] if not left_out else [
+        "Blocks of this mode left out, since this graph takes them nowhere: "
+        + "; ".join(f"`{name}` ({why})" for name, why in left_out) + ".", ""])
     if not insertable:
         return ["## New nodes",
-                "This mode declares no ready-made blocks. A new node is written from the node "
+                "This mode declares no ready-made blocks" + (" this graph takes" if left_out
+                                                             else "") +
+                ". A new node is written from the node "
                 "schema in the reference (or copied from a node's JSON under \"Each node in "
-                "full\", with a new id).", ""]
+                "full\", with a new id).", "", *note]
     return ["## Blocks you may insert",
             "Use these node objects verbatim in an edit that takes a node, changing nothing "
             "but their `id`, or write a node from the node schema in the reference:",
-            "```json", json.dumps(list(insertable), indent=2, default=str), "```", ""]
+            "```json", json.dumps(list(insertable), indent=2, default=str), "```", "", *note]
+
+
+def insertable_here(state: Mapping[str, Any], insertable: Sequence[dict[str, Any]],
+                    catalogue: Sequence[dict[str, Any]]
+                    ) -> tuple[list[dict[str, Any]], list[tuple[str, str]]]:
+    """The blocks of ``insertable`` this graph takes somewhere, and those it takes nowhere,
+    each with why. A block is tried at every node with every permitted operation that
+    takes a node object (after it, before it, around it; a gate also as a loop's gate). It
+    is taken where the edit applies and its step reaches a result (`_changes_nothing`), or
+    where a later prompt could be given its output in the same proposal
+    (`core_ops.reader_knobs`). The why is the refusal met most often."""
+    from collections import Counter
+
+    from refactory_dsh.nn import core_ops
+
+    ops = {op.get("op") for op in catalogue}
+    anchors = sorted(((state.get("graph") or {}).get("nodes") or {}))
+    shown: list[dict[str, Any]] = []
+    left_out: list[tuple[str, str]] = []
+    for node in insertable:
+        forms: list[dict[str, Any]] = []
+        for anchor in anchors:
+            forms += [{"op": name, "target": anchor, "node": dict(node)}
+                      for name in ("insert_after", "insert_before", "wrap") if name in ops]
+            forms += [{"op": "add_node", "node": dict(node), "position": {side: anchor}}
+                      for side in ("after", "before") if "add_node" in ops]
+            if node.get("kind") == "gate" and "loop" in ops:
+                forms.append({"op": "loop", "target": anchor, "gate": dict(node)})
+        if not forms:
+            shown.append(node)  # nowhere to try it (no step, or no such operation): kept
+            continue
+        reasons: Counter[str] = Counter()
+        for form in forms:
+            try:
+                after = nn_edits.apply(form, state)
+            except Exception as exc:  # noqa: BLE001 - a refused placement, counted by its reason
+                reasons[_generic(str(exc))] += 1
+                continue
+            node_id = str(node.get("id"))
+            why = _changes_nothing(state, after, node_id)
+            if why is None or (node_id in (after["graph"]["nodes"]) and core_ops.reader_knobs(
+                    after, node_id)):
+                shown.append(node)
+                break
+            reasons[_generic(why)] += 1
+        else:
+            left_out.append((str(node.get("id")), reasons.most_common(1)[0][0]))
+    return shown, left_out
+
+
+def _changes_nothing(state: Mapping[str, Any], after: Mapping[str, Any], node_id: str
+                     ) -> str | None:
+    """Why the block added as ``node_id`` changes no result where it was put, whether the
+    edit that put it there is refused for it or only warned about; None when it does."""
+    from refactory_dsh.nn import core_ops
+
+    if node_id in core_ops.unread_new_steps(state, after):
+        return f"nothing reads the output of new step {node_id!r}, so it changes no result"
+    return core_ops.idle_new_steps(state, after).get(node_id)
+
+
+def _generic(reason: str) -> str:
+    """A placement's refusal without what is particular to the place: its first clause."""
+    return reason.split(" (", 1)[0].split(";", 1)[0].strip()
 
 
 def _composition_anchor(node_states: Sequence[dict[str, Any]], edges: Sequence[dict[str, Any]],
@@ -660,9 +735,33 @@ def _fitting_ids(name: str, ids: Mapping[str, str], node_states: Sequence[dict[s
         if "<" in json.dumps(named) or "<" in json.dumps(list(example.get("to") or {}.values())):
             continue
         if _precheck(example, state) is None \
-                and _completed(state, [example]) == [example]:
+                and _completed(state, [example]) == [example] \
+                and not _new_input_issues(state, [example]):
             return option
     return placeholders
+
+
+def _new_input_issues(state: Mapping[str, Any], bundle: Sequence[dict[str, Any]]) -> list[str]:
+    """The input issues (`validate.agent_input_issues`, V15: an input not there on every
+    path, a prompt naming a file its step cannot read) ``bundle`` adds to ``state``: an
+    attempt refuses on them, so an example that has one is not shown as one this graph
+    takes. A bundle this check cannot apply or read is an issue too, said as it failed:
+    the example is not shown on the strength of a check that did not run."""
+    from refactory_dsh.nn.graph import Graph, GraphError
+    from refactory_dsh.nn.validate import agent_input_issues
+
+    def read(found: Mapping[str, Any]) -> tuple[Graph, dict[str, Any]]:
+        return (Graph.from_state(found["graph"]),
+                {name: entry.get("value") for name, entry in (found.get("knobs") or {}).items()})
+
+    try:
+        after = nn_edits.apply_many(bundle, state)
+        old, new = read(state), read(after)
+    except (nn_edits.EditError, GraphError) as exc:
+        return [f"the example does not apply here: {exc}"]
+    before = {str(issue) for issue in agent_input_issues(*old, resolve_calls=False)}
+    return [str(issue) for issue in agent_input_issues(*new, resolve_calls=False, baseline=old)
+            if str(issue) not in before]
 
 
 #: How a core operator's refusal names the edit that replaces the step (`core_ops`).
