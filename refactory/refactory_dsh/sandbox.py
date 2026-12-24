@@ -868,10 +868,8 @@ def run_sandboxed(
                 label="budgeted validation", **kwargs,
             )
         else:
-            result = subprocess.run(
-                [*runner, sys.executable, "-c", code], capture_output=True, text=True,
-                cwd=str(workdir), env=child_env, timeout=timeout_s, **kwargs,
-            )
+            result = run_in_session([*runner, sys.executable, "-c", code], timeout_s,
+                                     cwd=str(workdir), env=child_env, **kwargs)
     except subprocess.TimeoutExpired as exc:
         return SandboxResult(
             ok=False,
@@ -901,6 +899,30 @@ def run_sandboxed(
         stdout=result.stdout,
         stderr=result.stderr,
     )
+
+
+def run_in_session(argv: list[str], timeout_s: float, **kwargs: Any) -> subprocess.CompletedProcess:
+    """Run ``argv`` to its end or ``timeout_s``, its whole process group ended on a timeout.
+
+    ``subprocess.run(argv, capture_output=True, text=True, timeout=timeout_s)``, with the
+    process leading a session of its own, and its whole group ended on a timeout or an
+    interruption (`activity.end_started`), not the direct child alone.
+
+    The child may be the shield's runner (``runner``, `run_confine.code_shield`), which on
+    macOS starts the code as its background job (`run_shield.sh`'s ``seatbelt`` arm):
+    killing only the runner left the code running and the runner's folder behind."""
+    from refactory_dsh import activity
+
+    proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                            start_new_session=os.name == "posix", **kwargs)
+    try:
+        out, err = proc.communicate(timeout=timeout_s)
+    except BaseException as stopped:
+        out, _ = activity.end_started(proc)
+        if isinstance(stopped, subprocess.TimeoutExpired):
+            stopped.stdout = out
+        raise
+    return subprocess.CompletedProcess(argv, proc.returncode, out, err)
 
 
 def _signs_of_work(workdir: Path, env: dict[str, str], *, nested_watch: bool) -> Any:

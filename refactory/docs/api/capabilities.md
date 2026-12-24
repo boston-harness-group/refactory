@@ -5737,7 +5737,7 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
     },
     "permission_mode": {
       "default": "",
-      "description": "worker permissions: skip (new-run default; on Linux it keeps refactory's key cover), default (native policy; no key cover), or a backend-specific mode",
+      "description": "worker permissions: skip (new-run default; on Linux and macOS it keeps refactory's key cover), default (native policy; no key cover), or a backend-specific mode",
       "flags": [
         "--permission-mode"
       ],
@@ -6010,7 +6010,7 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
     }
   },
   "purpose": "Build a new package of modes. Equivalent to refactory run --mode create.",
-  "reviewed_schema": "03130bae17dbffaeebf1c695517f3f954b8cbacd8d16db7d525e17aee2a3dcce"
+  "reviewed_schema": "ede8941aef9388a84896b499bf6715dbf015a5c1d81e2c8f6955f5c532232d24"
 }
 ```
 
@@ -6300,7 +6300,7 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
     },
     "permission_mode": {
       "default": "",
-      "description": "worker permissions: skip (new-run default; on Linux it keeps refactory's key cover), default (native policy; no key cover), or a backend-specific mode",
+      "description": "worker permissions: skip (new-run default; on Linux and macOS it keeps refactory's key cover), default (native policy; no key cover), or a backend-specific mode",
       "flags": [
         "--permission-mode"
       ],
@@ -6573,7 +6573,7 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
     }
   },
   "purpose": "Design a checked artifact. This is the default authoring mode. Equivalent to refactory run --mode design.",
-  "reviewed_schema": "24feb5d7d9345c55b4692e2047b6290937caf909e7eb4dc9195c8ba6f62f1e7d"
+  "reviewed_schema": "18ebf31b50b441432e97b927467153287d6ba465f181df2c65587e4ee847d803"
 }
 ```
 
@@ -6930,7 +6930,7 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
     },
     "permission_mode": {
       "default": "",
-      "description": "worker permissions: skip (new-run default; on Linux it keeps refactory's key cover), default (native policy; no key cover), or a backend-specific mode",
+      "description": "worker permissions: skip (new-run default; on Linux and macOS it keeps refactory's key cover), default (native policy; no key cover), or a backend-specific mode",
       "flags": [
         "--permission-mode"
       ],
@@ -7203,7 +7203,7 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
     }
   },
   "purpose": "Revise an existing mode. Equivalent to refactory run --mode edit.",
-  "reviewed_schema": "112923aaf0f46e8cabf2298ebbb96ebb47ab229244e0dfb6ddd567ae018690b3"
+  "reviewed_schema": "0974e7961d829d180e641a8e9a1fc69f0b657283e0f5a3906555beb8ae980740"
 }
 ```
 
@@ -8501,7 +8501,7 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
     },
     "permission_mode": {
       "default": "",
-      "description": "worker permissions: skip (new-run default; on Linux it keeps refactory's key cover), default (native policy; no key cover), or a backend-specific mode",
+      "description": "worker permissions: skip (new-run default; on Linux and macOS it keeps refactory's key cover), default (native policy; no key cover), or a backend-specific mode",
       "flags": [
         "--permission-mode"
       ],
@@ -8774,7 +8774,7 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
     }
   },
   "purpose": "Run a named mode or author a package/artifact from a brief in the terminal; worker file defaults apply at preparation. CEO conversation and graph worker routes are distinct. Its run flags are the walker mains' own (python -m refactory_dsh.design, create, edit): the same knobs, route and limits either way; --verdict is an alias of --approve, and --attempts of the mode's attempts knob.",
-  "reviewed_schema": "bfd61d5e749e311c24573c52d74eda36e91447772313f999ecd573c8a17c45e3"
+  "reviewed_schema": "b330ccc92b2c11628288a481310908f8c5c5800e0bab9b63d6dd7285df7f1d76"
 }
 ```
 

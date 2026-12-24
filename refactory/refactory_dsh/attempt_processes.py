@@ -34,7 +34,12 @@ TERM_GRACE_S = 5.0
 KILL_WAIT_S = 5.0
 _POLL_S = 0.05
 
-#: libproc's flavours (``sys/proc_info.h``): the working directory, and its record's size.
+#: libproc's flavours (``sys/proc_info.h``): a process's BSD record (its start time) and
+#: that record's size; its working directory, and that record's size.
+_PROC_PIDTBSDINFO = 3
+_BSDINFO_SIZE = 136
+#: ``pbi_status`` of a zombie (``sys/proc.h``).
+_SZOMB = 5
 _PROC_PIDVNODEPATHINFO = 9
 _VNODE_INFO_SIZE = 152
 _MAXPATHLEN = 1024
@@ -73,6 +78,43 @@ def _pids() -> list[int]:
     listed = subprocess.run(["ps", "-A", "-o", "pid="], capture_output=True, text=True,
                             timeout=30, check=False).stdout
     return [int(word) for word in listed.split() if word.isdigit()]
+
+
+def _bsdinfo(pid: int) -> tuple[bytes | None, int]:
+    """``pid``'s ``struct proc_bsdinfo`` on macOS (libproc's ``PROC_PIDTBSDINFO``), asked
+    in this process, starting no program, and the error when it cannot be had: ``ESRCH``
+    for one that has ended (a zombie too), ``EPERM`` for one that is not ours."""
+    import ctypes
+    import errno
+    import struct
+
+    try:
+        info = ctypes.create_string_buffer(_BSDINFO_SIZE)
+        ctypes.set_errno(0)
+        size = _libc().proc_pidinfo(int(pid), _PROC_PIDTBSDINFO, 0, info, _BSDINFO_SIZE)
+        failed = ctypes.get_errno()
+    except (OSError, AttributeError, ValueError, OverflowError, ctypes.ArgumentError):
+        return None, errno.EINVAL
+    if size != _BSDINFO_SIZE:
+        return None, failed or errno.EINVAL
+    if struct.unpack_from("I", info.raw, 12)[0] != int(pid):  # pbi_pid
+        return None, errno.ESRCH
+    return info.raw, 0
+
+
+def started_at(pid: int) -> str | None:
+    """When ``pid`` started, on macOS (``proc_bsdinfo``'s start time: its seconds and
+    microseconds at bytes 120 and 128), or None when it cannot be asked (gone, not ours,
+    or not macOS): what `activity.start_time` tells processes apart by."""
+    if sys.platform != "darwin":
+        return None
+    import struct
+
+    info, _ = _bsdinfo(pid)
+    if info is None:
+        return None
+    seconds, microseconds = struct.unpack_from("QQ", info, 120)
+    return f"{seconds}.{microseconds:06d}"
 
 
 def _cwd(pid: int) -> str | None:
@@ -116,6 +158,16 @@ def _gone(pid: int) -> bool:
         pass
     except OSError:
         pass
+    if sys.platform == "darwin" and not _linux():
+        # Asked of libproc for a process of ours, which ``ps`` is not needed for (and may
+        # not be startable, in a sandbox): one that has ended, a zombie too, is ESRCH.
+        import errno
+
+        info, failed = _bsdinfo(pid)
+        if info is not None:
+            return int.from_bytes(info[4:8], sys.byteorder) == _SZOMB  # pbi_status
+        if failed == errno.ESRCH:
+            return True
     state = _state(pid)
     return state is None or state == "Z"
 

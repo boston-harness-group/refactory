@@ -1800,11 +1800,10 @@ def _run_shielded(shielded: tuple[tuple[str, ...], dict[str, str]], workdir: Pat
     """Run this item command again behind the shield and answer with its exit code: its
     input and output are this process's, a signal that ends this process ends it, and its
     environment is the one a shielded step gets (`run.main`): the credential variables
-    dropped, what the run granted kept."""
-    import signal
-    import subprocess
-
+    dropped, what the run granted kept. The shield's runner leads a process group of its
+    own, so what the command leaves running is stopped with it (`run.wait_behind_shield`)."""
     from refactory_dsh import run_confine
+    from refactory_dsh.run import wait_behind_shield
     from refactory_dsh.sandbox import drop_credentials
     from refactory_dsh.secrets import GRANTED_ENV
 
@@ -1819,17 +1818,7 @@ def _run_shielded(shielded: tuple[tuple[str, ...], dict[str, str]], workdir: Pat
     found = run_confine.find(workdir)
     run_folder = found.run if found is not None else Path(workdir).resolve()
     before = run_confine.records_before(run_folder)
-    proc = subprocess.Popen([*runner, sys.executable, "-m", "refactory_dsh.items", *argv], env=env)
-
-    def passed_on(signum: int, frame: Any) -> None:
-        proc.send_signal(signum)
-
-    try:
-        for signum in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
-            signal.signal(signum, passed_on)
-    except ValueError:  # not the main thread (a caller of `main` in its own process)
-        pass
-    code = proc.wait()
+    code = wait_behind_shield([*runner, sys.executable, "-m", "refactory_dsh.items", *argv], env)
     changed = run_confine.records_restored(run_folder, before)
     if changed:
         print(f"RuntimeError: {run_confine.tampered(node_id, changed)}", file=sys.stderr)

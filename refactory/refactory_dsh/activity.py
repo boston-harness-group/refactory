@@ -156,28 +156,6 @@ def look_interval(limit_s: float, floor_s: float) -> float:
 
 # ── the node commands a run started ─────────────────────────────────────────
 
-def _darwin_start_time(pid: int) -> str | None:
-    """When process ``pid`` started, from macOS's ``proc_pidinfo`` (``PROC_PIDTBSDINFO``:
-    ``struct proc_bsdinfo``, whose start time is its seconds and microseconds at bytes
-    120 and 128), or None when it cannot be asked of this process."""
-    import ctypes
-    import struct
-
-    try:
-        lib = ctypes.CDLL("/usr/lib/libproc.dylib")
-        lib.proc_pidinfo.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_uint64, ctypes.c_void_p,
-                                     ctypes.c_int]
-        info = ctypes.create_string_buffer(136)
-        if lib.proc_pidinfo(int(pid), 3, 0, info, 136) != 136:
-            return None
-    except (OSError, AttributeError, ValueError, OverflowError):
-        return None
-    if struct.unpack_from("I", info.raw, 12)[0] != int(pid):
-        return None
-    seconds, microseconds = struct.unpack_from("QQ", info.raw, 120)
-    return f"{seconds}.{microseconds:06d}"
-
-
 def start_time(pid: int) -> str | None:
     """When process ``pid`` started, as the system reports it, or None when it is gone.
 
@@ -193,7 +171,9 @@ def start_time(pid: int) -> str | None:
         # Asked of the system in this process (libproc), not of ``ps``: the same answer
         # behind the shield's Seatbelt profile, which shows a process only itself and what
         # it started, as outside it, and no program started for it.
-        started = _darwin_start_time(pid)
+        from refactory_dsh.attempt_processes import started_at
+
+        started = started_at(pid)
         if started is not None:
             return started
     try:
@@ -287,6 +267,27 @@ def end_groups(groups: list[int]) -> None:
             time.sleep(0.05)
     for group in live:
         _signal(group, signal.SIGKILL)
+
+
+def end_started(proc: subprocess.Popen) -> tuple[Any, Any]:
+    """End ``proc``, started leading a session of its own, with its whole process group
+    (`end_groups`), and answer what is left to read of its output (``communicate``'s
+    pair; ``(None, None)`` when a process that left the group still holds the pipes,
+    which are then closed unread).
+
+    For a runner that starts its command as a background job (the shield's ``seatbelt``
+    arm, `run_shield.sh`): killing the runner alone leaves that command running and the
+    runner's own clean-up undone, where TERM to the group stops both."""
+    end_groups([proc.pid])
+    try:
+        return proc.communicate(timeout=GROUP_STOP_GRACE_S)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        for stream in (proc.stdout, proc.stderr):
+            if stream is not None:
+                stream.close()
+        proc.wait()
+        return None, None
 
 
 def end_recorded(directory: Path | None) -> list[int]:

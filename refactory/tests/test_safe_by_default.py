@@ -552,8 +552,8 @@ def test_the_spines_node_runner_refuses_an_op_nothing_can_shield(project, tmp_pa
     the shield where it has one. Never a traceback.
 
     Mutation: drop the code_runner call in run.main → the op runs unshielded."""
-    if not sys.platform.startswith("linux"):
-        pytest.skip("the refusal is Linux's")
+    if not (sys.platform.startswith("linux") or sys.platform == "darwin"):
+        pytest.skip(f"the shield runs on Linux and macOS, not {sys.platform}")
     name = _written(project)
     run = _declared(tmp_path / "run")
     run_confine.mark(run, package=name, by=run_confine.ORIGIN)

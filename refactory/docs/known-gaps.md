@@ -46,6 +46,11 @@ do in the meantime.
     (another tool's, or a CI's). There refactory refuses to run model-written code,
     says why, and names the `REFACTORY_WORKSPACE_SANDBOX=unconfined` opt-out, as it
     does on a Linux machine without bubblewrap.
+  - *Network off.* On macOS a walled-off command without `NETWORK = True` or
+    `--network` has no loopback either: a test that starts a server on `localhost`
+    and connects to it fails there with "Operation not permitted". On Linux such a
+    command has a loopback of its own (a network namespace, `--unshare-net`), so the
+    same test passes.
   - *Network on.* With `NETWORK = True` or `--network` the host's loopback stays
     closed, but a service on your machine that listens on every address is
     reachable at your machine's own network address, as from your local network.

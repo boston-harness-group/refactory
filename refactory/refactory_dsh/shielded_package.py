@@ -455,26 +455,14 @@ def ask(name: str, project: Path | None, package_dir: Path, request: dict[str, A
         # runner's background job, not the runner itself. A child that does not answer
         # in time is stopped with its whole group, TERM and then KILL after a grace, so
         # nothing of it keeps running and the runner removes what it made.
-        proc = subprocess.Popen([*runner, sys.executable, "-c", code], env=env, cwd=str(folder),
-                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                stderr=subprocess.PIPE, text=True, start_new_session=True)
-        try:
-            out, err = proc.communicate(timeout=wait_s)
-        except subprocess.TimeoutExpired:
-            from refactory_dsh import activity
+        from refactory_dsh.sandbox import run_in_session
 
-            activity.end_groups([proc.pid])
-            try:
-                proc.wait(timeout=activity.GROUP_STOP_GRACE_S)
-            except subprocess.TimeoutExpired:
-                proc.kill()
-                proc.wait()
-            # Unread: one that left the group could hold them open for as long as it runs.
-            for stream in (proc.stdout, proc.stderr):
-                stream.close()
+        try:
+            done = run_in_session([*runner, sys.executable, "-c", code], wait_s, env=env,
+                                  cwd=str(folder), stdin=subprocess.DEVNULL)
+        except subprocess.TimeoutExpired:
             raise RuntimeError(f"package {name!r} did not answer behind the shield within "
                                f"{wait_s:g}s") from None
-        done = subprocess.CompletedProcess(proc.args, proc.returncode, out, err)
         try:
             answer_file = folder / _ANSWER
             size = answer_file.stat().st_size

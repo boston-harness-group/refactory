@@ -173,6 +173,50 @@ def test_a_run_that_exceeds_its_time_limit_is_killed(tmp_path):
     assert "time limit" in result.problem()
 
 
+def test_a_shielded_run_that_times_out_is_ended_with_its_whole_group(tmp_path, monkeypatch):
+    """On macOS the shield's runner starts the code as its background job (`run_shield.sh`'s
+    ``seatbelt`` arm), so a timeout that kills only the runner (``subprocess.run``'s) left
+    the code running and the runner's own clean-up undone. `run_sandboxed` (verify,
+    describe) starts the runner leading a session of its own and ends the whole group on a
+    timeout: the stand-in runner here starts its command the same way, and is told to
+    clean up on TERM.
+
+    Mutation: run it with ``subprocess.run(timeout=)`` again → the code outlives the
+    timeout and the runner is never told to clean up."""
+    import select
+
+    from refactory_dsh import activity
+
+    held, pidfile, cleaned = tmp_path / "held", tmp_path / "command.pid", tmp_path / "cleaned"
+    os.mkfifo(held)
+    runner = ("/bin/sh", "-c",
+              f"trap 'echo yes > \"{cleaned}\"; exit 143' TERM; "
+              f"\"$@\" & echo $! > \"{pidfile}\"; wait",
+              "refactory-shield")
+    code = f"import time\nheld = open({str(held)!r}, 'w')\nheld.write('up\\n'); held.flush()\ntime.sleep(300)\n"
+    monkeypatch.setattr(activity, "GROUP_STOP_GRACE_S", 0.5)
+    reader = os.open(held, os.O_RDONLY | os.O_NONBLOCK)
+    try:
+        result = sandbox.run_sandboxed(code, workdir=tmp_path / "run", timeout_s=2, runner=runner)
+        assert result.timed_out and not result.ok
+        said, ended = b"", False
+        while select.select([reader], [], [], 10)[0]:
+            chunk = os.read(reader, 64)
+            if not chunk:
+                ended = True
+                break
+            said += chunk
+        assert said == b"up\n", said
+        assert ended, "the shielded code kept running after the timeout"
+        assert cleaned.read_text().strip() == "yes", "the runner was not given TERM to clean up"
+    finally:
+        os.close(reader)
+        try:
+            os.kill(int(pidfile.read_text()), 9)
+        except (OSError, ValueError):
+            pass
+
+
 def test_a_sandboxed_run_keeps_its_wall_clock_unless_it_asks_for_inactivity(tmp_path):
     """Only a smoke opts in to the inactivity limit: every other caller (verify, describe,
     readiness) keeps the wall clock it had, so a run that keeps printing is still stopped
@@ -1422,32 +1466,6 @@ def test_a_smoke_that_keeps_working_outlives_its_inactivity_limit(
     assert result.elapsed_s is not None and result.elapsed_s > _RUN_LIMIT_S[runtime]
 
 
-def _working_in_on_macos(run: Path) -> list[int]:
-    """macOS has no /proc: the processes this user may look at whose working folder is in
-    ``run``, from the system's process list (libproc: ``proc_listallpids``, and each one's
-    current folder through ``proc_pidinfo``'s vnode paths)."""
-    import ctypes
-
-    lib = ctypes.CDLL("/usr/lib/libproc.dylib")
-    lib.proc_pidinfo.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_uint64, ctypes.c_void_p, ctypes.c_int]
-    count = lib.proc_listallpids(None, 0)
-    pids = (ctypes.c_int * (count + 256))()
-    count = lib.proc_listallpids(pids, ctypes.sizeof(pids))
-    # struct proc_vnodepathinfo: the current folder's vnode_info (152 bytes), its path
-    # (MAXPATHLEN), then the root folder's.
-    info = ctypes.create_string_buffer(2 * (152 + 1024))
-    found = []
-    for pid in pids[:max(count, 0)]:
-        if pid in (0, os.getpid()):
-            continue
-        if lib.proc_pidinfo(pid, 9, 0, info, ctypes.sizeof(info)) != ctypes.sizeof(info):
-            continue
-        where = Path(info.raw[152:152 + 1024].split(b"\0", 1)[0].decode(errors="replace"))
-        if where == run or run in where.parents:
-            found.append(pid)
-    return found
-
-
 def test_a_recorded_process_is_told_apart_on_macos_without_starting_a_program(monkeypatch):
     """An op behind the shield records itself (`activity.record_process`) so that what it
     leaves is ended from outside (`activity.end_recorded`), which checks the process is
@@ -1483,25 +1501,16 @@ def test_a_smoke_whose_op_goes_quiet_is_stopped_and_leaves_no_op_running(
     """An op that does nothing is stopped at the limit, and the stop ends the op's own
     process too -- on the spine, though the op runs in a process group of its own:
     nothing the run started is left running without a parent."""
+    from refactory_dsh import attempt_processes
+
     result = _smoke(tmp_path, "silent", runtime)
     run = (tmp_path / "run").resolve()
 
     def working_there() -> list[int]:
-        """The processes of this user working in the run folder. The pid the op wrote is
-        its own namespace's when it ran behind the shield, so it names nothing here."""
-        if sys.platform == "darwin":
-            return _working_in_on_macos(run)
-        found = []
-        for entry in Path("/proc").iterdir():
-            if not entry.name.isdigit() or int(entry.name) == os.getpid():
-                continue
-            try:
-                where = Path(os.readlink(entry / "cwd"))
-            except OSError:
-                continue
-            if where == run or run in where.parents:
-                found.append(int(entry.name))
-        return found
+        """The live processes working in the run folder (`attempt_processes.find`, on
+        Linux and macOS). The pid the op wrote is its own namespace's when it ran behind
+        the shield, so it names nothing here."""
+        return attempt_processes.find(run)
 
     assert (run / "op.pid").is_file(), "the op never started"
     try:

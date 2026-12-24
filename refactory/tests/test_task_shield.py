@@ -260,6 +260,42 @@ def test_a_task_a_person_put_there_runs_in_the_item_command_as_before(project, t
     assert planted.scores() == [("i0", 0.75), ("i1", 0.75)]
 
 
+def test_what_a_shielded_task_command_leaves_running_is_stopped_with_its_runner(tmp_path, monkeypatch):
+    """`items._run_shielded` starts the shield's runner leading a process group of its own,
+    as the node runner does (`run.wait_behind_shield`): on macOS `run_shield.sh` stops
+    what a command left running only where the runner leads the group. The stand-in runner
+    here leaves a process behind and then stops its group as that arm does, if it leads
+    one; a watched run records the runner, so it can end the group from outside.
+
+    Mutation: start the runner with a plain ``Popen`` in the item command's own group
+    again → the stand-in leads no group, and what it left keeps running."""
+    from refactory_dsh import activity, attempt_processes
+
+    run, watch, pidfile = tmp_path / "run", tmp_path / "watch", tmp_path / "left.pid"
+    run.mkdir()
+    monkeypatch.setenv(activity.WATCH_ENV, str(watch))
+    recorded = tmp_path / "recorded"
+    runner = ("/bin/sh", "-c",
+              # The record is written just after the runner starts.
+              f"for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do "
+              f"ls \"{watch / activity.PROCESSES}\" > \"{recorded}\" 2>/dev/null; "
+              f"[ -s \"{recorded}\" ] && break; /bin/sleep 0.1; done; "
+              f"/bin/sleep 300 </dev/null >/dev/null 2>&1 & echo $! > \"{pidfile}\"; "
+              "if kill -0 -- \"-$$\" 2>/dev/null; then trap '' TERM; kill -TERM -- \"-$$\"; fi; exit 0",
+              "refactory-shield")
+    try:
+        assert items._run_shielded((runner, {}), run, "data", ["list", "--node", "data"]) == 0
+        left = int(pidfile.read_text())
+        assert attempt_processes._wait([left], 10) == [], "what the command left kept running"
+    finally:
+        try:
+            os.kill(int(pidfile.read_text()), 9)
+        except (OSError, ValueError):
+            pass
+    assert recorded.exists() and recorded.read_text().strip(), "the watched run had no record of the runner"
+    assert not list((watch / activity.PROCESSES).glob("*.json")), "the record outlived the runner"
+
+
 def test_a_task_reference_imports_no_model_written_package_in_a_process_that_never_asked_the_registry(
         project, tmp_path):
     """`task.load_task` puts the import guard in place itself: a process that never loaded
