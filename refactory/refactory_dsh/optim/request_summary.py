@@ -317,12 +317,11 @@ def build_points_lost(item_records: Sequence[Mapping[str, Any]],
 
 def build_by_group(item_records: Sequence[Mapping[str, Any]],
                    best_records: Sequence[Mapping[str, Any]] | None,
-                   ) -> dict[str, Any] | list[dict[str, Any]] | None:
+                   ) -> list[dict[str, Any]] | None:
     """Pass rate per metadata group for the edited and best candidate.
 
     Iterates all categorical item_meta fields with ≥2 distinct values, producing one
-    group table per field.  Returns a list when multiple fields exist, a single dict
-    for one, or None for none."""
+    group table per field.  Returns a list of table dicts, or None for none."""
     fields = _find_group_fields(item_records)
     if not fields:
         return None
@@ -340,8 +339,6 @@ def build_by_group(item_records: Sequence[Mapping[str, Any]],
             tables.append({"field": field, "groups": groups})
     if not tables:
         return None
-    if len(tables) == 1:
-        return tables[0]
     return tables
 
 

@@ -1083,28 +1083,104 @@ def levels_instructions(levels: Sequence[str], *, code_nodes: bool = False) -> l
             "not choose between them, and do not leave one out."]
 
 
+#: The fields of an edit that name the step it is placed against or acts on.
+_EDIT_ANCHORS = ("before", "after", "target", "step")
+
+
+def _edit_short(edit: Mapping[str, Any]) -> str:
+    """One edit in a few words: its op, the knob it names, the step it declares (id and
+    kind) and each anchor under its own name (``before``, ``after``, ``target``,
+    ``step``)."""
+    node = edit.get("node") if isinstance(edit.get("node"), Mapping) else {}
+    part = str(edit.get("op", "?"))
+    if edit.get("name"):
+        part += f" `{edit['name']}`"
+    declared, kind = edit.get("id") or node.get("id"), edit.get("kind") or node.get("kind")
+    if declared:
+        part += f" `{declared}`" + (f" ({kind})" if kind else "")
+    for anchor in _EDIT_ANCHORS:
+        if isinstance(edit.get(anchor), str) and edit[anchor]:
+            part += f" {anchor} `{edit[anchor]}`"
+    return part
+
+
+def _steps_text(steps: Sequence[Sequence[str]]) -> str:
+    return ", ".join(f"`{step}` ({kind or 'kind not known: in no graph of this run'})"
+                     for step, kind in steps)
+
+
+def _effect_text(effect: Mapping[str, Any]) -> str:
+    """A candidate's per-item effect against its parent (`structure_memory.
+    per_item_effect`): how many items were compared and from which part, then the ids."""
+    parts = ", ".join(f"{part} {count}" for part, count in sorted(effect["parts"].items()))
+    by_score = effect.get("by_score")
+    count = sum(len(ids) for ids in (by_score or {}).values())
+    said = []
+    if effect["compared"] > count or not by_score:
+        said += [f"fixed {', '.join(effect['fixed']) or 'none'}",
+                 f"broken {', '.join(effect['broken']) or 'none'}",
+                 f"unchanged {len(effect['unchanged'])}"]
+    if by_score:
+        said.append(f"{count} with no pass flag recorded, compared by score: "
+                    f"score up {', '.join(by_score['up']) or 'none'}; "
+                    f"score down {', '.join(by_score['down']) or 'none'}; "
+                    f"same score {len(by_score['same'])}")
+    return (f"Against its parent on the {effect['compared']} items both were scored on"
+            + (f" ({parts})" if parts else "") + ": " + "; ".join(said) + ".")
+
+
 def _structural_memory_lines(entries: Sequence[Mapping[str, Any]]) -> list[str]:
-    """Render the structural changes this run tried. Facts and evidence only."""
+    """The structural changes tried (`structure_memory.structural_entries`), one line
+    each, facts only: the edits in short, the steps added and removed with their
+    kinds, the status (refused, with the whole refusal; else passed the trial, how it
+    is kept, scored on val) and the per-item effect against the parent, or that the
+    candidate was not scored. Entries of an earlier run (``run``, ``memory_from``)
+    follow a line naming its folder."""
+    from .objective import fmt_score
+
     lines: list[str] = []
+    run = None
     for entry in entries:
-        edits = entry.get("edits") or []
-        ops = ", ".join(str(e.get("op", "?")) for e in edits if isinstance(e, dict))
-        refused = entry.get("refused", False)
-        status = "refused" if refused else "accepted"
-        val = entry.get("val")
-        desc = f"- {ops or '?'} ({status})"
-        if val is not None:
-            desc += f", val={val}"
-        refusal_text = entry.get("refusal_text", "")
-        if refused and refusal_text:
-            desc += f": {refusal_text[:200]}"
+        if entry.get("run") != run:
+            run = entry.get("run")
+            lines.append(f"From the earlier run `{run}`:")
+        edits = "; ".join(_edit_short(e) for e in entry.get("edits") or ()
+                          if isinstance(e, Mapping)) or "?"
+        if entry.get("refused"):
+            line = f"- refused proposal: {edits}."
+            if entry.get("removed"):
+                line += f" Steps named for removal: {_steps_text(entry['removed'])}."
+            line += f" Status: refused: {entry.get('refusal_text') or '(no reason recorded)'}"
+            if entry.get("repaired"):
+                line += f" (a repair call then made candidate `{entry['repaired']}` of it)"
+            lines.append(line)
+            continue
+        line = f"- candidate `{entry.get('candidate')}`: {edits}."
+        if entry.get("added") is None or entry.get("removed") is None:
+            line += (" Steps added or removed: not known (its graph or its parent's "
+                     "could not be read).")
+        if entry.get("added"):
+            line += f" Steps added: {_steps_text(entry['added'])}."
+        if entry.get("removed"):
+            line += f" Steps removed: {_steps_text(entry['removed'])}."
+        status = []
+        trial = entry.get("trial")
+        if trial:
+            status.append(("passed the trial" if trial["outcome"] == "passed"
+                           else f"trial {trial['outcome']}") + f" on {trial['items']} item(s)")
+        if entry.get("kept"):
+            status.append(entry["kept"])
+        if entry.get("val") is not None:
+            parent_val = entry.get("parent_val")
+            status.append(f"scored, val {fmt_score(entry['val'])}" + (
+                f" (its parent {fmt_score(parent_val)})" if parent_val is not None else ""))
         effect = entry.get("per_item_effect")
-        if effect:
-            fixed = len(effect.get("fixed") or [])
-            broken = len(effect.get("broken") or [])
-            unchanged = len(effect.get("unchanged") or [])
-            desc += f" [fixed {fixed}, broken {broken}, unchanged {unchanged}]"
-        lines.append(desc)
+        if effect is None:
+            status.append("not scored (trial run only)" if trial else "not scored")
+        line += f" Status: {'; '.join(status)}."
+        if effect is not None:
+            line += " " + _effect_text(effect)
+        lines.append(line)
     return lines
 
 

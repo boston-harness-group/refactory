@@ -663,6 +663,7 @@ Reading a finished run: the past an optimizer is allowed to learn from.
 | class | `RunArchive` | `(path: 'Path', mode: 'str' = '', optimizer: 'str' = '', bound: 'str' = '', evaluations: 'int' = 0, seed_score: 'float \| None' = None, best_score: 'float \| None' = None, candidates: 'tuple[dict[str, Any], ...]' = (), rejection_codes: 'dict[str, int]' = <factory>, accepted_op_mix: 'dict[str, int]' = <factory>, knob_attribution: 'dict[str, Any]' = <factory>, truncated: 'bool' = False) -> None` |
 | class | `RunVersionError` | `` |
 | function | `find_runs` | `(root: 'Path', *, limit: 'int' = 3, exclude: 'Path \| None' = None) -> 'list[RunArchive]'` |
+| function | `memory_paths` | `(paths: 'Sequence[str \| Path]') -> 'list[Path]'` |
 | function | `prior_summaries` | `(root: 'Path', *, limit: 'int' = 3, exclude: 'Path \| None' = None) -> 'list[dict[str, Any]]'` |
 | function | `read_run` | `(path: 'Path', *, limit: 'int' = 40) -> 'RunArchive'` |
 | function | `structural_history_from_paths` | `(paths: 'Sequence[str \| Path]') -> 'list[dict[str, Any]]'` |
@@ -670,9 +671,10 @@ Reading a finished run: the past an optimizer is allowed to learn from.
 - **`RunArchive`** — A finished run, as much of it as is worth carrying forward.
 - **`RunVersionError`** — A run directory was written by a different layout.
 - **`find_runs`** — Readable runs under ``root``, newest first, excluding one directory.
+- **`memory_paths`** — The ``memory_from`` run folders, each checked to be a folder holding a
 - **`prior_summaries`** — The bounded summaries an optimizer prompt carries.
 - **`read_run`** — Read one run directory. Raises when there is nothing readable there.
-- **`structural_history_from_paths`** — Load structural history from explicit campaign cycle folders (memory_from).
+- **`structural_history_from_paths`** — The structural changes earlier runs tried, from explicit run folders
 
 
 <a id="refactory_dsh-ir"></a>

@@ -459,6 +459,14 @@ BACKSTOP_DESCRIPTION = "the model was still writing at the session time limit (4
 #: every runtime (`items.error_kind`).
 DECLARED_TIMEOUT_TEXT = "model session timed out at its node's declared timeout_s"
 
+
+def declared_timeout(wall: float, elapsed_s: float, detail: str = "") -> "DeclaredTimeout":
+    """The error of a session stopped at its node's declared wall: the one place its
+    message is written, which `items.missing_steps` reads the wall back from."""
+    return DeclaredTimeout(
+        f"{DECLARED_TIMEOUT_TEXT} ({wall}s) after {elapsed_s}s; requested "
+        f"runtime shutdown; the client does not replay a deadline{detail}")
+
 #: How often a session's activity is looked at (capped at a quarter of the limit).
 ACTIVITY_POLL_S = 2.0
 
@@ -1945,9 +1953,7 @@ class DshModelClient:
                             f"shutdown; the client does not replay a deadline{detail}")
                     elif wall is not None and stop_at is not None and attempt_stop >= stop_at:
                         # The node's own wall: the pipeline's limit, not the harness's.
-                        error = DeclaredTimeout(
-                            f"{DECLARED_TIMEOUT_TEXT} ({wall}s) after {elapsed_s}s; requested "
-                            f"runtime shutdown; the client does not replay a deadline{detail}")
+                        error = declared_timeout(wall, elapsed_s, detail)
                     else:
                         # A tool-using completion may already have changed its workdir.
                         # A deadline is not a transport failure: replaying the prompt can

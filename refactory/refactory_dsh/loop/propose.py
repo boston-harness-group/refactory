@@ -61,6 +61,26 @@ from refactory_dsh.loop.report import _codes, _edit_record, _yield
 HEARTBEAT_INTERVAL_S: float = 120.0
 
 
+def record_refusals(loop: Any, before: int) -> list[Rejection]:
+    """Keep and journal the refusals ``loop`` made since its ``rejections`` held
+    ``before`` of them (one ``install``), so a resumed run and a later run's
+    ``memory_from`` read them; returns them. A function, not a method: it needs only
+    the loop's ``rejections``, ``_round_refusals``, ``epoch`` and ``_journal``."""
+    rejections = loop.rejections[before:]
+    loop._round_refusals.setdefault(loop.epoch, []).extend(rejections)  # noqa: SLF001
+    for rejection in rejections:
+        loop._journal(  # noqa: SLF001
+            "rejection",
+            attempt=rejection.attempt,
+            edit=rejection.edit,
+            reasons=rejection.reasons,
+            epoch=loop.epoch,
+            **({"repaired": rejection.repaired} if rejection.repaired else {}),
+            **({"dropped": rejection.dropped} if rejection.dropped else {}),
+        )
+    return rejections
+
+
 class _ProposeMixin:
 
     def _proposer_model_name(self) -> str:
@@ -157,18 +177,7 @@ class _ProposeMixin:
             if heartbeat_thread is not None:
                 heartbeat_thread.join(timeout=5)
         candidates = self.install(run, proposals, parents)
-        rejections = self.rejections[before:]
-        self._round_refusals.setdefault(self.epoch, []).extend(rejections)
-        for rejection in rejections:
-            self._journal(
-                "rejection",
-                attempt=rejection.attempt,
-                edit=rejection.edit,
-                reasons=rejection.reasons,
-                epoch=self.epoch,
-                **({"repaired": rejection.repaired} if rejection.repaired else {}),
-                **({"dropped": rejection.dropped} if rejection.dropped else {}),
-            )
+        rejections = record_refusals(self, before)
         known = {c.id: c for c in (*self.population, *parents)}
         for candidate in candidates:
             self._journal_candidate(candidate)

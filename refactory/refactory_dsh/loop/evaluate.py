@@ -483,6 +483,12 @@ class _EvaluateMixin:
                             for r in result.item_records or ()
                             if isinstance(r.get("score"), (int, float))
                             and not isinstance(r.get("score"), bool)],
+            # Each item's pass flag as its Task gave it, ``[id, passed, repeat]``: what
+            # the structural memory compares a candidate with its parent by
+            # (`structure_memory.scored_items`), never a rule on the score.
+            "item_passed": [[str(r.get("id")), r["passed"], int(r.get("repeat") or 1)]
+                            for r in result.item_records or ()
+                            if isinstance(r.get("passed"), bool)],
             # Each metric's mean per item on this part, and the limits of the run's
             # objective they break (`_limits_broken`; never on test).
             **({"metric_means": measurements["metric_means"]}
