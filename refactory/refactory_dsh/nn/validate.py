@@ -1525,9 +1525,12 @@ def agent_input_issues(graph: Graph, knob_values: Mapping[str, Any], *,
             # Only flag file refs the edit introduced, not pre-existing ones (fix 1).
             new_refs = file_refs - old_rendered
             # Exclude the step's own writes (fix 1): naming its own output is fine.
+            # Do NOT filter by upstream availability (have): a file the step names
+            # in its text must be in the step's reads, not merely produced upstream.
+            # Without file wiring, the file is upstream but not in reads, and V15
+            # must flag it (brief fix 3).
             unreachable = sorted(f for f in new_refs
-                                 if f not in node.reads and f not in node.writes
-                                 and ("file", f) not in have)
+                                 if f not in node.reads and f not in node.writes)
             if unreachable:
                 issues.append(Issue(
                     "V15", f"the prompt names file(s) {', '.join(repr(f) for f in unreachable)}"

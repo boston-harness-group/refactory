@@ -681,14 +681,13 @@ def _sb2_apply_no_wiring(seed_file: str, edits_file: str):
 class TestSB2Proposals:
     """Real SB2 proposals from experiment journals (fix 3)."""
 
-    def test_284125e142ee_wiring_disabled_not_wired(self):
-        """diff_check with file wiring disabled → diff_report.md NOT in verify's reads."""
+    def test_284125e142ee_wiring_disabled_refused(self):
+        """diff_check with file wiring disabled → refused naming diff_report.md."""
         result = _sb2_apply_no_wiring("seed_stk_accept.json",
                                        "proposal_284125e142ee.json")
-        assert isinstance(result, Candidate), f"expected acceptance: {result}"
-        g = Graph.from_state(result.state["graph"])
-        assert "diff_report.md" not in g.nodes["verify"].reads, \
-            "without wiring, diff_report.md must NOT be in verify's reads"
+        assert isinstance(result, list), f"should refuse without wiring: {result}"
+        combined = " ".join(result)
+        assert "diff_report.md" in combined, f"should name the unreadable file: {result}"
 
     def test_284125e142ee_wiring_enabled_accepted(self):
         """diff_check with 'to=verify' → accepted; diff_report.md in verify's reads."""
@@ -698,29 +697,36 @@ class TestSB2Proposals:
         g = Graph.from_state(result.state["graph"])
         assert "diff_report.md" in g.nodes["verify"].reads
 
-    def test_03ec4e46460b_wiring_disabled_not_wired(self):
-        """regression_check with file wiring disabled → report file NOT in verify's reads."""
+    def test_03ec4e46460b_wiring_disabled_refused(self):
+        """regression_check with file wiring disabled → refused naming the report file."""
         result = _sb2_apply_no_wiring("seed_stk_accept.json",
                                        "proposal_03ec4e46460b.json")
-        assert isinstance(result, Candidate), f"expected acceptance: {result}"
-        g = Graph.from_state(result.state["graph"])
-        assert "regression_check_report.md" not in g.nodes["verify"].reads, \
-            "without wiring, regression_check_report.md must NOT be in verify's reads"
+        assert isinstance(result, list), f"should refuse without wiring: {result}"
+        combined = " ".join(result)
+        assert "regression_check_report.md" in combined, \
+            f"should name the unreadable file: {result}"
 
-    def test_03ec4e46460b_wiring_enabled_accepted(self):
-        """regression_check with takes_over → accepted."""
+    def test_03ec4e46460b_wiring_enabled_refused(self):
+        """regression_check with takes_over but no 'to' for the report file →
+        refused because regression_check_report.md is not wired to verify's reads."""
         edits = _load_sb2_fixture("proposal_03ec4e46460b.json")
         result = _sb2_apply("seed_stk_accept.json", edits)
-        assert isinstance(result, Candidate), f"should accept: {result}"
+        # This proposal uses takes_over=['implement', 'output.xlsx'] but has no 'to'
+        # targeting verify for regression_check_report.md.  The set_knob patch adds
+        # the filename to verify's prompt, but the file is not in verify's reads.
+        assert isinstance(result, list), f"should refuse: {result}"
+        combined = " ".join(result)
+        assert "regression_check_report.md" in combined, \
+            f"should name the unreadable file: {result}"
 
-    def test_6d66c04cce12_wiring_disabled_not_wired(self):
-        """audit with file wiring disabled → audit_report.md NOT in verify's reads."""
+    def test_6d66c04cce12_wiring_disabled_refused(self):
+        """audit with file wiring disabled → refused naming audit_report.md."""
         result = _sb2_apply_no_wiring("seed_fin2_c.json",
                                        "proposal_6d66c04cce12.json")
-        assert isinstance(result, Candidate), f"expected acceptance: {result}"
-        g = Graph.from_state(result.state["graph"])
-        assert "audit_report.md" not in g.nodes["verify"].reads, \
-            "without wiring, audit_report.md must NOT be in verify's reads"
+        assert isinstance(result, list), f"should refuse without wiring: {result}"
+        combined = " ".join(result)
+        assert "audit_report.md" in combined, \
+            f"should name the unreadable file: {result}"
 
     def test_6d66c04cce12_wiring_enabled_accepted(self):
         """audit with 'to=verify' → accepted; audit_report.md in verify's reads."""
@@ -828,11 +834,9 @@ def test_code_step_unused_file_read_refused():
     # The code step's declared fact input 'draft' should NOT be counted as consumed
     # because the code body does not reference 'draft'.
     readers = _outputs_read(state, "draft")
-    if code_step in readers:
-        for kind, name in readers[code_step]:
-            assert kind != "fact" or name != "draft", (
-                f"code step {code_step} should not count fact 'draft' as consumed "
-                f"(code doesn't reference it)")
+    assert code_step not in readers, (
+        f"code step {code_step} should not appear as a reader of 'draft' "
+        f"(code doesn't reference it, but got: {readers.get(code_step)})")
 
 
 def test_map_generated_combine_accepted():
