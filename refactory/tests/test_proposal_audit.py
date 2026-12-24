@@ -943,35 +943,35 @@ _BESIDE = {"id": "y", "kind": "op", "call": "structure_fuzz_graphs:step",
            "writes": ["y.txt"], "produces": ["y"]}
 
 
-@pytest.mark.parametrize("edit", [
-    {"op": "add_node", "position": {"after": "draft"}, "node": _UNREAD},
+_WRITTEN_OUT = [
     {"op": "insert_after", "target": "draft", "node": _UNREAD},
     {"op": "insert_before", "target": "review", "node": _UNREAD},
     {"op": "wrap", "target": "draft", "node": _UNREAD},
     {"op": "parallel", "target": "draft", "branches": [_UNREAD, _BESIDE]},
-], ids=lambda edit: edit["op"])
-def test_a_new_step_nothing_reads_is_refused_whichever_edit_adds_it(edit):
-    """The unread rule judges the new step, not the edit that added it."""
-    reasons = _refused("fuzz_draft_review", edit)
+]
+
+
+def test_an_unread_step_is_refused_from_add_node_and_warned_about_from_the_other_forms():
+    """``add_node`` and the core operators refuse a step nothing reads. The other
+    written-out edits keep theirs: its unread output is a wiring warning the proposer is
+    asked about before the candidate runs (`Loop._wiring_check`), never a refusal."""
+    from refactory_dsh.loop import _new_wiring_warnings
+
+    reasons = _refused("fuzz_draft_review", {"op": "add_node", "position": {"after": "draft"},
+                                             "node": _UNREAD})
     assert any(r.startswith("E-unread: nothing reads the output of new step 'x'")
                for r in reasons), reasons
-
-
-@pytest.mark.parametrize("edit", [
-    {"op": "insert_after", "target": "draft", "node": _RAW_STEP},
-    {"op": "insert_before", "target": "review", "node": _RAW_STEP},
-    {"op": "wrap", "target": "draft", "node": _RAW_STEP},
-], ids=lambda edit: edit["op"])
-def test_a_new_step_with_no_output_is_refused_whichever_edit_adds_it(edit):
-    reasons = _refused("fuzz_draft_review", edit)
-    assert any(r.startswith("E-unread") and "makes no output" in r for r in reasons), reasons
+    for edit in _WRITTEN_OUT:
+        # The warning is about a step that writes files and sets no fact.
+        edit = json.loads(json.dumps(edit).replace(', "produces": ["x"]', ""))
+        applier, out = _ok("fuzz_draft_review", edit)
+        warnings = _new_wiring_warnings(out.state, applier.seed_state)
+        assert any("x" in str(w) and "unread" in str(w).lower() for w in warnings), (edit, warnings)
 
 
 def test_a_written_out_step_with_a_reader_is_accepted_through_each_edit():
     """The same forms with a later step reading the new step's output are accepted."""
-    for edit in ({"op": "insert_after", "target": "draft", "node": _UNREAD},
-                 {"op": "insert_before", "target": "review", "node": _UNREAD},
-                 {"op": "wrap", "target": "draft", "node": _UNREAD}):
+    for edit in _WRITTEN_OUT[:3]:
         _applier, out = _ok("fuzz_draft_review", {"edits": [
             edit, {"op": "rewire", "step": "review", "sees": ["draft", "x"]}]})
         assert "x" in _graph(out).nodes
@@ -1011,6 +1011,127 @@ def test_an_example_the_input_check_cannot_run_on_is_not_shown():
     assert composition._new_input_issues(seed_state, [_AUDIT]) == []
     issues = composition._new_input_issues(seed_state, [{"op": "remove", "step": "no_such"}])
     assert issues and "does not apply here" in issues[0], issues
+
+
+def test_a_name_another_step_also_makes_does_not_excuse_an_unread_step():
+    """A new step is judged by what reaches a result: its own file nothing reads, plus a
+    fact a later step makes again before anything takes it in, changes nothing. The same
+    step making a fact the next step reads as it left it is accepted."""
+    orphan = {**_RAW_STEP, "writes": ["orphan.txt"]}
+    reasons = _refused("fuzz_draft_review", {
+        "op": "add_node", "position": {"after": "draft"},
+        "node": {**orphan, "produces": ["review"]}})
+    assert any(r.startswith("E-unread: nothing reads the output of new step 'x'")
+               for r in reasons), reasons
+    _applier, out = _ok("fuzz_draft_review", {
+        "op": "add_node", "position": {"after": "draft"},
+        "node": {**orphan, "produces": ["draft"]}})
+    assert "x" in _graph(out).nodes
+
+
+def _circle_packing() -> tuple[dict, dict[str, dict]]:
+    from refactory_packages.circle_packing.mode import CirclePacking
+
+    mode = CirclePacking()
+    return mode.state_dict(), {node.id: node.to_state() for node in mode.insertable()}
+
+
+@pytest.mark.parametrize("block", ["observe", "critic"])
+def test_circle_packing_s_unread_blocks_are_refused(block):
+    """`observe` writes observations.json and facts nothing takes in from it (the
+    `population` it also makes is made again by the steps that read it); `critic` makes a
+    critique nothing reads. Neither changes a result wherever it is put."""
+    seed_state, blocks = _circle_packing()
+    parent = Candidate.from_state(seed_state)
+    for target in ("select_parent", "generate", "eval", "accept"):
+        out = _attempt(seed_state, parent, {"op": "add_node", "position": {"after": target},
+                                            "node": blocks[block]})
+        assert isinstance(out, list), (block, target)
+        if target in ("generate", "eval"):  # where its own inputs are there
+            assert any(f"nothing reads the output of new step '{block}'" in r
+                       for r in out), out
+
+
+def test_blocks_this_graph_takes_nowhere_are_not_offered():
+    """The request shows a mode's blocks that some placement on this graph takes, and says
+    in one line which were left out and why; a block a later prompt could be given is
+    kept."""
+    from refactory_dsh.optim.request import composition
+
+    seed_state, blocks = _circle_packing()
+    catalogue = [{"op": name, "kind": "topology"}
+                 for name in ("insert_after", "insert_before", "wrap", "add_node", "loop")]
+    shown, left_out = composition.insertable_here(seed_state, list(blocks.values()), catalogue)
+    assert [node["id"] for node in shown] == ["restart_on_stall", "retry_gate"]
+    assert [name for name, _why in left_out] == ["observe", "critic"]
+    assert all("nothing reads the output of new step" in why for _name, why in left_out)
+    lines = composition._blocks_section(list(blocks.values()), catalogue, seed_state)
+    text = "\n".join(lines)
+    assert '"id": "restart_on_stall"' in text and '"id": "critic"' not in text
+    note = [line for line in lines if line.startswith("Blocks of this mode left out")]
+    assert len(note) == 1 and "`observe`" in note[0] and "`critic`" in note[0], lines
+    # Without the graph nothing is filtered; with a later prompt to take it, a block stays.
+    assert '"id": "critic"' in "\n".join(
+        composition._blocks_section(list(blocks.values()), catalogue))
+    draft_review = _seed_state("fuzz_draft_review")
+    note_step = {"id": "noted", "kind": "agent", "prompt_template": "Note {{draft}}.",
+                 "tool_policy": "none", "writes": ["noted.txt"], "produces": ["noted"]}
+    shown, left_out = composition.insertable_here(draft_review, [note_step], catalogue)
+    assert [node["id"] for node in shown] == ["noted"] and not left_out
+
+
+def test_the_request_leaves_out_blocks_this_graph_takes_nowhere(tmp_path):
+    """The request the loop renders for circle_packing offers `restart_on_stall` and
+    `retry_gate`, not `observe` or `critic`, and says so in one line."""
+    from test_strategies import _loop
+
+    loop = _loop("tree_search", tmp_path / "run", epochs=1)
+    loop.run()
+    text = loop._context().render()
+    assert '"id": "restart_on_stall"' in text and '"id": "retry_gate"' in text
+    assert '"id": "critic"' not in text and '"id": "observe"' not in text
+    notes = [line for line in text.splitlines() if line.startswith("Blocks of this mode left out")]
+    assert len(notes) == 1 and "`observe`" in notes[0] and "`critic`" in notes[0], notes
+
+
+def test_code_reads_follows_names_and_opening_calls():
+    from refactory_dsh.nn.core_ops.code_reads import code_reads
+
+    found = code_reads(
+        "import csv, tarfile, zipfile\n"
+        "from pathlib import Path\n"
+        "def main(inp):\n"
+        "    p = 'notes.txt'\n"
+        "    a = open(p).read()\n"
+        "    z = zipfile.ZipFile('pack.zip')\n"
+        "    t = tarfile.open('pack.tar')\n"
+        "    rows = list(csv.reader(open('rows.csv')))\n"
+        "    conf = safe_load('conf.yaml')\n"
+        "    w = 'page.txt'\n"
+        "    b = Path(w).read_text()\n"
+        "    q = 'first.txt'\n"
+        "    q = 'second.txt'\n"
+        "    c = open(q)\n"
+        "    s = 'said.txt'\n"
+        "    print(s, 'printed.txt', 'x'.replace('replaced.txt', ''))\n"
+        "    return {}\n")
+    assert found is not None
+    assert found.opened == {"notes.txt", "pack.zip", "pack.tar", "rows.csv", "conf.yaml",
+                            "page.txt"}
+
+
+@pytest.mark.parametrize("code", [
+    "def main(inp):\n    p = 'notes.txt'\n    return {'facts': {'cs': open(p).read()}}",
+    "import zipfile\ndef main(inp):\n    return {'facts': {'cs': str(zipfile.ZipFile('notes.txt'))}}",
+    "import csv\ndef main(inp):\n    return {'facts': {'cs': str(list(csv.reader(open('notes.txt'))))}}",
+])
+def test_a_file_opened_through_a_name_or_an_opening_call_is_read(code):
+    """`code_reads` as the unread rule uses it: the step whose file the code opens is read."""
+    from refactory_dsh.nn.core_ops.catalog import _name_in_code
+
+    assert _name_in_code("notes.txt", code, "file")
+    assert not _name_in_code("notes.txt", "def main(inp):\n    p = 'notes.txt'\n    print(p)\n"
+                                          "    return {}", "file")
 
 
 def test_a_written_out_step_rewriting_its_pass_s_result_is_accepted():

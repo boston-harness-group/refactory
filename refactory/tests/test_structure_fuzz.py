@@ -470,10 +470,8 @@ def test_compound_livemath_cross_proposal_dead_knob():
                    {"op": "insert_after", "target": "notes_prompts",
                     "node": {"id": "precision_c15", "kind": "agent", "call": "",
                              "evaluator": "", "knobs": ["max_completion_tokens"],
-                             # It rewrites a file decide_prompt reads after it: a step
-                             # nothing reads would be refused before the dead knob is.
-                             "reads": [], "writes": ["compare_notes.txt"],
-                             "produces": [],
+                             "reads": [], "writes": ["precision_c15.txt"],
+                             "produces": ["precision_c15_fact"],
                              "prompt_template": "{{precision_prompt}}",
                              "system_prompt_template": "You are copy precision_c15.",
                              "role": "solver", "tools": [], "max_iterations": 1,
@@ -1373,9 +1371,9 @@ def test_quick_tier_refusal_invariants_are_checked():
     """Every refused edit's refusal message is checked for name claims and placement
     suggestions; the new invariants are reached often enough to matter."""
     stats = sf.Fuzzer(QUICK_SEED, walker=False).run(QUICK_EDITS)
-    # A seventh: every new step must have a reader now, so fewer of the walk's random
-    # edits are accepted (45 of 300 with this seed; 63 before the rule).
-    assert stats.accepted > QUICK_EDITS // 7, _report(stats)
+    # A sixth: 60 of the 300 fixed-seed edits are accepted (63 before unread add_node and
+    # idle steps were refused), one short of a fifth.
+    assert stats.accepted > QUICK_EDITS // 6, _report(stats)
     hits = stats.refusal_hits
     assert hits["refusal_names_checked"] > 100, dict(hits)
     assert hits["refusal_suggestion_checked"] >= 5, dict(hits)

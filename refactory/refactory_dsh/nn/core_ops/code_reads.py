@@ -7,6 +7,7 @@ from __future__ import annotations
 import ast
 from dataclasses import dataclass, field
 from functools import lru_cache
+from typing import Mapping
 
 #: The two collections ``main(inp)`` is handed, by the kind of name each holds.
 _COLLECTIONS = {"files": "file", "facts": "fact"}
@@ -14,10 +15,12 @@ _COLLECTIONS = {"files": "file", "facts": "fact"}
 _ONE_NAME = ("get", "pop", "__getitem__", "__contains__")
 #: The dict methods that take everything out of a collection.
 _EVERY_NAME = ("values", "items")
-#: A call opens the file its string argument names when it is called ``open`` or its name
-#: starts with one of these (``openpyxl.load_workbook``, ``json.load``, ``pd.read_csv``,
-#: ``np.loadtxt``, ``Path.read_text``).
+#: A call opens the file its first argument names when its name contains one of these
+#: (``open``, ``tarfile.open``, ``openpyxl.load_workbook``, ``json.load``,
+#: ``pd.read_csv``, ``np.loadtxt``, ``Path.read_text``) or is one of `_OPENER_NAMES`.
 _OPENERS = ("open", "load", "read")
+#: Calls that open the file their first argument names though their name does not say so.
+_OPENER_NAMES = ("ZipFile", "TarFile")
 #: A path built from a string (``Path('a.txt')``) is opened when one of these is called on it.
 _PATH_TYPES = ("Path", "PurePath", "PosixPath")
 
@@ -91,7 +94,23 @@ def _called(node: ast.Call) -> str:
 
 
 def _opens(name: str) -> bool:
-    return name == "open" or name.startswith(_OPENERS[1:])
+    return name in _OPENER_NAMES or any(part in name.lower() for part in _OPENERS)
+
+
+def _constants(tree: ast.AST) -> dict[str, str]:
+    """The names this code assigns one string literal, and nothing else: ``p = 'a.txt'``."""
+    found: dict[str, set[str | None]] = {}
+    for node in ast.walk(tree):
+        targets = node.targets if isinstance(node, ast.Assign) else [node.target] if isinstance(
+            node, (ast.AugAssign, ast.AnnAssign, ast.For)) else []
+        for target in targets:
+            for name in ast.walk(target):
+                if isinstance(name, ast.Name):
+                    found.setdefault(name.id, set()).add(
+                        _text(node.value) if isinstance(node, ast.Assign) and target is name
+                        else None)
+    return {name: next(iter(values)) for name, values in found.items()
+            if len(values) == 1 and None not in values}
 
 
 def _input_names(tree: ast.AST) -> set[str]:
@@ -135,6 +154,7 @@ def code_reads(code: str) -> CodeReads | None:
                 if kind:
                     aliases[node.targets[0].id] = kind
     found = _Found()
+    constants = _constants(tree)
     for node in ast.walk(tree):
         if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
             continue
@@ -152,7 +172,7 @@ def code_reads(code: str) -> CodeReads | None:
             else:
                 found.dynamic.update(_COLLECTIONS.values())  # by a key computed at run time
         if isinstance(node, ast.Call):
-            _opened(found, node)
+            _opened(found, node, constants)
     return CodeReads(frozenset(found.named), frozenset(found.whole), frozenset(found.opened),
                      frozenset(found.dynamic))
 
@@ -167,19 +187,24 @@ def _handed_on(node: ast.AST, parent: ast.AST | None, functions: set[str]) -> bo
         and isinstance(parent.func, ast.Name) and parent.func.id in functions
 
 
-def _opened(found: _Found, call: ast.Call) -> None:
-    """Record the string literals ``call`` opens: the arguments of an opening call
-    (`_OPENERS`), and the string a path is built from when an opening method is called on
-    it (``Path('a.txt').read_text()``, ``Path('a.txt').open()``)."""
-    name = _called(call)
-    if not _opens(name):
+def _opened(found: _Found, call: ast.Call, constants: Mapping[str, str]) -> None:
+    """Record the file ``call`` opens: the first argument of an opening call (`_opens`),
+    a string literal or a name assigned one (``p = 'a.txt'; open(p)``), and the string a
+    path is built from when an opening method is called on it
+    (``Path('a.txt').read_text()``, ``Path('a.txt').open()``)."""
+    def named(arg: ast.AST | None) -> str | None:
+        return constants.get(arg.id) if isinstance(arg, ast.Name) else _text(arg)
+
+    if not _opens(_called(call)):
         return
-    for arg in (*call.args, *(k.value for k in call.keywords)):
-        if _text(arg) is not None:
-            found.opened.add(arg.value)
+    first = named(call.args[0]) if call.args else None
+    if first is not None:
+        found.opened.add(first)
     target = call.func.value if isinstance(call.func, ast.Attribute) else None
-    if isinstance(target, ast.Call) and _called(target) in _PATH_TYPES:
-        found.opened.update(t for t in map(_text, target.args) if t is not None)
+    if isinstance(target, ast.Call) and _called(target) in _PATH_TYPES and target.args:
+        built = named(target.args[0])
+        if built is not None:
+            found.opened.add(built)
 
 
 def _one_key(node: ast.AST, parent: ast.AST | None, parents: dict[ast.AST, ast.AST]) -> bool:

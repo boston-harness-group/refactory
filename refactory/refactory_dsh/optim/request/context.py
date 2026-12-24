@@ -779,7 +779,8 @@ class ProposalContext:
             *(["`score_effect: none` on a block means inserting it cannot change the "
                "score. It is available and it may be worth having, but it is not a way "
                "to improve the number.", ""] if self.insertable else []),
-            *_blocks_section(self.insertable, self.catalogue),
+            *_blocks_section(self.insertable, self.catalogue,
+                             _fit_state(self.node_states, self.edges, self.knobs)),
         ]
         # 6: the items themselves, chosen rather than clipped. When analysts ran, inline
         # traces are omitted: the proposer may ask for specific items' traces via

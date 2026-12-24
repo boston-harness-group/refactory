@@ -516,54 +516,91 @@ def _dynamic_note(state: Mapping[str, Any], node_id: str) -> str:
             "computed name, which is not counted as a read: name the input in the code")
 
 
-def unread_new_steps(before: Mapping[str, Any], after: Mapping[str, Any]) -> list[str]:
-    """The steps ``after`` adds to ``before`` whose outputs no step takes in. A step at the
-    end of the run or of a pass writing names of its own is read by nothing, since a Task
-    reads only the names it knows. A step writing names a step of ``before`` wrote is not
-    judged here: a fallback writes them instead of that step, and a take-over is refused
-    where it is built when nothing after it reads them or the Task scores none of them
-    (`_unscored_take_over`)."""
+def _new_step_outputs(before: Mapping[str, Any], after: Mapping[str, Any]
+                      ) -> dict[str, tuple[set[tuple[str, str]], bool]]:
+    """Each agent or op step ``after`` adds to ``before``: the names it makes that no step
+    of ``before`` made, and whether any output of it reaches a result. One does when a
+    step takes in one of its new names; when it alone now makes a name a step of
+    ``before`` made (it took that step's place: a take-over, a merge, a split, judged
+    where it is built); or when a name it makes beside another step is taken in after it
+    before that name is made again (`_seen_after`), or its pass's Task may score it
+    (`_scored`). A name another step also makes excuses nothing by being there."""
     old_graph = _edits()._graph(before)
     made = set().union(set(), *(_outputs(node) for node in old_graph.nodes.values()))
-    nodes = (after.get("graph") or {}).get("nodes") or {}
     graph = _edits()._graph(after)
-    return [node_id for node_id in sorted(set(nodes) - set(old_graph.nodes))
-            if nodes[node_id].get("kind") in ("agent", "op")
-            and (nodes[node_id].get("produces") or nodes[node_id].get("writes"))
-            and not _outputs(graph.nodes[node_id]) & made
-            and not _outputs_read(after, node_id)]
+    out: dict[str, tuple[set[tuple[str, str]], bool]] = {}
+    for node_id in sorted(set(graph.nodes) - set(old_graph.nodes)):
+        node = graph.nodes[node_id]
+        if node.kind not in ("agent", "op"):
+            continue
+        outputs = _outputs(node)
+        others = set().union(set(), *(_outputs(other) for other in graph.nodes.values()
+                                      if other.id != node_id))
+        new, shared = outputs - made, (outputs & made) & others
+        readers = _outputs_read(after, node_id)
+        read = set().union(set(), *readers.values())
+        reaches = bool(new & read) or bool((outputs & made) - others) \
+            or any(_seen_after(graph, node_id, key, readers) for key in shared) \
+            or _scored(graph, node_id, {name for kind, name in shared if kind == "file"})
+        out[node_id] = (new, reaches)
+    return out
+
+
+def _seen_after(graph: Graph, node_id: str, key: tuple[str, str],
+                readers: Mapping[str, set[tuple[str, str]]]) -> bool:
+    """Whether a step after ``node_id`` takes in ``key`` as ``node_id`` made it: reached
+    from it before another step makes ``key`` again (that step itself may read it)."""
+    seen, queue = {node_id}, [node_id]
+    while queue:
+        current = graph.nodes[queue.pop()]
+        following = [e.target for e in graph.out_edges(current.id)]
+        if current.kind == "fork":
+            following += list(current.targets)
+        for target in following:
+            if target in seen or target not in graph.nodes:
+                continue
+            seen.add(target)
+            if key in readers.get(target, ()):
+                return True
+            if key not in _outputs(graph.nodes[target]):
+                queue.append(target)
+    return False
+
+
+def unread_new_steps(before: Mapping[str, Any], after: Mapping[str, Any]) -> list[str]:
+    """The steps ``after`` adds to ``before`` that make names of their own while nothing
+    they make reaches a result (`_new_step_outputs`). A step at the end of the run or of
+    a pass writing names of its own is read by nothing, since a Task reads only the names
+    it knows."""
+    return [node_id for node_id, (new, reaches) in _new_step_outputs(before, after).items()
+            if new and not reaches]
+
+
+#: The edits whose step nothing reads is refused: the core operators (they do the
+#: wiring) and ``add_node``. The other written-out edits' steps are warned about.
+_REFUSED_UNREAD = (*CORE_OPS, "add_node")
 
 
 def idle_new_steps(before: Mapping[str, Any], after: Mapping[str, Any]) -> dict[str, str]:
-    """The steps ``after`` adds to ``before`` that change no result though they are not
-    unread in the sense of `unread_new_steps`, each with why: a step that makes no output
-    at all, and one that only writes names another step of ``after`` makes too while no
-    step after it takes them in and its pass's Task may score none of them (`_scored`).
-    A step that takes another's place (a merge, a split, a take-over: the names are its
-    alone in ``after``) is not one of these. (The no-op step that ends a pass after a
-    loop's gate, `loops.LOOP_END_CALL`, is the system's own.)"""
+    """The steps ``after`` adds to ``before`` that change no result though they make no
+    name of their own, each with why: a step that makes no output at all, and one that
+    only writes names another step makes too while no step after it takes them in before
+    they are made again and its pass's Task may score none of them
+    (`_new_step_outputs`). (The no-op step that ends a pass after a loop's gate,
+    `loops.LOOP_END_CALL`, is the system's own.)"""
     from refactory_dsh.nn.loops import LOOP_END_CALL
 
-    old_graph = _edits()._graph(before)
     graph = _edits()._graph(after)
     out: dict[str, str] = {}
-    for node_id in sorted(set(graph.nodes) - set(old_graph.nodes)):
+    for node_id, (new, reaches) in _new_step_outputs(before, after).items():
         node = graph.nodes[node_id]
-        if node.kind not in ("agent", "op") or node.call == LOOP_END_CALL:
+        if new or reaches or node.call == LOOP_END_CALL:
             continue
         outputs = _outputs(node)
         if not outputs:
             out[node_id] = (f"new step {node_id!r} makes no output (no 'writes', no "
                             "'produces'), so it changes no result; give it an output a "
                             "later step reads")
-            continue
-        made = set().union(set(), *(_outputs(other) for other in graph.nodes.values()
-                                    if other.id != node_id and other.id in old_graph.nodes))
-        if not outputs <= made:
-            continue  # it makes a name of its own: `unread_new_steps` judges it
-        later = _downstream(graph, node_id, reloops=True) - {node_id}
-        if set(_outputs_read(after, node_id)) & later \
-                or _scored(graph, node_id, {name for kind, name in outputs if kind == "file"}):
             continue
         names = ", ".join(sorted(name for _kind, name in outputs))
         out[node_id] = (f"new step {node_id!r} only writes {names}, which an earlier step "
@@ -594,10 +631,12 @@ def unread_by_bundle(parent: Mapping[str, Any], states: Sequence[Mapping[str, An
     the state after ``edits[i]``, and only the last state counts, so a reader a later edit
     of the bundle adds is one (`unread_new_steps`). When an edit of the bundle removed the
     last reader, the refusal names that edit; otherwise it names where the step's output
-    could go. Every new agent or op step is held to it, whichever edit added it (a core
-    operator, or a node object written out whole: ``add_node``, ``insert_after``,
-    ``insert_before``, ``wrap``, ``parallel``, ...), and is also refused when it makes no
-    output, or only overwrites names nothing after it reads (`idle_new_steps`)."""
+    could go. A step a core operator or ``add_node`` adds is refused (`_REFUSED_UNREAD`),
+    also when it makes no output or only overwrites names nothing after it reads
+    (`idle_new_steps`). A node the other written-out edits add (``insert_after``,
+    ``insert_before``, ``wrap``, ``parallel``, ``duplicate``) is not refused here: its
+    unread output is a wiring warning its proposer is asked about before the candidate
+    runs (``W-unread-output``, `Loop._wiring_check`), which keeps the change or fixes it."""
     if not states:
         return None
 
@@ -610,6 +649,8 @@ def unread_by_bundle(parent: Mapping[str, Any], states: Sequence[Mapping[str, An
         edit = made_by(node_id)
         last = max((i for i, state in enumerate(states[:-1]) if _outputs_read(state, node_id)),
                    default=None)
+        if last is None and edit.get("op") not in _REFUSED_UNREAD:
+            continue  # warned, not refused: the wiring review asks its proposer
         if last is None:
             return (f"nothing reads the output of new step {node_id!r}, so it changes no "
                     f"result ({_reader_hint(states[-1], node_id, edit, parent)})"
@@ -624,8 +665,9 @@ def unread_by_bundle(parent: Mapping[str, Any], states: Sequence[Mapping[str, An
         return (f"edit {removed + 1} ({named}{how}) removes {what}, the only read of the "
                 f"output of new step {node_id!r} (by {readers}); patch the text so it keeps "
                 f"{what}, or keep the slot")
-    for why in idle_new_steps(parent, states[-1]).values():
-        return why
+    for node_id, why in idle_new_steps(parent, states[-1]).items():
+        if made_by(node_id).get("op") in _REFUSED_UNREAD:
+            return why
     return None
 
 
