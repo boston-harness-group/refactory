@@ -24,8 +24,15 @@ model through the same call (`model.DshModelClient.complete`, from the spine's
   bubblewrap ``/tmp`` is the command's own; under Landlock a second Landlock layer blocks
   ``/tmp`` writes with EPERM (the full shield with user namespaces gives an ephemeral
   ``/tmp``; the ``landlock-restrict`` fallback achieves the same through Landlock layer
-  intersection); under Seatbelt the host's ``/tmp`` stays writable, and only ``TMPDIR``
-  steers a tool away from it (`reach_scan` reports a ``/tmp`` path an agent names).
+  intersection); under Seatbelt (macOS) the shield's profile refuses writes to the shared
+  ``/tmp`` (``/private/tmp``) and everywhere but the run, its temporary folder (kept
+  between the agent's commands) and the folders it is given; package code gets a short
+  temporary folder of its own for each process (`run_shield.sh`).
+
+The same shield covers the person's credentials, drops credential variables and closes
+unix sockets outside the run on Linux and macOS (`shield`). A hand-written mode's agents
+get the cover alone (`agent_cover`): on macOS they keep the writes DSH's own profile gives
+them (their workspace, the shared ``/tmp`` and DSH's temporary folder).
 
 Where nothing can confine the agent (no runner on the machine, or a worker backend that
 brings its own settings) it runs with full access, said in one line. Network is off for
@@ -137,7 +144,8 @@ RUN_MARKERS = ("run-config.json", "spine-status.json", "progress.json", "invocat
 
 class ConfinementRefused(RuntimeError):
     """A built mode's code or agents cannot be walled off here, and nobody opted out
-    (``workspace.UNCONFINED_OPT_IN``): on Linux the run is refused, never run unconfined."""
+    (``workspace.UNCONFINED_OPT_IN``): on Linux and macOS the run is refused, never run
+    unconfined."""
 
 
 @dataclass(frozen=True)
@@ -867,23 +875,33 @@ def refusal(confinement: Confinement, why: str) -> str:
     name = confinement.package or "this mode"
     return (f"refactory did not run {name}: a model wrote its code, and nothing on this machine "
             f"can keep that code and its agents away from your keys and inside the run folder "
-            f"{confinement.run} ({why}). Install bubblewrap (`apt install bubblewrap` or "
-            "`dnf install bubblewrap`) and run it again; or set "
+            f"{confinement.run} ({why}). {_remedy()}; or set "
             f"{UNCONFINED_OPT_IN[0]}={UNCONFINED_OPT_IN[1]} to run it with your account's full access")
 
 
-def _linux() -> bool:
-    import sys
+def _remedy(again: str = "run it again") -> str:
+    """What a refusal tells a person to do so the shield works here: on Linux, install
+    bubblewrap; on macOS, where Seatbelt is always there but cannot be applied inside
+    another sandbox, run refactory outside it."""
+    if sys.platform == "darwin":
+        return ("macOS's Seatbelt (sandbox-exec) could not confine it here, which happens inside "
+                f"another sandbox: run refactory outside it and {again}")
+    return f"Install bubblewrap (`apt install bubblewrap` or `dnf install bubblewrap`) and {again}"
 
-    return sys.platform.startswith("linux")
+
+def _shielded_platform() -> bool:
+    """Whether this platform has the shield (`shield`): Linux (bubblewrap or Landlock) and
+    macOS (Seatbelt). The one gate every caller asks."""
+    return sys.platform.startswith("linux") or sys.platform == "darwin"
 
 
 def require_shield(confinement: Confinement) -> None:
-    """At the start of a confined run on Linux: refuse it (`ConfinementRefused`) when nothing
-    here can wall off its package's code, unless the person opted out
-    (``workspace.UNCONFINED_OPT_IN``), which is said in one line. Nothing on another
-    platform, and nothing in a process the shield already holds (`SHIELDED_ENV`)."""
-    if not _linux() or os.environ.get(SHIELDED_ENV) == "1":
+    """At the start of a confined run on a platform with the shield (`_shielded_platform`:
+    Linux, macOS): refuse it (`ConfinementRefused`) when nothing here can wall off its
+    package's code, unless the person opted out (``workspace.UNCONFINED_OPT_IN``), which is
+    said in one line. Nothing on another platform, and nothing in a process the shield
+    already holds (`SHIELDED_ENV`)."""
+    if not _shielded_platform() or os.environ.get(SHIELDED_ENV) == "1":
         return
     if _opted_out():
         from refactory_dsh import target_guard
@@ -1131,7 +1149,8 @@ def shield(kind: str, runtime_root: Path | None, confinement: Confinement,
            also_cover: tuple[Path | str, ...] = (),
            cover_only: bool = False,
            also_keep: tuple[str, ...] = (),
-           drop: tuple[str, ...] = ()) -> tuple[tuple[str, ...] | None, str]:
+           drop: tuple[str, ...] = (),
+           writes: tuple[str, ...] = ()) -> tuple[tuple[str, ...] | None, str]:
     """The command runner for an agent confined to ``root`` under DSH's ``kind`` runner, and
     "" -- or None and why what lies outside the run cannot be closed here.
 
@@ -1140,6 +1159,10 @@ def shield(kind: str, runtime_root: Path | None, confinement: Confinement,
     known socket files and the person's credentials, drops credential variables, and makes
     the run's .refactory read only. Under bubblewrap it adds those to bubblewrap's profile;
     under Landlock, which governs none of them, it needs unprivileged user namespaces.
+    Under Seatbelt (macOS, `_seatbelt_shield`) a profile does it: the credentials and
+    socket files unreadable and unreachable, writes only in the run, the run's temporary
+    folder and ``writes``, unix sockets only in the run, the network closed but for
+    NETWORK's outbound (never the host's loopback), other processes hidden.
 
     Without user namespaces, the full shield is unavailable but a Landlock-only restriction
     still blocks ``/tmp`` writes: a second Landlock layer that grants only the run folder
@@ -1155,10 +1178,12 @@ def shield(kind: str, runtime_root: Path | None, confinement: Confinement,
     ``cover_only`` is the shield of an agent of a hand-written mode (`agent_cover`): the
     credential paths read empty and credential variables are dropped, and nothing else
     changes -- the network, /tmp, sockets and processes stay as DSH's own policy leaves
-    them (``asis`` to the script). ``drop`` are variables to take out whatever they are
-    called, with each key variable the run's provider settings name
+    them (``asis`` to the script); on macOS its writes stay DSH's write set and unix
+    sockets in the shared temporary folders are closed. ``drop`` are variables to take out
+    whatever they are called, with each key variable the run's provider settings name
     (`sandbox.declared_key_variables`): a worker authenticates with its provider's key, and
-    the commands it runs never see it.
+    the commands it runs never see it. ``writes`` are the folders besides the run package
+    code may write, for the runner that names them in its own profile (Seatbelt).
     """
     from refactory_dsh.sandbox import declared_key_variables
 
@@ -1167,11 +1192,14 @@ def shield(kind: str, runtime_root: Path | None, confinement: Confinement,
     known = _credential_paths(granted)
     known += [text for text in dict.fromkeys(str(path).rstrip("/") for path in also_cover)
               if text and ":" not in text and text not in known and os.path.exists(text)]
-    import sys
-
-    if not sys.platform.startswith("linux"):
-        return None, f"no socket shield on {sys.platform}"
+    from refactory_dsh.secrets import DUMMY_ENV
+    dummy = os.environ.get(DUMMY_ENV) == "1"
+    network = (confinement.network or os.environ.get(NETWORK_ENV) == "1") and not dummy
     launcher = "-"
+    if kind == "seatbelt":
+        return _seatbelt_shield(confinement, root, known=known, names=names, cover_only=cover_only,
+                                keep_record=keep_record, also_keep=also_keep, network=network,
+                                writes=writes)
     if kind == "landlock":
         from refactory_dsh.paths import dsh_root
         from refactory_dsh.workspace import _landlock_launcher
@@ -1222,9 +1250,6 @@ def shield(kind: str, runtime_root: Path | None, confinement: Confinement,
         shown = ":".join(f"+{path}" for path in _runtime_under_tmp(runtime_root, root))
         return ("/bin/bash", str(script), "refactory-shield", kind, launcher, str(os.getuid()),
                 str(os.getgid()), ":".join(cover), shown, "asis", names), ""
-    from refactory_dsh.secrets import DUMMY_ENV
-    dummy = os.environ.get(DUMMY_ENV) == "1"
-    network = (confinement.network or os.environ.get(NETWORK_ENV) == "1") and not dummy
     if network and shutil.which("pasta") is None:
         return None, ("this mode declares NETWORK, and nothing here can give its commands the "
                       "network without the host's own services: pasta is not installed")
@@ -1245,6 +1270,71 @@ def shield(kind: str, runtime_root: Path | None, confinement: Confinement,
             str(os.getgid()), ":".join(cover), ":".join(kept),
             "outbound" if network else "none",
             names), ""
+
+
+def _seatbelt_shield(confinement: Confinement, root: Path, *, known: list[str], names: str,
+                     cover_only: bool, keep_record: bool, also_keep: tuple[str, ...],
+                     network: bool, writes: tuple[str, ...]) -> tuple[tuple[str, ...] | None, str]:
+    """`shield` on macOS: `run_shield.sh`'s ``seatbelt`` arm, with the Seatbelt profile
+    (`seatbelt.shield_profile`) where the other arms take the Landlock launcher, and the
+    same eleven arguments otherwise.
+
+    Covered: the credential paths, the person's keychain files (``~/Library/Keychains``)
+    and the socket files, less the folder the command works in and those holding it. The
+    cover alone (``cover_only``: a hand-written mode's agent, `agent_cover`) writes what
+    DSH's own profile lets it write -- its workspace and DSH's temporary folder, which the
+    script gives the profile, and the shared /tmp, named here -- and keeps the host's IP
+    network. Otherwise the command writes the folder it works in, ``writes`` (package
+    code's declared folders) and the run's own temporary folder (`agent_tmp`), which a
+    built mode's agent keeps between its commands; the run's records are read only, and
+    the network is closed but for NETWORK's outbound, never the host's loopback. Unix
+    sockets are reachable only in the run and in the command's own folders. None, and why,
+    when a path cannot be named in a profile: no key is left out."""
+    from refactory_dsh import seatbelt
+
+    root = Path(root).resolve()
+    keychains = [str(home / "Library" / "Keychains") for home in _homes()]
+    sockets = [path for path in _socket_files() if os.path.lexists(path)]
+    cover = [path for path in dict.fromkeys((*sockets, *known, *keychains))
+             if os.path.lexists(path) and ":" not in path
+             and not (Path(path) == root or Path(path) in root.parents)]
+    if cover_only:
+        kept: list[str] = []
+        word = "asis"
+        allowed: tuple[str, ...] = (os.path.realpath("/tmp"),)
+    else:
+        own = confinement.run / ".refactory"
+        kept = [str(own)] if keep_record and own.is_dir() and (own == root or root in own.parents) else []
+        kept += [path for path in also_keep if ":" not in path]
+        word = "outbound" if network else "none"
+        # Named whether or not it is there yet: the agent's environment makes it
+        # (`Confinement.environment`), and the profile names where it will be.
+        allowed = (*(str(path) for path in writes), os.path.realpath(agent_tmp(confinement.run)))
+    try:
+        profile = seatbelt.shield_profile(cover=cover, kept=kept, writes=allowed, network=word,
+                                          sockets=(str(confinement.run.resolve()),))
+    except seatbelt.SeatbeltError as exc:
+        return None, str(exc)
+    script = Path(__file__).with_name("run_shield.sh")
+    return ("/bin/bash", str(script), "refactory-shield", "seatbelt", profile, str(os.getuid()),
+            str(os.getgid()), ":".join(cover), ":".join(kept), word, names), ""
+
+
+def private_tmp(runner: tuple[str, ...]) -> bool:
+    """Whether a process behind the shield ``runner`` has a /tmp of its own (bubblewrap,
+    and Landlock with namespaces), where its temporary files go, a path short enough for a
+    socket's. Not under the Landlock-only arm, which keeps the run's, nor under Seatbelt,
+    whose arm gives package code a short folder of its own (`run_shield.sh`)."""
+    return runner[runner.index("refactory-shield") + 1] not in ("landlock-restrict", "seatbelt")
+
+
+def failure_signatures(runner: tuple[str, ...]) -> list[str]:
+    """What DSH reads as the runner ``runner`` failing, not the command: the shield's own
+    refusal, and under Seatbelt sandbox-exec's, when the profile will not apply."""
+    found = [SHIELD_FAILURE]
+    if "refactory-shield" in runner and runner[runner.index("refactory-shield") + 1] == "seatbelt":
+        found.append("sandbox-exec: ")
+    return found
 
 
 def shield_unavailable(route: dict[str, Any] | None, runtime_root: Path | str | None = None) -> str:
@@ -1272,16 +1362,16 @@ def agent_refusal(root: Path, why: str) -> str:
     from refactory_dsh.workspace import UNCONFINED_OPT_IN
 
     return (f"refactory did not start this agent: its commands could read your keys, and "
-            f"nothing on this machine can cover them while it works in {root} ({why}). Install "
-            "bubblewrap (`apt install bubblewrap` or `dnf install bubblewrap`) and run it again; "
-            f"or set {UNCONFINED_OPT_IN[0]}={UNCONFINED_OPT_IN[1]} to let it run with your "
-            "account's full access")
+            f"nothing on this machine can cover them while it works in {root} ({why}). "
+            f"{_remedy()}; or set {UNCONFINED_OPT_IN[0]}={UNCONFINED_OPT_IN[1]} to let it run "
+            "with your account's full access")
 
 
 def covers_agents(route: dict[str, Any]) -> bool:
     """Whether an agent on ``route`` gets the cover for its commands (`agent_cover`): the
-    dsh backend in ``skip`` mode, on Linux, unless the person opted out."""
-    return (_linux() and not _opted_out() and (route.get("worker_backend") or "dsh") == "dsh"
+    dsh backend in ``skip`` mode, on Linux or macOS, unless the person opted out."""
+    return (_shielded_platform() and not _opted_out()
+            and (route.get("worker_backend") or "dsh") == "dsh"
             and (route.get("permission_mode") or "skip") == "skip")
 
 
@@ -1294,10 +1384,12 @@ def agent_cover(route: dict[str, Any], runtime_root: Path | None, root: Path, *,
     shell, and the variables that could carry one are dropped from its environment
     (`run_shield.sh`'s ``dropped``, the rule `sandbox.is_credential_name` mirrors); its
     writes, its network and its /tmp are what DSH's policy for its workspace already made
-    them.
+    them: on macOS, where the runner replaces DSH's own Seatbelt profile, the shield's
+    profile gives it the same writes (its workspace, the shared /tmp and DSH's temporary
+    folder) and closes unix sockets in the shared temporary folders.
 
-    None where it does not apply: not Linux, another worker backend or permission mode
-    (it brings its own sandbox settings), or the person opted out. Raises
+    None where it does not apply: no shield on this platform, another worker backend or
+    permission mode (it brings its own sandbox settings), or the person opted out. Raises
     `ConfinementRefused` when nothing here can cover them."""
     if not covers_agents(route):
         return None
@@ -1328,7 +1420,8 @@ def _runtime_under_tmp(runtime_root: Path | None, root: Path) -> list[str]:
     reads it as it is. Not ``root`` (the folder the command works in) or anything in it."""
     from refactory_dsh.paths import dsh_root
 
-    tmp = Path("/tmp")
+    # The paths checked are resolved, and so is /tmp (macOS's is /private/tmp).
+    tmps = {Path("/tmp"), Path("/tmp").resolve()}
     found: set[Path] = set()
     for path in (runtime_root or dsh_root(), Path(__file__).resolve().parents[1],
                  sys.prefix, sys.base_prefix, sys.exec_prefix, os.path.realpath(sys.executable)):
@@ -1336,7 +1429,7 @@ def _runtime_under_tmp(runtime_root: Path | None, root: Path) -> list[str]:
             real = Path(path).expanduser().resolve()
         except (OSError, RuntimeError):
             continue
-        if tmp in real.parents and real.exists() and real != root and root not in real.parents \
+        if tmps & set(real.parents) and real.exists() and real != root and root not in real.parents \
                 and ":" not in str(real):
             found.add(real)
     # Outermost first, and nothing named twice: a folder inside one already put back.
@@ -1384,10 +1477,12 @@ def code_shield(confinement: Confinement, *, reads: tuple[Path | str, ...] = (),
     The code may read the rest of the machine as before; ``reads`` (and `_code_reads`)
     name what it needs from the shared ``/tmp``, which it otherwise does not see. The
     run's ``.refactory`` stays writable: a step keeps the run's books there.
-    """
-    if not _linux():
-        import sys
 
+    On macOS the same prefix runs it under Seatbelt (`run_shield.sh`'s ``seatbelt`` arm):
+    the profile names the run and the folders it may write, and the code gets a temporary
+    folder of its own for each process instead of a /tmp of its own.
+    """
+    if not _shielded_platform():
         return None, f"no shield for package code on {sys.platform}"
     from refactory_dsh.paths import dsh_root
     from refactory_dsh.workspace import _sandbox_runner
@@ -1400,8 +1495,12 @@ def code_shield(confinement: Confinement, *, reads: tuple[Path | str, ...] = (),
     # the folder stays writable; the records that decide trust there are read only for it
     # (``keep_records``: one step of a run, not a smoke that is the whole run).
     kept = tuple(str(path) for path in _records(run)[1] if path.exists()) if keep_records else ()
+    # The folders besides the run it may write, for a runner that takes them in its own
+    # profile (Seatbelt's): ``make`` ones too, which are made below once it is shielded.
+    declared = tuple(dict.fromkeys([*(os.path.realpath(path) for path in make),
+                                    *(os.path.realpath(path) for path in writes if os.path.exists(path))]))
     runner, why = shield(kind, None, confinement, run, granted=granted, keep_record=False,
-                         also_keep=kept)
+                         also_keep=kept, writes=declared)
     if runner is None:
         return None, why
     profile = ["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--unshare-pid",
@@ -1426,8 +1525,10 @@ def code_shield(confinement: Confinement, *, reads: tuple[Path | str, ...] = (),
                 profile.extend((flag, str(real), str(real)))
                 kept[flag].append(str(real))
 
-    # The Landlock launcher too, when it is the runner (the script's fifth argument).
-    launcher = [Path(runner[4]).parent] if runner[4] != "-" else []
+    # The Landlock launcher too, when it is the runner (the script's fifth argument, which
+    # under Seatbelt is its profile).
+    launcher = ([Path(runner[4]).parent] if runner[3] in ("landlock", "landlock-restrict")
+                and runner[4] != "-" else [])
     named((*_code_reads(), *reads, *launcher), "--ro-bind")
     # ``make``: folders the step may write that need not exist yet (a declared memory's).
     # Any other writable folder is bound only if it is there: making one would put an
@@ -1560,16 +1661,17 @@ def code_runner(workdir: Path | str, *, reads: tuple[Path | str, ...] = (),
                 package: Path | None = None) -> tuple[tuple[str, ...], dict[str, str]] | None:
     """How a process of package code starts in the run ``workdir`` is (or lies in): the
     shield's command prefix (`code_shield`) and the environment to add; or None when it
-    starts as it always did: the run is not a confined one, this is not Linux, the process
-    is already behind the shield (`SHIELDED_ENV`), or the person opted out
-    (``workspace.UNCONFINED_OPT_IN``). ``target`` (a step's ``module:function``) also
+    starts as it always did: the run is not a confined one, this platform has no shield
+    (`_shielded_platform`), the process is already behind the shield (`SHIELDED_ENV`), or
+    the person opted out (``workspace.UNCONFINED_OPT_IN``). ``target`` (a step's
+    ``module:function``) also
     shields a step of a model-written package in a run nobody marked; ``package`` is that
     package's folder where the caller already knows it (a Task's, `task_package`). Raises
     `ConfinementRefused` when nothing here can shield it: package code never runs
     unconfined by default. Besides the run it may write the run's worktree and what
     `also_write` named.
     """
-    if not _linux() or os.environ.get(SHIELDED_ENV) == "1" or _opted_out():
+    if not _shielded_platform() or os.environ.get(SHIELDED_ENV) == "1" or _opted_out():
         return None
     confinement = find(workdir)
     if confinement is None and target:
@@ -1609,9 +1711,10 @@ def code_runner(workdir: Path | str, *, reads: tuple[Path | str, ...] = (),
     if runner is None:
         raise ConfinementRefused(refusal(confinement, why))
     env = {name: value for name, value in confinement.environment().items() if value is not None}
-    if runner[runner.index("refactory-shield") + 1] != "landlock-restrict":
+    if private_tmp(runner):
         # The process has a /tmp of its own: its temporary files go there, where a path is
-        # short enough for a socket (multiprocessing's), not deep in the run folder.
+        # short enough for a socket (multiprocessing's), not deep in the run folder. Under
+        # Seatbelt the shield's arm gives it a short folder of its own instead.
         env.update(dict.fromkeys(("TMPDIR", "TMP", "TEMP"), "/tmp"))
     env[SHIELDED_ENV] = "1"
     return runner, env
@@ -1647,7 +1750,7 @@ def task_package(ref: str, workdir: Path | str | None = None) -> Path | None:
     are package code like the package's steps: a data node's item commands run them
     behind the shield (`items.main`). None for any other Task (refactory's, a shipped
     package's, the person's own package's or module's), and wherever nothing loads behind the
-    shield (`shielded_package.wanted`: not Linux, already shielded, opted out). Nothing
+    shield (`shielded_package.wanted`: no shield here, already shielded, opted out). Nothing
     is imported to find out."""
     from refactory_dsh import package_env, shielded_package
 
@@ -1683,10 +1786,11 @@ def apply(confinement: Confinement, *, route: dict[str, Any], runtime_root: Path
     caches, behind the run fence.
 
     Each command it runs goes through the shield (`shield`), unless it is a sealed step,
-    whose seal does more. Where nothing can shield it on Linux the call is refused
-    (`ConfinementRefused`) unless ``workspace.UNCONFINED_OPT_IN`` is set. On another
-    platform, or on a worker backend that brings its own sandbox settings, it runs with
-    full access, said in a one-line warning.
+    whose seal does more. Where nothing can shield it on a platform with the shield
+    (`_shielded_platform`: Linux, macOS) the call is refused (`ConfinementRefused`) unless
+    ``workspace.UNCONFINED_OPT_IN`` is set. On another platform, or on a worker backend
+    that brings its own sandbox settings, it runs with full access, said in a one-line
+    warning.
     """
     from refactory_dsh import target_guard
     from refactory_dsh.workspace import confinement as runner_for
@@ -1773,7 +1877,7 @@ def apply(confinement: Confinement, *, route: dict[str, Any], runtime_root: Path
     if not confine:
         shield_method = ""
         if not _opted_out():
-            if (_linux() and (route.get("worker_backend") or "dsh") == "dsh"
+            if (_shielded_platform() and (route.get("worker_backend") or "dsh") == "dsh"
                     and (route.get("permission_mode") or "skip") == "skip"):
                 # DSH's own runner is the one that would confine it, and cannot here: refused,
                 # as its package's code is (`code_runner`). Another backend brings its own
@@ -1876,9 +1980,9 @@ def tools_cover(route: dict[str, Any], root: Path, *, dsh_home: Path | None = No
     """The settings of the guard an agent's file tools get in a run that is not a confined
     one (`run_fence_plugin.mjs` with ``secretsOnly``): `secret_paths` refused to ``read``,
     ``glob``, ``grep``, ``write`` and ``edit``, which DSH runs in its own process where no
-    shield reaches. Every agent on the dsh backend on Linux, whatever its sandbox policy;
-    None on another platform or backend, or with the person's opt-out."""
-    if not _linux() or _opted_out() or (route.get("worker_backend") or "dsh") != "dsh":
+    shield reaches. Every agent on the dsh backend on Linux or macOS, whatever its sandbox
+    policy; None on another platform or backend, or with the person's opt-out."""
+    if not _shielded_platform() or _opted_out() or (route.get("worker_backend") or "dsh") != "dsh":
         return None
     root = Path(root).resolve()
     return {"run": str(root), "secrets": secret_paths(root, dsh_home=dsh_home), "secretsOnly": True}

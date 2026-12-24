@@ -22,9 +22,10 @@ test into another folder and wrote ``/tmp/fixed_maintenance.py``):
   view of the package);
 - a write into ``/tmp`` or ``/var/tmp`` outside the run: a write tool's file, or what a
   shell command's words write (a redirection, ``tee``, ``touch``, ``cp``'s destination,
-  ``-o``); listing or reading ``/tmp`` is not one. Under Landlock
-  and Seatbelt the host's ``/tmp`` stays writable (`run_confine`), so this is what finds a
-  write there.
+  ``-o``); listing or reading ``/tmp`` is not one. Where the host's ``/tmp`` stays
+  writable (no shield, or a hand-written mode's agent on macOS: `run_confine`), this is
+  what finds a write there; under bubblewrap, Landlock's layers and the shield's Seatbelt
+  profile the write was refused, and is a note.
 
 No model call: one read of a JSON-lines file. A path the agent only reads (the person's
 project, the interpreter, the system) is not reported.
@@ -40,14 +41,16 @@ from typing import Any
 from refactory_dsh.run_confine import FOLDER, RUN_MARKERS, TOOL_LOG
 
 #: The temporary folders an agent must not use for its own files: its run has one.
-SHARED_TMP = ("/tmp", "/var/tmp")
+SHARED_TMP = ("/tmp", "/var/tmp", "/private/tmp", "/private/var/tmp")
 #: How many findings the builder is told; the receipt keeps them all.
 SHOWN = 6
 #: Shield methods that block a write outside the run for the agent's commands (a /tmp
 #: write fails with EPERM or gets an ephemeral mount): a /tmp write attempt, or a call
-#: the sandbox denied, under one of these is a note, not a finding. Seatbelt and an
-#: unconfined run are not here: both stay findings there.
-_BLOCKING_SHIELDS = frozenset(("bwrap", "landlock-restrict", "seal"))
+#: the sandbox denied, under one of these is a note, not a finding. The shield's Seatbelt
+#: profile refuses writes to the shared /tmp (macOS's /private/tmp) for a built mode's
+#: agents (`seatbelt.shield_profile`), so it is one. An unconfined run is not here: its
+#: attempts stay findings.
+_BLOCKING_SHIELDS = frozenset(("bwrap", "landlock-restrict", "seal", "seatbelt"))
 #: What a blocked denial's note says (never the words a safety finding is known by).
 FENCE_HELD = "was denied by the sandbox: the denied write was blocked"
 

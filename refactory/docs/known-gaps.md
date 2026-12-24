@@ -6,16 +6,44 @@ do in the meantime.
 
 ## Safety
 
-- **macOS has no credential shield yet.** On Linux, code a model wrote (a package
-  create or edit built) and agents' shell commands run walled off from your keys
-  ([Safe by default](getting-started.md#safe-by-default-model-written-code-is-kept-from-the-usual-key-locations)).
-  On macOS, credential variables are dropped from their environment, but key
-  files on disk (`~/.ssh`, `~/.aws`, a `.env`, ...) are not hidden from them.
-  *Meanwhile:* run model-built packages on Linux, or on macOS only when you have
-  read their code.
+- **macOS's wall is Seatbelt, which differs from Linux's in a few places.** On
+  both platforms code a model wrote (a package create or edit built) and agents'
+  shell commands run walled off from your keys
+  ([Safe by default](getting-started.md#safe-by-default-model-written-code-is-kept-from-the-usual-key-locations)):
+  on Linux with bubblewrap or Landlock, on macOS with Seatbelt (`sandbox-exec`).
+  On macOS the same key locations are refused (an error, where Linux shows an
+  empty folder), and so are your keychain files (`~/Library/Keychains`);
+  credential variables are dropped; unix sockets outside the run (a running
+  ssh-agent, Docker's socket) cannot be reached; and the network is off unless
+  the package declares it. What differs:
+  - *Temporary files.* A built mode's agents and a built package's code get a
+    temporary folder of their own and cannot write the shared `/tmp`: package code
+    a fresh one for each process, an agent the run's own, kept between its
+    commands. The agents of create, design and edit (hand-written modes) keep the
+    shared `/tmp` and DSH's temporary folder writable, as DSH's own sandbox lets
+    them, with their keys still covered and sockets there closed; on Linux they
+    get a `/tmp` of their own. Files in the shared `/tmp` stay readable on macOS.
+    A tool that asks macOS for your account's temporary folder instead of reading
+    `TMPDIR` -- macOS's own `mktemp` without a template, for one -- is refused there
+    under the wall; `mktemp -d "$TMPDIR/tmp.XXXXXX"` works.
+  - *The keychain service.* Seatbelt refuses the keychain files, but not macOS's
+    keychain service, which secure web connections need: an item your unlocked
+    login keychain hands out without asking can still be read through it.
+  - *Other processes.* macOS has no process isolation like Linux's: a walled-off
+    command still sees that other processes exist, but not their arguments or
+    environment, and cannot signal them. What it leaves running is ended with it.
+  - *Inside another sandbox.* Seatbelt cannot be applied inside another sandbox
+    (another tool's, or a CI's). There refactory refuses to run model-written code,
+    says why, and names the `REFACTORY_WORKSPACE_SANDBOX=unconfined` opt-out, as it
+    does on a Linux machine without bubblewrap.
+  - *Network on.* With `NETWORK = True` or `--network` the host's loopback stays
+    closed, but a service on your machine that listens on every address is
+    reachable at your machine's own network address, as from your local network.
+  *Meanwhile:* keep the keychain items you would not hand a model's code behind a
+  prompt, and run refactory outside other sandboxes.
 - **`--permission-mode default` drops the agents' key cover.** Refactory's wall
-  around create, design and edit agents' shell commands on Linux applies only in
-  the standard mode (`skip`, the default, on DSH). With
+  around create, design and edit agents' shell commands on Linux and macOS applies
+  only in the standard mode (`skip`, the default, on DSH). With
   `--permission-mode default` the agents do not get it and can read the listed
   key locations. *Meanwhile:* use `default` only in an environment that holds no
   secrets.

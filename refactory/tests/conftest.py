@@ -78,10 +78,11 @@ def _provider_routes_unasked(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.fixture(scope="session")
 def _machine_shields() -> bool:
     """Whether this machine can shield a built package's code (`run_confine.code_shield`):
-    bubblewrap or DSH's Landlock launcher on Linux. Probed once."""
-    import sys
+    bubblewrap or DSH's Landlock launcher on Linux, a Seatbelt profile that applies on
+    macOS (not inside another sandbox). Probed once."""
+    from refactory_dsh import run_confine
 
-    if not sys.platform.startswith("linux"):
+    if not run_confine._shielded_platform():
         return True  # nothing is refused elsewhere
     from refactory_dsh.paths import dsh_root
     from refactory_dsh.workspace import _sandbox_runner

@@ -69,12 +69,12 @@ _lock = threading.Lock()
 def wanted(package_dir: Path | None) -> bool:
     """Whether the package in ``package_dir`` loads behind the shield here: one a model
     wrote -- a built one (`run_confine.is_built`), or one create is still building
-    (`_under_construction`) -- on Linux, in a process
+    (`_under_construction`) -- where the shield runs (Linux, macOS), in a process
     the shield does not already hold, unless the person opted out
     (``workspace.UNCONFINED_OPT_IN``)."""
     from refactory_dsh import run_confine
 
-    if package_dir is None or not run_confine._linux():
+    if package_dir is None or not run_confine._shielded_platform():
         return False
     if os.environ.get(run_confine.SHIELDED_ENV) == "1" or run_confine._opted_out():
         return False
@@ -183,7 +183,7 @@ def hold(package_dir: Path | None) -> tuple[str, ...] | None:
 
     for_outer_loop(package_dir)
     if (package_dir is None or not model_wrote(package_dir)
-            or not (run_confine._linux() and run_confine._opted_out())):
+            or not (run_confine._shielded_platform() and run_confine._opted_out())):
         return None
     held = tuple(_lineage(Path(package_dir)))
     with _lock:
@@ -371,7 +371,7 @@ class _Guard:
                 # it was adopted from, and no other model-written package.
                 with _lock:
                     admitted = {name for held in _searches for name in held}
-                if not (admitted and parts[1] not in admitted and run_confine._linux()
+                if not (admitted and parts[1] not in admitted and run_confine._shielded_platform()
                         and os.environ.get(run_confine.SHIELDED_ENV) != "1"
                         and model_wrote(folder)):
                     return None
@@ -446,7 +446,7 @@ def ask(name: str, project: Path | None, package_dir: Path, request: dict[str, A
                 f"from refactory_dsh.shielded_package import child_main; child_main({str(folder)!r})")
         env = drop_credentials(dict(os.environ))
         env.update({key: value for key, value in confinement.environment().items() if value is not None})
-        if runner[runner.index("refactory-shield") + 1] != "landlock-restrict":
+        if run_confine.private_tmp(runner):
             env.update(dict.fromkeys(("TMPDIR", "TMP", "TEMP"), "/tmp"))
         env[run_confine.SHIELDED_ENV] = "1"
         wait_s = float(timeout_s) if timeout_s and timeout_s > 0 else TIMEOUT_S
@@ -503,9 +503,10 @@ def refusal(name: str, why: str) -> str:
     happened, why, what to install, and how to load it anyway."""
     from refactory_dsh.workspace import UNCONFINED_OPT_IN
 
+    from refactory_dsh.run_confine import _remedy
+
     return (f"refactory did not load {name}: a model wrote its code, and nothing on this machine "
-            f"can keep that code away from your keys ({why}). Install bubblewrap (`apt install "
-            "bubblewrap` or `dnf install bubblewrap`) and try again; or set "
+            f"can keep that code away from your keys ({why}). {_remedy('try again')}; or set "
             f"{UNCONFINED_OPT_IN[0]}={UNCONFINED_OPT_IN[1]} to load and run it with your "
             "account's full access")
 

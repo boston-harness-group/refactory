@@ -1970,7 +1970,7 @@ def _behind_the_shield(name: str, project: Path, kwargs: dict[str, Any],
         shutil.rmtree(scratch, ignore_errors=True)
         raise shielded_package._refused_type()(shielded_package.refusal(name, why))
     forwarded = {**(kwargs.get("forwarded") or {}), run_confine.SHIELDED_ENV: "1"}
-    if runner[runner.index("refactory-shield") + 1] != "landlock-restrict":
+    if run_confine.private_tmp(runner):
         forwarded.update(dict.fromkeys(("TMPDIR", "TMP", "TEMP"), "/tmp"))
     else:
         forwarded.update({key: str(confinement.tmp()) for key in ("TMPDIR", "TMP", "TEMP")})

@@ -361,8 +361,8 @@ jobs:
   # endpoint-security agent can make each one 30 ms or more. This job runs the TypeScript
   # suite and the Python tests that hold refactory's launch counts down
   # (`test_launch_budget.py`, the target guard's) plus a whole design run, so a change that
-  # breaks the Mac or adds launches to the agent-step path fails here. The full Python
-  # suite stays on Linux.
+  # breaks the Mac or adds launches to the agent-step path fails here; and, required, the
+  # code steps, the seal and the shield under Seatbelt. The full Python suite stays on Linux.
   macos:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' }}
@@ -414,3 +414,22 @@ jobs:
           refactory/tests/test_sealed_tools.py
           refactory/tests/test_core_operators.py
           refactory/tests/test_bound_settings.py
+
+      # The shield (`run_confine`, `run_shield.sh`'s Seatbelt arm, `seatbelt.shield_profile`)
+      # in front of built modes' agents' commands, hand-written modes' agents' commands and
+      # a built package's own code: keys unreadable, credential variables dropped, sockets
+      # outside the run unreachable, writes confined, network off, under real sandbox-exec.
+      # Required as the code steps are, so a shield that stopped loading fails the job
+      # instead of skipping these tests.
+      - name: Python shield under Seatbelt
+        env:
+          REFACTORY_REQUIRE_CODE_SANDBOX: "1"
+        run: >-
+          uv run python -m pytest -q -rs -n 3
+          refactory/tests/test_seatbelt_shield.py
+          refactory/tests/test_shield_holes.py
+          refactory/tests/test_run_confine.py
+          refactory/tests/test_agent_confinement.py
+          refactory/tests/test_shield_grants.py
+          refactory/tests/test_sandbox.py
+          refactory/tests/test_ops_credentials.py

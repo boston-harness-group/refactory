@@ -75,7 +75,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from refactory_dsh import seal_cgroup, seal_reaper, snippet
+from refactory_dsh import seal_cgroup, seal_reaper, seatbelt, snippet
 
 #: The tools a step an edit adds may list (`Node.tools`): those whose every effect runs
 #: through the seal. DSH's file and web tools run in its own process, outside any
@@ -243,11 +243,10 @@ def mac_profile(workspace: Path, extra: tuple[str, ...] = ()) -> str:
             # Another process's arguments and environment (KERN_PROCARGS2, the DSH
             # process's credentials among them) are read through process-info and
             # sysctl-read, which the default does not deny: both are denied outright.
-            "(deny process-info*)\n"
-            "(allow process-info* (target self))\n"
-            "(allow signal (target same-sandbox))\n"
-            "(deny sysctl-read)\n"
-            f"(allow sysctl-read {MAC_SYSCTLS})\n"
+            + seatbelt.PROCESS_INFO_SELF
+            + seatbelt.SIGNAL_SAME_SANDBOX
+            + "(deny sysctl-read)\n"
+            + f"(allow sysctl-read {MAC_SYSCTLS})\n"
             f'(allow file-read* (literal "/") (literal "/dev") {devices} '
             f'(regex #"^/dev/fd(/|$)") {readable} (subpath {snippet._sbpl(ws)}))\n'
             + (f"(allow file-read-metadata {metadata})\n" if metadata else "")

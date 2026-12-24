@@ -829,9 +829,11 @@ def write_patch(path: Path, runtime_root: Path, route: dict[str, Any],
         rows.append({'insert': [{'id': 'refactory-tools', 'name': str(plugin),
                                  'config': {'allow': list(seal['tools'])}}]})
     if run_shield and seal is None and route.get('worker_backend', 'dsh') in ('dsh', 'openshell'):
-        from refactory_dsh.run_confine import SHIELD_FAILURE
+        from refactory_dsh.run_confine import failure_signatures
+        # Under Seatbelt, sandbox-exec's own refusal of a profile is the runner's too.
+        signatures = failure_signatures(tuple(run_shield))
         rows.append({'id': 'sandbox', 'config': {'runnerCommand': list(run_shield),
-                                                 'runnerFailureSignatures': [SHIELD_FAILURE]}})
+                                                 'runnerFailureSignatures': signatures}})
     if run_fence is not None and route.get('worker_backend', 'dsh') in ('dsh', 'openshell'):
         from refactory_dsh.run_confine import fence_config
         plugin = Path(__file__).with_name('run_fence_plugin.mjs')

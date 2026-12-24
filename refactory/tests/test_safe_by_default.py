@@ -21,12 +21,17 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from shield_support import need
 
 from refactory_dsh import registry, run_confine, sandbox, workspace
 from refactory_dsh import run as run_module
 
 ROOT = Path(__file__).resolve().parent.parent.parent
 OPT_OUT = workspace.UNCONFINED_OPT_IN
+#: What a refusal tells a person to do on this platform (`run_confine._remedy`): install
+#: bubblewrap on Linux; on macOS, run refactory outside the sandbox that keeps Seatbelt out.
+ADVICE = (("sandbox-exec", "outside it") if sys.platform == "darwin"
+          else ("apt install bubblewrap", "dnf install bubblewrap"))
 #: What the op is asked to try to read (a JSON list of paths).
 PROBE = "SBD_PROBE"
 
@@ -68,9 +73,13 @@ def _where():
             if "TOKEN" in name or "CREDENTIAL" in name or "API_KEY" in name or name == "SBD_GATEWAY":
                 named.add(name)
     # The same of what this process itself was started with, and of what the frames that
-    # called it hold: a value that is only a placeholder here, wherever it is kept.
-    own = [pair.partition(b"=")[0].decode(errors="replace")
-           for pair in Path("/proc/self/environ").read_bytes().split(b"\\0") if MARK.encode() in pair]
+    # called it hold: a value that is only a placeholder here, wherever it is kept. (Linux
+    # shows it in /proc; macOS has none, and its shield's own tests look there instead.)
+    try:
+        started = Path("/proc/self/environ").read_bytes().split(b"\\0")
+    except OSError:
+        started = []
+    own = [pair.partition(b"=")[0].decode(errors="replace") for pair in started if MARK.encode() in pair]
     return {{"pid": os.getpid(), "shielded": os.environ.get("REFACTORY_SHIELDED"), "seen": seen,
             "environ_names": sorted(named), "processes": len(list(Path("/proc").glob("[0-9]*"))),
             "started_with": sorted(own), "frames": _frames()}}
@@ -189,7 +198,7 @@ def stand_in_shield(monkeypatch) -> None:
     real one (a child process per load, score and op), on any machine."""
     monkeypatch.delenv(OPT_OUT[0], raising=False)
     monkeypatch.delenv(run_confine.SHIELDED_ENV, raising=False)
-    monkeypatch.setattr(run_confine, "_linux", lambda: True)
+    monkeypatch.setattr(run_confine, "_shielded_platform", lambda: True)
     monkeypatch.setattr(run_confine, "code_shield", lambda confinement, **kw: (STAND_IN, ""))
 
 
@@ -248,7 +257,7 @@ def _seen(run: Path) -> dict[str, Any]:
 def _no_shield(monkeypatch) -> None:
     monkeypatch.delenv(OPT_OUT[0], raising=False)
     monkeypatch.delenv(run_confine.SHIELDED_ENV, raising=False)
-    monkeypatch.setattr(run_confine, "_linux", lambda: True)
+    monkeypatch.setattr(run_confine, "_shielded_platform", lambda: True)
     monkeypatch.setattr(workspace, "_sandbox_runner", lambda root: ("", "no runner here"))
 
 
@@ -263,8 +272,13 @@ needs_shield = pytest.mark.usefixtures("_real_shield")
 
 @pytest.fixture
 def _real_shield(_machine_shields, monkeypatch) -> None:
-    if not sys.platform.startswith("linux") or not _machine_shields:
-        pytest.skip("needs bubblewrap or DSH's Landlock launcher on Linux")
+    if sys.platform == "darwin":
+        pytest.skip("these probes read /proc and count a PID namespace's processes, which are "
+                    "Linux's; on macOS test_seatbelt_shield holds the same guarantees under real "
+                    "sandbox-exec (keys, variables, other processes, package code: S1, S2, S7, S10) "
+                    "and test_shield_holes runs package code behind it")
+    need(sys.platform.startswith("linux") and _machine_shields,
+         "needs bubblewrap or DSH's Landlock launcher on Linux")
     monkeypatch.delenv(OPT_OUT[0], raising=False)
     monkeypatch.delenv(run_confine.SHIELDED_ENV, raising=False)
     # The real probe (bubblewrap's own test, the launcher's) on the real checkout.
@@ -387,7 +401,7 @@ def test_the_code_shield_covers_keys_and_lets_the_run_be_written(tmp_path, monke
     home.mkdir()
     (home / ".enmaas-key").write_text("x\n")
     monkeypatch.setenv("HOME", str(home))
-    monkeypatch.setattr(run_confine, "_linux", lambda: True)
+    monkeypatch.setattr(run_confine, "_shielded_platform", lambda: True)
     monkeypatch.setattr(workspace, "_sandbox_runner", lambda root: ("bwrap", ""))
     run = tmp_path / "run"
     run_confine.mark(run, package="pkg", by=run_confine.ORIGIN)
@@ -418,7 +432,7 @@ def test_shielded_code_gets_a_short_tmp_and_may_write_the_budgets_ledger(tmp_pat
 
     monkeypatch.delenv(OPT_OUT[0], raising=False)
     monkeypatch.delenv(run_confine.SHIELDED_ENV, raising=False)
-    monkeypatch.setattr(run_confine, "_linux", lambda: True)
+    monkeypatch.setattr(run_confine, "_shielded_platform", lambda: True)
     monkeypatch.setattr(workspace, "_sandbox_runner", lambda root: ("bwrap", ""))
     run = tmp_path / "run"
     run_confine.mark(run, package="pkg", by=run_confine.ORIGIN)
@@ -446,7 +460,7 @@ def test_package_code_starts_as_before_unless_the_run_is_confined_on_linux(tmp_p
     plain.mkdir()
     run = tmp_path / "run"
     run_confine.mark(run, package="pkg", by=run_confine.ORIGIN)
-    monkeypatch.setattr(run_confine, "_linux", lambda: True)
+    monkeypatch.setattr(run_confine, "_shielded_platform", lambda: True)
     assert run_confine.code_runner(plain) is None
     with pytest.raises(run_confine.ConfinementRefused):
         run_confine.code_runner(run)
@@ -456,7 +470,7 @@ def test_package_code_starts_as_before_unless_the_run_is_confined_on_linux(tmp_p
     monkeypatch.setenv(*OPT_OUT)
     assert run_confine.code_runner(run) is None
     monkeypatch.delenv(OPT_OUT[0])
-    monkeypatch.setattr(run_confine, "_linux", lambda: False)
+    monkeypatch.setattr(run_confine, "_shielded_platform", lambda: False)
     assert run_confine.code_runner(run) is None
     run_confine.require_shield(run_confine.find(run))  # nothing is refused off Linux
 
@@ -468,7 +482,7 @@ def test_the_refusal_says_what_why_what_to_install_and_how_to_opt_out(tmp_path, 
         run_confine.require_shield(run_confine.find(run))
     text = str(refused.value)
     for part in ("did not run pkg", "a model wrote its code", "your keys", "no runner here",
-                 "apt install bubblewrap", "dnf install bubblewrap", "=".join(OPT_OUT)):
+                 *ADVICE, "=".join(OPT_OUT)):
         assert part in text, part
 
 
@@ -490,7 +504,7 @@ def test_a_listing_leaves_out_a_package_nothing_can_shield_and_every_verb_says_t
     assert cli.main(["list"]) == 0
     out = capsys.readouterr()
     [line] = [line for line in out.out.splitlines() if line.startswith(f"{name}/")]
-    for part in ("unavailable", "no runner here", "apt install bubblewrap", "=".join(OPT_OUT)):
+    for part in ("unavailable", "no runner here", ADVICE[0], "=".join(OPT_OUT)):
         assert part in line, part
     assert cli.main(["package", "verify", name]) == 1
     seen = capsys.readouterr()
@@ -585,7 +599,7 @@ def test_off_linux_a_built_package_runs_as_before(project, tmp_path, monkeypatch
     from refactory_dsh.nn.mode import RunResult
 
     monkeypatch.delenv(OPT_OUT[0], raising=False)
-    monkeypatch.setattr(run_confine, "_linux", lambda: False)
+    monkeypatch.setattr(run_confine, "_shielded_platform", lambda: False)
     monkeypatch.setattr(workspace, "_sandbox_runner", lambda root: ("", "no runner here"))
     name, mode = _built(project)
     assert f"refactory_packages.{name}.mode" in sys.modules
@@ -686,7 +700,7 @@ def test_the_shield_drops_a_variable_named_to_it_whatever_it_is_called():
     env = {"PATH": os.environ["PATH"], "SBD_GATEWAY": MARK, "KEPT_TOKEN": MARK, "OTHER_TOKEN": MARK,
            "PLAIN": "x"}
     done = subprocess.run(
-        ["/bin/bash", "-c", 'eval "$(sed -n "/^dropped() {/,/^}/p" "$0")"; dropped "$1"', str(script),
+        ["/bin/bash", "-c", 'eval "$(sed -n "/^dropped()/,/^}/p" "$0")"; dropped "$1"', str(script),
          "KEPT_TOKEN:!SBD_GATEWAY"], env=env, capture_output=True, text=True, timeout=30)
     assert done.returncode == 0, done.stderr
     assert sorted(done.stdout.split()) == ["OTHER_TOKEN", "SBD_GATEWAY"]
@@ -699,7 +713,7 @@ def test_a_shield_is_told_each_key_variable_the_runs_providers_name(tmp_path, mo
 
     Mutation: drop ``named`` from the shield's last argument → the worker's commands keep
     a key no pattern knows."""
-    monkeypatch.setattr(run_confine, "_linux", lambda: True)
+    monkeypatch.setattr(run_confine, "_shielded_platform", lambda: True)
     monkeypatch.setattr("shutil.which", lambda name: f"/usr/bin/{name}")
     monkeypatch.setenv("REFACTORY_WORKER_CONTEXT", json.dumps(
         {"provider_config": {"a": {"apiKeyEnv": "SBD_GATEWAY"}, "b": {"apiKeyEnv": "GRANTED_ONE"}}}))

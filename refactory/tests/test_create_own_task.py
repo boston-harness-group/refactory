@@ -113,7 +113,7 @@ def test_import_guard_refuses_model_written_task_in_process(
     if not sys.platform.startswith("linux"):
         pytest.skip("the shield is Linux's")
     monkeypatch.delenv(run_confine.SHIELDED_ENV, raising=False)
-    monkeypatch.setattr(run_confine, "_linux", lambda: True)
+    monkeypatch.setattr(run_confine, "_shielded_platform", lambda: True)
 
     name = _make_package_under_construction(tmp_path, project)
     pkg_dir = tmp_path / "create-run" / ".factory" / "packages" / name
@@ -165,7 +165,7 @@ def test_wanted_without_origin_record_needs_under_construction(
     Mutation: remove the _under_construction branch from wanted() → this
     fails, because is_built alone cannot identify a package that has no
     origin record yet (first build, before any file is committed)."""
-    monkeypatch.setattr(run_confine, "_linux", lambda: True)
+    monkeypatch.setattr(run_confine, "_shielded_platform", lambda: True)
     monkeypatch.delenv(run_confine.SHIELDED_ENV, raising=False)
 
     run_dir = tmp_path / "create-run"

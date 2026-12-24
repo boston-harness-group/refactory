@@ -197,7 +197,7 @@ def shield_env(monkeypatch):
     """Set up environment for shield testing: Linux, not already shielded, stand-in
     code_shield that does nothing but marks the child as shielded."""
     monkeypatch.delenv(run_confine.SHIELDED_ENV, raising=False)
-    monkeypatch.setattr(run_confine, "_linux", lambda: True)
+    monkeypatch.setattr(run_confine, "_shielded_platform", lambda: True)
     monkeypatch.setattr(run_confine, "code_shield", lambda confinement, **kw: (_STAND_IN, ""))
     from refactory_dsh.workspace import UNCONFINED_OPT_IN
     monkeypatch.delenv(UNCONFINED_OPT_IN[0], raising=False)
@@ -343,7 +343,7 @@ def test_linux_without_a_shield_keeps_the_refusal(tmp_path, project, monkeypatch
     the sample is refused as it always was: a TaskError naming the shield, not a bare
     confinement error and not a silent in-process load."""
     monkeypatch.delenv(run_confine.SHIELDED_ENV, raising=False)
-    monkeypatch.setattr(run_confine, "_linux", lambda: True)
+    monkeypatch.setattr(run_confine, "_shielded_platform", lambda: True)
     monkeypatch.setattr(run_confine, "code_shield",
                         lambda confinement, **kw: (None, "no bubblewrap here"))
     from refactory_dsh.workspace import UNCONFINED_OPT_IN

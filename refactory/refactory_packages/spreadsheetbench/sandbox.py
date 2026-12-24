@@ -38,6 +38,7 @@ from typing import Iterable
 
 from refactory_dsh.model import HarnessIncident
 # The interpreter's directories, found as a sealed tool step's are (`seal.tool_path`).
+from refactory_dsh import seatbelt
 from refactory_dsh.seal import distinct_paths as _distinct
 from refactory_dsh.seal import interpreter_dirs, refused_binding, system_tool
 
@@ -51,7 +52,7 @@ HOME_SECRETS = (".claude", ".claude.json", ".config", ".ssh", ".aws", ".huggingf
 #: Shared drives a copy of the release may sit on, hidden on macOS.
 SHARED_DIRS = ("/new_data",)
 
-SANDBOX_EXEC = "/usr/bin/sandbox-exec"
+SANDBOX_EXEC = seatbelt.SANDBOX_EXEC
 
 #: The system directories model code sees, read-only (Linux); a symlink among them is
 #: recreated as one (``/bin`` -> ``usr/bin``).
@@ -166,9 +167,7 @@ def _release_copies(extra: list[str]) -> list[str]:
 
 
 def _sbpl(path: str) -> str:
-    if any(ch in path for ch in ('"', "\\")) or not path.isprintable() or not path.startswith("/"):
-        raise SandboxError(f"the sandbox cannot name the path {path!r}")
-    return f'"{path}"'
+    return seatbelt.sbpl(path, SandboxError)
 
 
 def seatbelt_profile(writable: Iterable[str], hidden: Iterable[str]) -> str:

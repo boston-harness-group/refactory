@@ -294,7 +294,7 @@ def test_which_tasks_are_a_model_written_packages_code(project, tmp_path, monkey
     one, a card elsewhere, a name, and wherever nothing loads behind the shield."""
     monkeypatch.delenv(OPT_OUT[0], raising=False)
     monkeypatch.delenv(run_confine.SHIELDED_ENV, raising=False)
-    monkeypatch.setattr(run_confine, "_linux", lambda: True)
+    monkeypatch.setattr(run_confine, "_shielded_platform", lambda: True)
     built, plain = _package(project, CONFINED), _package(project, None)
     registry.install_workspace(project)
     folder = registry.workspace_root(project) / built

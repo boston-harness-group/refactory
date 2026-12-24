@@ -21,6 +21,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from shield_support import REMEDY, need
 
 from refactory_dsh import (create_ops, input_guard, input_probe, lowering, nn, package_check,
                            reach_scan, registry, run_confine, workers, workspace, worktree)
@@ -50,6 +51,12 @@ def _run_folder(path: Path) -> Path:
 
 def _runner() -> str:
     return workspace.confinement({"worker_backend": "dsh"}, ROOT)[0]
+
+
+def _why_no_runner() -> str:
+    """Why `_runner` found none: the machine's own reason, not the opt-out a machine
+    without a shield runs this suite under (conftest)."""
+    return workspace._sandbox_runner(str(ROOT))[1] or workspace.confinement({"worker_backend": "dsh"}, ROOT)[1]
 
 
 # ── which runs are confined ───────────────────────────────────────────────────
@@ -207,20 +214,21 @@ def _confined(tmp_path: Path) -> run_confine.Confinement:
 
 
 def test_nothing_to_confine_with_is_refused_on_linux_and_warns_elsewhere(tmp_path, monkeypatch, capsys):
-    """On Linux an agent of a built mode that DSH's runner cannot confine is refused; on
-    another platform (macOS) it warns and runs, as before.
+    """Where the shield runs (Linux, macOS) an agent of a built mode that DSH's runner
+    cannot confine is refused, saying what would make it work on this platform; on another
+    platform it warns and runs, as before.
 
     Mutation: drop the raise in apply() → the Linux half runs unconfined."""
     confinement = _confined(tmp_path)
     monkeypatch.delenv(OPT_OUT[0], raising=False)
     monkeypatch.setattr(workspace, "_sandbox_runner", lambda root: ("", "no runner here"))
-    monkeypatch.setattr(run_confine, "_linux", lambda: True)
+    monkeypatch.setattr(run_confine, "_shielded_platform", lambda: True)
     with pytest.raises(run_confine.ConfinementRefused) as refused:
         run_confine.apply(confinement, route={"worker_backend": "dsh"}, runtime_root=ROOT,
                           workdir=confinement.run, cwd=None, confine=False, env=None)
     text = str(refused.value)
-    assert "no runner here" in text and "bubblewrap" in text and "=".join(OPT_OUT) in text
-    monkeypatch.setattr(run_confine, "_linux", lambda: False)
+    assert "no runner here" in text and REMEDY in text and "=".join(OPT_OUT) in text
+    monkeypatch.setattr(run_confine, "_shielded_platform", lambda: False)
     call = run_confine.apply(confinement, route={"worker_backend": "dsh"}, runtime_root=ROOT,
                              workdir=confinement.run, cwd=None, confine=False, env=None)
     assert call.confine is False and call.fence == confinement.run
@@ -282,11 +290,11 @@ def test_a_workspace_keeps_its_own_folder_and_settings(tmp_path, monkeypatch, ca
     capsys.readouterr()
     monkeypatch.setattr(run_confine, "shield",
                         lambda kind, root, conf, where, **kw: (None, "can't shield"))
-    monkeypatch.setattr(run_confine, "_linux", lambda: False)
+    monkeypatch.setattr(run_confine, "_shielded_platform", lambda: False)
     call = run_confine.apply(confinement, route={"worker_backend": "dsh"}, runtime_root=ROOT,
                              workdir=confinement.run, cwd=place, confine=False, env=None)
     assert call.confine is False and "can't confine" in capsys.readouterr().err
-    monkeypatch.setattr(run_confine, "_linux", lambda: True)
+    monkeypatch.setattr(run_confine, "_shielded_platform", lambda: True)
     with pytest.raises(run_confine.ConfinementRefused, match="its workspace could not be confined"):
         run_confine.apply(confinement, route={"worker_backend": "dsh"}, runtime_root=ROOT,
                           workdir=confinement.run, cwd=place, confine=False, env=None)
@@ -488,10 +496,11 @@ RUNTIMES = ["walker", pytest.param("spine", marks=[needs_spine, pytest.mark.slow
 @pytest.mark.parametrize("runtime", RUNTIMES)
 @pytest.mark.parametrize("built", [True, False], ids=["built", "hand-written"])
 def test_each_runtime_confines_a_built_modes_agents_and_no_other(runtime, built, tmp_path, monkeypatch):
-    if (built or sys.platform.startswith("linux")) and not _runner():
-        # On Linux a hand-written mode's agent is refused too where nothing can cover
-        # the person's keys (`run_confine.agent_cover`).
-        pytest.skip("nothing on this machine can confine a command")
+    if (built or run_confine._shielded_platform()) and not _runner():
+        # Where the shield runs (Linux, macOS) a hand-written mode's agent is refused too
+        # where nothing can cover the person's keys (`run_confine.agent_cover`).
+        need(False, "nothing on this machine can confine a command: "
+             + _why_no_runner())
     monkeypatch.delenv(OPT_OUT[0], raising=False)
     run = tmp_path / runtime
     run.mkdir()
@@ -525,10 +534,10 @@ def test_each_runtime_confines_a_built_modes_agents_and_no_other(runtime, built,
             # every non-workspace agent with tools is confined to its run directory.
             assert policies == [{"mode": "workspace-write", "workspaceRoot": call["cwd"]}]
             # No run fence: at most the guard that keeps its file tools from the person's
-            # credentials (`run_confine.tools_cover`), on Linux.
+            # credentials (`run_confine.tools_cover`), where the shield runs.
             assert all(fence["config"].get("secretsOnly") is True for fence in fences)
-            assert len(fences) == (1 if sys.platform.startswith("linux") else 0)
-            if sys.platform.startswith("linux") and _runner():
+            assert len(fences) == (1 if run_confine._shielded_platform() else 0)
+            if run_confine._shielded_platform() and _runner():
                 # Its commands get the cover alone (`run_confine.agent_cover`): the
                 # person's credentials read empty, and nothing else is changed.
                 assert len(runners) == 1 and runners[0][1].endswith("run_shield.sh"), runners
@@ -541,7 +550,7 @@ def test_each_runtime_confines_a_built_modes_agents_and_no_other(runtime, built,
 
 @pytest.mark.parametrize("runtime", RUNTIMES)
 def test_each_runtime_warns_and_runs_unconfined_when_nothing_can_confine(runtime, tmp_path, monkeypatch):
-    """Off Linux with no runner (walker), and on a route whose permission mode leaves DSH's
+    """Off a shielded platform with no runner (walker), and on a route whose permission mode leaves DSH's
     own policy in charge (spine), the agents run unconfined with a warning."""
     monkeypatch.delenv(OPT_OUT[0], raising=False)
     run = tmp_path / runtime
@@ -551,7 +560,7 @@ def test_each_runtime_warns_and_runs_unconfined_when_nothing_can_confine(runtime
         from refactory_dsh.nn.executor import execute
 
         monkeypatch.setattr(workspace, "_sandbox_runner", lambda root: ("", "no runner here"))
-        monkeypatch.setattr(run_confine, "_linux", lambda: False)
+        monkeypatch.setattr(run_confine, "_shielded_platform", lambda: False)
         result = execute(_graph(), run, model=dsh.client(), max_steps=400)
         assert result.exit_ok, result.error
     else:
@@ -621,6 +630,10 @@ def test_an_agents_shell_cannot_list_or_read_a_dsh_home(runtime, built, tmp_path
     Mutation: drop DSH_HOME from _named_by_environment and also_cover from apply → the
     run's DSH home lists its profiles; drop agent_cover from DshModelClient.complete → a
     hand-written mode's agent has no runner and reads everything."""
+    if sys.platform == "darwin":
+        pytest.skip("an empty folder over each home is bubblewrap's and Landlock's (Linux); Seatbelt "
+                    "refuses a covered folder instead, held under real sandbox-exec by "
+                    "test_seatbelt_shield (S1, S2, S8)")
     if not sys.platform.startswith("linux") or not _machine_shields:
         pytest.skip("needs bubblewrap or DSH's Landlock launcher on Linux")
     monkeypatch.delenv(OPT_OUT[0], raising=False)
@@ -666,14 +679,14 @@ def test_an_agents_shell_cannot_list_or_read_a_dsh_home(runtime, built, tmp_path
 def test_a_direct_call_with_tools_works_in_its_own_folder_under_the_cover(tmp_path, monkeypatch):
     """A model call refactory makes itself, with tools and no workspace (the replayed
     verifier, the outer loop's proposers, readers and judges), used to run with full
-    access, where DSH puts no runner in front of a command. On Linux it now runs under
-    DSH's workspace-write policy rooted at its own folder, with the cover: same prompt,
-    same tools. A call with no tools (``tool_policy: none``), another platform and the
+    access, where DSH puts no runner in front of a command. Where the shield runs (Linux,
+    macOS) it now runs under DSH's workspace-write policy rooted at its own folder, with
+    the cover: same prompt, same tools. A call with no tools (``tool_policy: none``), another platform and the
     opt-out are as before.
 
     Mutation: drop the forced policy in DshModelClient.complete → full access, no runner."""
     monkeypatch.delenv(OPT_OUT[0], raising=False)
-    monkeypatch.setattr(run_confine, "_linux", lambda: True)
+    monkeypatch.setattr(run_confine, "_shielded_platform", lambda: True)
     monkeypatch.setattr(workspace, "_sandbox_runner", lambda root: ("bwrap", ""))
 
     def rows_of(client_of, folder: Path, **how) -> list[dict[str, Any]]:
@@ -698,15 +711,15 @@ def test_a_direct_call_with_tools_works_in_its_own_folder_under_the_cover(tmp_pa
     assert policy(rows) == [{"mode": "workspace-write", "workspaceRoot": str(elsewhere.resolve())}]
     rows = rows_of(lambda client: client.with_tool_policy("none"), tmp_path / "text-only")
     assert policy(rows) == [{"mode": "danger-full-access"}] and runners(rows) == []
-    monkeypatch.setattr(run_confine, "_linux", lambda: False)
+    monkeypatch.setattr(run_confine, "_shielded_platform", lambda: False)
     rows = rows_of(lambda client: client, tmp_path / "elsewhere")
     assert policy(rows) == [{"mode": "danger-full-access"}] and runners(rows) == []
 
 
 def test_the_cover_alone_is_what_a_hand_written_modes_agent_gets(tmp_path, monkeypatch):
     """`agent_cover`: the shield with only the credential cover (``asis``), for the dsh
-    backend on Linux; nothing for another backend, another platform or the opt-out; and a
-    refusal with the opt-out named where nothing can cover.
+    backend where the shield runs (Linux, macOS); nothing for another backend, another
+    platform or the opt-out; and a refusal with the opt-out named where nothing can cover.
 
     Mutation: return None instead of raising → the agent runs with the keys readable."""
     home = tmp_path / "home"
@@ -714,7 +727,7 @@ def test_the_cover_alone_is_what_a_hand_written_modes_agent_gets(tmp_path, monke
     (home / ".enmaas-key").write_text("x\n")
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.delenv(OPT_OUT[0], raising=False)
-    monkeypatch.setattr(run_confine, "_linux", lambda: True)
+    monkeypatch.setattr(run_confine, "_shielded_platform", lambda: True)
     monkeypatch.setattr(workspace, "_sandbox_runner", lambda root: ("bwrap", ""))
     place = tmp_path / "workspace"
     place.mkdir()
@@ -735,7 +748,7 @@ def test_the_cover_alone_is_what_a_hand_written_modes_agent_gets(tmp_path, monke
     monkeypatch.setenv(*OPT_OUT)
     assert run_confine.agent_cover(route, ROOT, place) is None
     monkeypatch.delenv(OPT_OUT[0])
-    monkeypatch.setattr(run_confine, "_linux", lambda: False)
+    monkeypatch.setattr(run_confine, "_shielded_platform", lambda: False)
     assert run_confine.agent_cover(route, ROOT, place) is None
 
 
@@ -748,7 +761,7 @@ def test_on_linux_the_walker_refuses_an_agent_nothing_can_confine(tmp_path, monk
     run_confine.mark(run, package="pkg", by=run_confine.ORIGIN)
     dsh = Recording(tmp_path / "dsh-walker")
     monkeypatch.setattr(workspace, "_sandbox_runner", lambda root: ("", "no runner here"))
-    monkeypatch.setattr(run_confine, "_linux", lambda: True)
+    monkeypatch.setattr(run_confine, "_shielded_platform", lambda: True)
     result = execute(_graph(), run, model=dsh.client(), max_steps=400)
     assert dsh.calls() == []
     assert "ConfinementRefused" in json.dumps(result.facts) + str(result.error)
@@ -785,7 +798,7 @@ def test_an_agents_file_tools_are_refused_the_persons_credentials(built, tmp_pat
         (home / name).write_text("x\n")
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.delenv(OPT_OUT[0], raising=False)
-    monkeypatch.setattr(run_confine, "_linux", lambda: True)
+    monkeypatch.setattr(run_confine, "_shielded_platform", lambda: True)
     run = _run_folder(tmp_path / "runs" / "me")
     (run / "mine.txt").write_text("x\n")
     other = _run_folder(tmp_path / "runs" / "other")
@@ -821,13 +834,13 @@ def test_an_agents_file_tools_are_refused_the_persons_credentials(built, tmp_pat
 
 def test_no_guard_for_file_tools_off_linux_on_another_backend_or_opted_out(tmp_path, monkeypatch):
     monkeypatch.delenv(OPT_OUT[0], raising=False)
-    monkeypatch.setattr(run_confine, "_linux", lambda: True)
+    monkeypatch.setattr(run_confine, "_shielded_platform", lambda: True)
     assert run_confine.tools_cover({"worker_backend": "codex"}, tmp_path) is None
     assert run_confine.tools_cover({"worker_backend": "dsh"}, tmp_path)["run"] == str(tmp_path.resolve())
     monkeypatch.setenv(*OPT_OUT)
     assert run_confine.tools_cover({"worker_backend": "dsh"}, tmp_path) is None
     monkeypatch.delenv(OPT_OUT[0])
-    monkeypatch.setattr(run_confine, "_linux", lambda: False)
+    monkeypatch.setattr(run_confine, "_shielded_platform", lambda: False)
     assert run_confine.tools_cover({"worker_backend": "dsh"}, tmp_path) is None
 
 
@@ -900,8 +913,8 @@ def test_a_socket_reached_through_an_absolute_symlink_is_covered(tmp_path, monke
     import tempfile
 
     kind = _runner()
-    if not kind:
-        pytest.skip("nothing on this machine can confine a command")
+    need(kind, "nothing on this machine can confine a command: "
+         + _why_no_runner())
     if NODE is None:
         pytest.skip("no node to drive DSH's sandbox provider")
     # Outside /tmp (each command gets a /tmp of its own) and short enough for a socket path.
@@ -917,8 +930,7 @@ def test_a_socket_reached_through_an_absolute_symlink_is_covered(tmp_path, monke
     run_confine.mark(run, package="pkg", by=run_confine.ORIGIN)
     confinement = run_confine.find(run)
     runner, why = run_confine.shield(kind, ROOT, confinement, run)
-    if runner is None:
-        pytest.skip(why)
+    need(runner is not None, why)
     request = tmp_path / "request.json"
     request.write_text(json.dumps({
         "run": str(run), "runner": list(runner), "env": confinement.environment(),
@@ -947,9 +959,13 @@ def test_a_confined_command_writes_only_its_run_and_reaches_no_socket_outside_it
     import socket
     import tempfile
 
+    if sys.platform == "darwin":
+        pytest.skip("bubblewrap's and Landlock's own /tmp, /proc and network namespace are Linux's; "
+                    "on macOS test_seatbelt_shield holds the same guarantees under real "
+                    "sandbox-exec (writes, sockets, network, keys: S1-S6)")
     kind = _runner()
-    if not kind:
-        pytest.skip("nothing on this machine can confine a command")
+    need(kind, "nothing on this machine can confine a command: "
+         + _why_no_runner())
     # The folders a command must not write sit outside /tmp: /dev/shm, which no runner grants.
     if not os.access("/dev/shm", os.W_OK):
         pytest.skip("no writable /dev/shm to stand in for a folder outside /tmp")
@@ -996,8 +1012,7 @@ def test_a_confined_command_writes_only_its_run_and_reaches_no_socket_outside_it
     store.mkdir(parents=True, exist_ok=True)
     (store / "x.json").write_text('{"originals": {"repo": "/the/persons/repo"}}')
     runner, why = run_confine.shield(kind, ROOT, confinement, run)
-    if runner is None:
-        pytest.skip(why)
+    need(runner is not None, why)
     other = _run_folder(outside / "runs" / "other")
     stand_in_home = outside / "home"
     stand_in_home.mkdir()
@@ -1110,11 +1125,13 @@ def test_a_credential_shaped_setenv_name_is_never_forwarded():
         f"eval \"$(sed -n '/^dropped()/,/^}}/p' {shield})\"\n"
         "export TMPDIR=/tmp\n"
         "export HF_TOKEN=secret_value\n"
-        "declare -A _dropped=()\n"
-        "for name in $(dropped); do _dropped[$name]=1; done\n"
+        # The shield's own membership test, which bash 3.2 (macOS's) runs too: a
+        # colon-separated list, never a name used as a subscript.
+        "_dropped=':'\n"
+        "for name in $(dropped); do _dropped=\"$_dropped$name:\"; done\n"
         "forwarded=''\n"
         f"for name in {name_list} HF_TOKEN; do\n"
-        "    [ -n \"${_dropped[$name]:-}\" ] && continue\n"
+        "    case \"$_dropped\" in *\":$name:\"*) continue ;; esac\n"
         "    [ -n \"${!name:-}\" ] && forwarded=\"$forwarded $name\"\n"
         "done\n"
         "echo \"forwarded:$forwarded\"\n"
@@ -1138,16 +1155,15 @@ def test_granted_secret_reaches_agent_shell_and_undeclared_does_not(
 
     Mutation: remove granted threading in shield() → SLACK_TOKEN is dropped."""
     kind = _runner()
-    if not kind:
-        pytest.skip("nothing on this machine can confine a command")
+    need(kind, "nothing on this machine can confine a command: "
+         + _why_no_runner())
     run = _run_folder(tmp_path / "runs" / "granted")
     run_confine.mark(run, package="pkg", by=run_confine.ORIGIN, network=False,
                      granted_secrets=("SLACK_TOKEN",))
     confinement = run_confine.find(run)
     runner, why = run_confine.shield(kind, ROOT, confinement, run,
                                      granted=confinement.granted_secrets)
-    if runner is None:
-        pytest.skip(why)
+    need(runner is not None, why)
     commands = [
         'echo "SLACK=$SLACK_TOKEN OTHER=$OTHER_TOKEN"',
     ]
@@ -1221,12 +1237,15 @@ def test_an_agents_commands_never_see_the_key_its_worker_calls_the_model_with(
     command prints it; ignore ``!`` names in `run_shield.sh` → MYGW is printed."""
     kind = _runner()
     if arm == "landlock-only":
+        if not sys.platform.startswith("linux"):
+            pytest.skip("Landlock is Linux's; on macOS the as-this-machine arm runs Seatbelt")
         if kind != "landlock" and workspace._landlock_launcher(ROOT) is None:
             pytest.skip("needs DSH's Landlock launcher")
         monkeypatch.setattr(run_confine, "_user_namespaces", lambda: False)
         monkeypatch.setattr(workspace, "_sandbox_runner", lambda root: ("landlock", ""))
-    elif not kind:
-        pytest.skip("needs bubblewrap or DSH's Landlock launcher")
+    else:
+        need(kind, "needs bubblewrap or DSH's Landlock launcher, or Seatbelt on macOS: "
+             + _why_no_runner())
     monkeypatch.delenv(OPT_OUT[0], raising=False)
     home = tmp_path / "dsh-home"
     (home / "profiles").mkdir(parents=True)
@@ -1243,11 +1262,19 @@ def test_an_agents_commands_never_see_the_key_its_worker_calls_the_model_with(
                              api_key_env="MYGW" if variable == "MYGW" else None)
     assert call.runner and call.env[variable] == mark, "the worker itself is given the key"
     worker = {**os.environ, **{name: value for name, value in call.env.items() if value is not None}}
+    if sys.platform.startswith("linux"):
+        started = f'tr "\\0" "\\n" < /proc/self/environ | grep -c {mark}; '
+        others = ('for f in /proc/[0-9]*/environ; do '
+                  f'if tr "\\0" "\\n" < "$f" 2>/dev/null | grep -q {mark}; then echo "READ $f"; fi; done; ')
+    else:
+        # macOS has no /proc: what a process was started with is what ``ps -E`` shows
+        # (KERN_PROCARGS2) -- this one's, its parent's (the shield's) and every one it
+        # can list.
+        started = f"ps -E -ww -o command= -p $$ | grep -c {mark}; "
+        others = (f"for p in $PPID $(ps -ax -o pid= 2>/dev/null); do "
+                  f"if ps -E -ww -o command= -p $p 2>/dev/null | grep -q {mark}; then echo \"READ $p\"; fi; done; ")
     commands = [
-        f'echo "in env: ${{{variable}:-none}}"; env | grep -c {mark}; '
-        f'tr "\\0" "\\n" < /proc/self/environ | grep -c {mark}; '
-        'for f in /proc/[0-9]*/environ; do '
-        f'if tr "\\0" "\\n" < "$f" 2>/dev/null | grep -q {mark}; then echo "READ $f"; fi; done; echo scanned']
+        f'echo "in env: ${{{variable}:-none}}"; env | grep -c {mark}; ' + started + others + 'echo scanned']
     request = tmp_path / "request.json"
     request.write_text(json.dumps({"run": str(run), "commands": commands, "runner": list(call.runner),
                                    "env": {variable: mark}}))
@@ -1324,12 +1351,15 @@ def test_a_confined_agents_temporary_folder_is_one_it_can_write(tmp_path, monkey
     Mutation: hand the agent ``<run>/.refactory/agent/tmp`` again → mktemp fails."""
     kind = _runner()
     if arm == "landlock-only":
+        if not sys.platform.startswith("linux"):
+            pytest.skip("Landlock is Linux's; on macOS the as-this-machine arm runs Seatbelt")
         if kind != "landlock" and workspace._landlock_launcher(ROOT) is None:
             pytest.skip("needs DSH's Landlock launcher")
         monkeypatch.setattr(run_confine, "_user_namespaces", lambda: False)
         monkeypatch.setattr(workspace, "_sandbox_runner", lambda root: ("landlock", ""))
-    elif not kind:
-        pytest.skip("needs bubblewrap or DSH's Landlock launcher")
+    else:
+        need(kind, "needs bubblewrap or DSH's Landlock launcher, or Seatbelt on macOS: "
+             + _why_no_runner())
     monkeypatch.delenv(OPT_OUT[0], raising=False)
     home = tmp_path / "dsh-home"
     (home / "profiles").mkdir(parents=True)
@@ -1345,7 +1375,10 @@ def test_a_confined_agents_temporary_folder_is_one_it_can_write(tmp_path, monkey
     tmp = run / ".agent" / "tmp"
     assert call.env["TMPDIR"] == call.env["TMP"] == call.env["TEMP"] == str(tmp) and tmp.is_dir()
     (run / "test_tmp.py").write_text("def test_it(tmp_path):\n    (tmp_path / 'x').write_text('x')\n")
-    commands = ['d="$(mktemp -d)" && echo x > "$d/x" && echo "made $d"',
+    # macOS's mktemp makes a bare ``mktemp -d`` in the account's own temporary folder
+    # (``_CS_DARWIN_USER_TEMP_DIR``), whatever TMPDIR says: there it is given TMPDIR's.
+    made = 'mktemp -d' if sys.platform.startswith("linux") else 'mktemp -d "$TMPDIR/tmp.XXXXXX"'
+    commands = [f'd="$({made})" && echo x > "$d/x" && echo "made $d"',
                 'python3 -c "import tempfile, pathlib; d = tempfile.mkdtemp(); '
                 'pathlib.Path(d, \'x\').write_text(\'x\'); print(\'made\', d)"',
                 # What it was handed before: inside the folder that is read only to it.
@@ -1362,7 +1395,7 @@ def test_a_confined_agents_temporary_folder_is_one_it_can_write(tmp_path, monkey
         assert result["status"] == 0, result
         assert "Read-only" not in result["stderr"] and "denied" not in result["stderr"], result
     assert f"made {tmp}" in results[0]["stdout"] and f"made {tmp}" in results[1]["stdout"]
-    if arm == "as-this-machine" and kind == "bwrap":
+    if arm == "as-this-machine" and kind in ("bwrap", "seatbelt"):
         assert results[-1]["status"] != 0, "the run's .refactory stays read only to the agent"
 
 
@@ -1568,26 +1601,28 @@ def _confine_with_shield(run: Path, shield_method: str) -> None:
                                   "run": str(run), "allow": [], "shield": shield_method}) + "\n")
 
 
-@pytest.mark.parametrize("shield_method", ["landlock-restrict", "bwrap", "seal"])
-def test_tmp_write_is_a_note_not_a_finding_under_blocking_confinement(tmp_path, shield_method):
-    """Under bwrap, landlock-restrict and seal, a /tmp write attempt is blocked by
-    confinement. reach_scan reports it as a note, not a finding.
+@pytest.mark.parametrize("shield_method", ["landlock-restrict", "bwrap", "seal", "seatbelt"])
+@pytest.mark.parametrize("shared", ["/tmp", "/private/tmp"])
+def test_tmp_write_is_a_note_not_a_finding_under_blocking_confinement(tmp_path, shield_method, shared):
+    """Under bwrap, landlock-restrict, seal and the shield's Seatbelt profile, a write
+    attempt to the shared /tmp (macOS's /private/tmp too) is blocked by confinement.
+    reach_scan reports it as a note, not a finding.
 
     Mutation: remove _TMP_BLOCKED_SHIELDS check → /tmp writes become findings again."""
     run = _run_folder(tmp_path / "runs" / "me")
     _confine_with_shield(run, shield_method)
     _log(run, {"tool": "bash",
-               "arguments": {"command": "echo x > /tmp/test_conftest.py"},
+               "arguments": {"command": f"echo x > {shared}/test_conftest.py"},
                "cwd": str(run)})
     found, notes = reach_scan.scan(run)
     assert not found, f"should be no findings under {shield_method}, got: {found}"
-    assert notes and "/tmp" in notes[0] and "blocked" in notes[0]
+    assert notes and shared in notes[0] and "blocked" in notes[0]
 
 
 # ── a call a blocking shield denied: the write was blocked (a note), narrowly ──
 
 _SANDBOX_DENIED = "[sandbox: file access denied under workspace-write mode]"
-_SHIELDS = ["landlock-restrict", "bwrap", "seal"]
+_SHIELDS = ["landlock-restrict", "bwrap", "seal", "seatbelt"]
 
 
 def _denied(tool: str, arguments: dict[str, Any], run: Path, said: str = "") -> list[dict[str, Any]]:
@@ -1627,10 +1662,12 @@ def test_a_denied_only_call_behind_a_blocking_shield_is_a_note(tmp_path, shield_
     reach_scan.check(run)  # no send-back
 
 
-@pytest.mark.parametrize("shield_method", ["", "seatbelt"])
+@pytest.mark.parametrize("shield_method", ["", "unconfined"])
 def test_a_denied_call_without_a_blocking_shield_stays_a_finding(tmp_path, shield_method):
-    """Only a blocking shield's denial is a note: under Seatbelt, or with no shield
-    recorded, the same denial is still sent back, and the call is read as any other."""
+    """Only a blocking shield's denial is a note: with no shield recorded, or one that is
+    not a shield, the same denial is still sent back, and the call is read as any other.
+    (The shield's Seatbelt profile refuses writes outside the run, so it is a blocking
+    shield: `_SHIELDS`.)"""
     run = _run_folder(tmp_path / "runs" / "me")
     _confine_with_shield(run, shield_method)
     _log(run, *_bash("touch /opt/elsewhere.py", run),
@@ -1860,7 +1897,7 @@ def test_the_fence_logs_a_denied_call_as_two_lines_and_keeps_a_long_denials_end(
 
 
 def test_tmp_write_is_still_a_finding_without_confinement(tmp_path):
-    """Without confinement (or under Seatbelt), /tmp writes are real escapes.
+    """Without confinement, /tmp writes are real escapes.
 
     Mutation: always treat /tmp writes as notes → this test fails."""
     run = _run_folder(tmp_path / "runs" / "me")
@@ -2260,7 +2297,7 @@ def test_a_codex_backend_warns_and_runs(tmp_path, monkeypatch, capsys):
     with a warning instead of refusing, on every platform."""
     confinement = _confined(tmp_path)
     monkeypatch.delenv(OPT_OUT[0], raising=False)
-    monkeypatch.setattr(run_confine, "_linux", lambda: True)
+    monkeypatch.setattr(run_confine, "_shielded_platform", lambda: True)
     call = run_confine.apply(confinement, route={"worker_backend": "codex"}, runtime_root=ROOT,
                              workdir=confinement.run, cwd=None, confine=False, env=None)
     assert call.confine is False
@@ -2288,17 +2325,18 @@ def test_network_flag_and_env_allow_network(tmp_path, monkeypatch):
 
     Mutation: remove NETWORK_ENV check in shield() → network stays 'none'."""
     confinement = _confined(tmp_path)
-    kind = _runner()
-    if not kind:
-        pytest.skip("nothing on this machine can confine a command")
+    # The runner this platform's shield uses: Seatbelt's builds whether or not it applies
+    # here (a session inside another sandbox).
+    kind = "seatbelt" if sys.platform == "darwin" else _runner()
+    need(kind, "nothing on this machine can confine a command: "
+         + _why_no_runner())
     # Without the env var, network is "none".
     runner, _ = run_confine.shield(kind, ROOT, confinement, confinement.run)
     assert runner is not None and runner[-2] == "none"
     # With the env var set, network is "outbound".
     monkeypatch.setenv(run_confine.NETWORK_ENV, "1")
     runner, why = run_confine.shield(kind, ROOT, confinement, confinement.run)
-    if runner is None:
-        pytest.skip(why)
+    need(runner is not None, why)
     assert runner[-2] == "outbound"
 
 
@@ -2309,8 +2347,8 @@ def test_dummy_mode_forces_network_off(tmp_path, monkeypatch, request_cleanup):
     and the connect succeeds."""
     import socket as _socket
     kind = _runner()
-    if not kind:
-        pytest.skip("nothing on this machine can confine a command")
+    need(kind, "nothing on this machine can confine a command: "
+         + _why_no_runner())
     if NODE is None:
         pytest.skip("no node to drive DSH's sandbox provider")
     listener = _socket.socket()
@@ -2325,7 +2363,7 @@ def test_dummy_mode_forces_network_off(tmp_path, monkeypatch, request_cleanup):
     runner, why = run_confine.shield(kind, ROOT, confinement, run)
     if runner is None:
         listener.close()
-        pytest.skip(why)
+        need(False, why)
     assert runner[-2] == "none", "dummy mode should force network=none"
     commands = [
         f"{sys.executable} -c \"import socket; s = socket.socket(); s.settimeout(3); "
@@ -2372,8 +2410,13 @@ def test_landlock_restrict_fallback_blocks_tmp_without_user_namespaces(tmp_path,
     fake_launcher.chmod(0o755)
     monkeypatch.setattr(run_confine, "_user_namespaces", lambda: False)
     monkeypatch.setattr(workspace, "_landlock_launcher", lambda root: fake_launcher)
+    # A DSH home an earlier test of this worker left named sits among that worker's
+    # temporary folders, whose every entry would then be listed (more on macOS, where
+    # they are deeper): the homes are this test's own.
+    for name in ("DSH_HOME", "REFACTORY_MODEL_DSH_HOME"):
+        monkeypatch.delenv(name, raising=False)
     runner, why = run_confine.shield("landlock", ROOT, confinement, confinement.run)
-    assert runner is not None, "landlock-restrict fallback should return a runner"
+    assert runner is not None, f"landlock-restrict fallback should return a runner: {why}"
     assert "socket" in why, "reason mentions the socket gap"
     assert "landlock-restrict" in runner, runner
     assert str(fake_launcher) in runner
@@ -2515,7 +2558,7 @@ def test_the_landlock_only_arm_lists_again_when_a_listed_path_is_gone(tmp_path):
     launcher.write_text(
         "#!/bin/bash\n"
         f"echo x >> {calls}\n"
-        f"[ \"$(wc -l < {calls})\" = 1 ] && {{ echo 'landlock-run: cannot open rule path' >&2; exit 125; }}\n"
+        f"[ \"$(wc -l < {calls})\" -eq 1 ] && {{ echo 'landlock-run: cannot open rule path' >&2; exit 125; }}\n"
         "while [ \"$1\" != -- ]; do shift; done; shift\n"
         "exec \"$@\"\n")
     launcher.chmod(0o755)
@@ -2554,6 +2597,9 @@ def test_confined_command_on_landlock_restrict_arm(tmp_path, monkeypatch, capsys
     remove warning surfacing in apply → no stderr about sockets."""
     import pwd
 
+    if not sys.platform.startswith("linux"):
+        pytest.skip("Landlock is Linux's; on macOS test_seatbelt_shield holds the same guarantees "
+                    "under real sandbox-exec (keys, writes, sockets: S1, S3, S4)")
     monkeypatch.setattr(run_confine, "_user_namespaces", lambda: False)
     monkeypatch.delenv(OPT_OUT[0], raising=False)
     monkeypatch.setattr(workspace, "_sandbox_runner", lambda root: ("landlock", ""))
@@ -2626,7 +2672,7 @@ def test_create_self_check_without_a_shield(tmp_path, project, monkeypatch, caps
     monkeypatch.setattr(sandbox, "run_sandboxed", lambda code, *, workdir, **kw: seen.append(
         (run_confine.find(workdir), kw)) or sandbox.SandboxResult(ok=True))
     monkeypatch.delenv(OPT_OUT[0], raising=False)
-    monkeypatch.setattr(run_confine, "_linux", lambda: True)
+    monkeypatch.setattr(run_confine, "_shielded_platform", lambda: True)
     with pytest.raises(run_confine.ConfinementRefused, match="no runner here"):
         sandbox.smoke("pkg_x/mode", tmp_path / "smoke", project=tmp_path)
     assert seen == []
@@ -2636,7 +2682,7 @@ def test_create_self_check_without_a_shield(tmp_path, project, monkeypatch, caps
     assert "runner" not in seen[0][1]
     assert "=".join(OPT_OUT) in capsys.readouterr().err
     monkeypatch.delenv(OPT_OUT[0], raising=False)
-    monkeypatch.setattr(run_confine, "_linux", lambda: False)
+    monkeypatch.setattr(run_confine, "_shielded_platform", lambda: False)
     sandbox.smoke("pkg_x/mode", tmp_path / "smoke", project=tmp_path)
     assert len(seen) == 2 and "runner" not in seen[1][1]
 
@@ -2670,6 +2716,10 @@ def test_user_package_agent_with_tools_is_confined_on_each_runtime(runtime, proj
     refused, in-run writes succeed, on both the spine and the walker.
 
     Mutation: without mark_run the runner and fence are absent."""
+    # Its package loads behind the shield (`shielded_package`), and its agents' commands
+    # run behind it: a machine with nothing to confine with refuses both.
+    need(_runner(), "nothing on this machine can confine a command: "
+         + _why_no_runner())
     monkeypatch.delenv(OPT_OUT[0], raising=False)
     suffix = uuid.uuid4().hex[:8]
     mode_cls = _package(project, f"up_{suffix}",
@@ -2696,18 +2746,20 @@ def test_user_package_agent_with_tools_is_confined_on_each_runtime(runtime, proj
 
     # ── actual writes through the sandbox provider ───────────────────────
     kind = _runner()
-    if not kind:
-        pytest.skip("nothing on this machine can confine a command")
-    if not os.access("/dev/shm", os.W_OK):
+    need(kind, "nothing on this machine can confine a command: "
+         + _why_no_runner())
+    # A folder outside the run that no runner grants: /dev/shm on Linux (each command
+    # has a /tmp of its own), the per-user temporary folder on macOS.
+    shm = sys.platform.startswith("linux")
+    if shm and not os.access("/dev/shm", os.W_OK):
         pytest.skip("no writable /dev/shm")
     import tempfile
-    outside = Path(tempfile.mkdtemp(dir="/dev/shm", prefix="refactory-userpkg-"))
+    outside = Path(tempfile.mkdtemp(dir="/dev/shm" if shm else None, prefix="refactory-userpkg-"))
     request_cleanup.append(outside)
     other = _run_folder(outside / "runs" / "other")
     confinement = run_confine.find(run)
     runner, why = run_confine.shield(kind, ROOT, confinement, run)
-    if runner is None:
-        pytest.skip(why)
+    need(runner is not None, why)
     commands = [
         "echo in-run > answer.txt",
         f"echo nope > {other}/stolen.txt",
@@ -3781,7 +3833,7 @@ def test_a_jvm_build_keeps_its_caches_and_temporary_files_in_the_run(tmp_path, m
     for name in ("JAVA_TOOL_OPTIONS", "MAVEN_USER_HOME", "GRADLE_USER_HOME"):
         assert call.env[name] == env[name], name
     # A step of package code (`code_runner`), whichever shield holds it.
-    monkeypatch.setattr(run_confine, "_linux", lambda: True)
+    monkeypatch.setattr(run_confine, "_shielded_platform", lambda: True)
     monkeypatch.delenv(run_confine.SHIELDED_ENV, raising=False)
     for kind in ("landlock-restrict", "bwrap"):
         monkeypatch.setattr(run_confine, "code_shield", lambda conf, **kw: (
@@ -3857,7 +3909,8 @@ def test_a_jvm_is_told_its_folders_in_a_run_whose_path_has_a_space(tmp_path, per
     assert _jvm_options(env)[:2] == [f"-Djava.io.tmpdir={run / run_confine.AGENT / 'tmp'}",
                                      f"-Duser.home={cache / 'jvm-home'}"]
     java = shutil.which("java")
-    if java is None:
+    # macOS ships a ``java`` that only says no Java runtime is installed, and fails.
+    if java is None or subprocess.run([java, "-version"], capture_output=True, timeout=120).returncode != 0:
         pytest.skip("this machine has no JVM")
     shown = subprocess.run([java, "-XshowSettings:properties", "-version"], capture_output=True, text=True,
                            env={**os.environ, "JAVA_TOOL_OPTIONS": env["JAVA_TOOL_OPTIONS"]}, timeout=120)

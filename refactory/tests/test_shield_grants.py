@@ -65,7 +65,7 @@ def test_the_shield_starts_the_command_once_when_the_launcher_fails_first(tmp_pa
     launcher.write_text(
         "#!/bin/bash\n"
         f"echo x >> {calls}\n"
-        f"[ \"$(wc -l < {calls})\" = 1 ] && "
+        f"[ \"$(wc -l < {calls})\" -eq 1 ] && "
         "{ echo 'landlock-run: cannot open rule path' >&2; exit 125; }\n"
         "while [ \"$1\" != -- ]; do shift; done; shift\n"
         "exec \"$@\"\n")
@@ -99,7 +99,7 @@ def test_a_rule_path_that_vanishes_before_the_real_start_does_not_fail_the_comma
         "args=(\"$@\"); while [ \"$1\" != -- ]; do shift; done; shift\n"
         "[ \"$1\" = /bin/true ] && exec \"$@\"\n"
         f"echo x >> {starts}\n"
-        f"[ \"$(wc -l < {starts})\" = 1 ] && "
+        f"[ \"$(wc -l < {starts})\" -eq 1 ] && "
         "{ echo 'landlock-run: cannot open rule path: /tmp/gone: No such file' >&2; exit 125; }\n"
         "exec \"$@\"\n")
     launcher.chmod(0o755)

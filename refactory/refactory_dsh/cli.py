@@ -1252,7 +1252,7 @@ def _should_shield_folder(pkg_dir: Path) -> bool:
     from refactory_dsh import run_confine
     import os
 
-    if not run_confine._linux():
+    if not run_confine._shielded_platform():
         return False
     if os.environ.get(run_confine.SHIELDED_ENV) == "1":
         return False

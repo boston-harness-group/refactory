@@ -64,6 +64,16 @@ GOOD = {
 }
 
 
+def _need_the_spine() -> None:
+    """A smoke with a model runs on the spine (`dsh_runtime.run_on_dsh`), which needs this
+    checkout's spine built (`paths.require_build`): skipped, saying so, where it is not."""
+    from refactory_dsh.paths import SOURCE_CLI_ENTRY, SPINE_LIB, dsh_root
+
+    root = Path(dsh_root())
+    if not (root / SOURCE_CLI_ENTRY).exists() and not (root / SPINE_LIB).exists():
+        pytest.skip(f"the spine is not built in this checkout ({root / SPINE_LIB}): run `pnpm run build`")
+
+
 def _stage(tmp_path: Path, files: dict[str, str], name: str = NAME) -> Path:
     root = registry.workspace_root(tmp_path) / name
     root.mkdir(parents=True, exist_ok=True)
@@ -679,6 +689,8 @@ def test_a_smoke_carries_the_environment_a_declared_toolchain_needs(tmp_path, mo
         "    (ctx.workdir / '.refactory' / 'jdk.json').write_text(json.dumps({name: os.environ.get(name)"
         " for name in ('JAVA_HOME', 'JDK17_HOME', 'NOT_DECLARED_HOME')}))\n"))
     _stage(tmp_path, files)
+    if model:
+        _need_the_spine()
     context = DshModelClient(attempts=1).context() if model else None
     result = sandbox.smoke(f"{NAME}/counter", tmp_path / "run", project=tmp_path, model=model,
                            model_context=context)
@@ -717,6 +729,7 @@ def test_a_smoke_with_a_model_starts_its_dsh_worker(tmp_path, graph_profile_home
     from refactory_dsh.model import DshModelClient
     from tests_support import model_home_with_a_key
 
+    _need_the_spine()
     requests: list[str] = []
 
     class Refuse(BaseHTTPRequestHandler):
@@ -1383,6 +1396,7 @@ def _smoke(tmp_path: Path, mode: str, runtime: str) -> sandbox.SandboxResult:
     if runtime == "walker":
         return sandbox.smoke(f"{NAME}/{mode}", tmp_path / "run", project=tmp_path, model=False,
                              smoke_items=3, timeout_s=_LIMITS[runtime])
+    _need_the_spine()
     launcher = graph_owner_launcher(tmp_path / "dsh")
     if launcher is None:
         pytest.skip("the spine owner needs Node and the installed workspace (pnpm install)")
@@ -1408,6 +1422,32 @@ def test_a_smoke_that_keeps_working_outlives_its_inactivity_limit(
     assert result.elapsed_s is not None and result.elapsed_s > _RUN_LIMIT_S[runtime]
 
 
+def _working_in_on_macos(run: Path) -> list[int]:
+    """macOS has no /proc: the processes this user may look at whose working folder is in
+    ``run``, from the system's process list (libproc: ``proc_listallpids``, and each one's
+    current folder through ``proc_pidinfo``'s vnode paths)."""
+    import ctypes
+
+    lib = ctypes.CDLL("/usr/lib/libproc.dylib")
+    lib.proc_pidinfo.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_uint64, ctypes.c_void_p, ctypes.c_int]
+    count = lib.proc_listallpids(None, 0)
+    pids = (ctypes.c_int * (count + 256))()
+    count = lib.proc_listallpids(pids, ctypes.sizeof(pids))
+    # struct proc_vnodepathinfo: the current folder's vnode_info (152 bytes), its path
+    # (MAXPATHLEN), then the root folder's.
+    info = ctypes.create_string_buffer(2 * (152 + 1024))
+    found = []
+    for pid in pids[:max(count, 0)]:
+        if pid in (0, os.getpid()):
+            continue
+        if lib.proc_pidinfo(pid, 9, 0, info, ctypes.sizeof(info)) != ctypes.sizeof(info):
+            continue
+        where = Path(info.raw[152:152 + 1024].split(b"\0", 1)[0].decode(errors="replace"))
+        if where == run or run in where.parents:
+            found.append(pid)
+    return found
+
+
 @pytest.mark.parametrize("runtime", ["spine", "walker"])
 def test_a_smoke_whose_op_goes_quiet_is_stopped_and_leaves_no_op_running(
         tmp_path, graph_profile_home, runtime):
@@ -1420,6 +1460,8 @@ def test_a_smoke_whose_op_goes_quiet_is_stopped_and_leaves_no_op_running(
     def working_there() -> list[int]:
         """The processes of this user working in the run folder. The pid the op wrote is
         its own namespace's when it ran behind the shield, so it names nothing here."""
+        if sys.platform == "darwin":
+            return _working_in_on_macos(run)
         found = []
         for entry in Path("/proc").iterdir():
             if not entry.name.isdigit() or int(entry.name) == os.getpid():

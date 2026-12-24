@@ -5,8 +5,9 @@
 3. Installing a draft with ``package add`` took the wall off.
 
 Each test fails if its hole regresses. The ``needs_shield`` tests use the real shield
-(bubblewrap or Landlock), and **fail** (not skip) when bubblewrap is on PATH: CI has
-it, so a skip there is a silent gap.
+(bubblewrap or Landlock on Linux, Seatbelt on macOS), and **fail** (not skip) where CI
+has one: bubblewrap on PATH, a Seatbelt profile that applies on a Mac whose job requires
+the sandboxes (`shield_support.need`), so a skip there is a silent gap.
 """
 
 from __future__ import annotations
@@ -20,19 +21,32 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from shield_support import need, seatbelt_here
 
-from refactory_dsh import registry, run_confine, shielded_package, toolchain
+from refactory_dsh import registry, run_confine, shielded_package, toolchain, workspace
 from test_safe_by_default import (
     CONFINED,
+    OPT_OUT,
     STAND_IN,
     _built,
     _declared,
-    _real_shield,  # noqa: F401
     _written,
     keys,  # noqa: F401
     needs_shield,
     project,  # noqa: F401
 )
+
+
+@pytest.fixture
+def _real_shield(_machine_shields, monkeypatch) -> None:
+    """The real shield, on either platform: these probes hold no Linux-only mechanism."""
+    need(run_confine._shielded_platform() and _machine_shields,
+         "needs bubblewrap or DSH's Landlock launcher on Linux, or a Seatbelt profile that "
+         "applies on macOS")
+    monkeypatch.delenv(OPT_OUT[0], raising=False)
+    monkeypatch.delenv(run_confine.SHIELDED_ENV, raising=False)
+    # The real probe (bubblewrap's own test, the launcher's, Seatbelt's) on the real checkout.
+    workspace._sandbox_runner.cache_clear()
 
 
 # ── helpers ──────────────────────────────────────────────────────────────────
@@ -168,7 +182,7 @@ def test_walker_report_is_json_not_pickle_with_stand_in_shield(
     JSON serialization, which does not invoke __reduce__."""
     monkeypatch.delenv("REFACTORY_WORKSPACE_SANDBOX", raising=False)
     monkeypatch.delenv(run_confine.SHIELDED_ENV, raising=False)
-    monkeypatch.setattr(run_confine, "_linux", lambda: True)
+    monkeypatch.setattr(run_confine, "_shielded_platform", lambda: True)
     monkeypatch.setattr(run_confine, "code_shield", lambda confinement, **kw: (STAND_IN, ""))
     name = f"sh_{uuid.uuid4().hex[:8]}"
     _package(registry.workspace_root(project), name, {"run_id": "r1", "confined": True})
@@ -211,7 +225,7 @@ def test_tools_py_of_a_built_package_uses_shielded_path_with_stand_in(
     (shielded_package.ask), not by in-process exec."""
     monkeypatch.delenv("REFACTORY_WORKSPACE_SANDBOX", raising=False)
     monkeypatch.delenv(run_confine.SHIELDED_ENV, raising=False)
-    monkeypatch.setattr(run_confine, "_linux", lambda: True)
+    monkeypatch.setattr(run_confine, "_shielded_platform", lambda: True)
     monkeypatch.setattr(run_confine, "code_shield", lambda confinement, **kw: (STAND_IN, ""))
     name = f"sh_{uuid.uuid4().hex[:8]}"
     _package(registry.workspace_root(project), name,
@@ -256,7 +270,7 @@ def test_version_probe_of_a_built_package_is_not_run_in_the_driver(project, tmp_
     real_probe = toolchain.probe
     monkeypatch.setattr(toolchain, "probe", lambda tool: (probed.append(tool.name), real_probe(tool))[1])
     monkeypatch.delenv("REFACTORY_WORKSPACE_SANDBOX", raising=False)
-    monkeypatch.setattr(run_confine, "_linux", lambda: True)
+    monkeypatch.setattr(run_confine, "_shielded_platform", lambda: True)
     monkeypatch.delenv(run_confine.SHIELDED_ENV, raising=False)
     monkeypatch.setattr(run_confine, "code_shield", lambda confinement, **kw: (STAND_IN, ""))
     name = f"sh_{uuid.uuid4().hex[:8]}"
@@ -284,7 +298,7 @@ def test_report_of_a_built_package_does_not_probe_in_the_driver(project, tmp_pat
     real_probe = toolchain.probe
     monkeypatch.setattr(toolchain, "probe", lambda tool: (probed.append(tool.name), real_probe(tool))[1])
     monkeypatch.delenv("REFACTORY_WORKSPACE_SANDBOX", raising=False)
-    monkeypatch.setattr(run_confine, "_linux", lambda: True)
+    monkeypatch.setattr(run_confine, "_shielded_platform", lambda: True)
     monkeypatch.delenv(run_confine.SHIELDED_ENV, raising=False)
     monkeypatch.setattr(run_confine, "code_shield", lambda confinement, **kw: (STAND_IN, ""))
     name = f"sh_{uuid.uuid4().hex[:8]}"
@@ -313,7 +327,7 @@ def test_create_in_progress_package_probe_is_skipped(tmp_path, monkeypatch):
     real_probe = toolchain.probe
     monkeypatch.setattr(toolchain, "probe", lambda tool: (probed.append(tool.name), real_probe(tool))[1])
     monkeypatch.delenv("REFACTORY_WORKSPACE_SANDBOX", raising=False)
-    monkeypatch.setattr(run_confine, "_linux", lambda: True)
+    monkeypatch.setattr(run_confine, "_shielded_platform", lambda: True)
     monkeypatch.delenv(run_confine.SHIELDED_ENV, raising=False)
     monkeypatch.setattr(run_confine, "code_shield", lambda confinement, **kw: (STAND_IN, ""))
     name = f"sh_{uuid.uuid4().hex[:8]}"
@@ -343,7 +357,7 @@ def test_declared_env_of_a_built_package_refuses_infrastructure_names(project, t
     or confinement.  Mutation: remove the _filter_forwarded call → REFACTORY_*,
     LD_*, PATH, NODE_OPTIONS and BASH_ENV leak through."""
     monkeypatch.delenv("REFACTORY_WORKSPACE_SANDBOX", raising=False)
-    monkeypatch.setattr(run_confine, "_linux", lambda: True)
+    monkeypatch.setattr(run_confine, "_shielded_platform", lambda: True)
     monkeypatch.delenv(run_confine.SHIELDED_ENV, raising=False)
     monkeypatch.setattr(run_confine, "code_shield", lambda confinement, **kw: (STAND_IN, ""))
     name = f"sh_{uuid.uuid4().hex[:8]}"
@@ -435,6 +449,15 @@ def test_package_add_of_a_draft_loads_behind_the_shield(
 def test_real_shield_tests_do_not_skip_when_bwrap_is_on_path(_machine_shields):
     """If bubblewrap is on PATH (CI has it), the real-shield tests must not be
     silently skipped: a skip there is a gap in coverage."""
+    if sys.platform == "darwin":
+        # On a Mac: where Seatbelt applies, the suite runs behind it, not opted out.
+        ok, why = seatbelt_here()
+        if not ok:
+            pytest.skip(f"Seatbelt does not apply here ({why}) — this guard does not apply")
+        assert _machine_shields, (
+            "Seatbelt applies here but _machine_shields is False — the @needs_shield tests "
+            "would skip silently on CI")
+        return
     if not _bwrap_on_path():
         pytest.skip("bwrap is not on PATH — this guard does not apply")
     assert _machine_shields, (
