@@ -551,7 +551,8 @@ def validate(
     knob_values = dict(values)
     issues.extend(read_issues(graph))
     issues.extend(map_read_issues(graph))
-    issues.extend(agent_input_issues(graph, knob_values, resolve_calls=resolve_calls))
+    issues.extend(agent_input_issues(graph, knob_values, resolve_calls=resolve_calls,
+                                     baseline=baseline))
     issues.extend(required_read_issues(graph, knobs=knob_values))
     if resolve_calls:
         issues.extend(role_read_issues(graph))
@@ -1458,7 +1459,8 @@ def code_issues(graph: Graph, knob_values: Mapping[str, Any]) -> list[Issue]:
 
 
 def agent_input_issues(graph: Graph, knob_values: Mapping[str, Any], *,
-                       resolve_calls: bool = True) -> list[Issue]:
+                       resolve_calls: bool = True,
+                       baseline: tuple[Graph, Mapping[str, Any]] | None = None) -> list[Issue]:
     """V15: required inputs are there on every path: an op's or a gate's
     ``required_reads``, and an agent's inputs -- its reads and its prompts' ``{{facts}}``.
 
@@ -1502,7 +1504,42 @@ def agent_input_issues(graph: Graph, knob_values: Mapping[str, Any], *,
                 "stay inside its pass). A fact the runtime re-derives before each dispatch "
                 "belongs in the node's feedback_keys, and an optional one goes inside "
                 "{% if name %}...{% endif %}", node=node_id))
+        # A2: check for file-name references in the agent's text that it cannot read.
+        # Delta-only: only check nodes changed by the edit.  Without a baseline
+        # (a seed check) this check does not run — the mode's own text is the
+        # author's and may name files the step accesses through tools, not reads.
+        if baseline is not None:
+            old_graph, old_knobs = baseline
+            old_node = old_graph.nodes.get(node_id)
+            if old_node is not None and old_node.to_state() == node.to_state():
+                continue  # unchanged node, skip
+            file_refs = _file_references_in_text(node, knob_values, graph)
+            unreachable = sorted(f for f in file_refs
+                                 if f not in node.reads and ("file", f) not in have)
+            if unreachable:
+                issues.append(Issue(
+                    "V15", f"the prompt names file(s) {', '.join(repr(f) for f in unreachable)}"
+                    " which the step cannot read (not in its reads); add the file to 'sees' "
+                    "or remove the reference from the prompt", node=node_id))
     return issues
+
+
+def _file_references_in_text(node: Node, knob_values: Mapping[str, Any],
+                              graph: Graph) -> set[str]:
+    """File-name tokens in an agent's prompt text that match a file some step writes."""
+    import re as _re
+    # Collect all files any step writes in this graph
+    all_writes = {f for n in graph.nodes.values() for f in n.writes}
+    # Scan the agent's prompt text and system prompt for file-name tokens
+    text = str(node.prompt_template or "")
+    # Also check knob-bound text
+    for _field, knob in node.field_bindings:
+        val = knob_values.get(knob)
+        if isinstance(val, str):
+            text += "\n" + val
+    # Match file-name-like tokens: word.ext where ext is 1-5 chars
+    tokens = set(_re.findall(r'\b([\w-]+\.[\w]{1,5})\b', text))
+    return tokens & all_writes
 
 
 # ── V17: grader-derived data stays on the grader side ─────────────────────
