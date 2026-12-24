@@ -257,7 +257,8 @@ def _wire_files(build: _Steps, files: list[str], *, after: str,
     later = _downstream(graph, after, reloops=True) - (set() if inclusive else {after})
     read = {name for n in later if n in graph.nodes
             for name in (*graph.nodes[n].reads, *graph.nodes[n].required_reads)}
-    files = [f for f in files if f not in read and f not in (graded_files(build.state) or ())]
+    files = [f for f in dict.fromkeys(files)
+             if f not in read and f not in (graded_files(build.state) or ())]
     if not files:
         return
     readers = _readers_from(graph, after, build.state)

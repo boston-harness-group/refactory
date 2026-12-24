@@ -1,6 +1,7 @@
 """What a code step's code takes in, read from its syntax tree: the names it gets from
 ``inp['files']`` and ``inp['facts']``, and the files it opens by name. A name in a comment,
-a docstring, a message or the result it returns is not one it takes in."""
+a docstring, a message, a call that does not open it or the result it returns is not one
+it takes in."""
 from __future__ import annotations
 
 import ast
@@ -11,18 +12,29 @@ from functools import lru_cache
 _COLLECTIONS = {"files": "file", "facts": "fact"}
 #: The dict methods that take one name out of a collection.
 _ONE_NAME = ("get", "pop", "__getitem__", "__contains__")
+#: The dict methods that take everything out of a collection.
+_EVERY_NAME = ("values", "items")
+#: A call opens the file its string argument names when it is called ``open`` or its name
+#: starts with one of these (``openpyxl.load_workbook``, ``json.load``, ``pd.read_csv``,
+#: ``np.loadtxt``, ``Path.read_text``).
+_OPENERS = ("open", "load", "read")
+#: A path built from a string (``Path('a.txt')``) is opened when one of these is called on it.
+_PATH_TYPES = ("Path", "PurePath", "PosixPath")
 
 
 @dataclass(frozen=True)
 class CodeReads:
     """``named``: the ``(kind, name)`` pairs the code takes from its input by name.
-    ``whole``: the kinds whose collection it uses whole (iterated, passed on, read by a
-    computed name), so every declared name of that kind may reach it. ``opened``: the
-    string literals it passes to a call or joins into a path (``open('a.txt')``,
-    ``load_workbook('a.xlsx')``, ``Path('a.txt')``)."""
+    ``whole``: the kinds whose collection it reads whole (iterated, its values or items
+    taken, handed to a call), so every declared name of that kind reaches it.
+    ``opened``: the string literals it opens or loads (``open('a.txt')``,
+    ``load_workbook('a.xlsx')``, ``Path('a.txt').read_text()``). ``dynamic``: the kinds it
+    takes by a name computed at run time: which names those are cannot be told, so none
+    is counted."""
     named: frozenset[tuple[str, str]] = frozenset()
     whole: frozenset[str] = frozenset()
     opened: frozenset[str] = frozenset()
+    dynamic: frozenset[str] = frozenset()
 
     def takes(self, kind: str, name: str) -> bool:
         """Whether the code takes in the ``kind`` (``fact`` or ``file``) called ``name``."""
@@ -35,6 +47,7 @@ class _Found:
     named: set[tuple[str, str]] = field(default_factory=set)
     whole: set[str] = field(default_factory=set)
     opened: set[str] = field(default_factory=set)
+    dynamic: set[str] = field(default_factory=set)
 
 
 def _text(node: ast.AST | None) -> str | None:
@@ -71,6 +84,36 @@ def _is_input(node: ast.AST, inputs: set[str]) -> bool:
     return isinstance(node, ast.Name) and node.id in inputs
 
 
+def _called(node: ast.Call) -> str:
+    func = node.func
+    return func.id if isinstance(func, ast.Name) else func.attr if isinstance(
+        func, ast.Attribute) else ""
+
+
+def _opens(name: str) -> bool:
+    return name == "open" or name.startswith(_OPENERS[1:])
+
+
+def _input_names(tree: ast.AST) -> set[str]:
+    """`_inputs`, with every name the input is given on the way: a name assigned it
+    (``data = inp``) and the parameter of a function of this code it is passed to."""
+    names = _inputs(tree)
+    functions = {fn.name: fn for fn in ast.walk(tree)
+                 if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef))}
+    for _ in range(4):
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Assign) and len(node.targets) == 1 \
+                    and isinstance(node.targets[0], ast.Name) and _is_input(node.value, names):
+                names.add(node.targets[0].id)
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) \
+                    and node.func.id in functions:
+                params = functions[node.func.id].args.args
+                for index, arg in enumerate(node.args):
+                    if _is_input(arg, names) and index < len(params):
+                        names.add(params[index].arg)
+    return names
+
+
 @lru_cache(maxsize=256)
 def code_reads(code: str) -> CodeReads | None:
     """What ``code`` takes in (`CodeReads`); None when it is not Python that parses (its
@@ -80,7 +123,9 @@ def code_reads(code: str) -> CodeReads | None:
     except (SyntaxError, ValueError):
         return None
     parents = {child: parent for parent in ast.walk(tree) for child in ast.iter_child_nodes(parent)}
-    inputs = _inputs(tree)
+    inputs = _input_names(tree)
+    functions = {fn.name for fn in ast.walk(tree)
+                 if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef))}
     aliases: dict[str, str] = {}
     for _ in range(2):  # a name assigned a name assigned a collection
         for node in ast.walk(tree):
@@ -98,15 +143,43 @@ def code_reads(code: str) -> CodeReads | None:
         if kind:
             _use(found, kind, node, parent, parents)
         elif _is_input(node, inputs) and _collection(parent, inputs, aliases) is None \
-                and not _one_key(node, parent, parents):
-            found.whole.update(_COLLECTIONS.values())  # the whole input, passed on or dumped
+                and not _one_key(node, parent, parents) \
+                and not _handed_on(node, parent, functions):
+            if isinstance(parent, ast.Call) and node in (
+                    *parent.args, *(k.value for k in parent.keywords)):
+                # Handed whole to a call (``json.dumps(inp)``): all of it is read.
+                found.whole.update(_COLLECTIONS.values())
+            else:
+                found.dynamic.update(_COLLECTIONS.values())  # by a key computed at run time
         if isinstance(node, ast.Call):
-            for arg in (*node.args, *(k.value for k in node.keywords)):
-                if _text(arg) is not None:
-                    found.opened.add(arg.value)
-        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
-            found.opened.update(t for t in (_text(node.left), _text(node.right)) if t is not None)
-    return CodeReads(frozenset(found.named), frozenset(found.whole), frozenset(found.opened))
+            _opened(found, node)
+    return CodeReads(frozenset(found.named), frozenset(found.whole), frozenset(found.opened),
+                     frozenset(found.dynamic))
+
+
+def _handed_on(node: ast.AST, parent: ast.AST | None, functions: set[str]) -> bool:
+    """Whether ``node`` (the input) is only given another name here: assigned to a name,
+    or passed to a function of this code (`_input_names` follows both)."""
+    if isinstance(parent, ast.Assign) and parent.value is node and len(parent.targets) == 1 \
+            and isinstance(parent.targets[0], ast.Name):
+        return True
+    return isinstance(parent, ast.Call) and node in parent.args \
+        and isinstance(parent.func, ast.Name) and parent.func.id in functions
+
+
+def _opened(found: _Found, call: ast.Call) -> None:
+    """Record the string literals ``call`` opens: the arguments of an opening call
+    (`_OPENERS`), and the string a path is built from when an opening method is called on
+    it (``Path('a.txt').read_text()``, ``Path('a.txt').open()``)."""
+    name = _called(call)
+    if not _opens(name):
+        return
+    for arg in (*call.args, *(k.value for k in call.keywords)):
+        if _text(arg) is not None:
+            found.opened.add(arg.value)
+    target = call.func.value if isinstance(call.func, ast.Attribute) else None
+    if isinstance(target, ast.Call) and _called(target) in _PATH_TYPES:
+        found.opened.update(t for t in map(_text, target.args) if t is not None)
 
 
 def _one_key(node: ast.AST, parent: ast.AST | None, parents: dict[ast.AST, ast.AST]) -> bool:
@@ -126,7 +199,7 @@ def _one_key(node: ast.AST, parent: ast.AST | None, parents: dict[ast.AST, ast.A
 def _use(found: _Found, kind: str, node: ast.AST, parent: ast.AST | None,
          parents: dict[ast.AST, ast.AST]) -> None:
     """Record how a collection of ``kind`` is used where ``node`` stands: one name taken
-    out of it, or the whole of it."""
+    out of it, the whole of it, or a name computed at run time."""
     if isinstance(parent, ast.BoolOp) and isinstance(parent.op, ast.Or) \
             and parent.values[0] is node:
         return  # ``inp.get('files') or {}``: judged where the whole expression stands
@@ -135,21 +208,35 @@ def _use(found: _Found, kind: str, node: ast.AST, parent: ast.AST | None,
         return  # a name for it: judged where the name is used
     if isinstance(parent, ast.Subscript) and parent.value is node:
         name = _text(parent.slice)
-        if name is not None:
-            if isinstance(parent.ctx, ast.Load):
-                found.named.add((kind, name))
-            return
-    if isinstance(parent, ast.Attribute) and parent.value is node and parent.attr in _ONE_NAME:
+        if name is not None and isinstance(parent.ctx, ast.Load):
+            found.named.add((kind, name))
+        elif name is None:
+            found.dynamic.add(kind)
+        return
+    if isinstance(parent, ast.Attribute) and parent.value is node:
         call = parents.get(parent)
-        if isinstance(call, ast.Call) and call.func is parent and call.args:
+        called = isinstance(call, ast.Call) and call.func is parent
+        if called and parent.attr in _EVERY_NAME:
+            found.whole.add(kind)
+        elif called and parent.attr in _ONE_NAME and call.args:
             name = _text(call.args[0])
             if name is not None:
                 found.named.add((kind, name))
-                return
+            else:
+                found.dynamic.add(kind)
+        return  # another method (``keys``, ``update``) reads no value
     if isinstance(parent, ast.Compare) and node in parent.comparators \
             and all(isinstance(op, (ast.In, ast.NotIn)) for op in parent.ops):
         name = _text(parent.left)
         if name is not None:
             found.named.add((kind, name))
-            return
-    found.whole.add(kind)
+        else:
+            found.dynamic.add(kind)
+        return
+    if isinstance(parent, (ast.For, ast.comprehension)) and parent.iter is node:
+        found.whole.add(kind)  # every name of it, one after another
+        return
+    if isinstance(parent, ast.Call) and node in (*parent.args, *(k.value for k in parent.keywords)):
+        found.whole.add(kind)  # handed whole to a call (``json.dumps``, ``dict``, ``str``)
+        return
+    found.dynamic.add(kind)

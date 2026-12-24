@@ -670,8 +670,9 @@ def _new_input_issues(state: Mapping[str, Any], bundle: Sequence[dict[str, Any]]
     """The input issues (`validate.agent_input_issues`, V15: an input not there on every
     path, a prompt naming a file its step cannot read) ``bundle`` adds to ``state``: an
     attempt refuses on them, so an example that has one is not shown as one this graph
-    takes. Nothing when the bundle does not apply here (its own check says so)."""
-    from refactory_dsh.nn.graph import Graph
+    takes. A bundle this check cannot apply or read is an issue too, said as it failed:
+    the example is not shown on the strength of a check that did not run."""
+    from refactory_dsh.nn.graph import Graph, GraphError
     from refactory_dsh.nn.validate import agent_input_issues
 
     def read(found: Mapping[str, Any]) -> tuple[Graph, dict[str, Any]]:
@@ -681,11 +682,11 @@ def _new_input_issues(state: Mapping[str, Any], bundle: Sequence[dict[str, Any]]
     try:
         after = nn_edits.apply_many(bundle, state)
         old, new = read(state), read(after)
-        before = {str(issue) for issue in agent_input_issues(*old, resolve_calls=False)}
-        return [str(issue) for issue in agent_input_issues(*new, resolve_calls=False, baseline=old)
-                if str(issue) not in before]
-    except Exception:  # noqa: BLE001 - not this check's to judge
-        return []
+    except (nn_edits.EditError, GraphError) as exc:
+        return [f"the example does not apply here: {exc}"]
+    before = {str(issue) for issue in agent_input_issues(*old, resolve_calls=False)}
+    return [str(issue) for issue in agent_input_issues(*new, resolve_calls=False, baseline=old)
+            if str(issue) not in before]
 
 
 #: How a core operator's refusal names the edit that replaces the step (`core_ops`).

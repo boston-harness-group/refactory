@@ -51,14 +51,13 @@ def _pre_loop_line(edit: dict, state: dict) -> str | None:
         raise _Refused(f"node {edit['id']!r} already exists")
     _loop_cap(edit)
     back = _back_to(graph, edit, node)
-    # Refuse sending work back to a deterministic op — it will produce the same
-    # output with the same inputs, so the loop does nothing.  Covers both
-    # default back_to (step == back_to) and explicit back_to.
-    if back.kind == "op" and not _is_code(back):
-        who = f"step {back.id!r}" if back.id == node.id else f"'back_to' {back.id!r}"
-        raise _Refused(f"{who} is a deterministic op: {'looping' if back.id == node.id else 'sending work back to'} "
-                       "it would produce the same output again; "
-                       f"{'loop' if back.id == node.id else 'send back to'} a model step instead")
+    # A code step runs the same code on the same input and takes no send-back reason,
+    # so sent back to it makes the same output again: the loop does nothing. Another
+    # op is an arbitrary call (a timed evaluation, a model call) and may answer anew.
+    if back.kind == "op" and _is_code(back):
+        raise _Refused(f"step {back.id!r} is a code step: run again on the same input it "
+                       "makes the same output, so looping it changes nothing; loop a "
+                       "model step instead")
     if back.id != node.id:
         _loop_cycle_valid(edit, state)
     return None

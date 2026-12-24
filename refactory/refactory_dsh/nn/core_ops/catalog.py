@@ -490,6 +490,32 @@ def _name_in_code(name: str, code: str, kind: str = "file") -> bool:
     return found is not None and found.takes(kind, name)
 
 
+def _dynamic_note(state: Mapping[str, Any], node_id: str) -> str:
+    """For a refusal: the code steps that declare an output of ``node_id`` but take their
+    input by a computed name or hand it on whole, so what they read cannot be told."""
+    from refactory_dsh.nn.validate import consumed
+    from .code_reads import code_reads
+    from .insert import _code_text
+
+    graph = _edits()._graph(state)
+    node = graph.nodes.get(node_id)
+    if node is None:
+        return ""
+    outputs = {("fact", n) for n in node.produces} | {("file", n) for n in node.writes}
+    values = {name: entry.get("value") for name, entry in (state.get("knobs") or {}).items()}
+    found = []
+    for other in graph.nodes.values():
+        code = _code_text(other, state) if other.id != node_id else None
+        reads = code_reads(code) if code is not None else None
+        if reads is not None and any(kind in reads.dynamic
+                                     for kind, _name in consumed(other, values) & outputs):
+            found.append(other.id)
+    if not found:
+        return ""
+    return (f"; code step {', '.join(sorted(found))} declares it but takes its input by a "
+            "computed name, which is not counted as a read: name the input in the code")
+
+
 def unread_new_steps(before: Mapping[str, Any], after: Mapping[str, Any]) -> list[str]:
     """The steps ``after`` adds to ``before`` whose outputs no step takes in. A step at the
     end of the run or of a pass writing names of its own is read by nothing, since a Task
@@ -508,21 +534,17 @@ def unread_new_steps(before: Mapping[str, Any], after: Mapping[str, Any]) -> lis
             and not _outputs_read(after, node_id)]
 
 
-#: The edits whose new steps must have a reader: the core operators and ``add_node``.
-_JUDGED_OPS = (*CORE_OPS, "add_node")
-
-
 def idle_new_steps(before: Mapping[str, Any], after: Mapping[str, Any]) -> dict[str, str]:
     """The steps ``after`` adds to ``before`` that change no result though they are not
     unread in the sense of `unread_new_steps`, each with why: a step that makes no output
-    at all, and one that only writes names a step of ``before`` already wrote while no
+    at all, and one that only writes names another step of ``after`` makes too while no
     step after it takes them in and its pass's Task may score none of them (`_scored`).
-    (The no-op step that ends a pass after a loop's gate, `loops.LOOP_END_CALL`, is the
-    system's own.)"""
+    A step that takes another's place (a merge, a split, a take-over: the names are its
+    alone in ``after``) is not one of these. (The no-op step that ends a pass after a
+    loop's gate, `loops.LOOP_END_CALL`, is the system's own.)"""
     from refactory_dsh.nn.loops import LOOP_END_CALL
 
     old_graph = _edits()._graph(before)
-    made = set().union(set(), *(_outputs(node) for node in old_graph.nodes.values()))
     graph = _edits()._graph(after)
     out: dict[str, str] = {}
     for node_id in sorted(set(graph.nodes) - set(old_graph.nodes)):
@@ -535,6 +557,8 @@ def idle_new_steps(before: Mapping[str, Any], after: Mapping[str, Any]) -> dict[
                             "'produces'), so it changes no result; give it an output a "
                             "later step reads")
             continue
+        made = set().union(set(), *(_outputs(other) for other in graph.nodes.values()
+                                    if other.id != node_id and other.id in old_graph.nodes))
         if not outputs <= made:
             continue  # it makes a name of its own: `unread_new_steps` judges it
         later = _downstream(graph, node_id, reloops=True) - {node_id}
@@ -570,11 +594,10 @@ def unread_by_bundle(parent: Mapping[str, Any], states: Sequence[Mapping[str, An
     the state after ``edits[i]``, and only the last state counts, so a reader a later edit
     of the bundle adds is one (`unread_new_steps`). When an edit of the bundle removed the
     last reader, the refusal names that edit; otherwise it names where the step's output
-    could go. A core operator's step and a node ``add_node`` adds whole are held to it
-    (`_JUDGED_OPS`). An ``add_node`` node is also refused when it makes no output, or only
-    overwrites names nothing after it reads (`idle_new_steps`); a core operator's step
-    that writes another's names is judged where it is built (a take-over, a fallback, a
-    merge)."""
+    could go. Every new agent or op step is held to it, whichever edit added it (a core
+    operator, or a node object written out whole: ``add_node``, ``insert_after``,
+    ``insert_before``, ``wrap``, ``parallel``, ...), and is also refused when it makes no
+    output, or only overwrites names nothing after it reads (`idle_new_steps`)."""
     if not states:
         return None
 
@@ -587,11 +610,10 @@ def unread_by_bundle(parent: Mapping[str, Any], states: Sequence[Mapping[str, An
         edit = made_by(node_id)
         last = max((i for i, state in enumerate(states[:-1]) if _outputs_read(state, node_id)),
                    default=None)
-        if last is None and edit.get("op") not in _JUDGED_OPS:
-            continue  # another written-out form: its node's reads and writes are as written
         if last is None:
             return (f"nothing reads the output of new step {node_id!r}, so it changes no "
-                    f"result ({_reader_hint(states[-1], node_id, edit, parent)})")
+                    f"result ({_reader_hint(states[-1], node_id, edit, parent)})"
+                    + _dynamic_note(states[-1], node_id))
         removed = last + 1
         edit = edits[removed]
         lost = sorted(set().union(*_outputs_read(states[last], node_id).values()))
@@ -602,9 +624,8 @@ def unread_by_bundle(parent: Mapping[str, Any], states: Sequence[Mapping[str, An
         return (f"edit {removed + 1} ({named}{how}) removes {what}, the only read of the "
                 f"output of new step {node_id!r} (by {readers}); patch the text so it keeps "
                 f"{what}, or keep the slot")
-    for node_id, why in idle_new_steps(parent, states[-1]).items():
-        if made_by(node_id).get("op") == "add_node":
-            return why
+    for why in idle_new_steps(parent, states[-1]).values():
+        return why
     return None
 
 

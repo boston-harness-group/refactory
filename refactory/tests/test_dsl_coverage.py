@@ -135,8 +135,8 @@ EXAMPLES: dict[tuple[str, str], tuple[str, Any, Callable[[Graph, Graph], bool]]]
         fg.op("deep_b", writes=("deep_b.txt",)).to_state()]},
         lambda p, c: _kinds(c, "fork") == 2),
     ("composition", "loop inside a fork branch"): ("fuzz_fork_join", {
-        "op": "loop", "target": "left", "gate": _gate("left_check")},
-        lambda p, c: any(e.source == "left_check" and e.target == "left" for e in c.edges)),
+        "op": "loop", "target": "right_a", "gate": _gate("right_check")},
+        lambda p, c: any(e.source == "right_check" and e.target == "right_a" for e in c.edges)),
     ("composition", "loop inside a data pass"): ("fuzz_data_pass", {
         "op": "loop", "target": "solve", "gate": _gate("solve_check")},
         lambda p, c: "solve_check" in c.data_body("items")),

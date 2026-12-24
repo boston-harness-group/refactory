@@ -167,7 +167,8 @@ def _expand_route(edit: dict, state: dict) -> list[dict]:
                   [{"op": "add_node", "node": gate, "position": {"after": anchor.id}}])
     build.add([{"op": "remove_edge", "source": gate_id, "target": succ, "condition": None}])
     new_facts: list[str] = []
-    new_files: list[str] = []
+    # Each new way's extra files, with where they are wired: after which step, to what.
+    way_files: dict[str, tuple[list[str], str, str | None]] = {}
     for label, target in routes.items():
         if isinstance(target, str):
             # Into the step's own collect step, when it has one (`_head`).
@@ -206,11 +207,22 @@ def _expand_route(edit: dict, state: dict) -> list[dict]:
             pass  # it writes the taken step's names, which the steps after the rejoin read
         elif spec.get("to") is not None:
             # Where its 'to' says, as an inserted step's (`_place_all`).
-            _place_all(build, _new_facts(nodes), after=node_id, to=spec["to"], guarded=True,
-                       files=_new_files(nodes))
+            _place_all(build, _new_facts(nodes), after=node_id, to=spec["to"], guarded=True)
+            way_files[label] = (_new_files(nodes), node_id, spec["to"])
         else:
             new_facts += _new_facts(nodes)
-            new_files += _new_files(nodes)
+            way_files[label] = (_new_files(nodes), succ, None)
+    # A step after the route must read a way's file on every run, and a way that does
+    # not write it leaves it missing there: refused here, naming the file and those ways.
+    for label, (files, _after, _to) in way_files.items():
+        for name in files:
+            without = [other for other in routes if name not in way_files.get(other, ((),))[0]]
+            if without:
+                raise _Refused(
+                    f"way {label!r} writes {name!r}, which the way(s) "
+                    f"{', '.join(repr(w) for w in without)} do not write: a step after the "
+                    "route cannot be told to read a file only some ways leave; have every "
+                    "way write it, or hand it on in the step's reply")
     for fact in new_facts:
         try:
             readers = _readers_from(build.graph, succ, build.state)
@@ -226,7 +238,10 @@ def _expand_route(edit: dict, state: dict) -> list[dict]:
                 "route to an existing step instead, or add the route before the "
                 "edit that closed the cycle") from exc
         build.add(_place(build.state, fact, readers=readers, guarded=True))
-    if new_files:
-        # The way leads to ``succ``: it is the step the file feeds.
-        placement._wire_files(build, new_files, after=succ, inclusive=True)
+    for files, after, to in way_files.values():
+        if files and to is None:
+            # The way leads to ``succ``: it is the step the file feeds.
+            placement._wire_files(build, files, after=after, inclusive=True)
+        elif files:
+            placement._wire_files(build, files, after=after, to=to)
     return build.steps

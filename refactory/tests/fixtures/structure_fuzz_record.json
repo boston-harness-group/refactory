@@ -384,9 +384,7 @@
           "knobs": [],
           "max_iterations": 1,
           "notes": "",
-          "produces": [
-            "ship_c3_fact"
-          ],
+          "produces": [],
           "prompt_template": "",
           "reads": [
             "final.txt"
@@ -398,59 +396,45 @@
           "score_effect": "affects",
           "tools": [],
           "writes": [
-            "ship_c3.txt"
+            "final.txt"
           ]
         },
         "op": "insert_after",
         "target": "finalize"
       },
       "seed_name": "fuzz_draft_review",
-      "state_id": "0219c0338cd1",
+      "state_id": "30a366972e9d",
       "step": 5
     },
     {
-      "decision": "refused",
+      "decision": "accepted",
       "edit": {
-        "node": {
-          "id": "pfork4",
-          "kind": "fork",
-          "targets": [
-            "ship_c3",
-            "ship"
-          ]
-        },
-        "op": "add_node",
-        "position": {
-          "after": "ship_c3"
-        }
+        "after": "review_new",
+        "kind": "code",
+        "op": "insert",
+        "sees": [
+          "task",
+          "brief"
+        ],
+        "takes_over": "intake"
       },
-      "reason_codes": [
-        "V10",
-        "V16"
-      ],
-      "reasons": [
-        "V10: cycle through 'ship_c3' avoids every gate; route every cycle through a gate with a bounded retry transition",
-        "V16 [pfork4]: a fork's one unconditional out-edge leads to its join, where its branches meet; this fork leads to 'ship', which is not a join"
-      ],
       "seed_name": "fuzz_draft_review",
+      "state_id": "3c4738b53c64",
       "step": 6
     },
     {
       "decision": "refused",
       "edit": {
-        "after": "ship_c3",
+        "after": "review_new_next",
         "kind": "agent",
         "op": "insert",
-        "sees": [
-          "draft.txt",
-          "intake"
-        ]
+        "takes_over": "finalize"
       },
       "reason_codes": [
-        "E-unread"
+        "E-precondition"
       ],
       "reasons": [
-        "E-unread: nothing reads the output of new step 'ship_c3_next', so it changes no result (give it 'takes_over': finalize)"
+        "E-precondition: 'finalize' does not run before the new step on every path to it (missing on the intake --> draft path; \"after\" one of [finalize, ship, ship_c3] would reach it); 'takes_over' names a step every run passes before the new one (not a step after it, on a sibling branch or on a branch a route can skip)"
       ],
       "seed_name": "fuzz_draft_review",
       "step": 7
@@ -607,18 +591,14 @@
     {
       "decision": "refused",
       "edit": {
-        "name": "k7",
-        "op": "add_knob",
-        "spec": {
-          "default": "x",
-          "kind": "str"
-        }
+        "fork": "describe_check_judge",
+        "op": "serialize"
       },
       "reason_codes": [
-        "V7"
+        "E-precondition"
       ],
       "reasons": [
-        "V7 [k7]: knob is declared but no node consumes it, so moving it cannot change the run"
+        "E-precondition: 'describe_check_judge' is a agent, not a fork"
       ],
       "seed_name": "fuzz_file_output",
       "step": 6
@@ -626,15 +606,14 @@
     {
       "decision": "refused",
       "edit": {
-        "op": "remove_edge",
-        "source": "describe_check_judge",
-        "target": "intake"
+        "op": "fallback",
+        "step": "ship"
       },
       "reason_codes": [
-        "E-edge"
+        "E-precondition"
       ],
       "reasons": [
-        "E-edge: no edge 'describe_check_judge' -> 'intake' to remove"
+        "E-precondition: 'ship' runs outside any per-item pass; a fallback answers for a step that runs once per item"
       ],
       "seed_name": "fuzz_file_output",
       "step": 7
@@ -1102,21 +1081,21 @@
           "id": "op1",
           "kind": "op",
           "produces": [
-            "op1_fact"
+            "label"
           ],
           "reads": [
             "escalation.txt",
             "label.txt"
           ],
           "writes": [
-            "op1.txt"
+            "label.txt"
           ]
         },
         "op": "wrap",
         "target": "classify"
       },
       "seed_name": "fuzz_multi_terminal",
-      "state_id": "cc73ae0e1dd5",
+      "state_id": "ba03d6c28215",
       "step": 2
     },
     {
@@ -1154,56 +1133,67 @@
       "step": 4
     },
     {
-      "decision": "accepted",
+      "decision": "refused",
       "edit": {
         "new_id": "accept_d2",
         "op": "duplicate",
         "target": "accept"
       },
+      "reason_codes": [
+        "E-unread"
+      ],
+      "reasons": [
+        "E-unread: new step 'accept_d2' only writes accepted, answer.txt, which an earlier step already makes and no step after it reads, so it changes no result; put it before a step that reads them, or use 'insert' with 'takes_over'"
+      ],
       "seed_name": "fuzz_multi_terminal",
-      "state_id": "d28af86f0ea9",
       "step": 5
     },
     {
-      "decision": "accepted",
+      "decision": "refused",
       "edit": {
         "node": {
           "blocking": true,
-          "call": "structure_fuzz_graphs:step",
+          "call": "",
           "evaluator": "",
-          "id": "accept_d2_c3",
-          "kind": "op",
+          "id": "classify_c3",
+          "kind": "agent",
           "knobs": [],
           "max_iterations": 1,
           "notes": "",
           "produces": [
-            "accept_d2_c3_fact"
+            "label"
           ],
-          "prompt_template": "",
-          "reads": [
-            "label.txt"
-          ],
-          "role": "ceo",
+          "prompt_template": "New ask for classify_c3: {{accepted}}",
+          "reads": [],
+          "role": "solver",
           "score_effect": "affects",
+          "system_prompt_template": "You are copy classify_c3.",
+          "timeout_s": 60,
+          "tool_policy": "none",
           "tools": [],
           "writes": [
-            "accept_d2_c3.txt"
+            "classify_c3.txt"
           ]
         },
         "op": "insert_before",
-        "target": "classify"
+        "target": "escalate"
       },
+      "reason_codes": [
+        "V15"
+      ],
+      "reasons": [
+        "V15 [classify_c3]: needs {{accepted}}, which some path to it does not produce first; an agent's inputs are required (a data pass's own files and facts stay inside its pass). A fact the runtime re-derives before each dispatch belongs in the node's feedback_keys, and an optional one goes inside {% if name %}...{% endif %}"
+      ],
       "seed_name": "fuzz_multi_terminal",
-      "state_id": "b068310aaceb",
       "step": 6
     },
     {
       "decision": "refused",
       "edit": {
-        "condition": "revise",
+        "condition": "proceed",
         "op": "add_edge",
         "source": "op1",
-        "target": "accept_d2"
+        "target": "route"
       },
       "reason_codes": [
         "V4"
@@ -1750,17 +1740,22 @@
     {
       "decision": "refused",
       "edit": {
-        "copies": 2,
-        "op": "parallelize",
-        "steps": [
-          "compare"
-        ]
+        "after": "finish",
+        "judge": "agent",
+        "op": "route",
+        "to": {
+          "other": {
+            "kind": "agent",
+            "text": "Use {{decide_prompt}} here."
+          },
+          "proceed": "finish"
+        }
       },
       "reason_codes": [
-        "E-unread"
+        "E-precondition"
       ],
       "reasons": [
-        "E-unread: nothing reads the output of new step 'compare_copy1', so it changes no result (rewire a later step to see it, in the same edits)"
+        "E-precondition: 'finish' is the last step of its pass or run; route after a step that has a next step"
       ],
       "seed_name": "livemath_skill_graph",
       "step": 4
@@ -1768,43 +1763,98 @@
     {
       "decision": "refused",
       "edit": {
-        "name": "k5",
-        "op": "add_knob",
-        "spec": {
-          "default": "x",
-          "kind": "str"
-        }
+        "branches": [
+          {
+            "call": "structure_fuzz_graphs:step",
+            "id": "op4",
+            "kind": "op",
+            "produces": [
+              "op4_fact"
+            ],
+            "reads": [
+              "current_item.json"
+            ],
+            "required_reads": [
+              "current_item.json"
+            ],
+            "writes": [
+              "op4.txt"
+            ]
+          },
+          {
+            "call": "structure_fuzz_graphs:step",
+            "id": "op5",
+            "kind": "op",
+            "produces": [
+              "decide_prompt"
+            ],
+            "reads": [],
+            "writes": [
+              "precision_notes.txt"
+            ]
+          },
+          {
+            "id": "agent6",
+            "kind": "agent",
+            "produces": [
+              "agent6_fact"
+            ],
+            "prompt_template": "Think about {{item_scores}}",
+            "reads": [
+              "compare_notes.txt"
+            ],
+            "role": "solver",
+            "system_prompt_template": "You are agent6.",
+            "tool_policy": null,
+            "writes": [
+              "agent6.txt"
+            ]
+          }
+        ],
+        "op": "parallel",
+        "target": "compare"
       },
       "reason_codes": [
-        "V7"
+        "E-new-node-tools"
       ],
       "reasons": [
-        "V7 [k5]: knob is declared but no node consumes it, so moving it cannot change the run"
+        "E-new-node-tools: new agent node 'agent6' would run with tools outside a sealed workspace; list them in 'tools' (a 'scratch' workspace, no tool_policy), or give it none"
       ],
       "seed_name": "livemath_skill_graph",
       "step": 5
     },
     {
-      "decision": "accepted",
+      "decision": "refused",
       "edit": {
-        "fork": "step_fork",
+        "after": "decide_prompt",
         "kind": "agent",
-        "op": "branch"
+        "op": "insert",
+        "takes_over": "step_fork"
       },
+      "reason_codes": [
+        "E-precondition"
+      ],
+      "reasons": [
+        "E-precondition: 'step_fork' is a fork; only agent or op steps can be taken over"
+      ],
       "seed_name": "livemath_skill_graph",
-      "state_id": "7faf63ec29c9",
       "step": 6
     },
     {
-      "decision": "accepted",
+      "decision": "refused",
       "edit": {
-        "after": "step_join",
+        "after": "prepare",
         "kind": "agent",
         "op": "insert",
-        "takes_over": "compare"
+        "takes_over": "step_join"
       },
+      "reason_codes": [
+        "E-precondition"
+      ],
+      "reasons": [
+        "E-precondition: 'step_join' is a join; only agent or op steps can be taken over"
+      ],
       "seed_name": "livemath_skill_graph",
-      "state_id": "341c0218b6f5",
       "step": 7
     }
   ],

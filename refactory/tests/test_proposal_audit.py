@@ -262,50 +262,84 @@ def test_route_refuses_two_labels_to_same_step():
     assert any("cannot differ" in r or "both lead to" in r for r in reasons), reasons
 
 
-def test_loop_refuses_deterministic_op():
-    """The one-line loop refuses a deterministic op as the looped step."""
-    reasons = _refused("fuzz_dataflow", {
-        "op": "loop", "step": "clean", "judge": "agent", "text": "Is the work complete?"})
-    assert any("step 'clean' is a deterministic op: looping it" in r for r in reasons), reasons
+_CODE_STEP = {"op": "insert", "after": "draft", "kind": "code", "id": "tidy", "to": "review",
+              "produces": ["tidy"],
+              "text": "def main(inp):\n    return {'facts': {'tidy': inp['facts']['draft'].strip()}}"}
+
+
+def _with_code_step() -> tuple[dict, Candidate]:
+    seed_state = _seed_state("fuzz_draft_review")
+    parent = _attempt(seed_state, Candidate.from_state(seed_state), _CODE_STEP)
+    assert isinstance(parent, Candidate), parent
+    return seed_state, parent
+
+
+def test_loop_refuses_a_code_step():
+    """The one-line loop refuses a code step as the looped step: run again on the same
+    input, with no send-back reason, it makes the same output."""
+    seed_state, parent = _with_code_step()
+    out = _attempt(seed_state, parent, {"op": "loop", "step": "tidy", "judge": "agent",
+                                        "text": "Is the work complete?"})
+    assert isinstance(out, list), out
+    assert any("step 'tidy' is a code step" in r and "same output" in r for r in out), out
 
 
 _FN_GATE = {"id": "again", "kind": "gate", "gate_kind": "fn",
             "evaluator": "structure_fuzz_graphs:proceed", "max_iterations": 2}
 
 
-def test_written_out_loop_refuses_deterministic_op():
+def test_written_out_loop_refuses_a_code_step():
     """The written-out loop (a 'target' and a 'gate' node) sends work straight back to
-    its target: refused on a deterministic op, accepted on a model step."""
-    reasons = _refused("fuzz_dataflow", {"op": "loop", "target": "clean", "gate": _FN_GATE})
-    assert any("'clean' is a deterministic op" in r and "same output again" in r
-               for r in reasons), reasons
-    _applier, out = _ok("fuzz_dataflow", {"op": "loop", "target": "summarise", "gate": _FN_GATE})
-    assert ["again", "summarise", "reloop"] in [
-        [e.source, e.target, e.condition] for e in _graph(out).edges]
+    its target: refused on a code step, accepted on a model step and on another op."""
+    seed_state, parent = _with_code_step()
+    out = _attempt(seed_state, parent, {"op": "loop", "target": "tidy", "gate": _FN_GATE})
+    assert isinstance(out, list), out
+    assert any("'tidy' is a code step" in r and "same output" in r for r in out), out
+    for target in ("summarise", "clean"):
+        _applier, looped = _ok("fuzz_dataflow", {"op": "loop", "target": target,
+                                                 "gate": _FN_GATE})
+        assert ["again", target, "reloop"] in [
+            [e.source, e.target, e.condition] for e in _graph(looped).edges]
 
 
-def test_bare_edges_refuse_a_reloop_straight_back_to_a_deterministic_op():
+def test_bare_edges_refuse_a_reloop_straight_back_to_a_code_step():
     """The same loop entered edge by edge is refused at the send-back edge; one that
     re-runs a model step on its way back is not."""
-    state = sf.Applier(sf.seeds()["fuzz_dataflow"]).seed_state
+    _seed, parent = _with_code_step()
+    state = parent.state
+    review = next(e.target for e in _graph(parent).out_edges("tidy"))
     with on_graph_data():
         gated = nn_edits.apply_many([
             {"op": "add_node", "node": _FN_GATE, "position": {"detached": True}},
-            {"op": "remove_edge", "source": "clean", "target": "summarise"},
-            {"op": "add_edge", "source": "clean", "target": "again", "condition": None},
+            {"op": "remove_edge", "source": "tidy", "target": review},
+            {"op": "add_edge", "source": "tidy", "target": "again", "condition": None},
         ], state)
-        with pytest.raises(nn_edits.EditError, match="'clean' is a deterministic op"):
-            nn_edits.apply({"op": "add_edge", "source": "again", "target": "clean",
+        with pytest.raises(nn_edits.EditError, match="'tidy' is a code step"):
+            nn_edits.apply({"op": "add_edge", "source": "again", "target": "tidy",
                             "condition": "reloop"}, gated)
-        # load -> clean -> summarise -> gate, sent back to clean: summarise runs again.
         through = nn_edits.apply_many([
             {"op": "add_node", "node": _FN_GATE, "position": {"detached": True}},
-            {"op": "remove_edge", "source": "summarise", "target": "emit"},
-            {"op": "add_edge", "source": "summarise", "target": "again", "condition": None},
-            {"op": "add_edge", "source": "again", "target": "clean", "condition": "reloop"},
-            {"op": "add_edge", "source": "again", "target": "emit", "condition": "proceed"},
+            {"op": "remove_edge", "source": "review", "target": "finalize"},
+            {"op": "add_edge", "source": "review", "target": "again", "condition": None},
+            {"op": "add_edge", "source": "again", "target": "tidy", "condition": "reloop"},
+            {"op": "add_edge", "source": "again", "target": "finalize", "condition": "proceed"},
         ], state)
     assert "again" in through["graph"]["nodes"]
+
+
+def test_circle_packing_s_retry_gate_around_eval_is_accepted():
+    """The mode's own template: a gate that retries the evaluation op, which is an
+    arbitrary call (it spends budget and may answer differently), not a code step."""
+    from refactory_packages.circle_packing.mode import CirclePacking
+
+    mode = CirclePacking()
+    seed_state = mode.state_dict()
+    gate = next(n for n in mode.insertable() if n.id == "retry_gate").to_state()
+    out = _attempt(seed_state, Candidate.from_state(seed_state),
+                   {"op": "loop", "target": "eval", "gate": gate})
+    assert isinstance(out, Candidate), out
+    assert ["retry_gate", "eval", "reloop"] in [
+        [e.source, e.target, e.condition] for e in _graph(out).edges]
 
 
 def test_insert_refuses_current_item_json():
@@ -780,6 +814,9 @@ def _notes_read_by(sees: list[str], code: str) -> Candidate | list[str]:
     (["notes"], "def main(inp):\n    '''Uses inp['facts']['notes'].'''\n"
                 "    return {'facts': {'cs': 'x'}}"),
     (["notes.txt"], "def main(inp):\n    # notes.txt\n    return {'facts': {'cs': 'x'}}"),
+    (["notes.txt"], "def main(inp):\n    print('notes.txt')\n"
+                    "    return {'facts': {'cs': 'a'.replace('notes.txt', '')}}"),
+    (["notes"], "def main(inp):\n    data = inp\n    return {'facts': {'cs': 'x'}}"),
 ])
 def test_code_step_fact_filter(sees, code):
     """A code step's declared read counts only when its code takes it in, facts and files
@@ -807,29 +844,53 @@ def test_code_reads_from_the_syntax_tree():
     from refactory_dsh.nn.core_ops.code_reads import code_reads
 
     found = code_reads(
-        "import openpyxl\n"
+        "import openpyxl, os\n"
+        "from pathlib import Path\n"
         "def main(inp):\n"
         "    # ghost.txt\n"
         "    '''opens docs.txt'''\n"
-        "    files = inp['files']\n"
+        "    data = inp\n"
+        "    files = data['files']\n"
         "    a = files['a.txt']\n"
         "    b = inp['facts'].get('b')\n"
         "    wb = openpyxl.load_workbook('book.xlsx')\n"
+        "    text = Path('page.txt').read_text() + open('raw.txt').read()\n"
+        "    print('printed.txt', 'x'.replace('replaced.txt', ''), os.path.exists('there.txt'))\n"
         "    if 'c' in inp['facts']:\n"
         "        pass\n"
         "    return {'facts': {'out': a + str(b)}, 'files': {'written.md': 'see ghost.txt'}}\n")
     assert found is not None
     assert found.named == {("file", "a.txt"), ("fact", "b"), ("fact", "c")}
-    assert found.whole == frozenset()
+    assert found.whole == frozenset() and found.dynamic == frozenset()
+    assert found.opened == {"book.xlsx", "page.txt", "raw.txt"}
     assert found.takes("file", "book.xlsx") and not found.takes("fact", "book.xlsx")
-    for name in ("ghost.txt", "docs.txt", "written.md", "out"):
+    for name in ("ghost.txt", "docs.txt", "written.md", "out", "printed.txt", "replaced.txt",
+                 "there.txt"):
         assert not found.takes("file", name) and not found.takes("fact", name), name
-    whole = code_reads("def main(data):\n    return {'facts': {'n': len(data['files'])}}")
+    whole = code_reads("def main(data):\n    return {'facts': {'n': ' '.join(data['files'].values())}}")
     assert whole is not None and whole.whole == {"file"} and whole.takes("file", "any.txt")
     assert not whole.takes("fact", "any")
-    passed = code_reads("def main(inp):\n    return helper(inp)")
-    assert passed is not None and passed.whole == {"file", "fact"}
+    helper = code_reads("def main(inp):\n    return pick(inp)\n"
+                        "def pick(given):\n    return {'facts': {'n': given['facts']['m']}}")
+    assert helper is not None and helper.named == {("fact", "m")} and not helper.dynamic
+    dumped = code_reads("import json\ndef main(inp):\n    return {'facts': {'n': json.dumps(inp)}}")
+    assert dumped is not None and dumped.whole == {"file", "fact"}
+    for code in ("def main(inp):\n    key = 'n'\n    return {'facts': {'a': inp['facts'][key]}}",
+                 "def main(inp):\n    key = 'facts'\n    return {'facts': {'a': inp[key]['n']}}"):
+        computed = code_reads(code)
+        assert computed is not None and "fact" in computed.dynamic
+        assert not computed.takes("fact", "n")
     assert code_reads("def main(inp:\n") is None
+
+
+def test_a_computed_read_is_not_counted_and_the_refusal_says_so():
+    """A code step that takes its input by a computed name is not assumed to read
+    everything: the step it alone would read stays unread, and the refusal names it."""
+    out = _notes_read_by(["notes"], "def main(inp):\n    key = 'no' + 'tes'\n"
+                                    "    return {'facts': {'cs': inp['facts'][key]}}")
+    assert isinstance(out, list), out
+    assert any("E-unread" in r and "'notes'" in r and "code step cs declares it but takes its "
+               "input by a computed name" in r for r in out), out
 
 
 def _map_with(combine: dict | None) -> Candidate | list[str]:
@@ -875,6 +936,81 @@ def test_a_written_out_step_that_changes_nothing_is_refused(edit, why):
     nothing reads, changes no result."""
     reasons = _refused("fuzz_draft_review", edit)
     assert any(r.startswith("E-unread") and why in r and "'x'" in r for r in reasons), reasons
+
+
+_UNREAD = {**_RAW_STEP, "writes": ["x.txt"], "produces": ["x"]}
+_BESIDE = {"id": "y", "kind": "op", "call": "structure_fuzz_graphs:step",
+           "writes": ["y.txt"], "produces": ["y"]}
+
+
+@pytest.mark.parametrize("edit", [
+    {"op": "add_node", "position": {"after": "draft"}, "node": _UNREAD},
+    {"op": "insert_after", "target": "draft", "node": _UNREAD},
+    {"op": "insert_before", "target": "review", "node": _UNREAD},
+    {"op": "wrap", "target": "draft", "node": _UNREAD},
+    {"op": "parallel", "target": "draft", "branches": [_UNREAD, _BESIDE]},
+], ids=lambda edit: edit["op"])
+def test_a_new_step_nothing_reads_is_refused_whichever_edit_adds_it(edit):
+    """The unread rule judges the new step, not the edit that added it."""
+    reasons = _refused("fuzz_draft_review", edit)
+    assert any(r.startswith("E-unread: nothing reads the output of new step 'x'")
+               for r in reasons), reasons
+
+
+@pytest.mark.parametrize("edit", [
+    {"op": "insert_after", "target": "draft", "node": _RAW_STEP},
+    {"op": "insert_before", "target": "review", "node": _RAW_STEP},
+    {"op": "wrap", "target": "draft", "node": _RAW_STEP},
+], ids=lambda edit: edit["op"])
+def test_a_new_step_with_no_output_is_refused_whichever_edit_adds_it(edit):
+    reasons = _refused("fuzz_draft_review", edit)
+    assert any(r.startswith("E-unread") and "makes no output" in r for r in reasons), reasons
+
+
+def test_a_written_out_step_with_a_reader_is_accepted_through_each_edit():
+    """The same forms with a later step reading the new step's output are accepted."""
+    for edit in ({"op": "insert_after", "target": "draft", "node": _UNREAD},
+                 {"op": "insert_before", "target": "review", "node": _UNREAD},
+                 {"op": "wrap", "target": "draft", "node": _UNREAD}):
+        _applier, out = _ok("fuzz_draft_review", {"edits": [
+            edit, {"op": "rewire", "step": "review", "sees": ["draft", "x"]}]})
+        assert "x" in _graph(out).nodes
+
+
+def test_route_refuses_a_file_only_some_ways_write():
+    """A way's extra file is missing on the ways that do not write it: refused in the
+    operator, naming the file and those ways."""
+    side = {**_TOOLS, "id": "side", "text": "Side. Write side_log.md.", "writes": ["side_log.md"]}
+    for way in (side, {**side, "to": "finalize"}):
+        reasons = _refused("fuzz_draft_review", {
+            "op": "route", "after": "draft", "judge": "agent", "text": "Choose.",
+            "to": {"proceed": "review", "extra": way}})
+        assert any("way 'extra' writes 'side_log.md'" in r and "'proceed' do not write" in r
+                   for r in reasons), reasons
+        assert not any(r.startswith("V15") for r in reasons), reasons
+
+
+def test_wired_reads_are_not_duplicated():
+    """Two ways writing the same file give the step after the route one read of it; so
+    does a file named twice in one wiring."""
+    out, file, fed = _wiring_case("route")
+    assert list(_graph(out).nodes[fed].reads).count(file) == 1
+    from refactory_dsh.nn.core_ops.build import _Steps
+    from refactory_dsh.nn.core_ops.placement import _wire_files
+
+    build = _Steps(_seed_state("fuzz_draft_review"))
+    _wire_files(build, ["twice.md", "twice.md"], after="draft")
+    assert Graph.from_state(build.state["graph"]).nodes["review"].reads == ("twice.md",)
+
+
+def test_an_example_the_input_check_cannot_run_on_is_not_shown():
+    """The example check says why it could not run instead of passing the example."""
+    from refactory_dsh.optim.request import composition
+
+    seed_state = _seed_state("fuzz_draft_review")
+    assert composition._new_input_issues(seed_state, [_AUDIT]) == []
+    issues = composition._new_input_issues(seed_state, [{"op": "remove", "step": "no_such"}])
+    assert issues and "does not apply here" in issues[0], issues
 
 
 def test_a_written_out_step_rewriting_its_pass_s_result_is_accepted():

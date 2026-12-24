@@ -443,12 +443,8 @@ def _dispatch(ctx) -> dict:
 TARGET = {"op": "set_knob", "name": "target"}
 
 
-#: A second structural edit: a split of the counter's finish step.
-#: (loop of a deterministic op is now refused; use split for the graph-op tests.)
-JUDGE = {"op": "split", "step": "finish", "into": [
-    {"kind": "agent", "text": "Review the result."},
-    {"kind": "agent", "text": "Format the output."},
-]}
+#: A judge after the counter's last step: the structure the record tests follow.
+JUDGE = {"op": "loop", "step": "finish", "judge": "agent", "text": "Is the best right?"}
 
 
 def _apply_in(clone: Path, value: int | None = None, edit: dict | None = None) -> dict:
@@ -696,9 +692,8 @@ def test_ops_a_builder_applied_reach_the_installed_origin_and_an_edit_keeps_them
     assert origin["graph_ops"] == [first, second]
     assert set(first) >= {"op", "args", "ts"} and first["args"] == {"name": "target", "value": 5}
     assert first["made"]["knobs"] == {"target": 5}
-    assert second["made"]["nodes"] == ["finish_a", "finish_a_inputs", "finish_b",
-                                       "finish_b_inputs"], second["made"]
-    assert ["finish_a", "finish_b_inputs", None] in second["made"]["edges"], second["made"]
+    assert "finish_check" in second["made"]["nodes"]
+    assert ["finish_check", "finish", "reloop"] in second["made"]["edges"]
 
     # The edit sets the target again: the ops recorded before are checked against the
     # delivered code too, so the first (target 5) is no longer carried; the judge is.
