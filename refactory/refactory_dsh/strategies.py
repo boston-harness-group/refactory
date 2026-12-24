@@ -835,6 +835,8 @@ class StructureStep(Loop):
     _variants: int = 3
     _removals: int = 1
     _memory_from: list[str] = []
+    #: The structural changes of the ``memory_from`` runs, shown beside this run's own.
+    _memory_entries: list[dict[str, Any]] = []
 
     def configure(self, *, model: Any = None, model_name: str = "",
                   provider: str = "auto", **options: Any) -> None:
@@ -848,6 +850,10 @@ class StructureStep(Loop):
                 f"({self._variants})")
         raw = options.get("memory_from", "")
         self._memory_from = [p.strip() for p in str(raw).split(",") if p.strip()] if raw else []
+        # Read here, when the strategy is configured, so a missing folder or a journal
+        # that cannot be read stops the run before it spends anything.
+        from refactory_dsh.history import structural_history_from_paths
+        self._memory_entries = structural_history_from_paths(self._memory_from)
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
@@ -907,6 +913,7 @@ class StructureStep(Loop):
         """Up to ``wanted`` candidates of one phase, one slot at a time. Each slot is one
         ``install`` (its own bounded retries and repairs); a slot that yields nothing
         ends the phase, so a stubborn proposer cannot spend the other phase's calls."""
+        from refactory_dsh.loop.propose import record_refusals
         from refactory_dsh.optim.structure_check import candidate_kind
 
         self.structure_step = phase
@@ -918,7 +925,9 @@ class StructureStep(Loop):
                 self._addition_purpose(kept_kinds) if phase == "addition"
                 else self._REMOVAL_PURPOSE)}
             self._editing_parent = seed.id
+            before = len(self.rejections)
             got = self.install(run, self.propose(run, [seed], 1), [seed])
+            record_refusals(self, before)
             if not got:
                 break
             candidate = got[0]

@@ -266,27 +266,89 @@ def prior_summaries(root: Path, *, limit: int = 3, exclude: Path | None = None) 
     return [archive.summary() for archive in find_runs(root, limit=limit, exclude=exclude)]
 
 
-def structural_history_from_paths(paths: Sequence[str | Path]) -> list[dict[str, Any]]:
-    """Load structural history from explicit campaign cycle folders (memory_from).
-
-    Each path should be a run directory with a report.json.  Returns structural
-    candidate entries in the same format as the within-run memory."""
-    entries: list[dict[str, Any]] = []
+def memory_paths(paths: Sequence[str | Path]) -> list[Path]:
+    """The ``memory_from`` run folders, each checked to be a folder holding a
+    ``journal.jsonl``: a missing one is an error (``FileNotFoundError``), never skipped."""
+    found = []
     for raw_path in paths:
         path = Path(raw_path)
-        report_path = path / REPORT
-        if not report_path.exists():
-            continue
-        try:
-            report = json.loads(report_path.read_text())
-        except (json.JSONDecodeError, OSError):
-            continue
-        if not isinstance(report, dict):
-            continue
-        archive = _from_report(path, report, limit=DEFAULT_LIMIT)
-        for entry in archive._structural_history():
-            entries.append(entry)
+        if not path.is_dir():
+            raise FileNotFoundError(
+                f"memory_from path does not exist or is not a directory: {path}")
+        if not (path / "journal.jsonl").is_file():
+            raise FileNotFoundError(
+                f"memory_from path has no journal.jsonl: {path}")
+        found.append(path)
+    return found
+
+
+def structural_history_from_paths(paths: Sequence[str | Path]) -> list[dict[str, Any]]:
+    """The structural changes earlier runs tried, from explicit run folders
+    (``memory_from``): `optim.structure_memory.structural_entries` of each folder's
+    ``journal.jsonl``, each entry naming its folder under ``run`` (item ids as
+    journaled: `structure_memory.key_val_items` before a proposer sees them). A missing folder or
+    journal (`memory_paths`) and a journal line that is not a JSON object
+    (``ValueError``, with its line number) are errors, never skipped."""
+    entries: list[dict[str, Any]] = []
+    for path in memory_paths(paths):
+        entries += [{**entry, "run": str(path)}
+                    for entry in _structural_entries_from_journal(path / "journal.jsonl")]
     return entries
+
+
+def _structural_entries_from_journal(journal_path: Path) -> list[dict[str, Any]]:
+    """`structural_entries` from a run's journal: its ``candidate``, ``rejection``,
+    ``train_records``, ``part_result`` and ``smoke`` events, as the loop that wrote
+    them held them; its strategy from ``start``, and the candidates its val gate
+    applied from ``checkpoint``."""
+    from refactory_dsh.optim import structure_memory
+    from refactory_dsh.optim.types import Candidate, Rejection
+
+    candidates: dict[str, Candidate] = {}
+    rejections: list[Rejection] = []
+    train_records: dict[str, list[dict[str, Any]]] = {}
+    part_results: dict[str, dict[str, list[dict[str, Any]]]] = {}
+    trials: dict[str, dict[str, Any]] = {}
+    strategy, applied = "", set()
+    with open(journal_path) as lines:
+        for number, line in enumerate(lines, 1):
+            if not line.strip():
+                continue
+            try:
+                record = json.loads(line)
+            except json.JSONDecodeError as exc:
+                raise ValueError(f"{journal_path}: line {number} is not readable JSON "
+                                 f"({exc.msg}); memory_from reads whole journals only") from exc
+            if not isinstance(record, dict):
+                raise ValueError(f"{journal_path}: line {number} is not a JSON object; "
+                                 "memory_from reads whole journals only")
+            event, cid = record.get("event"), str(record.get("id") or "")
+            if event == "candidate" and cid:
+                candidates.setdefault(cid, Candidate(
+                    id=cid, parent=record.get("parent"), state=dict(record.get("state") or {}),
+                    edits=list(record.get("edits") or ()),
+                    step_edits=int(record.get("step_edits", 1))))
+            elif event == "rejection":
+                rejections.append(Rejection(
+                    attempt=int(record.get("attempt") or 0), edit=record.get("edit") or {},
+                    reasons=list(record.get("reasons") or ()),
+                    repaired=str(record.get("repaired") or "")))
+            elif event == "train_records" and cid:
+                train_records[cid] = list(record.get("records") or ())
+            elif event == "part_result" and cid:
+                part_results.setdefault(cid, {}).setdefault(
+                    str(record.get("part")), []).append(dict(record.get("result") or {}))
+            elif event == "smoke" and cid:
+                trials[cid] = record
+            elif event == "start":
+                strategy = str((record.get("config") or {}).get("strategy") or "")
+            elif event == "checkpoint" and record.get("applied"):
+                applied.add(str(record["applied"]))
+    return structure_memory.structural_entries(
+        list(candidates.values()), rejections, train_records, part_results, trials,
+        applied=applied,
+        kept=(structure_memory.KEPT_BY_STRUCTURE_STEP if strategy == "structure_step"
+              else structure_memory.IN_POPULATION))
 
 
 def _number(value: Any) -> float | None:
