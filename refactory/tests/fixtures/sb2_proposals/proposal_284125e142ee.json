@@ -1,0 +1,29 @@
+[
+  {
+    "op": "insert",
+    "after": "implement",
+    "kind": "code",
+    "id": "diff_check",
+    "sealed": true,
+    "sees": [
+      "input.xlsx",
+      "output.xlsx"
+    ],
+    "writes": [
+      "diff_report.md"
+    ],
+    "to": "verify",
+    "text": "import openpyxl\nimport os\n\ndef main(inp):\n    if not os.path.exists('output.xlsx'):\n        return {'facts': {}, 'files': {'diff_report.md': '# Diff Report\\nNo output.xlsx found.\\n'}}\n    wb_i = openpyxl.load_workbook('input.xlsx', data_only=True)\n    wb_o = openpyxl.load_workbook('output.xlsx', data_only=True)\n    ch = []\n    for s in wb_i.sheetnames:\n        if s not in wb_o.sheetnames:\n            ch.append(f'Sheet \"{s}\" missing from output')\n            continue\n        si, so = wb_i[s], wb_o[s]\n        mr = max(si.max_row or 1, so.max_row or 1)\n        mc = max(si.max_column or 1, so.max_column or 1)\n        for r in range(1, min(mr+1, 500)):\n            for c in range(1, min(mc+1, 100)):\n                vi, vo = si.cell(r,c).value, so.cell(r,c).value\n                if vi == vo or (vi is None and vo is None):\n                    continue\n                if isinstance(vi,(int,float)) and isinstance(vo,(int,float)):\n                    if vi != 0 and abs(vi-vo)/abs(vi) < 0.001:\n                        continue\n                cn = openpyxl.utils.get_column_letter(c)\n                ch.append(f'{s}!{cn}{r}: {vi!r} -> {vo!r}')\n    wb_i.close()\n    wb_o.close()\n    lines = [f'# Cell Diff: {len(ch)} changes', '']\n    for x in ch[:300]:\n        lines.append(f'- {x}')\n    if len(ch) > 300:\n        lines.append(f'... and {len(ch)-300} more')\n    return {'facts': {}, 'files': {'diff_report.md': '\\n'.join(lines)+'\\n'}}\n"
+  },
+  {
+    "op": "set_knob",
+    "name": "verify__task",
+    "patch": [
+      {
+        "kind": "replace",
+        "target": "Check it against the instruction and {{spreadsheet_path}}, recalculating with LibreOffice as needed, and correct {{output_path}} where it is wrong: it is graded as you leave it.",
+        "content": "First read `diff_report.md` which lists every cell that differs between the input and output spreadsheets. For each changed cell, determine whether the instruction required that change. Any cell that was changed but was NOT required by the instruction is a REGRESSION \u2014 you MUST revert it to its original value from {{spreadsheet_path}} immediately. Cells the instruction did not ask to change must match the input exactly (including cells that should remain empty/None). After reverting all regressions, check the remaining intentional changes against the instruction and {{spreadsheet_path}}, recalculating with LibreOffice as needed, and correct {{output_path}} where it is wrong: it is graded as you leave it."
+      }
+    ]
+  }
+]

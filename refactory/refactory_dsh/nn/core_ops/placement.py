@@ -5,7 +5,7 @@ from typing import Any, Mapping, Sequence
 
 from refactory_dsh.nn.graph import Graph, Node
 
-from ._common import _edits
+from ._common import _Refused, _edits
 from .state import _available, _consumed, _downstream, _task_knob
 from .visibility import _heading
 from .build import _Steps, _respec
@@ -262,7 +262,11 @@ def _wire_files(build: _Steps, files: list[str], *, after: str,
     if target_id is None and readers:
         target_id = readers[0]
     if target_id is None:
-        return
+        if to is not None:
+            raise _Refused(
+                f"no step reads the files {', '.join(repr(f) for f in files)} written by the "
+                f"new step; the 'to' target {to!r} was not found")
+        return  # no downstream reader at a terminal position; not an error
     node = graph.nodes.get(target_id)
     if node is None:
         return

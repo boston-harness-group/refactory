@@ -1511,11 +1511,23 @@ def agent_input_issues(graph: Graph, knob_values: Mapping[str, Any], *,
         if baseline is not None:
             old_graph, old_knobs = baseline
             old_node = old_graph.nodes.get(node_id)
-            if old_node is not None and old_node.to_state() == node.to_state():
-                continue  # unchanged node, skip
+            # Compare the rendered text (with knob values) instead of structural
+            # state: a set_knob that injects a file reference into an unchanged
+            # node's text must be caught (fix 2).
+            if old_node is not None:
+                old_rendered = _file_references_in_text(old_node, old_knobs, old_graph)
+                new_rendered = _file_references_in_text(node, knob_values, graph)
+                if old_rendered == new_rendered and old_node.to_state() == node.to_state():
+                    continue  # unchanged rendered text and structure, skip
+            else:
+                old_rendered = set()
             file_refs = _file_references_in_text(node, knob_values, graph)
-            unreachable = sorted(f for f in file_refs
-                                 if f not in node.reads and ("file", f) not in have)
+            # Only flag file refs the edit introduced, not pre-existing ones (fix 1).
+            new_refs = file_refs - old_rendered
+            # Exclude the step's own writes (fix 1): naming its own output is fine.
+            unreachable = sorted(f for f in new_refs
+                                 if f not in node.reads and f not in node.writes
+                                 and ("file", f) not in have)
             if unreachable:
                 issues.append(Issue(
                     "V15", f"the prompt names file(s) {', '.join(repr(f) for f in unreachable)}"

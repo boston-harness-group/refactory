@@ -312,6 +312,10 @@ def _add_node(state: State, edit: dict) -> State:
         node = Node.from_state(node_state)
     except GraphError as exc:
         raise EditError(str(exc)) from exc
+    # Refuse writing the item's own input file from any path (fix 5d).
+    if node.kind in ("agent", "op") and "current_item.json" in node.writes:
+        raise EditError("a step cannot write 'current_item.json': that is the item's own input",
+                        code="E-precondition")
     kind, value = _position(edit.get("position"))
     graph = _graph(state)
     if node.id in graph.nodes:

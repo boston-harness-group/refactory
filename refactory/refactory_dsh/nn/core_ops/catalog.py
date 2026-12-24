@@ -8,7 +8,7 @@ from refactory_dsh.nn.graph import Graph, Node
 from refactory_dsh.nn.operators import TASK_MEANING
 from refactory_dsh.seal import SEALED_TOOLS
 
-from ._common import CORE_OPS, LOOP_ITERATIONS, MAP_MAX, TASK, TOOLS_HINTS, _DEFAULT_WIRED, _IN_PROPOSAL, _Refused, _edits
+from ._common import CORE_OPS, LOOP_ITERATIONS, MAP_MAX, TASK, TOOLS_HINTS, _DEFAULT_WIRED, _Refused, _edits
 from .state import _available, _consumed, _data_ends, _downstream, _is_code, _knob_values, _outputs, _task_knob, _uses_tools
 from .visibility import _readable
 from .build import _Steps, _respec, _simulate
@@ -474,11 +474,12 @@ def _outputs_read(state: Mapping[str, Any], node_id: str) -> dict[str, set[tuple
         taken = consumed(other, values) & outputs
         if not taken:
             continue
-        # For a code step, a declared read/input counts only if the code references it.
+        # For a code step, a declared read/input counts only if the code references it
+        # (correction 10, correction 1: applies to files and facts alike).
         code = _code_text(other, state)
         if code is not None:
             taken = {(kind, name) for kind, name in taken
-                     if kind != "file" or _name_in_code(name, code)}
+                     if _name_in_code(name, code)}
         if taken:
             out[other.id] = taken
     return out
@@ -525,8 +526,8 @@ def unread_by_bundle(parent: Mapping[str, Any], states: Sequence[Mapping[str, An
         edit = edits[made] if made < len(edits) else {}
         last = max((i for i, state in enumerate(states[:-1]) if _outputs_read(state, node_id)),
                    default=None)
-        if last is None and edit.get("op") not in CORE_OPS:
-            continue  # a node object's own reads and writes are the proposer's, as written
+        if last is None and edit.get("op") not in CORE_OPS and edit.get("op") != "add_node":
+            continue  # a non-core non-add_node node's own reads and writes are the proposer's
         if last is None:
             return (f"nothing reads the output of new step {node_id!r}, so it changes no "
                     f"result ({_reader_hint(states[-1], node_id, edit, parent)})")

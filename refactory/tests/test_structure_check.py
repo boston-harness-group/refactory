@@ -722,16 +722,18 @@ class StructureModel:
 
 AGENT_INSERT = {"edit": {"op": "insert_after", "target": "solve",
                 "node": {"id": "extra_check", "kind": "agent",
-                         "writes": ["extra_check.txt"],
+                         "writes": ["answer.txt"],
+                         "reads": ["answer.txt"],
                          "prompt_template": "Check {{question}}",
-                         "system_prompt_template": "You verify."}},
+                         "system_prompt_template": "You verify.",
+                         "tool_policy": "none"}},
                 "rationale": "add agent step"}
 CODE_INSERT = {"edit": {"op": "insert_after", "target": "solve",
                "node": {"id": "digest", "kind": "op",
                         "call": "refactory_dsh.snippet:run",
                         "inputs": ["question"],
-                        "produces": ["digest_len"],
-                        "code": "def main(inp):\n    return {'facts': {'digest_len': len(str(inp))}}\n"}},
+                        "produces": [], "writes": [],
+                        "code": "def main(inp):\n    return {'facts': {}}\n"}},
                "rationale": "add code step"}
 REMOVAL = {"edit": {"op": "remove", "step": "finish"},
            "rationale": "simplify"}

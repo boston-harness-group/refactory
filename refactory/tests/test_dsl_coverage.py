@@ -103,10 +103,10 @@ def _conditions(graph: Graph) -> list[str]:
 #: entry's ``create``), and what the child must show that the parent did not.
 EXAMPLES: dict[tuple[str, str], tuple[str, Any, Callable[[Graph, Graph], bool]]] = {
     ("node kind", "op"): ("fuzz_dataflow", {"op": "insert_after", "target": "clean", "node": fg.op(
-        "tidy", reads=("clean.txt",), produces=("tidied",)).to_state()},
+        "tidy", reads=("clean.txt",), writes=("clean.txt",)).to_state()},
         lambda p, c: _kinds(c, "op") == _kinds(p, "op") + 1),
     ("node kind", "agent"): ("fuzz_dataflow", {"op": "insert_after", "target": "clean", "node": fg.agent(
-        "read", "Read {{cleaned}}", writes="read.txt", produces=("read",)).to_state()},
+        "read", "Read {{cleaned}}", writes="clean.txt", produces=("cleaned",)).to_state()},
         lambda p, c: _kinds(c, "agent") == _kinds(p, "agent") + 1),
     ("node kind", "gate"): ("fuzz_dataflow", {"op": "loop", "target": "summarise",
                                               "gate": _gate("again")},
@@ -120,7 +120,7 @@ EXAMPLES: dict[tuple[str, str], tuple[str, Any, Callable[[Graph, Graph], bool]]]
     ("gate kind", "fn"): ("fuzz_dataflow", {"op": "loop", "target": "summarise", "gate": _gate("again")},
                           lambda p, c: c.nodes["again"].gate_kind == "fn"),
     ("edge form", "plain"): ("fuzz_dataflow", {"op": "insert_after", "target": "clean", "node": fg.op(
-        "tidy", reads=("clean.txt",), produces=("tidied",)).to_state()},
+        "tidy", reads=("clean.txt",), writes=("clean.txt",)).to_state()},
         lambda p, c: any(e.source == "clean" and e.target == "tidy" and e.condition is None
                          for e in c.edges)),
     ("edge form", "verdict"): ("fuzz_dataflow", {"op": "loop", "target": "summarise",
@@ -282,14 +282,21 @@ def _field_examples(field: dict) -> dict[str, tuple[str, list[dict]]]:
     node = {**_LOOK_NODE, **({"route": field["route"]} if "route" in field else {})}
     return {
         "add_node": ("agent_pass", [{"op": "add_node", "position": {"before": "solve"},
-                                     "node": node}]),
-        "insert_before": ("agent_pass", [{"op": "insert_before", "target": "solve", "node": node}]),
-        "insert_after": ("agent_pass", [{"op": "insert_after", "target": "solve", "node": node}]),
+                                     "node": node},
+                                    {"op": "rewire", "step": "solve",
+                                     "sees": ["look"]}]),
+        "insert_before": ("agent_pass", [{"op": "insert_before", "target": "solve", "node": node},
+                                         {"op": "rewire", "step": "solve",
+                                          "sees": ["look"]}]),
+        "insert_after": ("agent_pass", [{"op": "insert_after", "target": "solve", "node": {
+            **node, "writes": ["answer.txt"], "produces": []}}]),
         "wrap": ("agent_pass", [_LOOK, {"op": "wrap", "target": "look", "node": {
-            **node, "id": "watch", "writes": ["watch.txt"], "produces": ["watch"]}}]),
+            **node, "id": "watch", "writes": ["watch.txt"], "produces": ["watch"]}},
+            {"op": "rewire", "step": "solve", "sees": ["look", "watch"]}]),
         "parallel": ("agent_pass", [_LOOK, {"op": "parallel", "target": "look", "branches": [
             {**node, "id": "left", "writes": ["left.txt"], "produces": ["left"]},
-            {**node, "id": "right", "writes": ["right.txt"], "produces": ["right"]}]}]),
+            {**node, "id": "right", "writes": ["right.txt"], "produces": ["right"]}]},
+            {"op": "rewire", "step": "solve", "sees": ["look", "left", "right"]}]),
         "split": ("agent_pass", [{"op": "split", "step": "solve", "into": [
             _with({"kind": "agent", "text": "Plan."}, **field),
             {"kind": "agent", "text": "Answer."}]}]),
