@@ -50,7 +50,14 @@ def _pre_loop_line(edit: dict, state: dict) -> str | None:
     if edit.get("id") is not None and edit["id"] in graph.nodes:
         raise _Refused(f"node {edit['id']!r} already exists")
     _loop_cap(edit)
-    if _back_to(graph, edit, node).id != node.id:
+    back = _back_to(graph, edit, node)
+    # Correction 10: refuse sending work back to a deterministic op — it will
+    # produce the same output with the same inputs, so the loop does nothing.
+    # Only for explicit back_to (not the default where step == back_to).
+    if back.id != node.id and back.kind == "op" and not _is_code(back):
+        raise _Refused(f"'back_to' {back.id!r} is a deterministic op: sending work back to "
+                       "it would produce the same output again; send back to a model step")
+    if back.id != node.id:
         _loop_cycle_valid(edit, state)
     return None
 

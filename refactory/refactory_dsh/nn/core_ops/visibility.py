@@ -195,15 +195,27 @@ def _seen(graph: Graph, state: Mapping[str, Any], there: set[tuple[str, str]],
     return sorted(chosen, key=lambda key: (key[0] != "fact", key[1]))
 
 
-def _strip_unseen(text: str, keep: set[str]) -> str:
+def _strip_unseen(text: str, keep: set[str], *, proposal: bool = False,
+                  step_id: str = "") -> str:
     """``text`` with each ``{{name}}`` slot not in ``keep`` taken out: a line that is only
     the slot goes (with a heading line right above it), an inline one is said to be not
-    given."""
+    given.
+
+    When ``proposal`` is True (a proposal's structural edit, not an original-mode build),
+    a slot that would be stripped is an edit-time refusal instead: the step will not
+    receive it, so the proposal is broken (correction 9)."""
     from refactory_dsh.nn.validate import template_names
 
     unseen = {name for name in template_names(text) if name not in keep}
     if not unseen:
         return text
+    if proposal and unseen:
+        step_desc = f" of step {step_id!r}" if step_id else ""
+        slots = ", ".join(f"{{{{{n}}}}}" for n in sorted(unseen))
+        raise _Refused(
+            f"the prompt{step_desc} names {slots}, which the step will not receive "
+            f"(not in its reads or available facts); add the source to 'sees', "
+            f"or remove the slot from the prompt")
     for name in sorted(unseen):
         text = re.sub(r"\{%-?\s*if\s+" + re.escape(name) + r"\s*-?%\}.*?\{%-?\s*endif\s*-?%\}",
                       "", text, flags=re.DOTALL)

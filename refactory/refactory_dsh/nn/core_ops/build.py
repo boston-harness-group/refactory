@@ -6,7 +6,7 @@ from typing import Any, Collection, Iterator, Mapping, Sequence
 
 from refactory_dsh.nn.graph import Graph, Node
 
-from ._common import NEUTRAL_STEP, STEP_KINDS, _Refused, _default_wired, _edits, verdict_rule
+from ._common import NEUTRAL_STEP, STEP_KINDS, _IN_PROPOSAL, _Refused, _default_wired, _edits, verdict_rule
 from .state import _forks_naming, _fresh, _kind_of, _sealed, _text_of, _uses_tools
 from .visibility import _strip_unseen, _with_sections
 
@@ -161,7 +161,8 @@ def _step_nodes(graph: Graph, state: Mapping[str, Any], spec: dict, node_id: str
     out: list[dict[str, Any]] = []
     if kind == "agent":
         text = _strip_unseen(spec["text"] or NEUTRAL_STEP,
-                             set(facts) | set(state.get("knobs") or {}))
+                             set(facts) | set(state.get("knobs") or {}),
+                             proposal=_IN_PROPOSAL.get(), step_id=node_id)
         tools = spec.get("tools")
         if not tools and like is not None and _sealed(like):
             # A copy of a sealed tool step is sealed as it is: its files in its own

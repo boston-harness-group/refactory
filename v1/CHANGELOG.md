@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Fixes
+
+- **Skill-engine agents honor per-node model pins** — `AgentNode.model` is now passed to `factory agent` as `--model` (shell-quoted). Before, the skill engine dropped it, so every agent except the archivist ran on the CEO's `FACTORY_MODEL`. Unpinned nodes are unchanged; the archivist keeps its haiku default unless pinned
+
 ### Features
 
 - **Adversarial eval loops** — First-class GAN-style alternating generator/discriminator optimization. Configure in `factory.md` with `## Adversarial` section using dot-notation for per-component eval commands, metrics, and thresholds. Hysteresis prevents oscillation (N consecutive above-threshold rounds before switching). Convergence detection when both sides sustain above-threshold performance. State persisted at `.factory/adversarial_state.json` for crash-resilient resume. New `factory adversarial-state` CLI command for inspection and reset. 80 new tests

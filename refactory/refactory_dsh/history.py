@@ -16,7 +16,7 @@ import json
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Sequence
 
 #: The file every complete run writes, and the marker of a readable run.
 REPORT = "report.json"
@@ -92,7 +92,53 @@ class RunArchive:
             "knob_attribution": self.knob_attribution,
             "candidates": len(self.candidates),
             "candidates_truncated": self.truncated,
+            "structural_history": self._structural_history(),
         }
+
+    def _structural_history(self) -> list[dict[str, Any]]:
+        """Every structural candidate from this run, with per-item effects where scored.
+
+        Each entry carries: kind, edits_summary, refused, refusal_text, and when
+        scored: per_item_effect (fixed/broken/unchanged counts with item ids) and val.
+        Missing fields in older report.json produce empty values."""
+        history: list[dict[str, Any]] = []
+        for candidate in self.candidates:
+            edits = candidate.get("edits") or candidate.get("own") or []
+            structural_ops = [e for e in edits if isinstance(e, dict)
+                              and e.get("op") in _STRUCTURAL_OPS]
+            if not structural_ops:
+                continue
+            entry: dict[str, Any] = {
+                "kind": structural_ops[0].get("op", "unknown"),
+                "edits_summary": [{"op": e.get("op"), "step": e.get("step") or e.get("after")}
+                                  for e in structural_ops],
+                "refused": bool(candidate.get("refused")),
+                "refusal_text": candidate.get("refusal_text") or candidate.get("reason", ""),
+            }
+            parent_items = candidate.get("parent_item_results") or {}
+            own_items = candidate.get("item_results") or {}
+            if own_items and parent_items:
+                fixed, broken, unchanged = [], [], []
+                all_ids = sorted(set(parent_items) | set(own_items))
+                for item_id in all_ids:
+                    parent_ok = parent_items.get(item_id, {}).get("passed", False)
+                    own_ok = own_items.get(item_id, {}).get("passed", False)
+                    if own_ok and not parent_ok:
+                        fixed.append(item_id)
+                    elif parent_ok and not own_ok:
+                        broken.append(item_id)
+                    else:
+                        unchanged.append(item_id)
+                entry["per_item_effect"] = {
+                    "fixed": fixed, "broken": broken, "unchanged": unchanged,
+                }
+            entry["val"] = candidate.get("val_score") or candidate.get("score")
+            history.append(entry)
+        return history
+
+
+_STRUCTURAL_OPS = {"insert", "remove", "parallelize", "serialize", "branch", "rewire",
+                   "loop", "route", "split", "merge", "fallback", "map"}
 
 
 def read_run(path: Path, *, limit: int = DEFAULT_LIMIT) -> RunArchive:
@@ -218,6 +264,29 @@ def find_runs(root: Path, *, limit: int = 3, exclude: Path | None = None) -> lis
 def prior_summaries(root: Path, *, limit: int = 3, exclude: Path | None = None) -> list[dict[str, Any]]:
     """The bounded summaries an optimizer prompt carries."""
     return [archive.summary() for archive in find_runs(root, limit=limit, exclude=exclude)]
+
+
+def structural_history_from_paths(paths: Sequence[str | Path]) -> list[dict[str, Any]]:
+    """Load structural history from explicit campaign cycle folders (memory_from).
+
+    Each path should be a run directory with a report.json.  Returns structural
+    candidate entries in the same format as the within-run memory."""
+    entries: list[dict[str, Any]] = []
+    for raw_path in paths:
+        path = Path(raw_path)
+        report_path = path / REPORT
+        if not report_path.exists():
+            continue
+        try:
+            report = json.loads(report_path.read_text())
+        except (json.JSONDecodeError, OSError):
+            continue
+        if not isinstance(report, dict):
+            continue
+        archive = _from_report(path, report, limit=DEFAULT_LIMIT)
+        for entry in archive._structural_history():
+            entries.append(entry)
+    return entries
 
 
 def _number(value: Any) -> float | None:

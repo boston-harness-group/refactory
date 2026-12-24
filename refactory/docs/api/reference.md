@@ -246,7 +246,7 @@ The validator: what makes architecture-in-the-state safe.
 |---|---|---|
 | class | `Invariant` | `(name: 'str', description: 'str', check: 'Callable[[Graph, Mapping[str, Any]], str \| None]') -> None` |
 | class | `Issue` | `(code: 'str', message: 'str', node: 'str \| None' = None, knob: 'str \| None' = None) -> None` |
-| function | `agent_input_issues` | `(graph: 'Graph', knob_values: 'Mapping[str, Any]', *, resolve_calls: 'bool' = True) -> 'list[Issue]'` |
+| function | `agent_input_issues` | `(graph: 'Graph', knob_values: 'Mapping[str, Any]', *, resolve_calls: 'bool' = True, baseline: 'tuple[Graph, Mapping[str, Any]] \| None' = None) -> 'list[Issue]'` |
 | function | `answer_label_issues` | `(graph: 'Graph') -> 'list[Issue]'` |
 | function | `artifact_produced` | `(*paths: 'str', by: 'str') -> 'Invariant'` |
 | function | `available_inputs` | `(graph: 'Graph', knobs: 'Mapping[str, Any] \| None' = None) -> 'dict[str, set[tuple[str, str]]]'` |
@@ -665,12 +665,14 @@ Reading a finished run: the past an optimizer is allowed to learn from.
 | function | `find_runs` | `(root: 'Path', *, limit: 'int' = 3, exclude: 'Path \| None' = None) -> 'list[RunArchive]'` |
 | function | `prior_summaries` | `(root: 'Path', *, limit: 'int' = 3, exclude: 'Path \| None' = None) -> 'list[dict[str, Any]]'` |
 | function | `read_run` | `(path: 'Path', *, limit: 'int' = 40) -> 'RunArchive'` |
+| function | `structural_history_from_paths` | `(paths: 'Sequence[str \| Path]') -> 'list[dict[str, Any]]'` |
 
 - **`RunArchive`** — A finished run, as much of it as is worth carrying forward.
 - **`RunVersionError`** — A run directory was written by a different layout.
 - **`find_runs`** — Readable runs under ``root``, newest first, excluding one directory.
 - **`prior_summaries`** — The bounded summaries an optimizer prompt carries.
 - **`read_run`** — Read one run directory. Raises when there is nothing readable there.
+- **`structural_history_from_paths`** — Load structural history from explicit campaign cycle folders (memory_from).
 
 
 <a id="refactory_dsh-ir"></a>

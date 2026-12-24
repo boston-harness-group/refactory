@@ -8,7 +8,7 @@ from refactory_dsh.nn.graph import Graph, Node
 from refactory_dsh.nn.operators import TASK_MEANING
 from refactory_dsh.seal import SEALED_TOOLS
 
-from ._common import CORE_OPS, LOOP_ITERATIONS, MAP_MAX, TASK, TOOLS_HINTS, _DEFAULT_WIRED, _Refused, _edits
+from ._common import CORE_OPS, LOOP_ITERATIONS, MAP_MAX, TASK, TOOLS_HINTS, _DEFAULT_WIRED, _IN_PROPOSAL, _Refused, _edits
 from .state import _available, _consumed, _data_ends, _downstream, _is_code, _knob_values, _outputs, _task_knob, _uses_tools
 from .visibility import _readable
 from .build import _Steps, _respec, _simulate
@@ -454,8 +454,12 @@ def _resolved_texts(edit: dict, state: dict) -> dict:
 
 def _outputs_read(state: Mapping[str, Any], node_id: str) -> dict[str, set[tuple[str, str]]]:
     """Which of ``node_id``'s outputs each other step takes in (`validate.consumed`: a
-    ``{{slot}}`` in a prompt or a bound or fills-facts knob, an input, a read)."""
+    ``{{slot}}`` in a prompt or a bound or fills-facts knob, an input, a read).
+
+    For a code step, a declared input counts as a read only if the code body
+    references the input name (correction 10)."""
     from refactory_dsh.nn.validate import consumed
+    from .insert import _code_text
 
     graph = _edits()._graph(state)
     node = graph.nodes.get(node_id)
@@ -465,9 +469,26 @@ def _outputs_read(state: Mapping[str, Any], node_id: str) -> dict[str, set[tuple
     values = {name: entry.get("value") for name, entry in (state.get("knobs") or {}).items()}
     out: dict[str, set[tuple[str, str]]] = {}
     for other in graph.nodes.values():
-        if other.id != node_id and (taken := consumed(other, values) & outputs):
+        if other.id == node_id:
+            continue
+        taken = consumed(other, values) & outputs
+        if not taken:
+            continue
+        # For a code step, a declared read/input counts only if the code references it.
+        code = _code_text(other, state)
+        if code is not None:
+            taken = {(kind, name) for kind, name in taken
+                     if kind != "file" or _name_in_code(name, code)}
+        if taken:
             out[other.id] = taken
     return out
+
+
+def _name_in_code(name: str, code: str) -> bool:
+    """Whether ``name`` appears in ``code`` as a reference."""
+    import re
+    return bool(re.search(r'\b' + re.escape(name) + r'\b', code)
+                or f'"{name}"' in code or f"'{name}'" in code)
 
 
 def unread_new_steps(before: Mapping[str, Any], after: Mapping[str, Any]) -> list[str]:

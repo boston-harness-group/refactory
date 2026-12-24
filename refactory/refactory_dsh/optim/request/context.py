@@ -443,6 +443,10 @@ class ProposalContext:
     #: Whether "How nodes compose" says what makes a new step pay off
     #: (``LoopConfig.structure_guidance``; ``feedback.STRUCTURE_GUIDANCE``).
     structure_guidance: bool = False
+    #: Structural candidates this run proposed, for the "Structural changes tried"
+    #: section (correction 11: this run only, not cross-run).  Each entry:
+    #: ``{"edits", "refused", "refusal_text", "per_item_effect", "val"}``.
+    structural_memory: list[dict[str, Any]] = field(default_factory=list)
     #: The analyst stage's settings (``LoopConfig.analysts``; `optim.analysts.settings`):
     #: ``{"group_size", "merge_batch_size", "max_batches"}``; empty is off. A model
     #: proposer then runs failure and success analysts over ``item_records`` and merges
@@ -644,6 +648,10 @@ class ProposalContext:
                     ],
                 ),
             ]
+        if self.structural_memory:
+            struct_lines = _structural_memory_lines(self.structural_memory)
+            if struct_lines:
+                lines += ["", "## Structural changes tried", *struct_lines]
         if self.rejections:
             lines += [
                 "",
@@ -1073,6 +1081,31 @@ def levels_instructions(levels: Sequence[str], *, code_nodes: bool = False) -> l
             *[f"- {_level_text(level, code_nodes)}" for level in levels],
             "The search evaluates every one of them on validation and keeps what wins; do "
             "not choose between them, and do not leave one out."]
+
+
+def _structural_memory_lines(entries: Sequence[Mapping[str, Any]]) -> list[str]:
+    """Render the structural changes this run tried. Facts and evidence only."""
+    lines: list[str] = []
+    for entry in entries:
+        edits = entry.get("edits") or []
+        ops = ", ".join(str(e.get("op", "?")) for e in edits if isinstance(e, dict))
+        refused = entry.get("refused", False)
+        status = "refused" if refused else "accepted"
+        val = entry.get("val")
+        desc = f"- {ops or '?'} ({status})"
+        if val is not None:
+            desc += f", val={val}"
+        refusal_text = entry.get("refusal_text", "")
+        if refused and refusal_text:
+            desc += f": {refusal_text[:200]}"
+        effect = entry.get("per_item_effect")
+        if effect:
+            fixed = len(effect.get("fixed") or [])
+            broken = len(effect.get("broken") or [])
+            unchanged = len(effect.get("unchanged") or [])
+            desc += f" [fixed {fixed}, broken {broken}, unchanged {unchanged}]"
+        lines.append(desc)
+    return lines
 
 
 def _summary_section(summary: Mapping[str, Any] | None) -> list[str]:

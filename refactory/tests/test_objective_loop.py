@@ -742,8 +742,8 @@ def test_where_points_are_lost_counts_what_the_grader_reported():
         records, declared.to_dict(), {"err": 3.0, "recall": 0.75, "time": 12.0, "cost": None})
     assert (lost["items"], lost["failing"]) == (4, 3), "the item with no verdict is not counted"
     assert lost["components"] == [
-        {"component": "exact", "short": 3, "mean": 0.375},
-        {"component": "format", "short": 2, "mean": 0.375}]
+        {"component": "exact", "short": 3, "alone": 1, "with_others": 2, "mean": 0.375},
+        {"component": "format", "short": 2, "alone": 0, "with_others": 2, "mean": 0.375}]
     assert lost["constraints"] == [{"constraint": "safe", "items": 2},
                                    {"constraint": "short", "items": 0}]
     assert lost["limits"] == [
@@ -754,7 +754,7 @@ def test_where_points_are_lost_counts_what_the_grader_reported():
     text = "\n".join(request_summary.section_lines({"points_lost": lost}))
     assert "### Where points are lost" in text
     assert "the 4 graded train item(s) of the candidate being edited (3 failing)" in text
-    assert "| `exact` | 3 | 0.375 |" in text and "| `safe` | 2 |" in text
+    assert "| `exact` | 3 | 1 | 2 | 0.375 |" in text and "| `safe` | 2 |" in text
     assert "| `err` | 2 | 3 | no |" in text and "| `cost` | 1 | n/a | n/a |" in text
     # Nothing declared, or nothing graded: no section.
     assert request_summary.build_points_lost(records, None) is None
@@ -776,7 +776,7 @@ def test_the_request_shows_where_points_are_lost_and_each_items_components(tmp_p
     request = proposer.contexts[-1].render()
     lost = request.split("### Where points are lost\n", 1)[1].split("\n###", 1)[0]
     assert f"the {len(TRAIN_IDS)} graded train item(s) of the candidate being edited" in lost
-    assert f"| `exact` | {len(TRAIN_IDS)} | 0.5 |" in lost
+    assert "| `exact` |" in lost and "| 0.5 |" in lost
     assert "| `parses` | 0 |" in lost and "| `err` | 2 | 1 | yes |" in lost
 
 

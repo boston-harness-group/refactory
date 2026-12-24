@@ -193,6 +193,10 @@ def _edits():
 #: for them): only these are given the item's input files by default (`_with_item_files`).
 _DEFAULT_WIRED: ContextVar[set[str] | None] = ContextVar("default_wired", default=None)
 
+#: Whether the current expansion is a proposal (not an original-mode build).
+#: When True, _strip_unseen refuses instead of silently stripping (correction 9).
+_IN_PROPOSAL: ContextVar[bool] = ContextVar("in_proposal", default=False)
+
 
 
 
@@ -208,4 +212,3 @@ def _default_wired(node_id: str) -> None:
 #: take-over's, a fallback's): said only where the run offers a tool step
 #: (`refusal_without_tools`).
 TOOLS_HINTS = (", or with 'tools'", ", or 'tools'")
-

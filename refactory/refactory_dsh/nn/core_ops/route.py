@@ -9,7 +9,7 @@ from ._common import MAX_ROUTES, NEUTRAL_REVIEW, NEUTRAL_ROUTE, _Refused, _edits
 from .state import _available, _downstream, _fresh, _outputs, _sole_out
 from .visibility import _not_on_every_path_hint, _readable, _seen
 from .build import _Steps, _add_chain, _add_detached, _copy_spec, _spec, _step_nodes
-from .placement import _new_facts, _place, _place_all, _readers_from
+from .placement import _new_facts, _new_files, _place, _place_all, _readers_from, _wire_files
 from .checks import _head, _plain_step, _upstream
 from .insert import _neighbour_view, _runs_first_on_every_path, _unscored_take_over
 from .loop import _forward_flow, _gate_state, _judge, _judge_spec, _reach
@@ -71,6 +71,7 @@ def _pre_route(edit: dict, state: dict) -> str | None:
     else:
         upstream = {key for key in graph.nodes if anchor.id in _reach(flow, key)}
     seen_labels: set[str] = set()
+    seen_targets: dict[str, str] = {}  # target -> first label that mapped to it
     for label, target in _routes(edit, graph, anchor, state).items():
         if not isinstance(label, str) or not _LABEL.fullmatch(label) or label.lower() == "halt":
             raise _Refused(f"route label {label!r} is not one word (and 'halt' ends the run)")
@@ -83,6 +84,12 @@ def _pre_route(edit: dict, state: dict) -> str | None:
             if target in upstream:
                 raise _Refused(f"route {label!r} leads back to {target!r}; use 'loop' to send "
                                "work back")
+            # Correction 10: refuse two labels leading to the same step.
+            if target in seen_targets:
+                raise _Refused(
+                    f"route labels {seen_targets[target]!r} and {label!r} both lead to "
+                    f"{target!r}; a branch that cannot differ is not a branch")
+            seen_targets[target] = label
         else:
             spec = _spec(target)
             if spec.get("takes_over") is not None:
@@ -159,6 +166,7 @@ def _expand_route(edit: dict, state: dict) -> list[dict]:
                   [{"op": "add_node", "node": gate, "position": {"after": anchor.id}}])
     build.add([{"op": "remove_edge", "source": gate_id, "target": succ, "condition": None}])
     new_facts: list[str] = []
+    new_files: list[str] = []
     for label, target in routes.items():
         if isinstance(target, str):
             # Into the step's own collect step, when it has one (`_head`).
@@ -197,9 +205,11 @@ def _expand_route(edit: dict, state: dict) -> list[dict]:
             pass  # it writes the taken step's names, which the steps after the rejoin read
         elif spec.get("to") is not None:
             # Where its 'to' says, as an inserted step's (`_place_all`).
-            _place_all(build, _new_facts(nodes), after=node_id, to=spec["to"], guarded=True)
+            _place_all(build, _new_facts(nodes), after=node_id, to=spec["to"], guarded=True,
+                       files=_new_files(nodes))
         else:
             new_facts += _new_facts(nodes)
+            new_files += _new_files(nodes)
     for fact in new_facts:
         try:
             readers = _readers_from(build.graph, succ, build.state)
@@ -215,4 +225,6 @@ def _expand_route(edit: dict, state: dict) -> list[dict]:
                 "route to an existing step instead, or add the route before the "
                 "edit that closed the cycle") from exc
         build.add(_place(build.state, fact, readers=readers, guarded=True))
+    if new_files:
+        _wire_files(build, new_files, after=succ)
     return build.steps
