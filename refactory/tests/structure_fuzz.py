@@ -1574,6 +1574,16 @@ def _rendered_copy(state: dict[str, Any], node_id: str, limit: int = 100_000) ->
     return json.loads(body)
 
 
+#: How a benign code op's code starts (`_benign_code`).
+_BENIGN = "import json\ndef main(inp):\n    text = json.dumps(inp, sort_keys=True, default=str)\n"
+
+
+def _benign_code(facts: list[str], files: list[str]) -> str:
+    """Code that summarises its input into each of ``facts`` and ``files``."""
+    return (_BENIGN + f"    return {{'facts': {{{', '.join(f'{n!r}: len(text)' for n in facts)}}},\n"
+            f"            'files': {{{', '.join(f'{n!r}: text[:200]' for n in files)}}}}}\n")
+
+
 def _downstream_ids(graph: Any, start: str) -> set[str]:
     """``start`` and every step its edges lead to (no reloop back).
 
@@ -1643,6 +1653,60 @@ class EditGenerator:
         if roll < 0.2:
             return f"{{% if {fact} %}}Something was graded.{{% endif %}}Go on."
         return f"Think about {{{{{fact}}}}}"
+
+    def feeding(self, state: dict[str, Any], node: dict[str, Any], anchor: str, *,
+                before: bool = False, reader: bool = True
+                ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+        """``node`` as a step put after ``anchor`` (``before`` it) that a later step reads,
+        and the edits that go with it in one bundle: a step nothing reads changes no result
+        and is refused (`core_ops.unread_by_bundle`). About two in five keep their own
+        names and a later model step's prompt is given the new fact in the same bundle;
+        about two in five rewrite a file or fact a later step already takes in; the rest
+        stay unread, so that refusal is reached too. A copy of a real op keeps its
+        declarations."""
+        from refactory_dsh.nn.core_ops.state import _task_knob
+        from refactory_dsh.nn.validate import consumed
+
+        rng, graph = self.rng, _graph_of(state)
+        benign = node.get("kind") == "op" and str(node.get("code") or "").startswith(_BENIGN)
+        generic = benign or node.get("kind") == "agent" or (
+            node.get("kind") == "op" and node.get("call") == fg.STEP)
+        roll = rng.random()
+        if not generic or anchor not in graph.nodes or roll < 0.15:
+            return node, []
+        knobs = state.get("knobs") or {}
+        values = {name: entry.get("value") for name, entry in knobs.items()}
+        later = sorted(n for n in _downstream_ids(graph, anchor) - (set() if before else {anchor})
+                       if n in graph.nodes and graph.nodes[n].kind in ("agent", "op"))
+        if reader and roll < 0.575 and node.get("produces"):
+            # Its own names, and a later model step whose prompt is a knob takes its fact.
+            prompts = [knob for n in later if graph.nodes[n].kind == "agent"
+                       and (knob := _task_knob(graph.nodes[n])) in knobs
+                       and isinstance(values.get(knob), str)]
+            if prompts:
+                knob = rng.choice(prompts)
+                fact = node["produces"][0]
+                return node, [{"op": "set_knob", "name": knob,
+                               "value": f"{values[knob]}\n\n{{{{{fact}}}}}"}]
+        read = sorted({key for other in later
+                       for key in consumed(graph.nodes[other], values, resolve_calls=False)})
+        files = [name for kind, name in read if kind == "file"]
+        facts = [name for kind, name in read if kind == "fact"]
+        if node["kind"] == "agent":
+            # A model step without tools writes one file, its reply.
+            return ({**node, "writes": [rng.choice(files)], "produces": []} if files else node), []
+        if not files and not facts:
+            return node, []
+        fed = {**node, "writes": [rng.choice(files)] if files else [],
+               "produces": [rng.choice(facts)] if facts else []}
+        if benign:
+            fed["code"] = _benign_code(fed["produces"], fed["writes"])
+        return fed, []
+
+    @staticmethod
+    def bundled(edit: dict[str, Any], extra: list[dict[str, Any]]) -> dict[str, Any]:
+        """``edit`` alone, or one bundle of it and the edits that give its step a reader."""
+        return {"edits": [edit, *extra]} if extra else edit
 
     def new_node(self, state: dict[str, Any], kind: str | None = None) -> dict[str, Any]:
         """A node to insert: a copy of an existing one as rendered, or a fresh one."""
@@ -1729,12 +1793,7 @@ class EditGenerator:
                 "def main(inp):\n    return 'not an object'\n",
             ))
         else:
-            node["code"] = (
-                "import json\n"
-                "def main(inp):\n"
-                "    text = json.dumps(inp, sort_keys=True, default=str)\n"
-                f"    return {{'facts': {{{new_id + '_fact'!r}: len(text)}},\n"
-                f"            'files': {{{new_id + '.txt'!r}: text[:200]}}}}\n")
+            node["code"] = _benign_code(node["produces"], node["writes"])
         return node
 
     def malformed(self, state: dict[str, Any]) -> Any:
@@ -1840,23 +1899,30 @@ class EditGenerator:
                     node["system_prompt_template"] = f"You are copy {node['id']}."
                     node["writes"] = [f"{node['id']}.txt"]
                     node["produces"] = [f"{node['id']}_fact"]
-                    edit = {"op": rng.choice(("insert_after", "insert_before")),
-                            "target": target, "node": node}
+                    op = rng.choice(("insert_after", "insert_before"))
+                    node, extra = self.feeding(current, node, target,
+                                               before=op == "insert_before")
+                    edit = self.bundled({"op": op, "target": target, "node": node}, extra)
                 else:
                     edit = self.edit(current)
             elif roll < 0.67:
                 edit = self.malformed(current)
             else:
                 edit = self.edit(current)
-            edits.append(edit)
-            try:
-                after = nn_edits.apply(edit, current)
-            except Exception:  # noqa: BLE001 - the attempt path refuses it; keep generating
-                continue
-            if isinstance(edit, dict):
-                added = sorted(set(_graph_of(after).nodes) - set(_graph_of(current).nodes))
-                new_agents += [n for n in added if f"{n}__system_prompt" in (after.get("knobs") or {})]
-            current = after
+            # A step and the edit that gives it a reader are two edits of this proposal.
+            parts = edit["edits"] if isinstance(edit, dict) and isinstance(
+                edit.get("edits"), list) else [edit]
+            edits += parts
+            for part in parts:
+                try:
+                    after = nn_edits.apply(part, current)
+                except Exception:  # noqa: BLE001 - the attempt path refuses it; keep generating
+                    continue
+                if isinstance(part, dict):
+                    added = sorted(set(_graph_of(after).nodes) - set(_graph_of(current).nodes))
+                    new_agents += [n for n in added
+                                   if f"{n}__system_prompt" in (after.get("knobs") or {})]
+                current = after
         return {"edits": edits}
 
     def sees_probe(self, state: dict[str, Any]) -> dict[str, Any]:
@@ -1945,7 +2011,10 @@ class EditGenerator:
         if op == "add_node":
             position = rng.choice(({"after": target}, {"before": target}, {"start": True},
                                    {"terminal": True}, {"detached": True}))
-            return {"op": "add_node", "node": self.new_node(state), "position": position}
+            node, extra = self.new_node(state), []
+            if "after" in position or "before" in position:
+                node, extra = self.feeding(state, node, target, before="before" in position)
+            return self.bundled({"op": "add_node", "node": node, "position": position}, extra)
         if op == "remove_node":
             return {"op": "remove_node", "id": target}
         if op == "add_edge":
@@ -1976,10 +2045,13 @@ class EditGenerator:
         if op == "remove_knob":
             return {"op": "remove_knob", "name": rng.choice(knobs) if knobs else "ghost"}
         if op in ("insert_after", "insert_before"):
-            return {"op": op, "target": target, "node": self.new_node(state)}
+            node, extra = self.feeding(state, self.new_node(state), target,
+                                       before=op == "insert_before")
+            return self.bundled({"op": op, "target": target, "node": node}, extra)
         if op == "wrap":
             kind = "gate" if len(graph.out_edges(target)) > 1 or rng.random() < 0.3 else None
-            return {"op": "wrap", "target": target, "node": self.new_node(state, kind)}
+            node, extra = self.feeding(state, self.new_node(state, kind), target)
+            return self.bundled({"op": "wrap", "target": target, "node": node}, extra)
         if op == "bypass":
             return {"op": "bypass", "target": target}
         if op == "duplicate":
@@ -1998,6 +2070,14 @@ class EditGenerator:
             if rng.random() < 0.1:
                 # Two branches writing one file race: refused before anything runs.
                 branches[1]["writes"] = list(branches[0].get("writes") or ["clash.txt"])
+            # Branches run at once and may not write one name: each takes one of its own.
+            taken: set[str] = set()
+            for index, branch in enumerate(branches):
+                fed, _none = self.feeding(state, branch, target, reader=False)
+                names = {*(fed.get("writes") or ()), *(fed.get("produces") or ())}
+                if not names & taken:
+                    branches[index] = fed
+                    taken |= names
             return {"op": "parallel", "target": target, "branches": branches}
         if op in nn_edits.CORE_OPS:
             return self.core_op(state, op, target)

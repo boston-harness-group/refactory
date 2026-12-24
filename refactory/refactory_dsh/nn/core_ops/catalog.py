@@ -576,11 +576,6 @@ def unread_new_steps(before: Mapping[str, Any], after: Mapping[str, Any]) -> lis
             if new and not reaches]
 
 
-#: The edits whose step nothing reads is refused: the core operators (they do the
-#: wiring) and ``add_node``. The other written-out edits' steps are warned about.
-_REFUSED_UNREAD = (*CORE_OPS, "add_node")
-
-
 def idle_new_steps(before: Mapping[str, Any], after: Mapping[str, Any]) -> dict[str, str]:
     """The steps ``after`` adds to ``before`` that change no result though they make no
     name of their own, each with why: a step that makes no output at all, and one that
@@ -631,12 +626,13 @@ def unread_by_bundle(parent: Mapping[str, Any], states: Sequence[Mapping[str, An
     the state after ``edits[i]``, and only the last state counts, so a reader a later edit
     of the bundle adds is one (`unread_new_steps`). When an edit of the bundle removed the
     last reader, the refusal names that edit; otherwise it names where the step's output
-    could go. A step a core operator or ``add_node`` adds is refused (`_REFUSED_UNREAD`),
-    also when it makes no output or only overwrites names nothing after it reads
-    (`idle_new_steps`). A node the other written-out edits add (``insert_after``,
-    ``insert_before``, ``wrap``, ``parallel``, ``duplicate``) is not refused here: its
-    unread output is a wiring warning its proposer is asked about before the candidate
-    runs (``W-unread-output``, `Loop._wiring_check`), which keeps the change or fixes it."""
+    could go. Every new agent or op step is held to one rule, whichever edit added it (a
+    core operator, or a node object written out whole: ``add_node``, ``insert_after``,
+    ``insert_before``, ``wrap``, ``parallel``, ``duplicate``): refused when nothing it
+    makes reaches a result (`_new_step_outputs`), also when it makes no output or only
+    rewrites names nothing after it reads (`idle_new_steps`). The wiring warning
+    (``W-unread-output``) is left for what an edit does to steps that were already
+    there."""
     if not states:
         return None
 
@@ -649,8 +645,6 @@ def unread_by_bundle(parent: Mapping[str, Any], states: Sequence[Mapping[str, An
         edit = made_by(node_id)
         last = max((i for i, state in enumerate(states[:-1]) if _outputs_read(state, node_id)),
                    default=None)
-        if last is None and edit.get("op") not in _REFUSED_UNREAD:
-            continue  # warned, not refused: the wiring review asks its proposer
         if last is None:
             return (f"nothing reads the output of new step {node_id!r}, so it changes no "
                     f"result ({_reader_hint(states[-1], node_id, edit, parent)})"
@@ -665,9 +659,8 @@ def unread_by_bundle(parent: Mapping[str, Any], states: Sequence[Mapping[str, An
         return (f"edit {removed + 1} ({named}{how}) removes {what}, the only read of the "
                 f"output of new step {node_id!r} (by {readers}); patch the text so it keeps "
                 f"{what}, or keep the slot")
-    for node_id, why in idle_new_steps(parent, states[-1]).items():
-        if made_by(node_id).get("op") in _REFUSED_UNREAD:
-            return why
+    for why in idle_new_steps(parent, states[-1]).values():
+        return why
     return None
 
 

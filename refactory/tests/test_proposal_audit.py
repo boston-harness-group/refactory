@@ -943,37 +943,60 @@ _BESIDE = {"id": "y", "kind": "op", "call": "structure_fuzz_graphs:step",
            "writes": ["y.txt"], "produces": ["y"]}
 
 
-_WRITTEN_OUT = [
-    {"op": "insert_after", "target": "draft", "node": _UNREAD},
-    {"op": "insert_before", "target": "review", "node": _UNREAD},
-    {"op": "wrap", "target": "draft", "node": _UNREAD},
-    {"op": "parallel", "target": "draft", "branches": [_UNREAD, _BESIDE]},
-]
+_FACT_ONLY = {**_RAW_STEP, "produces": ["x"]}
+_AGENT_BOTH = {"id": "x", "kind": "agent", "prompt_template": "Note {{draft}}.",
+               "tool_policy": "none", "writes": ["x.txt"], "produces": ["x"]}
+#: Every edit that adds a step written out whole, each with a step nothing reads: one
+#: that writes a file and sets a fact (an op, a model step), one that only sets a fact.
+_UNREAD_EDITS = {
+    "add_node": {"op": "add_node", "position": {"after": "draft"}, "node": _UNREAD},
+    "insert_after": {"op": "insert_after", "target": "draft", "node": _UNREAD},
+    "insert_before": {"op": "insert_before", "target": "review", "node": _UNREAD},
+    "wrap": {"op": "wrap", "target": "draft", "node": _UNREAD},
+    "parallel": {"op": "parallel", "target": "draft", "branches": [_UNREAD, _BESIDE]},
+    "insert_after a model step": {"op": "insert_after", "target": "draft", "node": _AGENT_BOTH},
+    "insert_after a fact only": {"op": "insert_after", "target": "draft", "node": _FACT_ONLY},
+    "wrap a fact only": {"op": "wrap", "target": "draft", "node": _FACT_ONLY},
+}
 
 
-def test_an_unread_step_is_refused_from_add_node_and_warned_about_from_the_other_forms():
-    """``add_node`` and the core operators refuse a step nothing reads. The other
-    written-out edits keep theirs: its unread output is a wiring warning the proposer is
-    asked about before the candidate runs (`Loop._wiring_check`), never a refusal."""
-    from refactory_dsh.loop import _new_wiring_warnings
-
-    reasons = _refused("fuzz_draft_review", {"op": "add_node", "position": {"after": "draft"},
-                                             "node": _UNREAD})
+@pytest.mark.parametrize("form", sorted(_UNREAD_EDITS))
+def test_a_new_step_nothing_reads_is_refused_whichever_edit_adds_it(form):
+    """One rule for every form: the unread rule judges the new step, not the edit that
+    added it, and not whether the step also sets a fact (the wiring warning's blind
+    spot)."""
+    reasons = _refused("fuzz_draft_review", _UNREAD_EDITS[form])
     assert any(r.startswith("E-unread: nothing reads the output of new step 'x'")
                for r in reasons), reasons
-    for edit in _WRITTEN_OUT:
-        # The warning is about a step that writes files and sets no fact.
-        edit = json.loads(json.dumps(edit).replace(', "produces": ["x"]', ""))
-        applier, out = _ok("fuzz_draft_review", edit)
-        warnings = _new_wiring_warnings(out.state, applier.seed_state)
-        assert any("x" in str(w) and "unread" in str(w).lower() for w in warnings), (edit, warnings)
+
+
+@pytest.mark.parametrize("edit", [
+    {"op": "insert_after", "target": "draft", "node": _RAW_STEP},
+    {"op": "insert_before", "target": "review", "node": _RAW_STEP},
+    {"op": "wrap", "target": "draft", "node": _RAW_STEP},
+], ids=lambda edit: edit["op"])
+def test_a_new_step_with_no_output_is_refused_whichever_edit_adds_it(edit):
+    reasons = _refused("fuzz_draft_review", edit)
+    assert any(r.startswith("E-unread") and "makes no output" in r for r in reasons), reasons
+
+
+@pytest.mark.parametrize("edit", [
+    {"op": "duplicate", "target": "ship"},
+    {"op": "wrap", "target": "finalize", "node": {**_RAW_STEP, "writes": ["answer.txt"]}},
+    {"op": "insert_after", "target": "ship", "node": {**_RAW_STEP, "writes": ["answer.txt"]}},
+], ids=["duplicate", "wrap", "insert_after"])
+def test_a_copy_or_rewrite_of_the_last_step_s_output_is_refused(edit):
+    """A step that only makes again what the run's last step makes, with nothing after
+    it to read it, changes no result: refused from the written-out forms too."""
+    reasons = _refused("fuzz_draft_review", edit)
+    assert any(r.startswith("E-unread") and "changes no result" in r for r in reasons), reasons
 
 
 def test_a_written_out_step_with_a_reader_is_accepted_through_each_edit():
     """The same forms with a later step reading the new step's output are accepted."""
-    for edit in _WRITTEN_OUT[:3]:
+    for form in ("insert_after", "insert_before", "wrap"):
         _applier, out = _ok("fuzz_draft_review", {"edits": [
-            edit, {"op": "rewire", "step": "review", "sees": ["draft", "x"]}]})
+            _UNREAD_EDITS[form], {"op": "rewire", "step": "review", "sees": ["draft", "x"]}]})
         assert "x" in _graph(out).nodes
 
 
@@ -1044,7 +1067,7 @@ def test_circle_packing_s_unread_blocks_are_refused(block):
     seed_state, blocks = _circle_packing()
     parent = Candidate.from_state(seed_state)
     for target in ("select_parent", "generate", "eval", "accept"):
-        out = _attempt(seed_state, parent, {"op": "add_node", "position": {"after": target},
+        out = _attempt(seed_state, parent, {"op": "insert_after", "target": target,
                                             "node": blocks[block]})
         assert isinstance(out, list), (block, target)
         if target in ("generate", "eval"):  # where its own inputs are there
@@ -1107,6 +1130,9 @@ def test_code_reads_follows_names_and_opening_calls():
         "    t = tarfile.open('pack.tar')\n"
         "    rows = list(csv.reader(open('rows.csv')))\n"
         "    conf = safe_load('conf.yaml')\n"
+        "    grid = loadtxt('grid.txt')\n"
+        "    fetched = download('fetched.txt')\n"
+        "    parsed = json.loads('parsed.txt')\n"
         "    w = 'page.txt'\n"
         "    b = Path(w).read_text()\n"
         "    q = 'first.txt'\n"
@@ -1117,7 +1143,7 @@ def test_code_reads_follows_names_and_opening_calls():
         "    return {}\n")
     assert found is not None
     assert found.opened == {"notes.txt", "pack.zip", "pack.tar", "rows.csv", "conf.yaml",
-                            "page.txt"}
+                            "grid.txt", "page.txt"}
 
 
 @pytest.mark.parametrize("code", [

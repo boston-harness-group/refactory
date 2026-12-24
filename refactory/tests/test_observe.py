@@ -50,10 +50,11 @@ def test_progress_records_one_line_per_candidate_evaluated(tmp_path):
     """An epoch can be an hour, so a per-epoch line is not progress."""
     root = _run(tmp_path)
     forward = [r for r in observe.progress(root) if r["step"] == "forward"]
-    # 2 epochs x batch_size 3, then the 3 the last epoch proposed, scored before the report
-    assert len(forward) == 9, forward
+    # The seed's batch of 3, the batch of 2 the first epoch proposed (its third draw adds a
+    # step nothing reads and is refused), then the 3 the last epoch proposed, scored
+    # before the report: each line says how many its batch holds.
     assert all(r["candidate"] for r in forward)
-    assert all(r["of"] == 3 for r in forward)
+    assert [r["of"] for r in forward] == [3, 3, 3, 2, 2, 3, 3, 3], forward
 
 
 def test_progress_is_written_as_the_run_goes_not_at_the_end(tmp_path):
@@ -233,7 +234,8 @@ def test_the_manifest_names_the_per_candidate_files(tmp_path):
     by_name = {e["name"]: e for e in observe.artifact_manifest(root)["artifacts"]}
     candidates = by_name["candidates"]
     assert candidates["exists"] is True
-    assert len(candidates["files"]) == 9  # every candidate the two epochs proposed ran
+    # Every candidate the two epochs proposed ran (one draw of nine was refused).
+    assert len(candidates["files"]) == 8
     assert all(Path(root / path).exists() for path in candidates["files"])
 
 

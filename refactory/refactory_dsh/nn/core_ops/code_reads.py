@@ -15,12 +15,14 @@ _COLLECTIONS = {"files": "file", "facts": "fact"}
 _ONE_NAME = ("get", "pop", "__getitem__", "__contains__")
 #: The dict methods that take everything out of a collection.
 _EVERY_NAME = ("values", "items")
-#: A call opens the file its first argument names when its name contains one of these
-#: (``open``, ``tarfile.open``, ``openpyxl.load_workbook``, ``json.load``,
-#: ``pd.read_csv``, ``np.loadtxt``, ``Path.read_text``) or is one of `_OPENER_NAMES`.
+#: A call opens the file its first argument names when one of the words of its name
+#: (split on ``_`` and ``.``) is one of these: ``open``, ``tarfile.open``,
+#: ``openpyxl.load_workbook``, ``json.load``, ``yaml.safe_load``, ``pd.read_csv``,
+#: ``Path.read_text``. A name that only contains one (``download``, ``Thread``,
+#: ``json.loads``) does not.
 _OPENERS = ("open", "load", "read")
-#: Calls that open the file their first argument names though their name does not say so.
-_OPENER_NAMES = ("ZipFile", "TarFile")
+#: Calls that open the file their first argument names though no word of theirs says so.
+_OPENER_NAMES = ("ZipFile", "TarFile", "loadtxt")
 #: A path built from a string (``Path('a.txt')``) is opened when one of these is called on it.
 _PATH_TYPES = ("Path", "PurePath", "PosixPath")
 
@@ -94,7 +96,8 @@ def _called(node: ast.Call) -> str:
 
 
 def _opens(name: str) -> bool:
-    return name in _OPENER_NAMES or any(part in name.lower() for part in _OPENERS)
+    return name in _OPENER_NAMES or any(
+        word in _OPENERS for word in name.lower().replace(".", "_").split("_"))
 
 
 def _constants(tree: ast.AST) -> dict[str, str]:
