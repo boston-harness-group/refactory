@@ -19,7 +19,7 @@ packageExtensionsChecksum: sha256-U6kQfw8aZ8KipGDb/A6DiMsOWcUBbkRa12Mygw4KqGo=
 patchedDependencies:
   '@deepseek-ai/dsh-subagent-claude-code@0.2.2-rc.5': 53937dbabd5d1bf29560d2c296cd5ed6d3cc37b23ebd26425795ffc6568457ce
   '@deepseek-ai/dsh-subagent-codex@0.2.2-rc.5': 8659c66a3681a5fdcb8465aeceb0a833530626a8197c23c7375b52756c12785b
-  '@earendil-works/pi-ai@1.8.0': 262268caad0546e63d5ca18e66898eeeca4804a9884365e317ea6ad81c44d65c
+  '@earendil-works/pi-ai@1.8.0': 041be83dcf23fd64d4a9b684c0bfe5b030d0dbeb07b8a84e9ae6870799f33916
 
 importers:
 
@@ -8786,7 +8786,7 @@ snapshots:
       '@deepseek-ai/dsh-timeout': 0.2.2-rc.5(@deepseek-ai/cordis@4.1.0)
       '@deepseek-ai/dsh-util-values': 0.2.2-rc.5(@deepseek-ai/cordis@4.1.0)
       '@deepseek-ai/schemastery': 3.19.0
-      '@earendil-works/pi-ai': 1.8.0(patch_hash=262268caad0546e63d5ca18e66898eeeca4804a9884365e317ea6ad81c44d65c)(@modelcontextprotocol/sdk@1.32.2(zod@4.6.6))(@smithy/signature-v4@5.7.4)(undici@8.11.2)(ws@8.22.0)(zod@4.6.6)
+      '@earendil-works/pi-ai': 1.8.0(patch_hash=041be83dcf23fd64d4a9b684c0bfe5b030d0dbeb07b8a84e9ae6870799f33916)(@modelcontextprotocol/sdk@1.32.2(zod@4.6.6))(@smithy/signature-v4@5.7.4)(undici@8.11.2)(ws@8.22.0)(zod@4.6.6)
     optionalDependencies:
       '@deepseek-ai/cordis-plugin-loader': 1.1.0(@deepseek-ai/cordis@4.1.0)(node-addon-require-builtin@0.1.10)
     transitivePeerDependencies:
@@ -10878,7 +10878,7 @@ snapshots:
       '@deepseek-ai/cosmokit': 1.9.0
       '@standard-schema/spec': 1.1.0
 
-  '@earendil-works/pi-ai@1.8.0(patch_hash=262268caad0546e63d5ca18e66898eeeca4804a9884365e317ea6ad81c44d65c)(@modelcontextprotocol/sdk@1.32.2(zod@4.6.6))(@smithy/signature-v4@5.7.4)(undici@8.11.2)(ws@8.22.0)(zod@4.6.6)':
+  '@earendil-works/pi-ai@1.8.0(patch_hash=041be83dcf23fd64d4a9b684c0bfe5b030d0dbeb07b8a84e9ae6870799f33916)(@modelcontextprotocol/sdk@1.32.2(zod@4.6.6))(@smithy/signature-v4@5.7.4)(undici@8.11.2)(ws@8.22.0)(zod@4.6.6)':
     dependencies:
       '@anthropic-ai/sdk': 0.129.0(zod@4.6.6)
       '@aws-sdk/client-bedrock-runtime': 3.1127.0

@@ -1,9 +1,9 @@
 diff --git a/dist/api/google-vertex-anthropic.js b/dist/api/google-vertex-anthropic.js
 new file mode 100644
-index 0000000000000000000000000000000000000000..f7cfe9dd6beca2393098832c55fc84b85fcd38bb
+index 0000000000000000000000000000000000000000..2ae9a5248f7e0fb9784ec79fbf7e901765dda3f3
 --- /dev/null
 +++ b/dist/api/google-vertex-anthropic.js
-@@ -0,0 +1,99 @@
+@@ -0,0 +1,106 @@
 +// Claude on Vertex AI. Vertex serves Anthropic's Messages API at per-model
 +// `rawPredict` endpoints with Google OAuth instead of an Anthropic key, so this
 +// module reuses the Anthropic Messages implementation and rewrites its requests:
@@ -18,9 +18,16 @@ index 0000000000000000000000000000000000000000..f7cfe9dd6beca2393098832c55fc84b8
 +import { lazyStream } from "./lazy.js";
 +export const VERTEX_ANTHROPIC_VERSION = "vertex-2023-10-16";
 +const CLOUD_PLATFORM_SCOPE = "https://www.googleapis.com/auth/cloud-platform";
-+/** The Vertex host for a location. The `global` location has no regional prefix. */
++/**
++ * The Vertex host for a location. The `global` location has no regional prefix, and the
++ * multi-region `us` and `eu` locations are served from their own `rep` hosts.
++ */
 +export function vertexHost(location) {
-+    return location === "global" ? "aiplatform.googleapis.com" : `${location}-aiplatform.googleapis.com`;
++    if (location === "global")
++        return "aiplatform.googleapis.com";
++    if (location === "us" || location === "eu")
++        return `aiplatform.${location}.rep.googleapis.com`;
++    return `${location}-aiplatform.googleapis.com`;
 +}
 +/**
 + * Wrap `fetch` so Anthropic SDK requests reach Vertex: `/v1/messages` becomes
@@ -142,7 +149,7 @@ index 371545b602c176644b9ce1c069ddb0a14a2130f1..92bd3d38fc32bcc9ff1a7e9f3cd45f10
  //# sourceMappingURL=google-vertex.js.map
 \ No newline at end of file
 diff --git a/dist/providers/google-vertex.models.js b/dist/providers/google-vertex.models.js
-index ae962fd9ccfe0dcd11846b42182ee20ffbb3c3d9..8ab6e421ee9b407b02f72a7dab74175049615028 100644
+index ae962fd9ccfe0dcd11846b42182ee20ffbb3c3d9..905dcb04bc1ee5d9bf7ae532e6b36baa8ef2f51a 100644
 --- a/dist/providers/google-vertex.models.js
 +++ b/dist/providers/google-vertex.models.js
 @@ -1,8 +1,23 @@
