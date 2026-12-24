@@ -1956,7 +1956,7 @@ def _reopened_client(config_data: dict[str, Any]) -> Any:
     """The model client a reopened run needs: the one its config describes when its
     optimizer asks a model (``Loop`` refuses that optimizer without one), else none,
     as the run was built (a client it never had would change its evaluation context)."""
-    if config_data.get("optimizer", "autoresearch") != "autoresearch":
+    if config_data.get("optimizer", "autoresearch") not in ("autoresearch", "agentic"):
         return None
     from refactory_dsh.model import saved_run_client
     return saved_run_client(config_data)

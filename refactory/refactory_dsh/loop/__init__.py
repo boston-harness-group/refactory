@@ -61,6 +61,8 @@ from refactory_dsh.optim import (
     Rejection,
     RandomOptimizer,
 )
+from refactory_dsh.optim import check_options as check_optimizer_options
+from refactory_dsh.optim.agentic import DRAFTS_REFUSAL as AGENTIC_DRAFTS_REFUSAL
 from refactory_dsh.optim import create as create_optimizer
 from refactory_dsh.optim.base import (
     MAX_EDITS_PER_PROPOSAL, NEW_STEP_TOOLS_OFF, RunStopped, available_before, edit_level, proposal_refusal,
@@ -524,12 +526,29 @@ class Loop(_ResumeMixin, _PartsMixin, _ForwardMixin, _EvaluateMixin, _IncidentsM
         self.graders = tuple(self.mode.grader_nodes())
         self.parameters = self.mode.parameters()
 
+        if optimizer is None and self.config.optimizer_options:
+            # An option the chosen optimizer does not read is refused, never dropped.
+            try:
+                check_optimizer_options(self.config.optimizer, self.config.optimizer_options,
+                                        self.project)
+            except ValueError as exc:
+                raise LoopError(str(exc)) from exc
+        if optimizer is None and self.config.optimizer == "agentic" \
+                and self.config.proposal_drafts > 1:
+            raise LoopError(AGENTIC_DRAFTS_REFUSAL)
         if optimizer is not None:
             self.optimizer: Optimizer = optimizer
         elif self.config.optimizer == "autoresearch":
             self.optimizer = create_optimizer(
                 self.config.optimizer, client=model, k=self.config.attempts
             )
+        elif self.config.optimizer == "agentic":
+            try:
+                self.optimizer = create_optimizer(
+                    self.config.optimizer, client=model, k=self.config.attempts,
+                    **self.config.optimizer_options)
+            except ValueError as exc:
+                raise LoopError(str(exc)) from exc
         else:
             self.optimizer = create_optimizer(
                 self.config.optimizer, self.project, seed=self.config.seed,
@@ -605,6 +624,11 @@ class Loop(_ResumeMixin, _PartsMixin, _ForwardMixin, _EvaluateMixin, _IncidentsM
         # A new or changed code node is dry-run on its parent's recorded item inputs
         # (`optim.checks.code_dry_run`), found in the parent's run directory.
         self.optimizer.recorded_inputs = self._recorded_inputs
+        # What a proposer that tries its change before proposing it works with
+        # (`optim.agentic`): this run's checks, train evaluation and records.
+        from refactory_dsh.loop.workbench import Workbench
+
+        self.optimizer.workbench = Workbench(self)
 
         # How a candidate is run, and therefore how it is scored. Built here from
         # this loop's own settings rather than switched on inside `_evaluate`, so a

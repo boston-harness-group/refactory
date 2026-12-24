@@ -417,6 +417,7 @@ Optimizers: the ``torch.optim`` of the harness world.
 | kind | name | signature |
 |---|---|---|
 | function | `available` | `(project: 'Path \| None' = None) -> 'list[str]'` |
+| function | `check_options` | `(name: 'str', options: 'dict \| None', project: 'Path \| None' = None) -> 'dict'` |
 | function | `create` | `(name: 'str', project: 'Path \| None' = None, **kwargs: 'object') -> 'Optimizer'` |
 | function | `is_picker` | `(name: 'str', project: 'Path \| None' = None) -> 'bool'` |
 | function | `is_population` | `(name: 'str', project: 'Path \| None' = None) -> 'bool'` |
@@ -427,6 +428,7 @@ Optimizers: the ``torch.optim`` of the harness world.
 | function | `resolve` | `(name: 'str', project: 'Path \| None' = None) -> 'type[Optimizer]'` |
 
 - **`available`** — Every selectable optimizer: the library's own and the packages'.
+- **`check_options`** — The options a run sets for the optimizer ``name``, checked against what it reads.
 - **`create`** — Build an optimizer by name (:func:`resolve`), failing loud on an unknown one.
 - **`is_picker`** — Whether ``name`` chooses parents (a :class:`ParentSelector`), and so can be the
 - **`is_population`** — Whether ``name`` is a parent picker that breeds from a population of parents

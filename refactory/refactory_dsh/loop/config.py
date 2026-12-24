@@ -555,6 +555,11 @@ class LoopConfig:
     #: method as keyword arguments.  Set from ``--strategy-option`` on the
     #: CLI or directly from Python.
     strategy_options: dict[str, Any] = dataclasses.field(default_factory=dict)
+    #: Options of the ``optimizer``, passed to its constructor: the ones it lists in
+    #: its ``accepted_options`` (``agentic``: ``session_s``, ``max_tries``,
+    #: ``try_items``, its budgets). Set in a profile's settings or directly from
+    #: Python; one the optimizer does not read is refused. Empty (the default) keeps the optimizer's own defaults.
+    optimizer_options: dict[str, Any] = dataclasses.field(default_factory=dict)
     #: A parent policy (``archive``, ``evolutionary``, ``islands``, ``hill_climb``,
     #: ``map_elites``, ``pareto``, or one a package contributes) that picks the
     #: candidate each step edits, while ``optimizer`` writes the edits

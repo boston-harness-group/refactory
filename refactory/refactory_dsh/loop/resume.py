@@ -582,6 +582,14 @@ class _ResumeMixin:
             return
         route_for = getattr(self.model, "for_node", None)
         client = route_for("optimizer", role="optimizer") if callable(route_for) else self.model
+        if getattr(self.optimizer, "uses_tools", False):
+            # A proposer that runs an agent session (`optim.agentic`) works with tools,
+            # sealed in a workspace of its own: refused here where that cannot run.
+            proposer = getattr(self.optimizer, "proposer", self.optimizer)
+            refusal = proposer.session_refusal(client)
+            if refusal:
+                raise LoopError(refusal)
+            return
         route = client.route() if callable(getattr(client, "route", None)) else {}
         backend = str((route or {}).get("worker_backend") or "dsh")
         if backend in TOOL_POLICY_NONE_BACKENDS:
