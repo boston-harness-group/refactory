@@ -290,6 +290,8 @@ class AgenticOptimizer(Optimizer):
         ended = "done"
         counted = started
         spent: BaseException | None = None
+        used: dict[str, Any] = {"tokens": None, "status": "unavailable"}
+        seen = "never: its worker reported none"
         try:
             while worker.is_alive():
                 if time.monotonic() - started >= self.session_s:
@@ -298,6 +300,9 @@ class AgenticOptimizer(Optimizer):
                 if time.monotonic() - counted >= ACCOUNT_S:
                     # The session's own tokens count toward the run's budget as it goes.
                     counted = time.monotonic()
+                    used = self.workbench.account(folder, check=False)
+                    if used["tokens"] is not None:
+                        seen = "during the session"
                     self.workbench.account(folder)
                 session.serve()
                 worker.join(POLL_S)
@@ -314,12 +319,27 @@ class AgenticOptimizer(Optimizer):
                 while worker.is_alive() and time.monotonic() < until:
                     session.serve()  # each is answered that its time is over
                     worker.join(POLL_S)
+        if spent is None and not worker.is_alive():
+            # Once more now that it has ended: a worker that reports its tokens only at
+            # its end (a native backend's estimate) is counted here, and a budget it
+            # passed ends the run at this check.
+            last = self.workbench.account(folder, check=False)
+            if last["tokens"] is not None and used["tokens"] is None:
+                seen = "at its end only"
+            used = last
+            try:
+                self.workbench.account(folder)
+            except BudgetExhausted as exc:
+                ended, spent = "budget", exc
         error = answer.get("error")
         if ended == "done" and error is not None:
             ended = "wall" if _timed_out(error) else "failed"
         record.update(
             ended=ended, seconds=round(time.monotonic() - started, 1),
             tries=len(session.tries), edits_applied=list(session.edits),
+            # The session's own tokens as its worker reported them, and when the run
+            # could first count them toward its budget.
+            tokens=used["tokens"], token_status=used["status"], tokens_counted=seen,
             budget_hit=sorted({*(["session_s"] if ended == "wall" else []),
                                *(["run budget"] if ended == "budget" else []),
                                *session.budget_hits}),

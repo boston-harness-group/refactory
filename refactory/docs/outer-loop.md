@@ -1336,8 +1336,14 @@ journal, every candidate's run folder, the val and test results) out of the agen
 `LoopConfig(optimizer_options={...})`): `session_s` (1800), `max_tries` (8) and
 `try_items` (4). When the wall clock ends, `submission.json` as it stands is the answer.
 A command waits for its answer no longer than the session lasts. The session's own
-tokens count toward the run's `max_tokens` while it works; when the run's budget is
-reached the session is stopped and the run ends on that budget.
+tokens count toward the run's `max_tokens`, from its worker's receipt (`usage.tokens`,
+measured or estimated): while it works where the worker reports as it goes (the `dsh`
+backend), and at the check when it ends where the worker reports only then (the
+`claude_code` backend's estimate), so there a session is not stopped mid-way by
+`max_tokens`; `session_s` bounds it. When the run's budget is reached the session is
+stopped, or its proposal dropped, and the run ends on that budget. The session's record
+has `tokens`, `token_status` and `tokens_counted` (during the session, at its end only,
+or never).
 
 **Nothing falls back silently.** A session that fails, writes no submission, or writes
 one that cannot be read proposes nothing: the round is recorded as a failed proposal

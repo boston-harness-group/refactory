@@ -70,24 +70,51 @@ class Workbench:
         compare like with like."""
         return self._loop._train_seed(self._loop.epoch + 1)  # noqa: SLF001
 
-    def account(self, folder: Path) -> None:
+    def account(self, folder: Path, *, check: bool = True) -> dict[str, Any]:
         """Count the tokens a session has used so far toward the run's budget, from the
         worker receipts its model client keeps under ``folder``, and check the budget:
         raises `budgets.BudgetExhausted` when the run's ``max_tokens`` (or its time) is
-        reached. Nothing to do in a run without a budget."""
-        budget = getattr(self._loop, "budget", None)
-        if budget is None:
-            return
+        reached (``check`` False counts without checking). Returns ``{"tokens", "status"}``: the receipts' total and whether it is
+        ``measured``, ``estimated`` or ``unavailable`` (no receipt reports any yet).
+
+        A receipt's ``usage`` is its total across the worker's sessions (``session_usage``
+        is the last one's own, `worker_observer.mjs`), so ``usage.tokens`` is what counts,
+        measured or estimated: a native backend (``claude_code``) reports an estimate, and
+        only when its session ends, so until then there is nothing to count. A total a
+        delegated runtime left incomplete is counted as `workers.account_usage` counts it."""
         from refactory_dsh.workers import account_usage
 
+        budget = getattr(self._loop, "budget", None)
+        total, statuses = 0, set()
         for path in sorted((Path(folder) / ".refactory" / "workers").glob("*.json")):
             try:
                 receipt = json.loads(path.read_text())
             except (OSError, ValueError):
                 continue  # being written: read at the next check
-            if isinstance(receipt, dict) and receipt.get("worker_id"):
-                account_usage(budget, receipt)
-        budget.checkpoint()
+            usage = receipt.get("usage") if isinstance(receipt, dict) else None
+            if not isinstance(usage, dict) or not receipt.get("worker_id"):
+                continue
+            tokens, status = usage.get("tokens"), usage.get("status")
+            if usage.get("incomplete_nested_usage"):
+                tokens, status = usage.get("known_tokens"), "estimated"
+                if budget is not None:
+                    account_usage(budget, receipt)
+            elif (status in ("measured", "estimated") and isinstance(tokens, int)
+                  and not isinstance(tokens, bool)):
+                if budget is not None:
+                    budget.record_usage(str(receipt["worker_id"]), tokens, status=status,
+                                        node_id=str(receipt.get("node_id") or ""))
+            else:
+                continue
+            if isinstance(tokens, int):
+                total += tokens
+                statuses.add(status)
+        if budget is not None and check:
+            budget.checkpoint()
+        if not statuses:
+            return {"tokens": None, "status": "unavailable"}
+        return {"tokens": total,
+                "status": "estimated" if "estimated" in statuses else "measured"}
 
     def try_items(self, candidate: Candidate, parent: Candidate,
                   items: Sequence[str]) -> dict[str, Any]:

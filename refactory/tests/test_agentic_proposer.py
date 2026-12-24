@@ -930,6 +930,103 @@ def test_the_sessions_tokens_count_toward_the_runs_budget_and_end_it(tmp_path, m
     assert session["outcome"] == "none" and "token budget exhausted" in session["reason"]
     assert "token budget exhausted" in loop.bound and len(loop.population) == 1
     assert loop.budget.snapshot()["known_tokens"] >= 5000
+    assert (session["tokens"], session["token_status"]) == (5000, "measured")
+    assert session["tokens_counted"] == "during the session"
+
+
+#: A real worker receipt of a session on the ``claude_code`` backend (a lab run), with its
+#: keys and its usage as written, and its paths and ids replaced. The backend reports an
+#: estimate, once, when the session ends; there is no top-level ``tokens``.
+REAL_RECEIPT = {
+    "schema_version": 1,
+    "worker_id": "worker-8a1e4122171240a690841fca86ccd57d",
+    "run_id": "/runs/example/proposer/sessions/1",
+    "node_id": "optimizer",
+    "role": "optimizer",
+    "cwd": "/runs/example/proposer/sessions/1",
+    "started": "2026-12-24T10:05:40.030646+00:00",
+    "state": "completed",
+    "requested_route": {"worker_backend": "claude_code", "provider": "", "model": "model-x",
+                        "effort": "medium", "permission_mode": "skip",
+                        "claude_executable": "/opt/cc/node_modules/.bin/claude"},
+    "actual_route": {"worker_backend": "claude_code", "provider": None, "model": "model-x",
+                     "effort": "medium", "setting_sources": [],
+                     "claude_executable": "/opt/cc/node_modules/.bin/claude",
+                     "source": "native-sdk-init"},
+    "capabilities": {"model_selection": True, "provider_selection": False,
+                     "reasoning_effort": True, "usage": False, "cancel": True, "resume": False,
+                     "inflight_steering": False, "images": False, "user_questions": False,
+                     "system_prompt": True, "steering": "next-node-boundary",
+                     "permissions": ["skip", "default", "dontAsk", "acceptEdits", "auto", "plan",
+                                     "bypassPermissions"], "progress": "lifecycle"},
+    "usage": {"status": "estimated", "tokens": 1377276, "scope": "sdk-query-pipeline",
+              "includes_nested_workers": True,
+              "excludes": "permission classifier, token-count probes and other helpers "
+                          "outside the SDK query pipeline"},
+    "runtime": {"backend": "claude_code", "requested_backend": "claude_code",
+                "adapter": "@deepseek-ai/dsh-subagent", "adapter_version": "0.2.2-rc.5",
+                "version": "0.3.281", "installed_product_version": "0.3.281",
+                "version_kind": "agent-sdk", "source": "started-pinned-provider"},
+    "backend_session_id": "47993400-23e5-4511-b648-ba4f32df4b43",
+    "product_session_id": "687ce397-a632-4b76-8a12-0ab721a8ac7d",
+    "resumable": False,
+    "enforced_tool_policy": "sealed",
+    "tools_offered": ["Bash", "Read"],
+    "tool_observation_available": True,
+    "tool_policy_source": "refactory-seal-hook",
+    "sealed_tools": ["Read", "Bash"],
+    "working_directory": "/runs/example/proposer/sessions/1/.refactory/workspaces/proposer/scratch-1",
+    "auto_compact": {"enabled": True, "source": "claude-agent-sdk-flag-settings",
+                     "env_dropped": []},
+    "observed_models": ["model-x"],
+    "session_usage": {"status": "estimated", "tokens": 1377276, "scope": "sdk-query-pipeline",
+                      "includes_nested_workers": True,
+                      "excludes": "permission classifier, token-count probes and other helpers "
+                                  "outside the SDK query pipeline"},
+    "stop_reason": "completed",
+    "finished": "2026-12-24T10:15:11.669188+00:00",
+}
+
+
+def _reports_at_its_end(shell: Shell) -> str:
+    """A session whose worker writes its receipt as it ends, as the native backend does."""
+    assert shell.run(GRAPH_OP, MODE, "set_knob", "--args", json.dumps(FIX)).returncode == OK
+    shell.submit()
+    receipts = shell.workdir / ".refactory" / "workers"
+    receipts.mkdir(parents=True, exist_ok=True)
+    (receipts / f"{REAL_RECEIPT['worker_id']}.json").write_text(json.dumps(REAL_RECEIPT))
+    return ""
+
+
+def test_a_real_receipts_estimated_tokens_are_counted_when_the_session_ends(tmp_path):
+    """The real receipt shape: ``usage.tokens`` with status ``estimated``, written once at
+    the session's end. They are counted toward the run's budget at the check after the
+    session ends, and the session's record says how many and that they came only then."""
+    loop, model = _loop(tmp_path, _reports_at_its_end, max_tokens=10_000_000)
+    _session_ok(model)
+    (session,) = _journal(loop, "agentic_session")
+    assert session["outcome"] == "proposal"
+    assert (session["tokens"], session["token_status"]) == (1377276, "estimated")
+    assert session["tokens_counted"] == "at its end only"
+    assert loop.budget.snapshot()["known_tokens"] >= 1377276
+    assert len(loop.population) == 2
+
+
+def test_a_real_receipt_that_passes_the_budget_ends_the_run_at_the_sessions_end(tmp_path):
+    loop, model = _loop(tmp_path, _reports_at_its_end, max_tokens=1_000_000)
+    _session_ok(model)
+    (session,) = _journal(loop, "agentic_session")
+    assert session["ended"] == "budget" and session["outcome"] == "none"
+    assert session["budget_hit"] == ["run budget"] and session["tokens"] == 1377276
+    assert "token budget exhausted" in session["reason"] and "token budget exhausted" in loop.bound
+    assert len(loop.population) == 1
+
+
+def test_a_session_whose_worker_reports_no_tokens_says_so(tmp_path):
+    loop, model = _loop(tmp_path, _fix_try_submit)
+    (session,) = _journal(loop, "agentic_session")
+    assert (session["tokens"], session["token_status"]) == (None, "unavailable")
+    assert session["tokens_counted"] == "never: its worker reported none"
 
 
 def test_drafts_are_refused_with_the_agentic_optimizer(tmp_path):
