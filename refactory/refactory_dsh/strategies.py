@@ -913,6 +913,7 @@ class StructureStep(Loop):
         """Up to ``wanted`` candidates of one phase, one slot at a time. Each slot is one
         ``install`` (its own bounded retries and repairs); a slot that yields nothing
         ends the phase, so a stubborn proposer cannot spend the other phase's calls."""
+        from refactory_dsh.loop.propose import record_refusals
         from refactory_dsh.optim.structure_check import candidate_kind
 
         self.structure_step = phase
@@ -926,7 +927,7 @@ class StructureStep(Loop):
             self._editing_parent = seed.id
             before = len(self.rejections)
             got = self.install(run, self.propose(run, [seed], 1), [seed])
-            self._record_refusals(before)
+            record_refusals(self, before)
             if not got:
                 break
             candidate = got[0]

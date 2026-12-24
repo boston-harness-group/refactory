@@ -114,6 +114,14 @@ def key_val_items(entries: Sequence[Mapping[str, Any]],
     return keyed
 
 
+def _nodes(state: Any) -> Mapping[str, Any] | None:
+    """A candidate state's graph nodes, or ``None`` when it holds no readable graph (a
+    state that could not be built): its steps are then not known, never a crash."""
+    graph = state.get("graph") if isinstance(state, Mapping) else None
+    nodes = graph.get("nodes") if isinstance(graph, Mapping) else None
+    return nodes if isinstance(nodes, Mapping) else None
+
+
 def _steps(edit: Any) -> list[dict[str, Any]]:
     """A proposal's edits, one or a compound proposal's list (`Proposal.steps`)."""
     return [step for step in Proposal(edit=edit).steps if isinstance(step, dict)]
@@ -142,14 +150,15 @@ def structural_entries(candidates: Sequence[Candidate], rejections: Sequence[Rej
     steps its edits would remove (``removed``, kinds from the run's graphs) and
     ``repaired`` (the candidate a repair call made of it, or empty). A candidate's has
     ``candidate``, ``edits`` (its own), ``added`` and ``removed`` (``(id, kind)``
-    against its parent's graph, `feedback.added_steps`), ``trial`` (the smoke outcome
+    against its parent's graph, `feedback.added_steps`; ``None`` when its parent is not
+    in the run or either graph is not a readable graph), ``trial`` (the smoke outcome
     and its item count, or ``None``), ``kept`` (``kept``, or `APPLIED_BY_GATE`), ``val`` and
     ``parent_val`` (``None`` when not scored on val) and ``per_item_effect``
     (`per_item_effect`), which is ``None`` when the candidate has no scored item."""
     by_id = {c.id: c for c in candidates}
     kinds: dict[str, str] = {}
     for candidate in candidates:
-        for node_id, node in ((candidate.state.get("graph") or {}).get("nodes") or {}).items():
+        for node_id, node in (_nodes(candidate.state) or {}).items():
             kinds.setdefault(str(node_id), _node_kind(node))
 
     def val_results(cid: str) -> Sequence[Mapping[str, Any]]:
@@ -171,6 +180,8 @@ def structural_entries(candidates: Sequence[Candidate], rejections: Sequence[Rej
             continue
         parent = by_id.get(candidate.parent or "")
         parent_state = parent.state if parent is not None else None
+        readable = (parent is not None and _nodes(parent_state) is not None
+                    and _nodes(candidate.state) is not None)
         trial = trials.get(candidate.id)
         own = scored_items(train_records.get(candidate.id), val_results(candidate.id))
         effect = None
@@ -179,8 +190,9 @@ def structural_entries(candidates: Sequence[Candidate], rejections: Sequence[Rej
                 scored_items(train_records.get(parent.id), val_results(parent.id)), own)
         entries.append({
             "candidate": candidate.id, "edits": candidate.own_edits(), "refused": False,
-            "added": added_steps(parent_state, candidate.state) if parent is not None else [],
-            "removed": added_steps(candidate.state, parent_state) if parent is not None else [],
+            # ``None``: not known (no parent in the run, or a graph that cannot be read).
+            "added": added_steps(parent_state, candidate.state) if readable else None,
+            "removed": added_steps(candidate.state, parent_state) if readable else None,
             "trial": ({"outcome": str(trial.get("outcome")),
                        "items": len(trial.get("items") or ())} if trial else None),
             "kept": APPLIED_BY_GATE if candidate.id in applied else kept,

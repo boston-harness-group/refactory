@@ -1156,6 +1156,9 @@ def _structural_memory_lines(entries: Sequence[Mapping[str, Any]]) -> list[str]:
             lines.append(line)
             continue
         line = f"- candidate `{entry.get('candidate')}`: {edits}."
+        if entry.get("added") is None or entry.get("removed") is None:
+            line += (" Steps added or removed: not known (its graph or its parent's "
+                     "could not be read).")
         if entry.get("added"):
             line += f" Steps added: {_steps_text(entry['added'])}."
         if entry.get("removed"):

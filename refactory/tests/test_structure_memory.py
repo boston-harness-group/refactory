@@ -302,6 +302,30 @@ def test_removed_step_and_refused_compound_proposal_from_the_run_records():
     assert second["kept"] == "in the population"
 
 
+def test_a_graph_that_cannot_be_read_is_said_not_crashed_on():
+    """A candidate whose state holds no readable graph (one that could not be built)
+    never breaks the request: its steps are said to be not known, and a refused
+    removal's kind is not known when no graph of the run has the step."""
+    from refactory_dsh.optim.request.context import _structural_memory_lines
+    from refactory_dsh.optim.structure_memory import structural_entries
+    from refactory_dsh.optim.types import Candidate, Rejection
+
+    seed = Candidate(id="seed", parent=None, state={"graph": {"nodes": "not a graph"}},
+                     step_edits=0)
+    child = Candidate(id="c1", parent="seed", state={"graph": "broken"},
+                      edits=[{"op": "remove", "step": "plan"}])
+    entries = structural_entries(
+        [seed, child], [Rejection(1, {"op": "remove", "step": "plan"}, ["E-x: no"])],
+        {}, {}, {}, kept="in the population")
+    assert entries[0]["removed"] == [("plan", "")]
+    assert (entries[1]["added"], entries[1]["removed"]) == (None, None)
+    assert _structural_memory_lines(entries) == [
+        "- refused proposal: remove step `plan`. Steps named for removal: `plan` (kind "
+        "not known: in no graph of this run). Status: refused: E-x: no",
+        "- candidate `c1`: remove step `plan`. Steps added or removed: not known (its "
+        "graph or its parent's could not be read). Status: in the population; not scored."]
+
+
 def test_kept_says_what_the_journal_says(tmp_path):
     """What keeping means is read from the journal: a structure step's candidates are
     kept by the structure step; a default-loop candidate is in the population, and
