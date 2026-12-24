@@ -40,7 +40,10 @@ import time
 from pathlib import Path
 from typing import Any, Sequence
 
-from .agentic_workspace import GRAPH_OP, RESET, SUBMISSION, TRY, Session, SubmissionError
+from refactory_dsh.budgets import BudgetExhausted
+
+from .agentic_workspace import (
+    GRAPH_OP, RESET, SUBMISSION, SUBMIT, TRY, Session, SubmissionError)
 from .base import Optimizer
 from .request.context import ProposalContext
 from .types import Candidate, Proposal
@@ -59,6 +62,14 @@ SESSION_EVENT = "agentic_session"
 #: wall clock ended is given to stop before it is left behind (and said so).
 POLL_S = 0.1
 GRACE_S = 30.0
+#: How often a running session's token use is counted toward the run's budget.
+ACCOUNT_S = 2.0
+
+#: Why a run with drafts and this proposer is refused: a draft is a whole session.
+DRAFTS_REFUSAL = ("proposal_drafts above 1 asks a one-call proposer for several drafts of one "
+                  "proposal; the agentic optimizer makes each proposal in one agent session "
+                  "and writes no drafts, so set proposal_drafts to 1 (or use optimizer "
+                  "autoresearch)")
 
 #: What the session is asked when the strategy names no purpose of its own.
 DEFAULT_TASK = ("Improve this pipeline's score on its task with one change: structural "
@@ -87,7 +98,8 @@ the workspace; work only there.
 3. Change the pipeline with `bin/{graph_op}` (a refused edit says why and changes
    nothing; `bin/{reset}` returns to the parent).
 4. Try it with `bin/{try_}` on training items you choose: ones the parent fails, to see
-   whether the change helps, and ones it passes, to see whether it breaks them.
+   whether the change helps, and ones it passes, to see whether it breaks them. A try
+   with no edit applied runs the parent: the baseline to compare with.
 5. Keep what works. Drop what does not, and try something else.
 
 ## Budgets
@@ -97,10 +109,12 @@ This session ends after {minutes} minutes. You have {max_tries} tries, each on a
 
 ## Submitting
 
-Write `{submission}` (its form is in `README.md`): one change, with its rationale. Write
-it as soon as you have a change worth judging, and rewrite it when you find a better
-one: the file as it stands when the session ends is your answer, and without it you
-propose nothing. Then stop, with one short line saying what you submitted.
+Write `{submission}` (its form is in `README.md`): one change, with its rationale, and
+run `bin/{submit}` to have it checked; a refused submission says why, so fix it and check
+it again. Write it as soon as you have a change worth judging, and rewrite it when you
+find a better one: the file as it stands when the session ends is your answer. Without
+it, or with one the check refuses, you propose nothing; nobody asks again. Then stop,
+with one short line saying what you submitted.
 """
 
 
@@ -117,11 +131,14 @@ class AgenticOptimizer(Optimizer):
     name = "agentic"
     uses_model = True
     uses_tools = True
+    #: One session per proposal round: a refused submission is fixed inside the session,
+    #: and one that ends refused yields no proposal (``Loop.install`` does not ask again).
+    asks_again = False
     accepted_options = ("session_s", "max_tries", "try_items")
 
     def __init__(self, client: Any, *, k: int = 3, session_s: float = SESSION_S,
                  max_tries: int = MAX_TRIES, try_items: int = TRY_ITEMS) -> None:
-        super().__init__(k=k)
+        super().__init__(k=1)  # `propose_valid` asks once too: a session is not retried
         if client is None:
             raise ValueError("the agentic optimizer needs a model client")
         for label, value, kinds in (("session_s", session_s, (int, float)),
@@ -226,7 +243,7 @@ class AgenticOptimizer(Optimizer):
         prompt = INSTRUCTIONS.format(
             task=str((ctx.strategy or {}).get("purpose") or DEFAULT_TASK),
             mode=ctx.mode_name, graph_op=GRAPH_OP, try_=TRY, reset=RESET,
-            submission=SUBMISSION, minutes=max(1, round(self.session_s / 60)),
+            submission=SUBMISSION, submit=SUBMIT, minutes=max(1, round(self.session_s / 60)),
             max_tries=self.max_tries, try_items=self.try_items)
         (folder / "prompt.md").write_text(prompt)
         try:
@@ -254,7 +271,8 @@ class AgenticOptimizer(Optimizer):
             place.path, bench=self.workbench, parent=parent, mode_id=ctx.mode_name,
             catalogue=list(ctx.catalogue), protected=tuple(ctx.protected),
             graders=tuple(ctx.graders), frozen=tuple(ctx.frozen),
-            max_tries=self.max_tries, try_items=self.try_items)
+            max_tries=self.max_tries, try_items=self.try_items,
+            wait_s=int(self.session_s + GRACE_S) + 1)
         session.build()
         record["sandbox"] = place.describe()["sandbox"]
         answer: dict[str, Any] = {}
@@ -266,22 +284,32 @@ class AgenticOptimizer(Optimizer):
                 answer["error"] = exc
 
         started = time.monotonic()
+        session.ends_at = started + self.session_s
         worker = threading.Thread(target=run, name="agentic-session", daemon=True)
         worker.start()
         ended = "done"
+        counted = started
+        spent: BaseException | None = None
         try:
             while worker.is_alive():
                 if time.monotonic() - started >= self.session_s:
                     ended = "wall"
                     break
+                if time.monotonic() - counted >= ACCOUNT_S:
+                    # The session's own tokens count toward the run's budget as it goes.
+                    counted = time.monotonic()
+                    self.workbench.account(folder)
                 session.serve()
                 worker.join(POLL_S)
+        except BudgetExhausted as exc:
+            ended, spent = "budget", exc
         finally:
             if worker.is_alive():
-                # Its time is over (or the run is stopping): no more commands, and the
-                # completion is told to stop.
+                # Its time is over, the run's budget is spent, or the run is stopping: no
+                # more commands, and the completion is told to stop.
                 cancel.set()
-                session.closed = f"this session's {self.session_s:g} seconds are over"
+                session.closed = (f"the run's budget is spent ({spent})" if spent is not None
+                                  else f"this session's {self.session_s:g} seconds are over")
                 until = time.monotonic() + GRACE_S
                 while worker.is_alive() and time.monotonic() < until:
                     session.serve()  # each is answered that its time is over
@@ -292,26 +320,36 @@ class AgenticOptimizer(Optimizer):
         record.update(
             ended=ended, seconds=round(time.monotonic() - started, 1),
             tries=len(session.tries), edits_applied=list(session.edits),
-            budget_hit=[*(["session_s"] if ended == "wall" else []),
-                        *(["max_tries"] if session.budget_hits else [])],
+            budget_hit=sorted({*(["session_s"] if ended == "wall" else []),
+                               *(["run budget"] if ended == "budget" else []),
+                               *session.budget_hits}),
             **({"command_failures": list(session.failures)} if session.failures else {}),
             **({"left_running": True} if worker.is_alive() else {}))
         (folder / "reply.md").write_text(str(answer.get("reply") or ""))
         record["kept"] = session.keep(folder)
+        if spent is not None:
+            raise spent  # the run's own budget: the loop ends the run on it
         if ended == "failed":
-            from refactory_dsh.budgets import BudgetExhausted
-
             if isinstance(error, BudgetExhausted) or not isinstance(error, Exception):
                 raise error  # the run's own budget, or a person's stop: the loop's to handle
             raise SessionFailed(f"the session failed: {type(error).__name__}: {error}")
         how = "its wall clock ended" if ended == "wall" else "the session ended"
-        spent = f" (its {self.max_tries} tries were spent)" if session.budget_hits else ""
+        used = (f" (its {self.max_tries} tries were spent)"
+                if "max_tries" in session.budget_hits else "")
         try:
             proposal = session.submission()
         except SubmissionError as exc:
-            raise SessionFailed(f"{how} and {exc}{spent}") from None
-        record.update(outcome="proposal", submitted=proposal.steps,
-                      tried=session.tried(proposal.steps))
+            raise SessionFailed(f"{how} and {exc}{used}") from None
+        # The run's own checks, here, where a refusal ends this round with its reason
+        # instead of starting another session.
+        refused = session.refusal(proposal)
+        record.update(submitted=proposal.steps, tried=session.tried(proposal.steps),
+                      submitted_is_applied=session.is_applied(proposal.steps),
+                      submission_checks=session.checks)
+        if refused:
+            record["refused"] = refused
+            raise SessionFailed(f"{how} and its submission was refused: " + "; ".join(refused))
+        record["outcome"] = "proposal"
         if ended == "wall":
             record["reason"] = "its wall clock ended; the submission as it stood was taken"
         return proposal

@@ -305,6 +305,10 @@ def normalize(settings: dict[str, Any], project: Path | None = None) -> dict[str
         raise ProfileError(f"portfolio {portfolio} asks the model proposer for one candidate per "
                            "edit level; use optimizer autoresearch")
     result["portfolio"] = portfolio
+    if result["optimizer"] == "agentic" and result.get("proposal_drafts", 1) > 1:
+        from refactory_dsh.optim.agentic import DRAFTS_REFUSAL
+
+        raise ProfileError(DRAFTS_REFUSAL)
     for key in ("knobs", "role_routes", "node_routes", "strategy_options", "optimizer_options"):
         if not isinstance(result[key], dict):
             raise ProfileError(f"{key} must be an object")

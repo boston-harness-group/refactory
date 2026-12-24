@@ -379,6 +379,9 @@ class Optimizer:
     #: Whether ``propose`` runs an agent session with tools in a workspace of its own
     #: (`optim.agentic`): its route is then not held to the no-tools rule.
     uses_tools: bool = False
+    #: Whether ``Loop.install`` asks again in the same round after a refusal. A proposer
+    #: whose every ask is a whole agent session says no (`optim.agentic`).
+    asks_again: bool = True
     #: The options a run may set for this optimizer (``LoopConfig.optimizer_options``),
     #: passed to its constructor; none by default (`optim.check_options`).
     accepted_options: tuple[str, ...] = ()

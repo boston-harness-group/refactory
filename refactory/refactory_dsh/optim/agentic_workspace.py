@@ -16,7 +16,8 @@ commands the agent runs in it, and reads the change it submits:
     facts.json           what this run already tried (`loop.workbench.Workbench.facts`)
     tries/<n>/           each try: summary.json, and per item record.json and files/
     submission.json      written by the agent: the change it proposes
-    bin/                 refactory-graph-op, refactory-try, refactory-reset
+    bin/                 refactory-graph-op, refactory-try, refactory-reset,
+                         refactory-submit
 
 **The commands run nothing in the workspace.** A sealed command reaches no model, no
 network and no file of the run, so each command is a few lines of shell that leave a
@@ -51,6 +52,7 @@ import os
 import re
 import shutil
 import stat
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Sequence
@@ -67,6 +69,7 @@ from .types import Candidate, Proposal
 GRAPH_OP = "refactory-graph-op"
 TRY = "refactory-try"
 RESET = "refactory-reset"
+SUBMIT = "refactory-submit"
 
 #: The file the agent writes its change to, and the edits applied so far.
 SUBMISSION = "submission.json"
@@ -104,7 +107,16 @@ for argument in "$@"; do
   n=$((n + 1))
 done
 mv "$tmp" "$box/request-$id" || exit {failed}
-while [ ! -e "$box/answer-$id/code" ]; do sleep 0.2; done
+# It waits for the answer {wait} seconds at most: the session is over by then.
+ticks=0
+while [ ! -e "$box/answer-$id/code" ]; do
+  if [ "$ticks" -ge {ticks} ]; then
+    echo "{name}: the run did not answer within {wait} seconds" >&2
+    exit {failed}
+  fi
+  sleep 0.2
+  ticks=$((ticks + 1))
+done
 cat "$box/answer-$id/stdout"
 cat "$box/answer-$id/stderr" >&2
 code="$(cat "$box/answer-$id/code")"
@@ -140,9 +152,23 @@ class Session:
     #: Each try that ran, in order (its ``summary.json``), and its item records by try.
     tries: list[dict[str, Any]] = field(default_factory=list)
     records: dict[int, dict[str, dict[str, Any]]] = field(default_factory=dict)
-    #: Budgets a command was refused for, and commands the run failed to answer.
+    #: The budgets a command was refused for (``max_tries``, ``session_s``), and what the
+    #: run could not answer or handle, each with its reason.
     budget_hits: list[str] = field(default_factory=list)
     failures: list[str] = field(default_factory=list)
+    #: When the session's wall clock ends (``time.monotonic()``): a try that would run
+    #: past it does not start. ``None`` sets no end.
+    ends_at: float | None = None
+    #: How long a command waits for its answer before it gives up, in seconds.
+    wait_s: int = 3600
+    #: The seed every try of this session runs with (`Workbench.try_seed`), taken once.
+    seed: int | None = None
+    #: The parent's recorded seconds on each train item, for what a try needs at least.
+    durations: dict[str, float] = field(default_factory=dict)
+    #: How many times the agent had its submission checked, and the last check's refusal.
+    checks: int = 0
+    #: Requests that could not be handled, by name: said once, then left alone.
+    unhandled: set[str] = field(default_factory=set)
     #: Why the session takes no more commands, once it does not: each command that still
     #: arrives is answered with it.
     closed: str = ""
@@ -153,9 +179,10 @@ class Session:
         under the parent, this run's facts and the README."""
         for name in ("bin", BOX, "parent", "tries", "pipeline"):
             (self.path / name).mkdir(parents=True, exist_ok=True)
-        for name in (GRAPH_OP, TRY, RESET):
-            self.files.write(f"bin/{name}", _STUB.format(name=name, box=BOX, failed=FAILED),
-                             mode=0o755)
+        for name in (GRAPH_OP, TRY, RESET, SUBMIT):
+            self.files.write(f"bin/{name}", _STUB.format(
+                name=name, box=BOX, failed=FAILED, wait=int(self.wait_s),
+                ticks=int(self.wait_s) * 5), mode=0o755)
         self._write_pipeline()
         records, folders = self.bench.results(self.parent)
         index = []
@@ -165,6 +192,8 @@ class Session:
                 continue  # a repeat of the item: its first record stands for it here
             folder = f"parent/{_folder_name(item)}"
             _write_item(self.files, folder, record, folders.get(item))
+            if isinstance(record.get("duration_s"), (int, float)):
+                self.durations[item] = float(record["duration_s"])
             index.append({"id": item, "folder": folder,
                           "parent_score": record.get("score"),
                           "parent_passed": record.get("passed")})
@@ -213,7 +242,7 @@ class Session:
         return f"""# This workspace
 
 It holds one pipeline (`{self.mode_id}`, "the parent"), the parent's results on the
-training items, and three commands in `bin/`. Run them from this folder. Your shell
+training items, and four commands in `bin/`. Run them from this folder. Your shell
 reads and writes this folder only, and has no network.
 
 ## Files
@@ -234,14 +263,20 @@ reads and writes this folder only, and has no network.
 
 - `bin/{GRAPH_OP} {self.mode_id} <operator> --args '<json>'` applies one edit to the pipeline:
   a structural operator, or `set_knob` for a knob. It is checked as the run checks every
-  proposal; when refused, the reasons are printed, and nothing changes. `--dry-run`
-  checks without applying. `-h` lists every operator.
+  proposal; when refused, the reasons are printed, and nothing changes. Setting a knob
+  you already set in this session replaces your earlier edit of it. `--dry-run` checks
+  without applying. `-h` lists every operator.
 - `bin/{TRY} <item> [<item> ...]` runs the pipeline as it is now on the training items
   you name, at most {self.try_items} per call and {self.max_tries} calls in this session, and
-  writes `tries/<n>/`. It takes as long as the pipeline takes on those items. If your
-  shell stops waiting first, the try still runs to its end: `tries/<n>/summary.json`
-  appears when it is done.
+  writes `tries/<n>/`. With no edit applied it runs the parent: every try of this
+  session runs under the same conditions, so a try of the parent is the baseline to
+  compare a change with (`parent/` holds an earlier run of it). It takes as long as the
+  pipeline takes on those items, and does not start when the session would end before
+  it could finish. If your shell stops waiting first, the try still runs to its end:
+  `tries/<n>/summary.json` appears when it is done.
 - `bin/{RESET}` returns the pipeline to the parent (no edits applied).
+- `bin/{SUBMIT}` checks `{SUBMISSION}` as the run will check it when the session ends.
+  A refused submission says why: fix it and run the command again.
 
 ## Operators this run permits
 
@@ -258,8 +293,9 @@ Write `{SUBMISSION}`, one JSON object:
 its `op`). `rationale`: why it should help. `prediction`: what it will change, in a way
 that can be checked. For a structural change also `addresses` (the failure it targets,
 naming the steps and items that show it) and `flow_change` (how it changes what flows
-between steps or how the work is done). The file as it stands when the session ends is
-your answer; without it you propose nothing.
+between steps or how the work is done). Then run `bin/{SUBMIT}`. The file as it stands
+when the session ends is your answer; without it, or with one the check refuses, you
+propose nothing.
 """
 
     # ── answering the commands ─────────────────────────────────────────────
@@ -272,23 +308,32 @@ your answer; without it you propose nothing.
                          key=lambda name: files.mtime(f"{BOX}/{name}"))
         answered = 0
         for request in waiting:
-            name = request.removeprefix("request-")
-            if not re.fullmatch(r"[A-Za-z0-9]{1,40}", name):
-                files.remove(f"{BOX}/{request}")
+            if request in self.unhandled:
                 continue
-            code, out, err = self._answer(f"{BOX}/{request}")
-            files.remove(f"{BOX}/{request}")
             try:
-                files.remove(f"{BOX}/answering-{name}")
-                for part, text in (("stdout", out), ("stderr", err), ("code", str(code))):
-                    files.write(f"{BOX}/answering-{name}/{part}", text)
-                files.rename(f"{BOX}/answering-{name}", f"{BOX}/answer-{name}")
-            except OSError as exc:  # the agent put something where its answer goes
-                self.failures.append(f"a command's answer could not be written: "
+                answered += self._handle(request)
+            except OSError as exc:
+                # Something the agent left where a request or its answer goes (a folder
+                # the run cannot remove, say): said once, and the other requests are served.
+                self.unhandled.add(request)
+                self.failures.append(f"the request {request} could not be handled: "
                                      f"{type(exc).__name__}: {exc}")
-                continue
-            answered += 1
         return answered
+
+    def _handle(self, request: str) -> int:
+        """Answer one request and remove it; 1 when answered, 0 for a name no command made."""
+        files = self.files
+        name = request.removeprefix("request-")
+        if not re.fullmatch(r"[A-Za-z0-9]{1,40}", name):
+            files.remove(f"{BOX}/{request}")
+            return 0
+        code, out, err = self._answer(f"{BOX}/{request}")
+        files.remove(f"{BOX}/{request}")
+        files.remove(f"{BOX}/answering-{name}")
+        for part, text in (("stdout", out), ("stderr", err), ("code", str(code))):
+            files.write(f"{BOX}/answering-{name}/{part}", text)
+        files.rename(f"{BOX}/answering-{name}", f"{BOX}/answer-{name}")
+        return 1
 
     def _answer(self, request: str) -> tuple[int, str, str]:
         try:
@@ -301,7 +346,8 @@ your answer; without it you propose nothing.
             argv = [self.files.read(f"{request}/{name}") for name in names]
         except (OSError, ValueError) as exc:
             return USAGE, "", f"refactory: the request cannot be read: {exc}\n"
-        handler = {GRAPH_OP: self._graph_op, TRY: self._try, RESET: self._reset}.get(command)
+        handler = {GRAPH_OP: self._graph_op, TRY: self._try, RESET: self._reset,
+                   SUBMIT: self._submit}.get(command)
         if handler is None:
             return USAGE, "", f"refactory: no command {command!r} here\n"
         if self.closed:
@@ -360,25 +406,35 @@ your answer; without it you propose nothing.
             return USAGE, "", (f"{GRAPH_OP}: --args names op {fields['op']!r}, but the "
                                f"operator is {args.operator!r}\n")
         edit = {"op": args.operator, **{k: v for k, v in fields.items() if k != "op"}}
-        outcome = self.bench.check([*self.edits, edit], self.parent)
+        # A knob this session already set: the new edit takes the earlier one's place (two
+        # edits of one knob would be refused as one undoing the other).
+        earlier = next((index for index, held in enumerate(self.edits)
+                        if edit["op"] == "set_knob" and held.get("op") == "set_knob"
+                        and held.get("name") == edit.get("name")), None)
+        proposed = ([*self.edits, edit] if earlier is None else
+                    [*self.edits[:earlier], edit, *self.edits[earlier + 1:]])
+        outcome = self.bench.check(proposed, self.parent)
         if isinstance(outcome, list):
             return REFUSED, "", (
                 f"{GRAPH_OP}: {args.operator} on {args.mode} was refused; nothing was "
                 "changed:\n" + "".join(f"- {reason}\n" for reason in outcome))
         before = self._view().splitlines(keepends=True)
         kept = (self.edits, self.candidate)
-        self.edits, self.candidate = [*self.edits, edit], outcome
+        self.edits, self.candidate = proposed, outcome
         after = self._view().splitlines(keepends=True)
         change = "".join(difflib.unified_diff(before, after, "a/pipeline/view.txt",
                                               "b/pipeline/view.txt"))
         notes = "".join(f"note: {note}\n" for note in (*outcome.repairs, *outcome.notes))
+        if earlier is not None:
+            notes = (f"note: this replaces edit {earlier + 1}, your earlier set_knob of "
+                     f"{edit.get('name')}\n") + notes
         if args.dry_run:
             self.edits, self.candidate = kept
             return OK, (f"{GRAPH_OP}: {args.operator} on {args.mode} passes every check; "
                         f"dry run, so the pipeline is unchanged. The change:\n{notes}{change}"), ""
         self._write_pipeline()
         return OK, (f"{GRAPH_OP}: applied {args.operator} to {args.mode} (edit "
-                    f"{len(self.edits)} of {EDITS}); pipeline/ shows it.\n{notes}{change}"), ""
+                    f"{len(self.edits) if earlier is None else earlier + 1} of {EDITS}); pipeline/ shows it.\n{notes}{change}"), ""
 
     def _reset(self, argv: list[str]) -> tuple[int, str, str]:
         if argv:
@@ -392,19 +448,30 @@ your answer; without it you propose nothing.
         if not items or any(item.startswith("-") for item in items):
             return USAGE, "", f"usage: {TRY} <item> [<item> ...] (ids from items.json)\n"
         if len(self.tries) >= self.max_tries:
-            self.budget_hits.append("tries")
+            self.budget_hits.append("max_tries")
             return BUDGET, "", (f"{TRY}: this session's {self.max_tries} tries are spent; "
                                 f"write {SUBMISSION} with the change you propose\n")
         if len(items) > self.try_items:
             return USAGE, "", (f"{TRY}: at most {self.try_items} items per try, got "
                                f"{len(items)}; nothing ran\n")
-        if self.candidate is None:
-            return USAGE, "", (f"{TRY}: no edit is applied, so the pipeline is the parent's; "
-                               "its results are in parent/\n")
+        if self.ends_at is not None:
+            # At least as long as the parent took on the slowest item named.
+            needs = max((self.durations.get(item, 0.0) for item in items), default=0.0)
+            left = self.ends_at - time.monotonic()
+            if left <= needs:
+                self.budget_hits.append("session_s")
+                return BUDGET, "", (
+                    f"{TRY}: not started: the session ends in {max(0.0, left):.0f} seconds, and "
+                    f"this try needs at least {needs:.0f} (the parent's time on its slowest "
+                    f"item named); write {SUBMISSION} with the change you propose\n")
         from refactory_dsh.loop.workbench import TryRefused
 
+        if self.seed is None:
+            self.seed = self.bench.try_seed()
+        # With no edit applied the parent itself runs: the baseline of this session.
+        candidate = self.candidate or self.parent
         try:
-            ran = self.bench.try_items(self.candidate, self.parent, items)
+            ran = self.bench.try_items(candidate, self.parent, items, seed=self.seed)
         except TryRefused as exc:
             return USAGE, "", f"{TRY}: {exc}; nothing ran\n"
         number = len(self.tries) + 1
@@ -417,7 +484,8 @@ your answer; without it you propose nothing.
                 _write_item(self.files, folder, record, ran["folders"].get(item))
             rows.append({"id": item, "folder": folder, **_outcome(record)})
         scores = [row["score"] for row in rows if isinstance(row.get("score"), (int, float))]
-        summary = {"try": number, "edits": list(self.edits), "candidate": self.candidate.id,
+        summary = {"try": number, "edits": list(self.edits), "candidate": candidate.id,
+                   "seed": self.seed,
                    "items": rows, "score": sum(scores) / len(scores) if scores else None,
                    "exit_ok": ran["exit_ok"], "error": ran["error"],
                    **({"budget_stopped": True} if ran.get("budget_stopped") else {}),
@@ -425,7 +493,9 @@ your answer; without it you propose nothing.
         self.files.write(f"tries/{number}/summary.json", _json(summary))
         self.tries.append(summary)
         self.records[number] = by_id
-        lines = [f"{TRY}: try {number} ran the pipeline ({len(self.edits)} edit(s) applied) "
+        what = (f"the pipeline ({len(self.edits)} edit(s) applied)" if self.edits
+                else "the parent (no edit applied)")
+        lines = [f"{TRY}: try {number} ran {what} "
                  f"on {len(items)} training item(s); results in tries/{number}/"]
         lines += [f"  {row['id']}: " + (
             "no result" if row.get("score") is None else
@@ -436,7 +506,36 @@ your answer; without it you propose nothing.
         lines.append(f"tries left: {self.max_tries - len(self.tries)}")
         return OK, "\n".join(lines) + "\n", ""
 
+    def _submit(self, argv: list[str]) -> tuple[int, str, str]:
+        if argv:
+            return USAGE, "", f"{SUBMIT} takes no arguments\n"
+        self.checks += 1
+        try:
+            proposal = self.submission()
+        except SubmissionError as exc:
+            return REFUSED, "", f"{SUBMIT}: nothing to submit: {exc}\n"
+        refused = self.refusal(proposal)
+        if refused:
+            return REFUSED, "", (f"{SUBMIT}: {SUBMISSION} was refused; fix it and run this "
+                                 "again:\n" + "".join(f"- {reason}\n" for reason in refused))
+        tried = self.tried(proposal.steps)
+        return OK, (f"{SUBMIT}: {SUBMISSION} passes the run's checks ({len(proposal.steps)} "
+                    "edit(s)); it is your answer as it stands when the session ends.\n"
+                    + ("" if tried else "note: no try of this session ran exactly these edits\n")
+                    + ("" if self.is_applied(proposal.steps) else
+                       f"note: these are not the edits applied now ({EDITS})\n")), ""
+
     # ── what the session ends in ───────────────────────────────────────────
+    def refusal(self, proposal: Proposal) -> list[str]:
+        """Why the run's checks refuse ``proposal`` (`Workbench.check`); empty when they do not."""
+        outcome = self.bench.check(proposal.steps, self.parent)
+        return [str(reason) for reason in outcome] if isinstance(outcome, list) else []
+
+    def is_applied(self, edits: Sequence[Any]) -> bool:
+        """Whether ``edits`` are exactly the edits applied now (``edits.json``)."""
+        return (json.dumps(list(edits), sort_keys=True, default=str)
+                == json.dumps(self.edits, sort_keys=True, default=str))
+
     def submission(self) -> Proposal:
         """The change the agent wrote to `SUBMISSION`, as a proposal for the parent; raises
         `SubmissionError` when the file is missing or does not hold one."""

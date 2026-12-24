@@ -62,6 +62,7 @@ from refactory_dsh.optim import (
     RandomOptimizer,
 )
 from refactory_dsh.optim import check_options as check_optimizer_options
+from refactory_dsh.optim.agentic import DRAFTS_REFUSAL as AGENTIC_DRAFTS_REFUSAL
 from refactory_dsh.optim import create as create_optimizer
 from refactory_dsh.optim.base import (
     MAX_EDITS_PER_PROPOSAL, NEW_STEP_TOOLS_OFF, RunStopped, available_before, edit_level, proposal_refusal,
@@ -532,6 +533,9 @@ class Loop(_ResumeMixin, _PartsMixin, _ForwardMixin, _EvaluateMixin, _IncidentsM
                                         self.project)
             except ValueError as exc:
                 raise LoopError(str(exc)) from exc
+        if optimizer is None and self.config.optimizer == "agentic" \
+                and self.config.proposal_drafts > 1:
+            raise LoopError(AGENTIC_DRAFTS_REFUSAL)
         if optimizer is not None:
             self.optimizer: Optimizer = optimizer
         elif self.config.optimizer == "autoresearch":

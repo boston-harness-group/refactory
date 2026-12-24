@@ -51,6 +51,7 @@ class PickedParent(Optimizer):
         self.name = f"{proposer.name}+{picker.name}"
         self.uses_model = bool(getattr(proposer, "uses_model", False))
         self.uses_tools = bool(getattr(proposer, "uses_tools", False))
+        self.asks_again = bool(getattr(proposer, "asks_again", True))
         self._picked: tuple[tuple[int, int], str] | None = None
 
     # The loop sets these on its optimizer; the proposer is what reads them.
