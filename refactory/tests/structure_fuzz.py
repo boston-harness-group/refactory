@@ -1659,12 +1659,12 @@ class EditGenerator:
                 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
         """``node`` as a step put after ``anchor`` (``before`` it) that a later step reads,
         and the edits that go with it in one bundle: a step nothing reads changes no result
-        and is refused (`core_ops.unread_by_bundle`). About two in five keep their own
-        names and a later model step's prompt is given the new fact in the same bundle;
-        about two in five rewrite a file or fact a later step already takes in; the rest
-        stay unread, so that refusal is reached too. A copy of a real op keeps its
+        and is refused (`core_ops.unread_by_bundle`). About half keep their own names and
+        a later model step's prompt (or system prompt) knob is given the new fact in the
+        same bundle; the others rewrite a file or fact the very next step takes in; where
+        a place offers only one of the two ways, that one is taken. About one in twelve
+        stays unread, so that refusal is reached too. A copy of a real op keeps its
         declarations."""
-        from refactory_dsh.nn.core_ops.state import _task_knob
         from refactory_dsh.nn.validate import consumed
 
         rng, graph = self.rng, _graph_of(state)
@@ -1672,31 +1672,57 @@ class EditGenerator:
         generic = benign or node.get("kind") == "agent" or (
             node.get("kind") == "op" and node.get("call") == fg.STEP)
         roll = rng.random()
-        if not generic or anchor not in graph.nodes or roll < 0.15:
+        if not generic or anchor not in graph.nodes or roll < 0.08:
             return node, []
         knobs = state.get("knobs") or {}
         values = {name: entry.get("value") for name, entry in knobs.items()}
         later = sorted(n for n in _downstream_ids(graph, anchor) - (set() if before else {anchor})
                        if n in graph.nodes and graph.nodes[n].kind in ("agent", "op"))
-        if reader and roll < 0.575 and node.get("produces"):
-            # Its own names, and a later model step whose prompt is a knob takes its fact.
-            prompts = [knob for n in later if graph.nodes[n].kind == "agent"
-                       and (knob := _task_knob(graph.nodes[n])) in knobs
-                       and isinstance(values.get(knob), str)]
-            if prompts:
-                knob = rng.choice(prompts)
-                fact = node["produces"][0]
-                return node, [{"op": "set_knob", "name": knob,
-                               "value": f"{values[knob]}\n\n{{{{{fact}}}}}"}]
-        read = sorted({key for other in later
-                       for key in consumed(graph.nodes[other], values, resolve_calls=False)})
+        # Its own names, and a later model step takes its fact: in its prompt when that
+        # is a knob, else in its system prompt's knob.
+        prompts = [knob for n in later if graph.nodes[n].kind == "agent"
+                   for field_name, knob in graph.nodes[n].field_bindings
+                   if field_name in ("prompt_template", "system_prompt_template")
+                   and isinstance(values.get(knob), str)
+                   and not ((knobs[knob].get("spec") or {}).get("frozen"))] if reader else []
+        # What the very next steps take in: they read it as the new step left it (a name
+        # read only further on may be made again first, which changes nothing). Never the
+        # item's own file, which no step may write.
+        nearest, seen, queue = [], {anchor}, [anchor]
+        if before:
+            nearest = [anchor]
+        while queue and not before:
+            current = graph.nodes[queue.pop(0)]
+            for target in [*(e.target for e in graph.out_edges(current.id)),
+                           *(current.targets if current.kind == "fork" else ())]:
+                if target in seen or target not in graph.nodes:
+                    continue
+                seen.add(target)
+                if graph.nodes[target].kind in ("agent", "op"):
+                    nearest.append(target)
+                else:
+                    queue.append(target)
+        read = sorted({key for other in nearest
+                       for key in consumed(graph.nodes[other], values, resolve_calls=False)
+                       if key != ("file", "current_item.json")})
         files = [name for kind, name in read if kind == "file"]
         facts = [name for kind, name in read if kind == "fact"]
+        rewrite = bool(files) if node["kind"] == "agent" else bool(files or facts)
+        # The way the draw says, or the other one when this place offers only that.
+        if prompts and (roll < 0.54 or not rewrite):
+            fed = dict(node)
+            if not fed.get("produces"):
+                fed["produces"] = [f"{fed['id']}_fact"]
+                if benign:
+                    fed["code"] = _benign_code(fed["produces"], list(fed.get("writes") or ()))
+            knob = rng.choice(prompts)
+            return fed, [{"op": "set_knob", "name": knob,
+                          "value": f"{values[knob]}\n\n{{{{{fed['produces'][0]}}}}}"}]
+        if not rewrite:
+            return node, []
         if node["kind"] == "agent":
             # A model step without tools writes one file, its reply.
-            return ({**node, "writes": [rng.choice(files)], "produces": []} if files else node), []
-        if not files and not facts:
-            return node, []
+            return {**node, "writes": [rng.choice(files)], "produces": []}, []
         fed = {**node, "writes": [rng.choice(files)] if files else [],
                "produces": [rng.choice(facts)] if facts else []}
         if benign:
@@ -1727,6 +1753,17 @@ class EditGenerator:
             if node["kind"] == "op" and node.get("call") == fg.STEP and rng.random() < 0.5:
                 node["writes"] = [f"{node['id']}.txt"]
                 node["produces"] = [f"{node['id']}_fact"]
+            if node["kind"] == "op" and node.get("call") == fg.STEP \
+                    and not node.get("required_reads") and rng.random() < 0.8:
+                # A copy of a real op keeps its required reads but is seldom accepted now
+                # (what it makes is made again by the op it copies, so nothing reads it):
+                # the generic op's copies carry a required read instead, so the walk
+                # reaches a missing required read as often as it did.
+                files = self._files(graph)
+                if files:
+                    needed = rng.choice(files)
+                    node["reads"] = list(dict.fromkeys([*(node.get("reads") or ()), needed]))
+                    node["required_reads"] = [needed]
             return node
         kind = kind or rng.choice(PLAIN_NODE_KINDS + (("code", "code_gate") if self.code_nodes else ()))
         if kind in ("code", "code_gate") and not self.code_nodes:
@@ -1734,8 +1771,11 @@ class EditGenerator:
         new_id = self.fresh_id(graph, kind)
         files, facts, ids = self._files(graph), self._facts(graph), sorted(graph.nodes) or [new_id]
         if kind == "op":
-            reads = rng.sample(files, k=min(len(files), rng.choice((0, 0, 1, 2))))
-            required = [r for r in reads if rng.random() < 0.5]
+            # More often a read, and a required one, than a fresh op used to get: a new
+            # step must also find a reader to be accepted now, and the walk should reach
+            # a missing required read as often as it did.
+            reads = rng.sample(files, k=min(len(files), rng.choice((0, 1, 1, 2))))
+            required = [r for r in reads if rng.random() < 0.75]
             return {"id": new_id, "kind": "op", "call": fg.STEP, "reads": reads,
                     **({"required_reads": required} if required else {}),
                     "writes": [f"{new_id}.txt"], "produces": [f"{new_id}_fact"]}
@@ -2071,13 +2111,17 @@ class EditGenerator:
                 # Two branches writing one file race: refused before anything runs.
                 branches[1]["writes"] = list(branches[0].get("writes") or ["clash.txt"])
             # Branches run at once and may not write one name: each takes one of its own.
+            # One branch may be read through a later prompt instead (one knob edit).
             taken: set[str] = set()
+            extra: list[dict[str, Any]] = []
             for index, branch in enumerate(branches):
-                fed, _none = self.feeding(state, branch, target, reader=False)
+                fed, more = self.feeding(state, branch, target, reader=not extra)
                 names = {*(fed.get("writes") or ()), *(fed.get("produces") or ())}
                 if not names & taken:
                     branches[index] = fed
                     taken |= names
+                    extra += more
+            return self.bundled({"op": "parallel", "target": target, "branches": branches}, extra)
             return {"op": "parallel", "target": target, "branches": branches}
         if op in nn_edits.CORE_OPS:
             return self.core_op(state, op, target)
