@@ -744,6 +744,28 @@ def test_a_submission_that_ends_refused_is_one_session_and_no_proposal(tmp_path)
     assert loop.optimizer.proposal_failures == [f"SessionFailed: {session['reason']}"]
 
 
+def test_a_submission_refused_at_the_sessions_end_is_in_the_next_sessions_facts(tmp_path):
+    """The refusal is one of the run's rejections (journaled and counted with the round's),
+    so the next session's ``facts.json`` lists the refused edit with why."""
+    facts: list[dict[str, Any]] = []
+
+    def leaves_it(shell: Shell) -> str:
+        facts.append(shell.json("facts.json"))
+        (shell.cwd / SUBMISSION).write_text(json.dumps(UNKNOWN))
+        return ""
+
+    loop, model = _loop(tmp_path, leaves_it, epochs=2)
+    _session_ok(model)
+    assert len(model.sessions) == 2
+    assert facts[0] == {"candidates": [], "refusals": []}
+    (listed,) = facts[1]["refusals"]
+    assert listed["edit"] == UNKNOWN["edits"][0]
+    assert listed["reasons"][0].startswith("E-op") and "no_such_operator" in listed["reasons"][0]
+    assert [r.edit for r in loop.rejections] == [UNKNOWN["edits"][0]] * 2
+    assert [r.rationale for r in loop.rejections] == ["scripted"] * 2
+    assert len(_journal(loop, "rejection")) == 2
+
+
 def test_a_proposal_the_loop_refuses_later_does_not_start_another_session(tmp_path, monkeypatch):
     """A check only the loop makes after the session (here the smoke check) refuses the
     proposal: it is recorded as refused, and the round has no second session."""
@@ -840,9 +862,6 @@ class _NoBench:
 
     def try_items(self, *args: Any, **kwargs: Any) -> Any:
         raise AssertionError("the try started")
-
-    def try_seed(self) -> int:
-        return 7
 
 
 def _bare_session(tmp_path: Path, **fields: Any) -> Session:

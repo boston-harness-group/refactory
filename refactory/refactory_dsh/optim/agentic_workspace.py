@@ -161,8 +161,6 @@ class Session:
     ends_at: float | None = None
     #: How long a command waits for its answer before it gives up, in seconds.
     wait_s: int = 3600
-    #: The seed every try of this session runs with (`Workbench.try_seed`), taken once.
-    seed: int | None = None
     #: The parent's recorded seconds on each train item, for what a try needs at least.
     durations: dict[str, float] = field(default_factory=dict)
     #: How many times the agent had its submission checked, and the last check's refusal.
@@ -269,7 +267,7 @@ reads and writes this folder only, and has no network.
 - `bin/{TRY} <item> [<item> ...]` runs the pipeline as it is now on the training items
   you name, at most {self.try_items} per call and {self.max_tries} calls in this session, and
   writes `tries/<n>/`. With no edit applied it runs the parent: every try of this
-  session runs under the same conditions, so a try of the parent is the baseline to
+  session runs under the same conditions (one seed), so a try of the parent is the baseline to
   compare a change with (`parent/` holds an earlier run of it). It takes as long as the
   pipeline takes on those items, and does not start when the session would end before
   it could finish. If your shell stops waiting first, the try still runs to its end:
@@ -466,12 +464,10 @@ propose nothing.
                     f"item named); write {SUBMISSION} with the change you propose\n")
         from refactory_dsh.loop.workbench import TryRefused
 
-        if self.seed is None:
-            self.seed = self.bench.try_seed()
         # With no edit applied the parent itself runs: the baseline of this session.
         candidate = self.candidate or self.parent
         try:
-            ran = self.bench.try_items(candidate, self.parent, items, seed=self.seed)
+            ran = self.bench.try_items(candidate, self.parent, items)
         except TryRefused as exc:
             return USAGE, "", f"{TRY}: {exc}; nothing ran\n"
         number = len(self.tries) + 1
@@ -485,7 +481,7 @@ propose nothing.
             rows.append({"id": item, "folder": folder, **_outcome(record)})
         scores = [row["score"] for row in rows if isinstance(row.get("score"), (int, float))]
         summary = {"try": number, "edits": list(self.edits), "candidate": candidate.id,
-                   "seed": self.seed,
+                   "seed": ran.get("seed"),
                    "items": rows, "score": sum(scores) / len(scores) if scores else None,
                    "exit_ok": ran["exit_ok"], "error": ran["error"],
                    **({"budget_stopped": True} if ran.get("budget_stopped") else {}),

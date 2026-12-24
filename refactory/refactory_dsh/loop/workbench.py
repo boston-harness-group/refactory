@@ -65,8 +65,9 @@ class Workbench:
     # ── trying it ──────────────────────────────────────────────────────────
     def try_seed(self) -> int:
         """The seed a try made now runs with: the one the candidate's own train run will
-        use (as the smoke check's). A session takes it once, so all its tries, the
-        parent's among them, meet the same seed and compare like with like."""
+        use (as the smoke check's). It changes only between epochs, and a session runs
+        within one, so all its tries, the parent's among them, meet the same seed and
+        compare like with like."""
         return self._loop._train_seed(self._loop.epoch + 1)  # noqa: SLF001
 
     def account(self, folder: Path) -> None:
@@ -89,9 +90,9 @@ class Workbench:
         budget.checkpoint()
 
     def try_items(self, candidate: Candidate, parent: Candidate,
-                  items: Sequence[str], *, seed: int | None = None) -> dict[str, Any]:
+                  items: Sequence[str]) -> dict[str, Any]:
         """Run ``candidate`` (the parent itself, for a baseline) once on the train items
-        ``items`` at ``seed`` (`try_seed` when not given; module docstring):
+        ``items`` at `try_seed` (module docstring):
         ``records`` (the loop's item records), ``folders`` (item id to the folder its
         steps wrote in), ``score``, ``exit_ok``, ``error`` and ``budget_stopped``.
         Raises `TryRefused` for an id that is not a train item, or when the run has no
@@ -111,7 +112,7 @@ class Workbench:
             loop.rollouts += len(items)
             tries = loop.__dict__.setdefault("_try_runs", {})
             number = tries[candidate.id] = tries.get(candidate.id, 0) + 1
-        seed = self.try_seed() if seed is None else int(seed)
+        seed = self.try_seed()
         workdir = loop.root / "runs" / candidate.id / "occasions" / f"try_{number}"
         rolled = 0
         try:
@@ -141,7 +142,7 @@ class Workbench:
         return {"records": records, "folders": item_folders(workdir, items),
                 "score": result.score if result.exit_ok else None,
                 "exit_ok": bool(result.exit_ok), "error": result.error,
-                "budget_stopped": stopped, "workdir": workdir}
+                "budget_stopped": stopped, "workdir": workdir, "seed": seed}
 
     # ── what the run holds ─────────────────────────────────────────────────
     def results(self, candidate: Candidate) -> tuple[list[dict[str, Any]], dict[str, Path]]:
@@ -175,6 +176,16 @@ class Workbench:
                     for rejection in loop.rejections]
         return json.loads(json.dumps({"candidates": candidates, "refusals": refusals},
                                      default=str))
+
+    def refuse(self, proposal: Proposal, reasons: Sequence[str]) -> None:
+        """Record a proposal the run's checks refused when its session ended, among the
+        run's rejections, as a refusal `Loop.install` makes is: the round's journal and
+        counts take it from there, and later sessions' facts show it."""
+        from refactory_dsh.optim import Rejection
+
+        self._loop.rejections.append(Rejection(
+            attempt=1, edit=proposal.edit, reasons=[str(reason) for reason in reasons],
+            rationale=proposal.rationale))
 
     # ── where a session is kept, and the run's record of it ────────────────
     def session_dir(self) -> Path:

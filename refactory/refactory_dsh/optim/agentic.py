@@ -348,6 +348,8 @@ class AgenticOptimizer(Optimizer):
                       submission_checks=session.checks)
         if refused:
             record["refused"] = refused
+            # Among the run's rejections too, so the next session's facts show it.
+            self.workbench.refuse(proposal, refused)
             raise SessionFailed(f"{how} and its submission was refused: " + "; ".join(refused))
         record["outcome"] = "proposal"
         if ended == "wall":
