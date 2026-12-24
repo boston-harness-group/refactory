@@ -92,7 +92,7 @@ def test_in_run_effect_from_train_records_and_val_flags(tmp_path):
     v2 = opaque_item_key("v2", loop.item_key_secret)
     assert not re.search(r"\bv[1-4]\b", line)
     assert line == (
-        f"- candidate `{child.id}`: insert_after `extra_check` (agent) target `solve`; "
+        f"- candidate `{child.id}`: insert_before `extra_check` (agent) target `solve`; "
         "set_knob `solve__system_prompt`. Steps added: `extra_check` (agent). Status: "
         "passed the trial on 1 item(s); applied by the val gate; scored, val 0.25 (its "
         "parent 0). Against its parent on the 10 items both were scored on (train 6, val "
