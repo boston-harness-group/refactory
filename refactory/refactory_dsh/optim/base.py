@@ -724,11 +724,15 @@ class Optimizer:
         """
         steps = proposal.steps
 
-        def hinted(reason: str) -> str:
+        def hinted(reason: str, before: Sequence[dict[str, Any]] = ()) -> str:
+            # The replacing edit is tried where the refused one stood: after the edits of
+            # the proposal applied before it (``before``), not on the parent alone, where
+            # a step an earlier edit added does not exist yet.
             if not check_hints:
                 return reason
             return checked_hint(reason, lambda edit: self.attempt(
-                Proposal(edit=edit), parent, invariants, resolve_calls, frozen, seen,
+                Proposal(edits=(*before, edit)) if before else Proposal(edit=edit),
+                parent, invariants, resolve_calls, frozen, seen,
                 seed_state=seed_state, protected=protected,
                 graders=graders, record=False,
                 check_hints=False, dry_run_code=False))
@@ -779,7 +783,7 @@ class Optimizer:
             reason = nn_edits.precheck(edit, state)
             if reason:
                 cause = _compound_cause(index, edit, steps, parent.state)
-                return [_at(f"E-precondition: {hinted(reason)}", cause, steps)]
+                return [_at(f"E-precondition: {hinted(reason, applied)}", cause, steps)]
             reports: list[dict[str, Any]] = []
             try:
                 state = nn_edits.apply(edit, state, edit_reports=reports)

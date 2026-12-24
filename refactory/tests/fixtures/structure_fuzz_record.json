@@ -1097,7 +1097,7 @@
       "step": 1
     },
     {
-      "decision": "accepted",
+      "decision": "refused",
       "edit": {
         "node": {
           "call": "structure_fuzz_graphs:step",
@@ -1110,6 +1110,10 @@
             "escalation.txt",
             "label.txt"
           ],
+          "required_reads": [
+            "escalation.txt",
+            "label.txt"
+          ],
           "writes": [
             "label.txt"
           ]
@@ -1117,8 +1121,13 @@
         "op": "wrap",
         "target": "classify"
       },
+      "reason_codes": [
+        "V15"
+      ],
+      "reasons": [
+        "V15 [op1]: declares ['escalation.txt'] as required_reads, which some path to it does not write first; both runtimes refuse to run it without them (a data pass's own files stay inside its pass)"
+      ],
       "seed_name": "fuzz_multi_terminal",
-      "state_id": "ba03d6c28215",
       "step": 2
     },
     {
@@ -1127,13 +1136,13 @@
         "after": "classify",
         "kind": "agent",
         "op": "insert",
-        "takes_over": "ghost"
+        "takes_over": "accept"
       },
       "reason_codes": [
         "E-precondition"
       ],
       "reasons": [
-        "E-precondition: 'takes_over' names an existing step, not 'ghost'"
+        "E-precondition: 'accept' does not run before the new step on every path to it (missing on the route --proceed--> accept path; \"after\" one of [accept] would reach it); 'takes_over' names a step every run passes before the new one (not a step after it, on a sibling branch or on a branch a route can skip)"
       ],
       "seed_name": "fuzz_multi_terminal",
       "step": 3
@@ -1141,16 +1150,22 @@
     {
       "decision": "refused",
       "edit": {
-        "after": "accept",
-        "kind": "agent",
-        "op": "insert",
-        "takes_over": "ghost"
+        "after": "classify",
+        "new": [
+          {
+            "kind": "code"
+          },
+          {
+            "kind": "code"
+          }
+        ],
+        "op": "parallelize"
       },
       "reason_codes": [
-        "E-precondition"
+        "E-unread"
       ],
       "reasons": [
-        "E-precondition: 'takes_over' names an existing step, not 'ghost'"
+        "E-unread: nothing reads the output of new step 'classify_branch1', so it changes no result (name escalate in 'to' (its prompt gets a section for it))"
       ],
       "seed_name": "fuzz_multi_terminal",
       "step": 4
@@ -1174,38 +1189,18 @@
     {
       "decision": "refused",
       "edit": {
-        "node": {
-          "blocking": true,
-          "call": "",
-          "evaluator": "",
-          "id": "classify_c3",
-          "kind": "agent",
-          "knobs": [],
-          "max_iterations": 1,
-          "notes": "",
-          "produces": [
-            "label"
-          ],
-          "prompt_template": "New ask for classify_c3: {{accepted}}",
-          "reads": [],
-          "role": "solver",
-          "score_effect": "affects",
-          "system_prompt_template": "You are copy classify_c3.",
-          "timeout_s": 60,
-          "tool_policy": "none",
-          "tools": [],
-          "writes": [
-            "classify_c3.txt"
-          ]
-        },
-        "op": "insert_before",
-        "target": "escalate"
+        "before": "escalate",
+        "kind": "agent",
+        "op": "insert",
+        "sees": [
+          "escalation.txt"
+        ]
       },
       "reason_codes": [
-        "V15"
+        "E-precondition"
       ],
       "reasons": [
-        "V15 [classify_c3]: needs {{accepted}}, which some path to it does not produce first; an agent's inputs are required (a data pass's own files and facts stay inside its pass). A fact the runtime re-derives before each dispatch belongs in the node's feedback_keys, and an optional one goes inside {% if name %}...{% endif %}"
+        "E-precondition: 'sees' names 'escalation.txt', which exists in the graph (produced by escalate; missing on the route --proceed--> accept path; \"after\" one of [escalate] would reach it) but is not there before the new step on every path; 'sees' requires every path to carry the name, even when the step tolerates its absence"
       ],
       "seed_name": "fuzz_multi_terminal",
       "step": 6
@@ -1213,16 +1208,15 @@
     {
       "decision": "refused",
       "edit": {
-        "condition": "proceed",
-        "op": "add_edge",
-        "source": "op1",
-        "target": "route"
+        "new_id": "accept_d4",
+        "op": "duplicate",
+        "target": "accept"
       },
       "reason_codes": [
-        "V4"
+        "E-unread"
       ],
       "reasons": [
-        "V4 [op1]: a non-gate node needs at most one out-edge, has 2"
+        "E-unread: new step 'accept_d4' only writes accepted, answer.txt, which an earlier step already makes and no step after it reads, so it changes no result; put it before a step that reads them, or use 'insert' with 'takes_over'"
       ],
       "seed_name": "fuzz_multi_terminal",
       "step": 7
@@ -1763,22 +1757,14 @@
     {
       "decision": "refused",
       "edit": {
-        "after": "finish",
-        "judge": "agent",
-        "op": "route",
-        "to": {
-          "other": {
-            "kind": "agent",
-            "text": "Use {{decide_prompt}} here."
-          },
-          "proceed": "finish"
-        }
+        "op": "bypass",
+        "target": "ghost"
       },
       "reason_codes": [
         "E-precondition"
       ],
       "reasons": [
-        "E-precondition: 'finish' is the last step of its pass or run; route after a step that has a next step"
+        "E-precondition: no node 'ghost' to bypass"
       ],
       "seed_name": "livemath_skill_graph",
       "step": 4
@@ -1786,65 +1772,37 @@
     {
       "decision": "refused",
       "edit": {
-        "branches": [
-          {
-            "call": "structure_fuzz_graphs:step",
-            "id": "op4",
-            "kind": "op",
-            "produces": [
-              "op4_fact"
-            ],
-            "reads": [
-              "current_item.json"
-            ],
-            "required_reads": [
-              "current_item.json"
-            ],
-            "writes": [
-              "op4.txt"
-            ]
-          },
-          {
-            "call": "structure_fuzz_graphs:step",
-            "id": "op5",
-            "kind": "op",
-            "produces": [
-              "decide_prompt"
-            ],
-            "reads": [],
-            "writes": [
-              "precision_notes.txt"
-            ]
-          },
-          {
-            "id": "agent6",
-            "kind": "agent",
-            "produces": [
-              "agent6_fact"
-            ],
-            "prompt_template": "Think about {{item_scores}}",
-            "reads": [
-              "compare_notes.txt"
-            ],
-            "role": "solver",
-            "system_prompt_template": "You are agent6.",
-            "tool_policy": null,
-            "writes": [
-              "agent6.txt"
-            ]
-          }
+        "op": "rewire",
+        "sees": [
+          "hypotheses",
+          "finish"
         ],
-        "op": "parallel",
-        "target": "compare"
+        "step": "step_join"
       },
       "reason_codes": [
-        "E-new-node-tools"
+        "E-precondition"
       ],
       "reasons": [
-        "E-new-node-tools: new agent node 'agent6' would run with tools outside a sealed workspace; list them in 'tools' (a 'scratch' workspace, no tool_policy), or give it none"
+        "E-precondition: 'step_join' is a join; rewire works on a step (agent, op or code)"
       ],
       "seed_name": "livemath_skill_graph",
       "step": 5
+    },
+    {
+      "decision": "refused",
+      "edit": {
+        "name": "data_parallelism",
+        "op": "set_knob",
+        "value": 9
+      },
+      "reason_codes": [
+        "E-frozen"
+      ],
+      "reasons": [
+        "E-frozen: knob 'data_parallelism' is read by 'data', a protected or grading node, so no edit may change it"
+      ],
+      "seed_name": "livemath_skill_graph",
+      "step": 6
     },
     {
       "decision": "refused",
@@ -1859,23 +1817,6 @@
       ],
       "reasons": [
         "E-precondition: 'step_fork' is a fork; only agent or op steps can be taken over"
-      ],
-      "seed_name": "livemath_skill_graph",
-      "step": 6
-    },
-    {
-      "decision": "refused",
-      "edit": {
-        "after": "prepare",
-        "kind": "agent",
-        "op": "insert",
-        "takes_over": "step_join"
-      },
-      "reason_codes": [
-        "E-precondition"
-      ],
-      "reasons": [
-        "E-precondition: 'step_join' is a join; only agent or op steps can be taken over"
       ],
       "seed_name": "livemath_skill_graph",
       "step": 7

@@ -1135,6 +1135,21 @@ def test_a_score_fact_made_again_after_the_new_step_does_not_excuse_it():
     assert isinstance(out, list) and any(r.startswith("E-unread") for r in out), out
 
 
+def test_a_replacement_hint_is_checked_after_the_edits_before_it():
+    """A refusal that names a replacing edit has that edit tried where the refused one
+    stood: after the proposal's earlier edits. Tried on the parent alone, the step an
+    earlier edit added would be reported as not existing (found by the structure fuzz)."""
+    applier = sf.Applier(sf.seeds()["fuzz_gate_loop"])
+    parent = applier.seed_candidate()
+    node = {"id": "first", "kind": "op", "call": "structure_fuzz_graphs:step",
+            "writes": ["task.txt"], "produces": ["task"]}
+    out = applier.attempt(parent, {"edits": [
+        {"op": "insert_before", "target": "prepare", "node": node},
+        {"op": "remove", "step": "first"}]}, {parent.id})
+    assert isinstance(out, list) and "'first' is the start step" in out[0], out
+    assert "no step 'first'" not in out[0], out
+
+
 def test_a_written_out_step_rewriting_its_pass_s_result_is_accepted():
     """Inside a per-item pass whose Task declares no scored files, any file the pass
     leaves may be scored: a step that rewrites one at the end of the pass changes the
