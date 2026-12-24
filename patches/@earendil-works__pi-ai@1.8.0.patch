@@ -1,0 +1,179 @@
+diff --git a/dist/api/google-vertex-anthropic.js b/dist/api/google-vertex-anthropic.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..2ae9a5248f7e0fb9784ec79fbf7e901765dda3f3
+--- /dev/null
++++ b/dist/api/google-vertex-anthropic.js
+@@ -0,0 +1,106 @@
++// Claude on Vertex AI. Vertex serves Anthropic's Messages API at per-model
++// `rawPredict` endpoints with Google OAuth instead of an Anthropic key, so this
++// module reuses the Anthropic Messages implementation and rewrites its requests:
++// the model moves from the body into the URL, and the body names the Vertex
++// API version.
++// https://cloud.google.com/vertex-ai/generative-ai/docs/partner-models/claude/use-claude
++//
++// Backported by refactory from earendil-works/pi#11371 (unmerged) onto pi-ai 1.8.0.
++import { GoogleAuth } from "google-auth-library";
++import { getProviderEnvValue } from "../utils/provider-env.js";
++import { stream as anthropicStream, streamSimple as anthropicStreamSimple } from "./anthropic-messages.js";
++import { lazyStream } from "./lazy.js";
++export const VERTEX_ANTHROPIC_VERSION = "vertex-2023-10-16";
++const CLOUD_PLATFORM_SCOPE = "https://www.googleapis.com/auth/cloud-platform";
++/**
++ * The Vertex host for a location. The `global` location has no regional prefix, and the
++ * multi-region `us` and `eu` locations are served from their own `rep` hosts.
++ */
++export function vertexHost(location) {
++    if (location === "global")
++        return "aiplatform.googleapis.com";
++    if (location === "us" || location === "eu")
++        return `aiplatform.${location}.rep.googleapis.com`;
++    return `${location}-aiplatform.googleapis.com`;
++}
++/**
++ * Wrap `fetch` so Anthropic SDK requests reach Vertex: `/v1/messages` becomes
++ * `…/publishers/anthropic/models/{model}:streamRawPredict` (or `rawPredict`),
++ * token counting becomes `count-tokens:rawPredict`, and the Google access token
++ * replaces Anthropic's key header. Other requests pass through unchanged.
++ */
++export function createVertexAnthropicFetch(target, accessToken, baseFetch = globalThis.fetch) {
++    const modelsPath = `/v1/projects/${target.project}/locations/${target.location}/publishers/anthropic/models`;
++    return async (input, init) => {
++        const url = new URL(typeof input === "string" || input instanceof URL ? input : input.url);
++        const endpoint = /\/v1\/messages(\/count_tokens)?$/.exec(url.pathname);
++        if (!endpoint || typeof init?.body !== "string")
++            return baseFetch(input, init);
++        const { model, ...body } = JSON.parse(init.body);
++        const path = endpoint[1]
++            ? `${modelsPath}/count-tokens:rawPredict`
++            : `${modelsPath}/${model}:${body.stream ? "streamRawPredict" : "rawPredict"}`;
++        const headers = new Headers(init.headers);
++        headers.delete("x-api-key");
++        headers.set("authorization", `Bearer ${accessToken}`);
++        return baseFetch(`https://${vertexHost(target.location)}${path}`, {
++            ...init,
++            headers,
++            // Token counting keeps the model in the body.
++            body: JSON.stringify({
++                anthropic_version: VERTEX_ANTHROPIC_VERSION,
++                ...(endpoint[1] ? { model } : {}),
++                ...body,
++            }),
++        });
++    };
++}
++function resolveTarget(env) {
++    const project = getProviderEnvValue("GOOGLE_CLOUD_PROJECT", env) || getProviderEnvValue("GCLOUD_PROJECT", env);
++    if (!project) {
++        throw new Error("Claude on Vertex AI requires a project ID. Set GOOGLE_CLOUD_PROJECT or GCLOUD_PROJECT.");
++    }
++    const location = getProviderEnvValue("GOOGLE_CLOUD_LOCATION", env);
++    if (!location)
++        throw new Error("Claude on Vertex AI requires a location. Set GOOGLE_CLOUD_LOCATION.");
++    return { project, location };
++}
++// One GoogleAuth per credentials file, so access tokens are cached and refreshed.
++const authClients = new Map();
++async function getAccessToken(env) {
++    const keyFilename = getProviderEnvValue("GOOGLE_APPLICATION_CREDENTIALS", env);
++    let auth = authClients.get(keyFilename ?? "");
++    if (!auth) {
++        // Browser bundles replace google-auth-library with an empty module.
++        if (typeof GoogleAuth !== "function")
++            throw new Error("Claude on Vertex AI requires Node.js or Bun.");
++        auth = new GoogleAuth({ scopes: CLOUD_PLATFORM_SCOPE, ...(keyFilename ? { keyFilename } : {}) });
++        authClients.set(keyFilename ?? "", auth);
++    }
++    const token = await auth.getAccessToken();
++    if (!token) {
++        // Vertex API keys only work for Google's own models.
++        throw new Error("Claude on Vertex AI requires Application Default Credentials or a service account; API keys are not supported.");
++    }
++    return token;
++}
++async function prepare(model, options) {
++    const target = resolveTarget(options?.env);
++    const accessToken = await getAccessToken(options?.env);
++    return {
++        model: { ...model, baseUrl: `https://${vertexHost(target.location)}` },
++        options: {
++            ...options,
++            apiKey: accessToken,
++            fetch: createVertexAnthropicFetch(target, accessToken, options?.fetch),
++        },
++    };
++}
++export const stream = (model, context, options) => lazyStream(model, async () => {
++    const prepared = await prepare(model, options);
++    return anthropicStream(prepared.model, context, prepared.options);
++});
++export const streamSimple = (model, context, options) => lazyStream(model, async () => {
++    const prepared = await prepare(model, options);
++    return anthropicStreamSimple(prepared.model, context, prepared.options);
++});
+diff --git a/dist/api/google-vertex-anthropic.lazy.js b/dist/api/google-vertex-anthropic.lazy.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..a3e16b28c861071773adcd88433eeb99d3cb7d3a
+--- /dev/null
++++ b/dist/api/google-vertex-anthropic.lazy.js
+@@ -0,0 +1,2 @@
++import { lazyApi } from "./lazy.js";
++export const googleVertexAnthropicApi = () => lazyApi(() => import("./google-vertex-anthropic.js"));
+diff --git a/dist/providers/google-vertex.js b/dist/providers/google-vertex.js
+index 371545b602c176644b9ce1c069ddb0a14a2130f1..92bd3d38fc32bcc9ff1a7e9f3cd45f10d8c15135 100644
+--- a/dist/providers/google-vertex.js
++++ b/dist/providers/google-vertex.js
+@@ -1,4 +1,5 @@
+ import { googleVertexApi } from "../api/google-vertex.lazy.js";
++import { googleVertexAnthropicApi } from "../api/google-vertex-anthropic.lazy.js";
+ import { createProvider } from "../models.js";
+ import { GOOGLE_VERTEX_MODELS } from "./google-vertex.models.js";
+ const VERTEX_ADC_PATH = "~/.config/gcloud/application_default_credentials.json";
+@@ -82,13 +83,17 @@ const vertexAuth = {
+         return undefined;
+     },
+ };
++/** Gemini through the Gen AI SDK, and Claude through Anthropic's Messages API on Vertex. */
+ export function googleVertexProvider() {
+     return createProvider({
+         id: "google-vertex",
+         name: "Google Vertex AI",
+         auth: { apiKey: vertexAuth },
+         models: Object.values(GOOGLE_VERTEX_MODELS),
+-        api: googleVertexApi(),
++        api: {
++            "google-vertex": googleVertexApi(),
++            "anthropic-messages": googleVertexAnthropicApi(),
++        },
+     });
+ }
+ //# sourceMappingURL=google-vertex.js.map
+\ No newline at end of file
+diff --git a/dist/providers/google-vertex.models.js b/dist/providers/google-vertex.models.js
+index ae962fd9ccfe0dcd11846b42182ee20ffbb3c3d9..905dcb04bc1ee5d9bf7ae532e6b36baa8ef2f51a 100644
+--- a/dist/providers/google-vertex.models.js
++++ b/dist/providers/google-vertex.models.js
+@@ -1,8 +1,23 @@
+ // This file is auto-generated by catalog/generate.ts
+ // Do not edit manually - run 'npm run generate-models' to update
+ import values from "./data/google-vertex.json" with { type: "json" };
++import anthropic from "./data/anthropic.json" with { type: "json" };
+ import { flattenChatModelCatalog, flattenClassifierModelCatalog, flattenImageModelCatalog } from "../model-catalog.js";
+-export const GOOGLE_VERTEX_MODELS = flattenChatModelCatalog("google-vertex", values);
++// Backported by refactory from earendil-works/pi#11371 (unmerged): Claude on Vertex AI,
++// served through Anthropic's Messages API (`google-vertex-anthropic.js`). Vertex addresses
++// Claude 4.6 and later by the bare first-party id. Each entry is pi-ai's own Anthropic
++// catalog entry, rehomed on Vertex, without the features only Anthropic's API serves.
++const VERTEX_CLAUDE_IDS = [
++    "claude-opus-5-5", "claude-opus-5", "claude-opus-4-8", "claude-opus-4-7", "claude-opus-4-6",
++    "claude-sonnet-5-5", "claude-sonnet-5", "claude-sonnet-4-6", "claude-haiku-5-5",
++];
++function vertexClaude(id) {
++    const entry = anthropic["anthropic-messages"][`chat:${id}`];
++    const { allowedFallbackModels, supportsMessageThreads, ...compat } = entry.compat ?? {};
++    return [`chat:${id}`, { ...entry, provider: "google-vertex", baseUrl: "https://{location}-aiplatform.googleapis.com", compat }];
++}
++const groups = { ...values, "anthropic-messages": Object.fromEntries(VERTEX_CLAUDE_IDS.map(vertexClaude)) };
++export const GOOGLE_VERTEX_MODELS = flattenChatModelCatalog("google-vertex", groups);
+ export const GOOGLE_VERTEX_IMAGE_MODELS = flattenImageModelCatalog("google-vertex", values);
+ export const GOOGLE_VERTEX_CLASSIFIER_MODELS = flattenClassifierModelCatalog("google-vertex", values);
+ //# sourceMappingURL=google-vertex.models.js.map

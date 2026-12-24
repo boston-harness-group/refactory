@@ -35,6 +35,15 @@ peerDependencyRules:
   allowedVersions:
     typescript: '>=5 <7'
 
+# The pi-ai patch below serves Claude on Vertex AI, which signs requests with a Google
+# access token. Upstream's change (earendil-works/pi#11371) makes google-auth-library a
+# direct dependency of pi-ai; this is that dependency, at the version @google/genai
+# already brings into the tree.
+packageExtensions:
+  '@earendil-works/pi-ai@1.8.0':
+    dependencies:
+      google-auth-library: '10.9.1'
+
 # pnpm 10+ blocks any dependency shipping an install/build script until it is
 # explicitly reviewed here (strictDepBuilds defaults to true: an unlisted script
 # is a hard install error). Deny by default; allow only what the pin needs to run.
@@ -57,3 +66,4 @@ allowBuilds:
 patchedDependencies:
   '@deepseek-ai/dsh-subagent-codex@0.2.2-rc.5': patches/@deepseek-ai__dsh-subagent-codex@0.2.2-rc.5.patch
   '@deepseek-ai/dsh-subagent-claude-code@0.2.2-rc.5': patches/@deepseek-ai__dsh-subagent-claude-code@0.2.2-rc.5.patch
+  '@earendil-works/pi-ai@1.8.0': patches/@earendil-works__pi-ai@1.8.0.patch
