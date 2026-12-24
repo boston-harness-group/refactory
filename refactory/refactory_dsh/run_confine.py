@@ -476,6 +476,63 @@ def _profile_api_key_env(home: Path, provider: str) -> str | None:
     return None
 
 
+def _dsh_homes(dsh_home: Path | None) -> list[str]:
+    """The DSH home and the model home a lookup reads, each once."""
+    from refactory_dsh import dsh_profile
+    return list(dict.fromkeys(
+        str(h) for h in (dsh_profile.dsh_home(dsh_home), dsh_profile.model_home(dsh_home))))
+
+
+def _find_setting(name: str, homes: list[str]) -> str | None:
+    """``name``'s value where a worker's setting is kept: this process's environment, then
+    each home's ``.env``, then its credential store (``.credentials.yaml``)."""
+    value = (os.environ.get(name) or "").strip()
+    if value:
+        return value
+    for home_str in homes:
+        real_home = Path(home_str)
+        value = _read_dotenv_key(real_home / ".env", name)
+        if value:
+            return value
+        store = real_home / ".credentials.yaml"
+        if store.is_file():
+            value = _read_credential_store_key(store, name)
+            if value:
+                return value
+    return None
+
+
+#: What a provider that needs no key reads from its environment instead, by route. pi-ai's
+#: ``google-vertex`` route (Gemini, and Claude through the pi-ai patch) names its Google
+#: Cloud project and location there, and finds Application Default Credentials through
+#: ``GOOGLE_APPLICATION_CREDENTIALS`` or ``~/.config/gcloud``. A confined or sandboxed
+#: model worker has none of the person's environment, DSH home ``.env`` or HOME, so these
+#: are found in the trusted process and granted the way a key is.
+PROVIDER_SETTINGS: dict[str, tuple[str, ...]] = {
+    "google-vertex": ("GOOGLE_CLOUD_PROJECT", "GCLOUD_PROJECT", "GOOGLE_CLOUD_LOCATION",
+                      "GOOGLE_APPLICATION_CREDENTIALS"),
+}
+#: Where gcloud keeps Application Default Credentials, under the person's own HOME.
+_ADC_FILE = Path(".config") / "gcloud" / "application_default_credentials.json"
+
+
+def provider_settings(provider: str, *, dsh_home: Path | None = None) -> dict[str, str]:
+    """The settings ``provider`` authenticates with instead of a key (`PROVIDER_SETTINGS`),
+    found where its key would be (`_find_setting`); ``{}`` for a provider that has none.
+
+    A worker whose HOME is its own folder cannot find gcloud's default credentials file,
+    so, when no ``GOOGLE_APPLICATION_CREDENTIALS`` is set, the file under the person's own
+    home (the account's, `_homes`) is named in its place."""
+    names = PROVIDER_SETTINGS.get(provider, ())
+    homes = _dsh_homes(dsh_home)
+    found = {name: value for name in names if (value := _find_setting(name, homes))}
+    if "GOOGLE_APPLICATION_CREDENTIALS" in names and "GOOGLE_APPLICATION_CREDENTIALS" not in found:
+        default = _homes()[0] / _ADC_FILE
+        if default.is_file():
+            found["GOOGLE_APPLICATION_CREDENTIALS"] = str(default)
+    return found
+
+
 #: The names of variables only a model worker may have, colon-separated: the keys the
 #: trusted parent of a check found for the run's providers and handed down
 #: (`worker_keys`). Whatever they are called, they are dropped from a package's code and
@@ -496,7 +553,8 @@ class WorkerKeyMissing(RuntimeError):
 def worker_keys(context: dict[str, Any]) -> dict[str, str]:
     """The key of each provider the routes of ``context`` name (a model client's
     `context()`), found here, in the trusted process: the environment first, then the DSH
-    home's ``.env``, then its credential store (`_confined_api_key`). For a process that
+    home's ``.env``, then its credential store (`_confined_api_key`); for a provider that
+    needs no key, the settings it reads instead (`provider_settings`). For a process that
     is about to lose its environment (a sandboxed check of a package): it hands these to
     the run's model workers, and names them in `WORKER_ONLY_ENV`.
 
@@ -523,6 +581,7 @@ def worker_keys(context: dict[str, Any]) -> dict[str, str]:
             continue
         if key is not None:
             found[key[0]] = key[1]
+        found.update(provider_settings(provider, dsh_home=home))
     return found
 
 
@@ -551,10 +610,7 @@ def _confined_api_key(route: dict[str, Any], *, dsh_home: Path | None = None,
 
     provider = route.get("provider", "")
     env_name = PROVIDER_KEY_BY_ROUTE.get(provider)
-    from refactory_dsh import dsh_profile
-    homes = list(dict.fromkeys(
-        str(h) for h in (dsh_profile.dsh_home(dsh_home), dsh_profile.model_home(dsh_home))
-    ))
+    homes = _dsh_homes(dsh_home)
     if not api_key_env:
         for home_str in homes:
             api_key_env = _profile_api_key_env(Path(home_str), provider)
@@ -572,19 +628,9 @@ def _confined_api_key(route: dict[str, Any], *, dsh_home: Path | None = None,
     # worker asks for that variable, so a built-in name that merely happens to be
     # exported must not be taken in its place when the declared one is in a file.
     for name in names:
-        value = (os.environ.get(name) or "").strip()
+        value = _find_setting(name, homes)
         if value:
             return name, value
-        for home_str in homes:
-            real_home = Path(home_str)
-            value = _read_dotenv_key(real_home / ".env", name)
-            if value:
-                return name, value
-            store = real_home / ".credentials.yaml"
-            if store.is_file():
-                value = _read_credential_store_key(store, name)
-                if value:
-                    return name, value
     from refactory_dsh.model import credential_source
     cred = credential_source(home=dsh_home)
     # Vertex or a base-URL proxy authenticates a built-in provider without a key. A
@@ -1661,6 +1707,12 @@ def apply(confinement: Confinement, *, route: dict[str, Any], runtime_root: Path
             existing_granted.append(key_name)
         from refactory_dsh.secrets import add_masked
         add_masked(key_name, key_value)
+    # A provider that needs no key gets the settings it reads instead, kept out of the
+    # agent's commands as its key would be.
+    settings = provider_settings(str(route.get("provider") or ""), dsh_home=dsh_home)
+    merged.update(settings)
+    api_grant = (*api_grant, *settings)
+    existing_granted.extend(name for name in settings if name not in existing_granted)
     merged[GRANTED_ENV] = ":".join(existing_granted)
     kind, why = runner_for(route, runtime_root)
     if in_run:
