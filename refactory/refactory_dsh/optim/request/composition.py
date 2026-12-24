@@ -660,9 +660,32 @@ def _fitting_ids(name: str, ids: Mapping[str, str], node_states: Sequence[dict[s
         if "<" in json.dumps(named) or "<" in json.dumps(list(example.get("to") or {}.values())):
             continue
         if _precheck(example, state) is None \
-                and _completed(state, [example]) == [example]:
+                and _completed(state, [example]) == [example] \
+                and not _new_input_issues(state, [example]):
             return option
     return placeholders
+
+
+def _new_input_issues(state: Mapping[str, Any], bundle: Sequence[dict[str, Any]]) -> list[str]:
+    """The input issues (`validate.agent_input_issues`, V15: an input not there on every
+    path, a prompt naming a file its step cannot read) ``bundle`` adds to ``state``: an
+    attempt refuses on them, so an example that has one is not shown as one this graph
+    takes. Nothing when the bundle does not apply here (its own check says so)."""
+    from refactory_dsh.nn.graph import Graph
+    from refactory_dsh.nn.validate import agent_input_issues
+
+    def read(found: Mapping[str, Any]) -> tuple[Graph, dict[str, Any]]:
+        return (Graph.from_state(found["graph"]),
+                {name: entry.get("value") for name, entry in (found.get("knobs") or {}).items()})
+
+    try:
+        after = nn_edits.apply_many(bundle, state)
+        old, new = read(state), read(after)
+        before = {str(issue) for issue in agent_input_issues(*old, resolve_calls=False)}
+        return [str(issue) for issue in agent_input_issues(*new, resolve_calls=False, baseline=old)
+                if str(issue) not in before]
+    except Exception:  # noqa: BLE001 - not this check's to judge
+        return []
 
 
 #: How a core operator's refusal names the edit that replaces the step (`core_ops`).

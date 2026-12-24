@@ -446,8 +446,8 @@ def test_write_only_target_co_writer_is_renamed():
     """Take over a file the target writes but does NOT read.
 
     DraftReview: intake → draft → review → finalize → ship.
-    Insert writer_a after intake (writes memo.txt) and writer_b after finalize
-    (writes memo.txt, doesn't read it).  Take over writer_b's memo.txt with a
+    Insert writer_a after intake (writes memo.txt) and writer_b after review
+    (writes memo.txt, doesn't read it; finalize, the next model step, reads it).  Take over writer_b's memo.txt with a
     new step.  writer_a is a co-writer and must be renamed (the fix's exclusion
     does not fire because writer_b doesn't read memo.txt).
     """
@@ -460,7 +460,7 @@ def test_write_only_target_co_writer_is_renamed():
         state)
 
     s2 = nn_edits.apply(
-        {"op": "insert", "after": "finalize", "kind": "code",
+        {"op": "insert", "after": "review", "kind": "code",
          "text": "def main(inp):\n    return {'files': {'memo.txt': 'v2'}}",
          "id": "writer_b", "writes": ["memo.txt"]},
         s1)

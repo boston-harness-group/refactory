@@ -696,7 +696,9 @@ def test_ops_a_builder_applied_reach_the_installed_origin_and_an_edit_keeps_them
     assert origin["graph_ops"] == [first, second]
     assert set(first) >= {"op", "args", "ts"} and first["args"] == {"name": "target", "value": 5}
     assert first["made"]["knobs"] == {"target": 5}
-    assert second["made"]["nodes"]  # the split created new nodes
+    assert second["made"]["nodes"] == ["finish_a", "finish_a_inputs", "finish_b",
+                                       "finish_b_inputs"], second["made"]
+    assert ["finish_a", "finish_b_inputs", None] in second["made"]["edges"], second["made"]
 
     # The edit sets the target again: the ops recorded before are checked against the
     # delivered code too, so the first (target 5) is no longer carried; the judge is.

@@ -165,14 +165,6 @@ def _expand_map(edit: dict, state: dict) -> list[dict]:
     combine_id = combine.get("id") or _fresh(graph, f"{base}_combine", taken)
     taken.append(combine_id)
     results = [f"{c}.txt" for c in copies]
-    # A code combine step must reference its element outputs so the code-step
-    # rule (a declared read counts only if the code uses it) sees them.  The
-    # operator generates the reads list; the user's code may access them via
-    # inp['files'] without naming each file.  A leading comment makes the
-    # references explicit.
-    if combine["kind"] == "code" and combine.get("text"):
-        refs_comment = "# element outputs: " + ", ".join(results)
-        combine = {**combine, "text": f"{refs_comment}\n{combine['text']}"}
     map_anchor = (anchor if anchor.kind == "agent" and edit.get("context") is not False
                   else None)
     if combine["kind"] == "agent" and combine.get("tools"):

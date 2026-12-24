@@ -456,8 +456,9 @@ def _outputs_read(state: Mapping[str, Any], node_id: str) -> dict[str, set[tuple
     """Which of ``node_id``'s outputs each other step takes in (`validate.consumed`: a
     ``{{slot}}`` in a prompt or a bound or fills-facts knob, an input, a read).
 
-    For a code step, a declared input counts as a read only if the code body
-    references the input name (correction 10)."""
+    A code step takes in what its code takes in: a declared read or input counts only
+    when the code gets it from its input or opens it (`code_reads`), for files and facts
+    alike; a name in a comment or a message is not a read."""
     from refactory_dsh.nn.validate import consumed
     from .insert import _code_text
 
@@ -472,24 +473,21 @@ def _outputs_read(state: Mapping[str, Any], node_id: str) -> dict[str, set[tuple
         if other.id == node_id:
             continue
         taken = consumed(other, values) & outputs
-        if not taken:
-            continue
-        # For a code step, a declared read/input counts only if the code references it
-        # (correction 10, correction 1: applies to files and facts alike).
-        code = _code_text(other, state)
+        code = _code_text(other, state) if taken else None
         if code is not None:
-            taken = {(kind, name) for kind, name in taken
-                     if _name_in_code(name, code)}
+            taken = {(kind, name) for kind, name in taken if _name_in_code(name, code, kind)}
         if taken:
             out[other.id] = taken
     return out
 
 
-def _name_in_code(name: str, code: str) -> bool:
-    """Whether ``name`` appears in ``code`` as a reference."""
-    import re
-    return bool(re.search(r'\b' + re.escape(name) + r'\b', code)
-                or f'"{name}"' in code or f"'{name}'" in code)
+def _name_in_code(name: str, code: str, kind: str = "file") -> bool:
+    """Whether ``code`` takes in the fact or file ``name`` (`code_reads.CodeReads.takes`);
+    code that does not parse takes in nothing."""
+    from .code_reads import code_reads
+
+    found = code_reads(code)
+    return found is not None and found.takes(kind, name)
 
 
 def unread_new_steps(before: Mapping[str, Any], after: Mapping[str, Any]) -> list[str]:
@@ -510,24 +508,87 @@ def unread_new_steps(before: Mapping[str, Any], after: Mapping[str, Any]) -> lis
             and not _outputs_read(after, node_id)]
 
 
+#: The edits whose new steps must have a reader: the core operators and ``add_node``.
+_JUDGED_OPS = (*CORE_OPS, "add_node")
+
+
+def idle_new_steps(before: Mapping[str, Any], after: Mapping[str, Any]) -> dict[str, str]:
+    """The steps ``after`` adds to ``before`` that change no result though they are not
+    unread in the sense of `unread_new_steps`, each with why: a step that makes no output
+    at all, and one that only writes names a step of ``before`` already wrote while no
+    step after it takes them in and its pass's Task may score none of them (`_scored`).
+    (The no-op step that ends a pass after a loop's gate, `loops.LOOP_END_CALL`, is the
+    system's own.)"""
+    from refactory_dsh.nn.loops import LOOP_END_CALL
+
+    old_graph = _edits()._graph(before)
+    made = set().union(set(), *(_outputs(node) for node in old_graph.nodes.values()))
+    graph = _edits()._graph(after)
+    out: dict[str, str] = {}
+    for node_id in sorted(set(graph.nodes) - set(old_graph.nodes)):
+        node = graph.nodes[node_id]
+        if node.kind not in ("agent", "op") or node.call == LOOP_END_CALL:
+            continue
+        outputs = _outputs(node)
+        if not outputs:
+            out[node_id] = (f"new step {node_id!r} makes no output (no 'writes', no "
+                            "'produces'), so it changes no result; give it an output a "
+                            "later step reads")
+            continue
+        if not outputs <= made:
+            continue  # it makes a name of its own: `unread_new_steps` judges it
+        later = _downstream(graph, node_id, reloops=True) - {node_id}
+        if set(_outputs_read(after, node_id)) & later \
+                or _scored(graph, node_id, {name for kind, name in outputs if kind == "file"}):
+            continue
+        names = ", ".join(sorted(name for _kind, name in outputs))
+        out[node_id] = (f"new step {node_id!r} only writes {names}, which an earlier step "
+                        "already makes and no step after it reads, so it changes no result; "
+                        "put it before a step that reads them, or use 'insert' with "
+                        "'takes_over'")
+    return out
+
+
+def _scored(graph: Graph, node_id: str, files: set[str]) -> bool:
+    """Whether the Task of the per-item pass ``node_id`` runs in may score one of
+    ``files``: one it declares scored (`task.graded_files`), or any file the pass leaves
+    when it declares none. A step outside every pass writes nothing a Task scores."""
+    from refactory_dsh.task import graded_files
+
+    for data in graph.nodes.values():
+        if data.kind == "data" and data.task_ref and node_id in graph.data_body(data.id):
+            graded = graded_files({"graph": {"nodes": {data.id: {
+                "kind": "data", "task_ref": data.task_ref}}}})
+            if files and (graded is None or files & set(graded)):
+                return True
+    return False
+
+
 def unread_by_bundle(parent: Mapping[str, Any], states: Sequence[Mapping[str, Any]],
                      edits: Sequence[Mapping[str, Any]]) -> str | None:
-    """Why a bundle's edits leave a step it adds with no reader: ``states[i]`` is the state
-    after ``edits[i]``, and only the last state counts, so a reader a later edit of the
-    bundle adds is one (`unread_new_steps`). When an edit of the bundle removed the last reader,
-    the refusal names that edit. Otherwise only a core operator's step is refused, naming
-    where its output could go: a node object an edit adds whole reads and writes what it
-    says, and the candidate's As built says when nothing reads it."""
+    """Why a bundle's edits leave a step it adds that changes no result: ``states[i]`` is
+    the state after ``edits[i]``, and only the last state counts, so a reader a later edit
+    of the bundle adds is one (`unread_new_steps`). When an edit of the bundle removed the
+    last reader, the refusal names that edit; otherwise it names where the step's output
+    could go. A core operator's step and a node ``add_node`` adds whole are held to it
+    (`_JUDGED_OPS`). An ``add_node`` node is also refused when it makes no output, or only
+    overwrites names nothing after it reads (`idle_new_steps`); a core operator's step
+    that writes another's names is judged where it is built (a take-over, a fallback, a
+    merge)."""
     if not states:
         return None
+
+    def made_by(node_id: str) -> Mapping[str, Any]:
+        index = next(i for i, state in enumerate(states)
+                     if node_id in ((state.get("graph") or {}).get("nodes") or {}))
+        return edits[index] if index < len(edits) else {}
+
     for node_id in unread_new_steps(parent, states[-1]):
-        made = next(i for i, state in enumerate(states)
-                    if node_id in ((state.get("graph") or {}).get("nodes") or {}))
-        edit = edits[made] if made < len(edits) else {}
+        edit = made_by(node_id)
         last = max((i for i, state in enumerate(states[:-1]) if _outputs_read(state, node_id)),
                    default=None)
-        if last is None and edit.get("op") not in CORE_OPS and edit.get("op") != "add_node":
-            continue  # a non-core non-add_node node's own reads and writes are the proposer's
+        if last is None and edit.get("op") not in _JUDGED_OPS:
+            continue  # another written-out form: its node's reads and writes are as written
         if last is None:
             return (f"nothing reads the output of new step {node_id!r}, so it changes no "
                     f"result ({_reader_hint(states[-1], node_id, edit, parent)})")
@@ -541,6 +602,9 @@ def unread_by_bundle(parent: Mapping[str, Any], states: Sequence[Mapping[str, An
         return (f"edit {removed + 1} ({named}{how}) removes {what}, the only read of the "
                 f"output of new step {node_id!r} (by {readers}); patch the text so it keeps "
                 f"{what}, or keep the slot")
+    for node_id, why in idle_new_steps(parent, states[-1]).items():
+        if made_by(node_id).get("op") == "add_node":
+            return why
     return None
 
 

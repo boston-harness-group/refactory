@@ -62,6 +62,7 @@
     "refactory_dsh.nn.core_ops.build",
     "refactory_dsh.nn.core_ops.catalog",
     "refactory_dsh.nn.core_ops.checks",
+    "refactory_dsh.nn.core_ops.code_reads",
     "refactory_dsh.nn.core_ops.fallback",
     "refactory_dsh.nn.core_ops.insert",
     "refactory_dsh.nn.core_ops.loop",

@@ -101,6 +101,8 @@ def _conditions(graph: Graph) -> list[str]:
 
 #: One example per covered construct: the seed, the edit (with its operations from the
 #: entry's ``create``), and what the child must show that the parent did not.
+#: A node object written out whole must change what a later step is given: ``tidy`` and
+#: ``read`` rewrite ``clean.txt`` / ``cleaned``, which ``summarise`` reads after them.
 EXAMPLES: dict[tuple[str, str], tuple[str, Any, Callable[[Graph, Graph], bool]]] = {
     ("node kind", "op"): ("fuzz_dataflow", {"op": "insert_after", "target": "clean", "node": fg.op(
         "tidy", reads=("clean.txt",), writes=("clean.txt",)).to_state()},
@@ -133,8 +135,8 @@ EXAMPLES: dict[tuple[str, str], tuple[str, Any, Callable[[Graph, Graph], bool]]]
         fg.op("deep_b", writes=("deep_b.txt",)).to_state()]},
         lambda p, c: _kinds(c, "fork") == 2),
     ("composition", "loop inside a fork branch"): ("fuzz_fork_join", {
-        "op": "loop", "target": "right_a", "gate": _gate("right_check")},
-        lambda p, c: any(e.source == "right_check" and e.target == "right_a" for e in c.edges)),
+        "op": "loop", "target": "left", "gate": _gate("left_check")},
+        lambda p, c: any(e.source == "left_check" and e.target == "left" for e in c.edges)),
     ("composition", "loop inside a data pass"): ("fuzz_data_pass", {
         "op": "loop", "target": "solve", "gate": _gate("solve_check")},
         lambda p, c: "solve_check" in c.data_body("items")),
@@ -393,9 +395,9 @@ def test_every_operation_the_map_names_for_sealed_script_makes_one(op):
         seed = "solver"
         edits = [{"op": "map", "after": "frame", "over": "solver_prompt",
                   "text": "Do one.", "to": "solve",
-                  "combine": {"kind": "code",
-                              "text": "def main(inp): return {}",
-                              "sealed": True}}]
+                  "combine": {"kind": "code", "produces": ["joined"], "sealed": True,
+                              "text": "def main(inp):\n    return {'facts': {'joined': "
+                                      "' '.join(inp['files'].values())}}"}}]
     else:
         pytest.skip(f"{op} not wired for sealed_script test")
     parent, out = _field_attempt(seed, edits)

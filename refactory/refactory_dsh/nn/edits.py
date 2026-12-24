@@ -423,11 +423,31 @@ def _add_edge(state: State, edit: dict) -> State:
     graph = _graph(state)
     source = _require(graph, edit.get("source"))
     target = _require(graph, edit.get("target"))
+    _refuse_idle_reloop(graph, source, target, edit.get("condition"))
     try:
         graph.connect(source.id, target.id, edit.get("condition"))
     except GraphError as exc:
         raise EditError(str(exc)) from exc
     return _finish(state, graph)
+
+
+def _refuse_idle_reloop(graph: Graph, gate: Node, target: Node, condition: Any) -> None:
+    """Refuse a gate's ``reloop`` edge straight back to the deterministic op it follows:
+    the op alone runs again, on the same inputs, and makes the same output, so the loop
+    changes nothing. Every form of a loop adds its send-back edge here (the one-line
+    ``loop``, the written-out ``target`` and ``gate``, a bare ``add_edge``), so it is
+    refused wherever it enters. A code step or a model step may answer differently, and
+    a send-back that re-runs one on its way is not this."""
+    from refactory_dsh.snippet import is_code_node
+
+    if gate.kind != "gate" or str(condition or "").strip().lower() != "reloop" \
+            or target.kind != "op" or is_code_node(target):
+        return
+    if [e.target for e in graph.out_edges(target.id)] == [gate.id]:
+        raise EditError(
+            f"{target.id!r} is a deterministic op and gate {gate.id!r} sends work straight "
+            "back to it: it would make the same output again; loop a model step instead",
+            code="E-precondition")
 
 
 def _remove_edge(state: State, edit: dict) -> State:

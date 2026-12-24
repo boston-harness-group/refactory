@@ -9,7 +9,8 @@ from ._common import MAX_ROUTES, NEUTRAL_REVIEW, NEUTRAL_ROUTE, _Refused, _edits
 from .state import _available, _downstream, _fresh, _outputs, _sole_out
 from .visibility import _not_on_every_path_hint, _readable, _seen
 from .build import _Steps, _add_chain, _add_detached, _copy_spec, _spec, _step_nodes
-from .placement import _new_facts, _new_files, _place, _place_all, _readers_from, _wire_files
+from . import placement
+from .placement import _new_facts, _new_files, _place, _place_all, _readers_from
 from .checks import _head, _plain_step, _upstream
 from .insert import _neighbour_view, _runs_first_on_every_path, _unscored_take_over
 from .loop import _forward_flow, _gate_state, _judge, _judge_spec, _reach
@@ -226,5 +227,6 @@ def _expand_route(edit: dict, state: dict) -> list[dict]:
                 "edit that closed the cycle") from exc
         build.add(_place(build.state, fact, readers=readers, guarded=True))
     if new_files:
-        _wire_files(build, new_files, after=succ)
+        # The way leads to ``succ``: it is the step the file feeds.
+        placement._wire_files(build, new_files, after=succ, inclusive=True)
     return build.steps

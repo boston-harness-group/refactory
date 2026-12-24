@@ -1121,14 +1121,15 @@ def test_a_round_records_what_was_built_in_the_proposal_record(tmp_path, monkeyp
     from test_train_minibatch import _events
     from test_val_gate import _loop
 
-    edit = {"op": "set_knob", "name": "note", "value": "Be very careful."}
+    edit = {"op": "fallback", "step": "work", "kind": "code", "text": (
+        "def main(inp):\n    return {'facts': {'seen': '0'}, 'files': {'seen.json': '{}'}}")}
 
     class Scripted(Optimizer):
         name = "scripted_view"
 
         def __init__(self) -> None:
             super().__init__(k=1)
-            self.plan = [[Proposal(edit=edit, flow_change="note was updated")], []]
+            self.plan = [[Proposal(edit=edit, flow_change="work has a fallback")], []]
 
         def propose(self, ctx, n, parents):  # type: ignore[no-untyped-def]
             return self.plan.pop(0) if self.plan else []
@@ -1139,10 +1140,12 @@ def test_a_round_records_what_was_built_in_the_proposal_record(tmp_path, monkeyp
         loop.optimizer = Scripted()
         loop.run()
     child = next(c for c in loop.population if c.parent)
-    record = loop.proposals[child.id]
-    # A set_knob produces a wiring record (even if empty); the proposal is journaled.
+    built = loop.proposals[child.id]["wiring"]
+    assert "+ [in per item data] fallback(work fails -> work_fallback)" in built, built
+    assert any(line.startswith("+ [in route work_failed on fallback] work_fallback code")
+               for line in built), built
     journaled = [r for r in _events(loop, "proposal") if r["id"] == child.id]
-    assert journaled, "the accepted proposal must be journaled"
+    assert journaled and journaled[0]["wiring"] == built
 
 
 def test_the_mode_s_graders_reach_the_wiring_record_and_the_request(tmp_path, monkeypatch):
@@ -1165,7 +1168,8 @@ def test_the_mode_s_graders_reach_the_wiring_record_and_the_request(tmp_path, mo
             calls.append((_name, tuple(bound.arguments.get("graders") or ())))
             return _real(*args, **kwargs)
         monkeypatch.setattr(pv, name, spy)
-    edit = {"op": "set_knob", "name": "note", "value": "Be very careful."}
+    edit = {"op": "fallback", "step": "work", "kind": "code", "text": (
+        "def main(inp):\n    return {'facts': {'seen': '0'}, 'files': {'seen.json': '{}'}}")}
 
     class Scripted(Optimizer):
         name = "scripted_graders"
@@ -1186,7 +1190,7 @@ def test_the_mode_s_graders_reach_the_wiring_record_and_the_request(tmp_path, mo
         assert loop.graders == ("GRADER",)
         loop._context().render()
     kinds = {name for name, _args in calls}
-    assert "render" in kinds, kinds
+    assert kinds == {"changed_lines", "render"}, kinds
     assert all(graders == ("GRADER",) for _name, graders in calls), calls
 
 
@@ -1197,7 +1201,7 @@ def test_steps_a_gate_names_are_never_folded_and_judges_are_only_judges():
     multi = _seed("fuzz_multi_terminal")
     looped = _lines(nn_edits.apply({"op": "loop", "step": "escalate", "judge": "agent"}, multi))
     route = next(t for t in looped.values() if t.startswith("route("))
-    assert "escalate" in route or "reject" in route, route
+    assert "escalate: escalate" in route, route
     assert any(t.startswith("loop(escalate, judge escalate_check_judge") for t in looped.values())
     gates = _seed("fuzz_gates")
     inserted = _lines(nn_edits.apply({"op": "insert", "after": "archive", "kind": "agent"}, gates))
@@ -1207,7 +1211,7 @@ def test_steps_a_gate_names_are_never_folded_and_judges_are_only_judges():
                                    "into": [{"kind": "agent"}, {"kind": "agent"}]}, gate_loop))
     assert "work" in split and split["work"].startswith("work agent")
     polished = _lines(nn_edits.apply({"op": "loop", "step": "polish", "judge": "agent"}, gates))
-    assert any("route(" in t for t in polished.values()), polished
+    assert any(t.startswith("route(after polish, rough, ") for t in polished.values()), polished
 
 
 def test_steps_the_walk_cannot_place_are_fallback_lines_and_counted():

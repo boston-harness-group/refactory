@@ -304,16 +304,18 @@ def test_downstream_ids_does_not_crash_on_a_graph_with_an_ungated_cycle():
 
 
 def test_graph_error_in_attempt_path_is_a_refusal_not_e_internal():
-    """The nightly's fuzz_data_pass sequence [loop, set_knob, wrap, route] makes the
-    route operator create a multi-gate cycle.  The route's precondition must catch
-    the GraphError as E-precondition, not let it escape as E-internal (#806 B.1)."""
+    """A fuzz_data_pass sequence [insert, loop, wrap, route] makes the route operator
+    create a multi-gate cycle.  The route's precondition must catch the GraphError as
+    E-precondition, not let it escape as E-internal (#806 B.1). (The nightly's sequence
+    looped the op ``read_item``, which is refused now; a model step before ``solve``
+    takes its place, so the same cycle is reached.)"""
     applier = sf.Applier(sf.seeds()["fuzz_data_pass"])
     edits = [
-        {"op": "loop", "step": "solve",
+        {"op": "insert", "before": "solve", "kind": "agent", "id": "plan",
+         "text": "Plan the answer.", "to": "solve"},
+        {"op": "loop", "step": "plan",
          "judge": "structure_fuzz_graphs:proceed"},
-        {"op": "set_knob", "name": "solve__system_prompt",
-         "value": "You are the solve step.\nAlso, edit 0."},
-        {"op": "wrap", "target": "solve_check",
+        {"op": "wrap", "target": "plan_check",
          "node": {"id": "gate1", "kind": "gate", "gate_kind": "user",
                   "evaluator": "", "max_iterations": 2}},
         {"op": "route", "after": "solve", "judge": "agent",
@@ -324,11 +326,9 @@ def test_graph_error_in_attempt_path_is_a_refusal_not_e_internal():
     states, refusal = applier.replay(edits)
     assert len(states) == 4, f"first three edits must be accepted; got {len(states) - 1}"
     assert refusal is not None, "the route must be refused"
-    # The route creates a cycle; the refusal is either E-precondition (GraphError
-    # caught by the route operator) or a validator error like V12/V10.
-    assert any(refusal[0].startswith(prefix)
-               for prefix in ("E-precondition", "V10", "V12")), (
-        f"cycle refusal must be E-precondition or V10/V12, not E-internal: {refusal}")
+    assert refusal[0].startswith("E-precondition"), (
+        f"GraphError must map to E-precondition, not E-internal: {refusal}")
+    assert "cycle whose gates are ambiguous" in refusal[0], refusal
 
 
 def test_required_read_from_optional_fork_branch_is_refused():

@@ -222,16 +222,15 @@ def _collect_all_operator_cases() -> list[tuple[str, dict, dict, str, str, str, 
         # ── hand-written non-core ops ──
 
         # add_node: circle_packing, insert after generate
-        # The added step writes generate's existing output so the unread rule is satisfied.
+        # A node object written out whole changes a result only when a later step takes in
+        # what it writes: each one here rewrites a file the step after it reads.
         cp = states["circle_packing"]
         _cp_call = "refactory_packages.circle_packing.ops:evaluate_candidate"
-        _cp_graph = cp["graph"]["nodes"]
-        _cp_gen_writes = list(_cp_graph["generate"].get("writes") or ())
         cases.append(("add_node/circle_packing",
                        {"op": "add_node",
                         "node": {"id": "verify", "kind": "op",
                                  "call": _cp_call,
-                                 "reads": [], "writes": _cp_gen_writes or ["verify.json"]},
+                                 "reads": [], "writes": ["candidate.json"]},
                         "position": {"after": "generate"}},
                        cp, "circle_packing", "CirclePacking", "mode.py", "accept"))
         covered.add("add_node")
@@ -241,7 +240,7 @@ def _collect_all_operator_cases() -> list[tuple[str, dict, dict, str, str, str, 
                        {"op": "insert_before", "target": "eval",
                         "node": {"id": "pre_eval", "kind": "op",
                                  "call": _cp_call,
-                                 "reads": [], "writes": ["pre.json"]}},
+                                 "reads": [], "writes": ["candidate.json"]}},
                        cp, "circle_packing", "CirclePacking", "mode.py", "accept"))
         covered.add("insert_before")
 
@@ -250,7 +249,7 @@ def _collect_all_operator_cases() -> list[tuple[str, dict, dict, str, str, str, 
                        {"op": "insert_after", "target": "eval",
                         "node": {"id": "post_eval", "kind": "op",
                                  "call": _cp_call,
-                                 "reads": [], "writes": ["post.json"]}},
+                                 "reads": [], "writes": ["eval_result.json"]}},
                        cp, "circle_packing", "CirclePacking", "mode.py", "accept"))
         covered.add("insert_after")
 
@@ -259,7 +258,7 @@ def _collect_all_operator_cases() -> list[tuple[str, dict, dict, str, str, str, 
                        {"op": "wrap", "target": "eval",
                         "node": {"id": "eval_wrap", "kind": "op",
                                  "call": _cp_call,
-                                 "reads": [], "writes": ["wrap.json"]}},
+                                 "reads": [], "writes": ["eval_result.json"]}},
                        cp, "circle_packing", "CirclePacking", "mode.py", "accept"))
         covered.add("wrap")
 
@@ -275,10 +274,10 @@ def _collect_all_operator_cases() -> list[tuple[str, dict, dict, str, str, str, 
                         "branches": [
                             {"id": "gen_a", "kind": "op",
                              "call": _cp_call,
-                             "writes": ["cand_a.json"]},
+                             "writes": ["candidate.json"]},
                             {"id": "gen_b", "kind": "op",
                              "call": _cp_call,
-                             "writes": ["cand_b.json"]},
+                             "writes": ["budget_state.json"]},
                         ]},
                        cp, "circle_packing", "CirclePacking", "mode.py", "accept"))
         covered.add("parallel")
@@ -398,7 +397,7 @@ def _collect_all_operator_cases() -> list[tuple[str, dict, dict, str, str, str, 
         covered.add("remove_edge")
 
         # add_knob: add a knob and a node that consumes it
-        # The added step writes start's existing outputs so the unread rule is satisfied.
+        # The added step rewrites start's files, which `step` reads after it.
         _rw_call = "refactory_packages.counting_pack.ops:start"
         _rw_start_writes = list(rw2["graph"]["nodes"]["start"].get("writes") or ())
         cases.append(("add_knob/counting_pack",

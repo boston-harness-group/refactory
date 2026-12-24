@@ -720,6 +720,8 @@ class StructureModel:
         return "NO"
 
 
+# Each added step rewrites ``answer.txt``, which the step after ``solve`` reads: a step
+# whose output nothing reads is refused at edit time.
 AGENT_INSERT = {"edit": {"op": "insert_after", "target": "solve",
                 "node": {"id": "extra_check", "kind": "agent",
                          "writes": ["answer.txt"],
@@ -731,9 +733,9 @@ AGENT_INSERT = {"edit": {"op": "insert_after", "target": "solve",
 CODE_INSERT = {"edit": {"op": "insert_after", "target": "solve",
                "node": {"id": "digest", "kind": "op",
                         "call": "refactory_dsh.snippet:run",
-                        "inputs": ["question"],
-                        "produces": [], "writes": [],
-                        "code": "def main(inp):\n    return {'facts': {}}\n"}},
+                        "reads": ["answer.txt"], "writes": ["answer.txt"],
+                        "code": ("def main(inp):\n    return {'files': {'answer.txt': "
+                                 "inp['files'].get('answer.txt', '').strip()}}\n")}},
                "rationale": "add code step"}
 REMOVAL = {"edit": {"op": "remove", "step": "finish"},
            "rationale": "simplify"}

@@ -46,196 +46,207 @@ def _graph(candidate: Candidate) -> Graph:
 
 
 # ── A1: file wiring per operator ──────────────────────────────────────────
-# Correction 5: a test per operator that a new step's written files reach
-# the step it feeds, and that no remaining step's reads dangle.
+# One case per structural operator: a step that writes a file besides its reply, the
+# operator applied through the attempt path, and the file in the reads of the step it
+# feeds (or of the collect step that hands that step its files), with no read left
+# that no earlier step writes.
 
 
-def _extra_files(candidate: Candidate, step_id: str) -> list[str]:
-    """Files the step writes beyond its standard <id>.txt output."""
-    g = _graph(candidate)
-    node = g.nodes[step_id]
-    standard = {f"{step_id}.txt"}
-    facts = set(node.produces)
-    return [f for f in node.writes
-            if f not in standard and f.rsplit(".", 1)[0] not in facts]
-
-
-def _downstream_reads(candidate: Candidate, after_id: str) -> set[str]:
-    """All reads of all steps downstream of after_id."""
-    g = _graph(candidate)
-    reads: set[str] = set()
-    seen, queue = {after_id}, [after_id]
+def _before(g: Graph, node_id: str) -> set[str]:
+    """Every node that can run before ``node_id``."""
+    into: dict[str, set[str]] = {key: set() for key in g.nodes}
+    for e in g.edges:
+        into[e.target].add(e.source)
+    for node in g.nodes.values():
+        for target in (node.targets if node.kind == "fork" else ()):
+            into[target].add(node.id)
+        for source in (node.sources if node.kind == "join" else ()):
+            into[node.id].add(source)
+        if node.kind == "data" and node.subgraph_entry:
+            into[node.subgraph_entry].add(node.id)
+    seen: set[str] = set()
+    queue = [node_id]
     while queue:
-        nid = queue.pop(0)
-        node = g.nodes.get(nid)
-        if node is None:
-            continue
-        reads.update(node.reads)
-        for e in g.out_edges(nid):
-            if e.target not in seen:
-                seen.add(e.target)
-                queue.append(e.target)
-        if node.kind == "fork":
-            for t in node.targets:
-                if t not in seen:
-                    seen.add(t)
-                    queue.append(t)
-    return reads
-
-
-def test_insert_wires_extra_files_to_downstream():
-    """An inserted code step that writes extra files has them wired downstream."""
-    _applier, out = _ok("fuzz_draft_review", {
-        "op": "insert", "after": "draft", "kind": "code",
-        "text": ("def main(inp):\n"
-                 "    return {'facts': {'draft_next': 'done'},\n"
-                 "            'files': {'extra_report.md': 'report content'}}"),
-        "writes": ["draft_next.txt", "extra_report.md"],
-        "produces": ["draft_next"],
-    })
-    # extra_report.md should be wired to the downstream reader
-    g = _graph(out)
-    new_steps = set(g.nodes) - set(Graph.from_state(
-        sf.Applier(sf.seeds()["fuzz_draft_review"]).seed_state["graph"]).nodes)
-    code_steps = [s for s in new_steps if g.nodes[s].kind == "op"]
-    assert code_steps, "no new code step found"
-    step_id = code_steps[0]
-    dreads = _downstream_reads(out, step_id)
-    assert "extra_report.md" in dreads, f"extra_report.md not wired downstream: {dreads}"
-
-
-def test_branch_wires_extra_files():
-    """A branch code step with extra writes has them wired downstream."""
-    _applier, out = _ok("fuzz_fork_join", {
-        "edits": [
-            {"op": "branch", "fork": "split", "kind": "code",
-             "text": ("def main(inp):\n"
-                      "    return {'facts': {'split_branch': 'done'},\n"
-                      "            'files': {'analysis.md': 'analysis'}}"),
-             "writes": ["split_branch.txt", "analysis.md"],
-             "produces": ["split_branch"]},
-            {"op": "rewire", "step": "decide",
-             "sees": ["right_a", "left", "right_b", "split_branch"]},
-        ]
-    })
-    dreads = _downstream_reads(out, "split_branch")
-    assert "analysis.md" in dreads, f"analysis.md not wired: {dreads}"
-
-
-def test_route_accumulates_files_for_non_to_path():
-    """Route's non-to path accumulates new_files alongside new_facts,
-    and those files are wired to the downstream reader."""
-    from refactory_dsh.nn.core_ops.placement import _new_files
-    # Verify _new_files returns extra files correctly
-    nodes = [{"id": "test_step", "writes": ["test_step.txt", "report.md"],
-              "produces": ["test_step"]}]
-    extra = _new_files(nodes)
-    assert "report.md" in extra
-    assert "test_step.txt" not in extra  # standard output filtered
-
-
-def _all_writes(g: Graph) -> set[str]:
-    """All files any step writes in the graph."""
-    return {f for n in g.nodes.values() for f in n.writes}
+        for source in into[queue.pop()]:
+            if source not in seen:
+                seen.add(source)
+                queue.append(source)
+    return seen
 
 
 def _no_dangling_reads(candidate: Candidate, label: str = "") -> None:
-    """Assert no step reads a file nobody writes (except current_item.json)."""
+    """Every file a step reads is written by a step that can run before it."""
     g = _graph(candidate)
-    all_w = _all_writes(g)
     for node in g.nodes.values():
-        if node.kind in ("agent", "op"):
-            for r in node.reads:
-                assert r in all_w or r in ("current_item.json",), (
-                    f"{label}: {node.id} reads {r!r} but nobody writes it")
+        if node.kind not in ("agent", "op"):
+            continue
+        written = {f for key in _before(g, node.id) for f in g.nodes[key].writes}
+        for name in node.reads:
+            assert name in written, f"{label}: {node.id} reads {name!r}, which no earlier step writes"
 
 
-# Per-operator wiring tests (fix 4): each actually applies the operator.
+def _fed(candidate: Candidate, step_id: str) -> set[str]:
+    """The files ``step_id`` is given: its reads, and those of a collect step whose text
+    its prompt takes."""
+    from refactory_dsh.nn.core_ops.catalog import _outputs_read
+    from refactory_dsh.nn.operators import COLLECT_CALL
+
+    g = _graph(candidate)
+    files = set(g.nodes[step_id].reads)
+    for node in g.nodes.values():
+        if node.kind == "op" and node.call == COLLECT_CALL \
+                and step_id in _outputs_read(candidate.state, node.id):
+            files |= set(node.reads)
+    return files
+
+
+_TOOLS = {"kind": "agent", "tools": ["bash"]}
+_AUDIT = {"op": "insert", "after": "draft", **_TOOLS, "id": "audit",
+         "text": "Audit the draft and write audit_report.md.", "writes": ["audit_report.md"]}
+_EXTRA = {"op": "branch", "fork": "split", **_TOOLS, "id": "extra",
+         "text": "Look again and write analysis.md.", "writes": ["analysis.md"], "to": "decide"}
+_PREP = {"op": "insert", "before": "solve", **_TOOLS, "id": "prep",
+        "text": "Prepare and write prep_notes.md.", "writes": ["prep_notes.md"]}
+#: operator -> (seed, edits applied first, the operator's edit, file, the step it feeds)
 _OP_CASES = {
-    "insert": ("fuzz_draft_review", {
-        "op": "insert", "after": "draft", "kind": "code",
-        "text": ("def main(inp):\n"
-                 "    return {'facts': {'draft_next': 'done'},\n"
-                 "            'files': {'extra_report.md': 'report'}}"),
-        "writes": ["draft_next.txt", "extra_report.md"],
-        "produces": ["draft_next"],
-    }),
-    "remove": ("fuzz_nested_fork", {
-        "op": "remove", "step": "solo",
-    }),
-    "branch": ("fuzz_fork_join", {"edits": [
-        {"op": "branch", "fork": "split", "kind": "agent", "text": "More work.",
-         "to": "decide"},
-    ]}),
-    "parallelize": ("fuzz_draft_review", {
-        "op": "parallelize", "after": "draft", "new": [
-            {"kind": "agent", "text": "A.", "to": "review"},
-            {"kind": "agent", "text": "B.", "to": "review"},
-        ],
-    }),
-    "serialize": ("fuzz_fork_join", {
-        "op": "serialize", "fork": "split",
-    }),
-    "rewire": ("fuzz_draft_review", {
-        "op": "rewire", "step": "review", "sees": ["draft", "intake"],
-    }),
-    "loop": ("fuzz_draft_review", {
-        "op": "loop", "step": "review", "judge": "agent",
-        "text": "Is the work complete?",
-    }),
-    "route": ("fuzz_draft_review", {
-        "op": "route", "after": "draft", "judge": "agent",
-        "text": "Choose.", "to": {"proceed": "review",
-                                   "rewrite": {"kind": "agent", "text": "Rewrite.",
-                                               "takes_over": "draft"}},
-    }),
-    "split": ("fuzz_draft_review", {
-        "op": "split", "step": "review", "into": [
-            {"kind": "agent", "text": "Check."},
-            {"kind": "agent", "text": "Decide."},
-        ],
-    }),
-    "merge": ("fuzz_draft_review", {"edits": [
-        {"op": "insert", "after": "draft", "kind": "agent", "text": "Again.",
-         "id": "draft_b", "takes_over": "draft"},
-        {"op": "merge", "steps": ["draft", "draft_b"]},
-    ]}),
-    "fallback": ("fuzz_data_pass", {
-        "op": "fallback", "step": "solve", "kind": "agent",
-        "text": "Simpler solve.",
-    }),
-    "map": ("solver", {
-        "op": "map", "after": "frame", "over": "solver_prompt",
-        "text": "Do one.", "to": "solve",
-    }),
+    "insert": ("fuzz_draft_review", [], _AUDIT, "audit_report.md", "review"),
+    "branch": ("fuzz_fork_join", [], _EXTRA, "analysis.md", "decide"),
+    "parallelize": ("fuzz_draft_review", [], {"op": "parallelize", "after": "draft", "new": [
+        {**_TOOLS, "id": "pa", "text": "A. Write a_report.md.", "writes": ["a_report.md"], "to": "review"},
+        {"kind": "agent", "id": "pb", "text": "B.", "to": "review"}]}, "a_report.md", "review"),
+    "route": ("fuzz_draft_review", [], {"op": "route", "after": "draft", "judge": "agent",
+                                        "text": "Choose.", "to": {
+        "short": {**_TOOLS, "id": "way_a", "text": "Shorten. Write way_notes.md.", "writes": ["way_notes.md"]},
+        "long": {**_TOOLS, "id": "way_b", "text": "Expand. Write way_notes.md.", "writes": ["way_notes.md"]}}},
+        "way_notes.md", "review"),
+    "split": ("fuzz_draft_review", [], {"op": "split", "step": "review", "into": [
+        {**_TOOLS, "id": "check", "text": "Check. Write check_notes.md.", "writes": ["check_notes.md"]},
+        {"kind": "agent", "id": "decide", "text": "Decide."}]}, "check_notes.md", "decide"),
+    "map": ("solver", [], {"op": "map", "after": "frame", "over": "solver_prompt", "text": "Do one.",
+                           "to": "solve", "combine": {**_TOOLS, "id": "gathered", "text": "Combine. Write combined.md.",
+                                                      "writes": ["combined.md"]}}, "combined.md", "solve"),
+    "merge": ("fuzz_draft_review", [{"op": "insert", "after": "draft", **_TOOLS, "id": "draft_b",
+                                     "text": "Again. Write draft_log.md.",
+                                     "writes": ["draft_log.md"], "takes_over": "draft"}],
+              {"op": "merge", "steps": ["draft", "draft_b"]}, "draft_log.md", "review"),
+    "fallback": ("fuzz_data_pass", [_PREP], {"op": "fallback", "step": "solve", "kind": "agent",
+                                            "text": "Simpler."}, "prep_notes.md", "solve_fallback"),
+    "loop": ("fuzz_draft_review", [_AUDIT], {"op": "loop", "step": "review", "judge": "agent",
+                                            "text": "Is it complete?"}, "audit_report.md", "review"),
+    "serialize": ("fuzz_fork_join", [_EXTRA], {"op": "serialize", "fork": "split"},
+                  "analysis.md", "decide"),
+    "rewire": ("fuzz_draft_review", [_AUDIT], {"op": "rewire", "step": "finalize",
+                                              "sees": ["review", "audit_report.md"]}, "audit_report.md", "finalize"),
 }
+
+
+def _seed_state(seed_name: str) -> dict:
+    if seed_name == "solver":
+        from refactory_packages.spreadsheetbench import mode as sb_mode
+
+        return sb_mode.Solver().state_dict()
+    return sf.Applier(sf.seeds()[seed_name]).seed_state
+
+
+def _attempt(seed_state: dict, parent: Candidate, edit: dict) -> Candidate | list[str]:
+    from refactory_dsh.optim import Optimizer
+
+    return Optimizer().attempt(Proposal(edit=edit), parent, (), False, (),
+                               seed_state=seed_state, record=False)
+
+
+def _wiring_case(op: str) -> tuple[Candidate, str, str]:
+    seed_name, first, edit, file, fed = _OP_CASES[op]
+    seed_state = _seed_state(seed_name)
+    parent = Candidate.from_state(seed_state)
+    for step in first:
+        parent = _attempt(seed_state, parent, step)
+        assert isinstance(parent, Candidate), (op, step, parent)
+    out = _attempt(seed_state, parent, edit)
+    assert isinstance(out, Candidate), (op, out)
+    return out, file, fed
+
+
+def test_every_core_operator_has_a_wiring_case():
+    from refactory_dsh.nn.core_ops import CORE_OPS
+
+    assert set(_OP_CASES) | {"remove"} == set(CORE_OPS)
 
 
 @pytest.mark.parametrize("op", sorted(_OP_CASES))
 def test_operator_wiring(op):
-    """Fix 4: each operator applied to a graph has no dangling reads."""
-    seed_name, edit = _OP_CASES[op]
-    if seed_name == "solver":
-        # solver seed is not in sf.seeds(); use the real mode
-        try:
-            from refactory_dsh.optim import Optimizer
-            from refactory_packages.spreadsheetbench import mode as sb_mode
-            mode = sb_mode.Solver()
-            seed_state = mode.state_dict()
-            parent = Candidate.from_state(seed_state)
-            out = Optimizer().attempt(
-                Proposal(edit=edit), parent, (), False, (),
-                seed_state=seed_state, record=False)
-            assert isinstance(out, Candidate), f"map should accept: {out}"
-            _no_dangling_reads(out, f"operator {op}")
-        except Exception as exc:
-            pytest.skip(f"solver mode not available: {exc}")
-        return
-    seeds = sf.seeds()
-    if seed_name not in seeds:
-        pytest.skip(f"seed {seed_name} not available")
-    _applier, out = _ok(seed_name, edit)
+    """The file a step writes besides its reply is given to the step it feeds once the
+    operator is applied, its writer runs before that step, and no read is left dangling."""
+    out, file, fed = _wiring_case(op)
+    g = _graph(out)
+    assert file in _fed(out, fed), (op, fed, sorted(_fed(out, fed)))
+    writers = {n.id for n in g.nodes.values() if file in n.writes}
+    assert writers and writers <= _before(g, fed), (op, writers)
     _no_dangling_reads(out, f"operator {op}")
+
+
+@pytest.mark.parametrize("op", ["insert", "branch", "parallelize", "route", "split", "map"])
+def test_operator_wiring_is_the_file_wiring(op, monkeypatch):
+    """Without file wiring the same edit does not give the step the file: the operator's
+    case holds because of the wiring, not because of the seed."""
+    from refactory_dsh.nn.core_ops import placement
+
+    monkeypatch.setattr(placement, "_wire_files", lambda *a, **k: None)
+    seed_name, _first, edit, file, fed = _OP_CASES[op]
+    seed_state = _seed_state(seed_name)
+    out = _attempt(seed_state, Candidate.from_state(seed_state), edit)
+    assert not isinstance(out, Candidate) or file not in _fed(out, fed), (op, out)
+
+
+def test_remove_refuses_to_leave_a_wired_read_dangling():
+    """``remove``: taking out the step that writes a wired file is refused, naming the
+    step that reads it; the candidate keeps no read without a writer."""
+    seed_state = _seed_state("fuzz_draft_review")
+    parent = _attempt(seed_state, Candidate.from_state(seed_state), _AUDIT)
+    assert isinstance(parent, Candidate), parent
+    out = _attempt(seed_state, parent, {"op": "remove", "step": "audit"})
+    assert isinstance(out, list), out
+    assert any("audit_report.md" in r and "review" in r for r in out), out
+    _no_dangling_reads(parent, "before remove")
+
+
+def test_take_over_insert_wires_the_file_it_writes_besides_the_taken_ones():
+    """A take-over step's extra file reaches the next step like any new file; the taken
+    names are not wired again and are written once."""
+    seed_state = _seed_state("fuzz_draft_review")
+    out = _attempt(seed_state, Candidate.from_state(seed_state), {
+        "op": "insert", "after": "draft", **_TOOLS, "id": "draft_b",
+        "text": "Again. Write draft_log.md.", "writes": ["draft_log.md", "draft.txt"],
+        "takes_over": ["draft", "draft.txt"]})
+    assert isinstance(out, Candidate), out
+    g = _graph(out)
+    assert "draft_log.md" in g.nodes["review"].reads
+    assert sorted(g.nodes["draft_b"].writes) == ["draft.txt", "draft_log.md"]
+    _no_dangling_reads(out, "take-over insert")
+
+
+def test_a_new_step_s_file_with_no_reader_is_refused_with_the_reason():
+    """A file no later model step can read (the new step is followed only by ops, no
+    'to') is refused naming the file; so is a 'to' that names nothing."""
+    seed_state = _seed_state("fuzz_draft_review")
+    parent = Candidate.from_state(seed_state)
+    last = _attempt(seed_state, parent, {
+        "op": "insert", "after": "finalize", **_TOOLS, "id": "post",
+        "text": "Polish. Write extra_log.md.", "writes": ["extra_log.md"],
+        "takes_over": "finalize"})
+    assert isinstance(last, list) and any(
+        "no step reads 'extra_log.md'" in r and "no model step runs after 'post'" in r
+        for r in last), last
+    from refactory_dsh.nn.core_ops._common import _Refused
+    from refactory_dsh.nn.core_ops.build import _Steps
+    from refactory_dsh.nn.core_ops.placement import _wire_files
+
+    with pytest.raises(_Refused, match="no step reads 'unreadable.md'.*no model step runs after 'ship'"):
+        _wire_files(_Steps(seed_state), ["unreadable.md"], after="ship")
+    with pytest.raises(_Refused, match="'to' 'nonexistent' is neither a step nor a prompt knob"):
+        _wire_files(_Steps(seed_state), ["unreadable.md"], after="ship", to="nonexistent")
+    # A file a later step already reads has its reader: nothing to wire, nothing refused.
+    _wire_files(_Steps(seed_state), ["final.txt"], after="finalize")
 
 
 # ── Correction 10 gaps ────────────────────────────────────────────────────
@@ -251,38 +262,50 @@ def test_route_refuses_two_labels_to_same_step():
     assert any("cannot differ" in r or "both lead to" in r for r in reasons), reasons
 
 
-def test_route_same_target_mutation(monkeypatch):
-    """Removing the same-target check lets the bad case through."""
-    # The same-target check is in _pre_route. We verify the refusal fires.
-    # The mutation is: the test for the check (above) would fail if the check
-    # were removed. This test simply verifies the refusal message mentions the
-    # specific defect.
-    reasons = _refused("fuzz_draft_review", {
-        "op": "route", "after": "draft", "judge": "agent",
-        "text": "Choose.",
-        "to": {"proceed": "review", "also_proceed": "review"},
-    })
-    # The message must mention the duplicate target
-    assert any("both lead to" in r for r in reasons), reasons
-
-
 def test_loop_refuses_deterministic_op():
-    """Fix 5b: loop refuses a deterministic op as the loop step (default back_to)."""
-    # fuzz_dataflow has deterministic ops (kind=op, not code)
-    from refactory_dsh.nn.core_ops.state import _is_code
-
-    applier = sf.Applier(sf.seeds()["fuzz_dataflow"])
-    state = applier.seed_state
-    g = _graph(Candidate.from_state(state))
-    ops = [n for n in g.nodes.values() if n.kind == "op" and not _is_code(n)]
-    assert ops, "fuzz_dataflow must have deterministic ops"
-    det_op = ops[0]
-    # Try to loop the deterministic op — should be refused
+    """The one-line loop refuses a deterministic op as the looped step."""
     reasons = _refused("fuzz_dataflow", {
-        "op": "loop", "step": det_op.id, "judge": "agent",
-        "text": "Is the work complete?",
-    })
-    assert any("deterministic" in r for r in reasons), reasons
+        "op": "loop", "step": "clean", "judge": "agent", "text": "Is the work complete?"})
+    assert any("step 'clean' is a deterministic op: looping it" in r for r in reasons), reasons
+
+
+_FN_GATE = {"id": "again", "kind": "gate", "gate_kind": "fn",
+            "evaluator": "structure_fuzz_graphs:proceed", "max_iterations": 2}
+
+
+def test_written_out_loop_refuses_deterministic_op():
+    """The written-out loop (a 'target' and a 'gate' node) sends work straight back to
+    its target: refused on a deterministic op, accepted on a model step."""
+    reasons = _refused("fuzz_dataflow", {"op": "loop", "target": "clean", "gate": _FN_GATE})
+    assert any("'clean' is a deterministic op" in r and "same output again" in r
+               for r in reasons), reasons
+    _applier, out = _ok("fuzz_dataflow", {"op": "loop", "target": "summarise", "gate": _FN_GATE})
+    assert ["again", "summarise", "reloop"] in [
+        [e.source, e.target, e.condition] for e in _graph(out).edges]
+
+
+def test_bare_edges_refuse_a_reloop_straight_back_to_a_deterministic_op():
+    """The same loop entered edge by edge is refused at the send-back edge; one that
+    re-runs a model step on its way back is not."""
+    state = sf.Applier(sf.seeds()["fuzz_dataflow"]).seed_state
+    with on_graph_data():
+        gated = nn_edits.apply_many([
+            {"op": "add_node", "node": _FN_GATE, "position": {"detached": True}},
+            {"op": "remove_edge", "source": "clean", "target": "summarise"},
+            {"op": "add_edge", "source": "clean", "target": "again", "condition": None},
+        ], state)
+        with pytest.raises(nn_edits.EditError, match="'clean' is a deterministic op"):
+            nn_edits.apply({"op": "add_edge", "source": "again", "target": "clean",
+                            "condition": "reloop"}, gated)
+        # load -> clean -> summarise -> gate, sent back to clean: summarise runs again.
+        through = nn_edits.apply_many([
+            {"op": "add_node", "node": _FN_GATE, "position": {"detached": True}},
+            {"op": "remove_edge", "source": "summarise", "target": "emit"},
+            {"op": "add_edge", "source": "summarise", "target": "again", "condition": None},
+            {"op": "add_edge", "source": "again", "target": "clean", "condition": "reloop"},
+            {"op": "add_edge", "source": "again", "target": "emit", "condition": "proceed"},
+        ], state)
+    assert "again" in through["graph"]["nodes"]
 
 
 def test_insert_refuses_current_item_json():
@@ -295,39 +318,40 @@ def test_insert_refuses_current_item_json():
     assert any("current_item.json" in r for r in reasons), reasons
 
 
-def test_insert_current_item_json_mutation():
-    """The current_item.json check message is specific to the input file."""
-    reasons = _refused("fuzz_draft_review", {
-        "op": "insert", "after": "draft", "kind": "code",
-        "text": "def main(inp): return {'files': {'current_item.json': 'x'}}",
-        "writes": ["current_item.json"],
-    })
-    # Must specifically mention current_item.json as the item's own input
-    assert any("item's own input" in r for r in reasons), reasons
+def test_take_over_code_reading_the_taken_fact_under_its_old_name_is_refused():
+    """A take-over step is handed the old step's fact under its new name: code that reads
+    it from its input under the old name is refused, naming both."""
+    seed_state = _seed_state("fuzz_draft_review")
+    out = _attempt(seed_state, Candidate.from_state(seed_state), {
+        "op": "insert", "after": "draft", "kind": "code", "id": "fix",
+        "text": ("def main(inp):\n    text = inp['facts']['draft']\n"
+                 "    return {'facts': {'draft': text.strip()}, 'files': {'draft.txt': text.strip()}}"),
+        "takes_over": "draft"})
+    assert isinstance(out, list), out
+    assert any("reads the fact 'draft'" in r and "'draft_own_draft'" in r for r in out), out
 
 
-def test_takes_over_code_checks_old_names():
-    """Correction 10: takes_over checks that code doesn't reference old names."""
-    # Create a step, then try to take it over with code that uses the old name
-    applier = sf.Applier(sf.seeds()["fuzz_draft_review"])
-    parent = applier.seed_candidate()
-    # First insert a step to take over
-    out = applier.attempt(parent, {
-        "op": "insert", "after": "draft", "kind": "agent",
-        "text": "Prepare the work.",
-    }, {parent.id})
-    if not isinstance(out, Candidate):
-        pytest.skip("insert failed, can't test takes_over")
-    # Now try inserting a code step that takes_over draft and references "draft" in code
-    result = applier.attempt(out, {
-        "op": "insert", "after": "draft_next", "kind": "code",
-        "text": "def main(inp):\n    data = inp['facts']['draft']\n    return {'facts': {'draft_next_next': data}}",
-        "takes_over": "draft",
-    }, {out.id})
-    # The takes_over renames draft's outputs. The code references old names,
-    # so it must be refused unconditionally (fix 5e).
-    assert isinstance(result, list), f"expected refusal, got candidate"
-    assert any("renames" in r or "new name" in r for r in result), result
+def test_take_over_code_naming_what_it_now_owns_is_accepted():
+    """The same step reading the fact under its new name, and returning the names it took
+    over, is accepted; so is code that names the file it now owns (returned, read from its
+    input, or opened in a sealed step)."""
+    seed_state = _seed_state("fuzz_draft_review")
+    out = _attempt(seed_state, Candidate.from_state(seed_state), {
+        "op": "insert", "after": "draft", "kind": "code", "id": "fix",
+        "text": ("def main(inp):\n    text = inp['facts']['draft_own_draft']\n"
+                 "    return {'facts': {'draft': text.strip()}, 'files': {'draft.txt': text.strip()}}"),
+        "takes_over": "draft"})
+    assert isinstance(out, Candidate), out
+    assert _graph(out).nodes["fix"].produces == ("draft",)
+    for code in ("def main(inp):\n    text = inp['files'].get('draft.txt', '')\n"
+                 "    return {'files': {'draft.txt': text.upper()}}\n",
+                 "def main(inp):\n    text = open('draft.txt').read()\n"
+                 "    return {'files': {'draft.txt': text.upper()}}\n"):
+        with on_graph_data():
+            state = nn_edits.apply({
+                "op": "insert", "after": "draft", "kind": "code", "id": "gate", "text": code,
+                "sealed": "open(" in code, "takes_over": ["draft", "draft.txt"]}, seed_state)
+        assert "draft.txt" in state["graph"]["nodes"]["gate"]["writes"]
 
 
 # ── Correction 9: placeholder stripping refusal ──────────────────────────
@@ -526,65 +550,33 @@ def test_memory_from_option_accepted():
 
 
 def test_v15_excludes_own_writes():
-    """Fix 1: a step whose prompt names its OWN output file is NOT flagged."""
-    from refactory_dsh.nn.core_ops._common import _IN_PROPOSAL
-
-    applier = sf.Applier(sf.seeds()["fuzz_draft_review"])
-    parent = applier.seed_candidate()
-    token = _IN_PROPOSAL.set(True)
-    try:
-        # Insert a code step that writes extra_report.md and references it in
-        # its own text. The step's own writes should not be flagged.
-        out = applier.attempt(parent, {
-            "op": "insert", "after": "draft", "kind": "code",
-            "text": ("def main(inp):\n"
-                     "    # writes extra_report.md\n"
-                     "    return {'facts': {'draft_next': 'done'},\n"
-                     "            'files': {'extra_report.md': 'report'}}"),
-            "writes": ["draft_next.txt", "extra_report.md"],
-            "produces": ["draft_next"],
-        }, {parent.id})
-    finally:
-        _IN_PROPOSAL.reset(token)
-    # Must be accepted: the prompt names extra_report.md but it's the step's own write
-    assert isinstance(out, Candidate), f"should not refuse own writes: {out}"
+    """A new step whose prompt names the file it writes itself is not flagged: the file is
+    in its writes, and it is not asked to read it."""
+    seed_state = _seed_state("fuzz_draft_review")
+    out = _attempt(seed_state, Candidate.from_state(seed_state), _AUDIT)
+    assert isinstance(out, Candidate), out
+    audit = _graph(out).nodes["audit"]
+    assert "audit_report.md" in audit.writes and "audit_report.md" not in audit.reads
+    assert "audit_report.md" in out.state["knobs"]["audit__task"]["value"]
 
 
 def test_v15_delta_only_refs():
-    """Fix 1: a step whose prompt already named a file before the edit is NOT
-    flagged when the edit changes something unrelated."""
-    from refactory_dsh.nn.core_ops._common import _IN_PROPOSAL
+    """A file a prompt already named before the edit is not this edit's to answer for: an
+    edit that changes that prompt elsewhere is accepted, and one that adds another
+    unreadable file is refused naming only the one it added."""
+    import copy
 
-    applier = sf.Applier(sf.seeds()["fuzz_draft_review"])
-    parent = applier.seed_candidate()
-    # First insert a step that references draft.txt in its text — this is a new
-    # reference so it may or may not be flagged depending on wiring. The important
-    # thing is what happens on the SECOND edit (set_knob) that doesn't change the ref.
-    token = _IN_PROPOSAL.set(True)
-    try:
-        out = applier.attempt(parent, {
-            "op": "insert", "after": "draft", "kind": "agent",
-            "text": "Review the work.",
-        }, {parent.id})
-    finally:
-        _IN_PROPOSAL.reset(token)
-    if not isinstance(out, Candidate):
-        pytest.skip("insert refused, can't test delta")
-    # Now a set_knob that doesn't add any file ref — should be accepted
-    token = _IN_PROPOSAL.set(True)
-    try:
-        g = _graph(out)
-        # Find the new step's system prompt knob
-        new_steps = set(g.nodes) - set(_graph(parent).nodes)
-        new_id = next(iter(new_steps))
-        sys_knob = f"{new_id}__system_prompt"
-        result = applier.attempt(out, {
-            "op": "set_knob", "name": sys_knob,
-            "value": "You are a careful reviewer.",
-        }, {out.id})
-    finally:
-        _IN_PROPOSAL.reset(token)
-    assert isinstance(result, Candidate), f"should not refuse: {result}"
+    state = copy.deepcopy(_seed_state("fuzz_draft_review"))
+    state["knobs"]["review_task"]["value"] += "\nSee final.txt."
+    parent = Candidate.from_state(state)
+    text = state["knobs"]["review_task"]["value"]
+    kept = _attempt(state, parent, {"op": "set_knob", "name": "review_task",
+                                    "value": text + "\nBe brief."})
+    assert isinstance(kept, Candidate), kept
+    added = _attempt(state, parent, {"op": "set_knob", "name": "review_task",
+                                     "value": text + "\nAlso open brief.txt."})
+    assert isinstance(added, list), added
+    assert any("'brief.txt'" in r and "final.txt" not in r for r in added), added
 
 
 def test_v15_knob_change_detected():
@@ -706,18 +698,16 @@ class TestSB2Proposals:
         assert "regression_check_report.md" in combined, \
             f"should name the unreadable file: {result}"
 
-    def test_03ec4e46460b_wiring_enabled_refused(self):
-        """regression_check with takes_over but no 'to' for the report file →
-        refused because regression_check_report.md is not wired to verify's reads."""
+    def test_03ec4e46460b_wiring_enabled_accepted(self):
+        """regression_check takes over implement's output.xlsx and writes a report beside
+        it, with no 'to': the report is wired to verify, which is told to read it."""
         edits = _load_sb2_fixture("proposal_03ec4e46460b.json")
         result = _sb2_apply("seed_stk_accept.json", edits)
-        # This proposal uses takes_over=['implement', 'output.xlsx'] but has no 'to'
-        # targeting verify for regression_check_report.md.  The set_knob patch adds
-        # the filename to verify's prompt, but the file is not in verify's reads.
-        assert isinstance(result, list), f"should refuse: {result}"
-        combined = " ".join(result)
-        assert "regression_check_report.md" in combined, \
-            f"should name the unreadable file: {result}"
+        assert isinstance(result, Candidate), f"should accept: {result}"
+        g = Graph.from_state(result.state["graph"])
+        assert "regression_check_report.md" in g.nodes["verify"].reads
+        assert sorted(g.nodes["regression_check"].writes) == [
+            "output.xlsx", "regression_check_report.md"]
 
     def test_6d66c04cce12_wiring_disabled_refused(self):
         """audit with file wiring disabled → refused naming audit_report.md."""
@@ -770,135 +760,184 @@ def test_unread_add_node_refused():
     assert any("E-unread" in r or "nothing reads" in r for r in result), result
 
 
-def test_code_step_fact_filter():
-    """Fix 5c: a code step's declared fact input counts only if the code references it."""
-    from refactory_dsh.nn.core_ops.catalog import _outputs_read
-
-    applier = sf.Applier(sf.seeds()["fuzz_draft_review"])
-    parent = applier.seed_candidate()
-    # Insert a code step that declares fact input 'draft' but doesn't reference it
-    out = applier.attempt(parent, {
-        "op": "insert", "after": "draft", "kind": "code",
-        "text": "def main(inp):\n    return {'facts': {'draft_next': 'done'}}\n",
-        "produces": ["draft_next"],
-    }, {parent.id})
-    if not isinstance(out, Candidate):
-        pytest.skip(f"insert refused: {out}")
-    state = out.state
-    g = _graph(out)
-    new_steps = set(g.nodes) - set(_graph(parent).nodes)
-    code_step = next(s for s in new_steps if g.nodes[s].kind == "op")
-    # The code step's output should NOT be counted as read by any step that
-    # declares 'draft_next' as a fact input but doesn't reference it in code
-    readers = _outputs_read(state, code_step)
-    # The fact 'draft_next' should only be counted as read by steps whose
-    # code or prompt actually references it
-    for reader_id, taken in readers.items():
-        node = g.nodes[reader_id]
-        if node.kind == "op" and hasattr(node, 'code') and node.code:
-            # If it's a code step, the fact should only be counted if referenced in code
-            for kind, name in taken:
-                if kind == "fact":
-                    from refactory_dsh.nn.core_ops.catalog import _name_in_code
-                    from refactory_dsh.nn.core_ops.insert import _code_text
-                    code = _code_text(node, state)
-                    if code is not None:
-                        assert _name_in_code(name, code), (
-                            f"code step {reader_id} counts fact {name} without referencing it")
+_NOTES = {"op": "add_node", "position": {"after": "draft"},
+          "node": {"id": "notes", "kind": "agent", "prompt_template": "Write notes on {{draft}}.",
+                   "tool_policy": "none", "writes": ["notes.txt"], "produces": ["notes"]}}
 
 
-def test_code_step_unused_file_read_refused():
-    """Correction 1: a proposer code step that declares an unused fact read is
-    treated as not reading it (the code-step rule applies to facts too)."""
-    from refactory_dsh.nn.core_ops.catalog import _outputs_read
+def _notes_read_by(sees: list[str], code: str) -> Candidate | list[str]:
+    """A new agent ``notes`` whose only reader is a code step declaring ``sees``."""
+    seed_state = _seed_state("fuzz_draft_review")
+    return _attempt(seed_state, Candidate.from_state(seed_state), {"edits": [
+        _NOTES, {"op": "insert", "after": "notes", "kind": "code", "id": "cs", "sees": sees,
+                 "text": code, "produces": ["cs"], "to": "review"}]})
 
-    applier = sf.Applier(sf.seeds()["fuzz_draft_review"])
-    parent = applier.seed_candidate()
-    # Insert a code step that declares 'draft' in sees but code doesn't reference it.
-    # The step IS accepted (its produces overlap with draft's) but the code-step
-    # filter means 'draft' is not counted as consumed by this step.
-    out = applier.attempt(parent, {
-        "op": "insert", "after": "draft", "kind": "code",
-        "text": "def main(inp):\n    return {'facts': {'draft_next': 'hello'}}\n",
-        "sees": ["draft"],
-        "produces": ["draft_next"],
-    }, {parent.id})
-    if not isinstance(out, Candidate):
-        pytest.skip(f"insert refused: {out}")
-    state = out.state
-    g = _graph(out)
-    new_steps = sorted(set(g.nodes) - set(_graph(parent).nodes))
-    code_step = next((s for s in new_steps if g.nodes[s].kind == "op"), None)
-    if code_step is None:
-        pytest.skip("no code step found")
-    # The code step's declared fact input 'draft' should NOT be counted as consumed
-    # because the code body does not reference 'draft'.
-    readers = _outputs_read(state, "draft")
-    assert code_step not in readers, (
-        f"code step {code_step} should not appear as a reader of 'draft' "
-        f"(code doesn't reference it, but got: {readers.get(code_step)})")
+
+@pytest.mark.parametrize("sees,code", [
+    (["notes"], "def main(inp):\n    return {'facts': {'cs': 'x'}}"),
+    (["notes"], "def main(inp):\n    # notes\n    label = 'notes'\n"
+                "    return {'facts': {'cs': 'no notes here'}}"),
+    (["notes"], "def main(inp):\n    '''Uses inp['facts']['notes'].'''\n"
+                "    return {'facts': {'cs': 'x'}}"),
+    (["notes.txt"], "def main(inp):\n    # notes.txt\n    return {'facts': {'cs': 'x'}}"),
+])
+def test_code_step_fact_filter(sees, code):
+    """A code step's declared read counts only when its code takes it in, facts and files
+    alike: a step read only by code that ignores the input, or names it in a comment, a
+    docstring or a string, is unread."""
+    out = _notes_read_by(sees, code)
+    assert isinstance(out, list), out
+    assert any("E-unread" in r and "'notes'" in r for r in out), out
+
+
+@pytest.mark.parametrize("sees,code", [
+    (["notes"], "def main(inp):\n    return {'facts': {'cs': inp['facts']['notes']}}"),
+    (["notes"], "def main(inp):\n    facts = inp.get('facts') or {}\n"
+                "    return {'facts': {'cs': facts.get('notes', '')}}"),
+    (["notes"], "def main(inp):\n"
+                "    return {'facts': {'cs': ' '.join(str(v) for v in inp['facts'].values())}}"),
+    (["notes.txt"], "def main(inp):\n    return {'facts': {'cs': inp['files']['notes.txt']}}"),
+])
+def test_code_step_reading_its_input_counts(sees, code):
+    out = _notes_read_by(sees, code)
+    assert isinstance(out, Candidate), out
+
+
+def test_code_reads_from_the_syntax_tree():
+    from refactory_dsh.nn.core_ops.code_reads import code_reads
+
+    found = code_reads(
+        "import openpyxl\n"
+        "def main(inp):\n"
+        "    # ghost.txt\n"
+        "    '''opens docs.txt'''\n"
+        "    files = inp['files']\n"
+        "    a = files['a.txt']\n"
+        "    b = inp['facts'].get('b')\n"
+        "    wb = openpyxl.load_workbook('book.xlsx')\n"
+        "    if 'c' in inp['facts']:\n"
+        "        pass\n"
+        "    return {'facts': {'out': a + str(b)}, 'files': {'written.md': 'see ghost.txt'}}\n")
+    assert found is not None
+    assert found.named == {("file", "a.txt"), ("fact", "b"), ("fact", "c")}
+    assert found.whole == frozenset()
+    assert found.takes("file", "book.xlsx") and not found.takes("fact", "book.xlsx")
+    for name in ("ghost.txt", "docs.txt", "written.md", "out"):
+        assert not found.takes("file", name) and not found.takes("fact", name), name
+    whole = code_reads("def main(data):\n    return {'facts': {'n': len(data['files'])}}")
+    assert whole is not None and whole.whole == {"file"} and whole.takes("file", "any.txt")
+    assert not whole.takes("fact", "any")
+    passed = code_reads("def main(inp):\n    return helper(inp)")
+    assert passed is not None and passed.whole == {"file", "fact"}
+    assert code_reads("def main(inp:\n") is None
+
+
+def _map_with(combine: dict | None) -> Candidate | list[str]:
+    seed_state = _seed_state("solver")
+    edit = {"op": "map", "after": "frame", "over": "solver_prompt", "text": "Do one.",
+            "to": "solve", **({"combine": combine} if combine else {})}
+    return _attempt(seed_state, Candidate.from_state(seed_state), edit)
 
 
 def test_map_generated_combine_accepted():
-    """Correction 1: a map with its generated combine is accepted even when
-    the combine's stub code doesn't name element files by name."""
+    """A map with the combine the operator generates is accepted, and so is a code combine
+    that reads the runs' results from its input."""
+    assert isinstance(_map_with(None), Candidate)
+    reading = _map_with({"kind": "code", "sealed": True, "produces": ["joined"], "text": (
+        "def main(inp):\n    return {'facts': {'joined': ' '.join(inp['files'].values())}}")})
+    assert isinstance(reading, Candidate), reading
+    code = next(n for n in reading.state["graph"]["nodes"].values()
+                if n.get("produces") == ["joined"])
+    text = reading.state["knobs"][dict(map(tuple, code["field_bindings"]))["code"]]["value"]
+    assert text.startswith("def main(inp):"), text  # the code as written, nothing prepended
+
+
+def test_map_combine_that_reads_nothing_is_refused():
+    """A code combine that takes in none of the runs' results leaves every run unread."""
+    out = _map_with({"kind": "code", "sealed": True, "text": "def main(inp): return {}"})
+    assert isinstance(out, list), out
+    assert any("E-unread" in r and "frame_map_1" in r for r in out), out
+
+
+_RAW_STEP = {"id": "x", "kind": "op", "call": "structure_fuzz_graphs:step"}
+
+
+@pytest.mark.parametrize("edit,why", [
+    ({"op": "add_node", "position": {"after": "draft"}, "node": _RAW_STEP}, "makes no output"),
+    ({"op": "add_node", "position": {"after": "draft"},
+      "node": {**_RAW_STEP, "writes": ["brief.txt"]}}, "only writes brief.txt"),
+    ({"op": "add_node", "position": {"after": "draft"},
+      "node": {**_RAW_STEP, "writes": ["x.txt"], "produces": ["x"]}}, "nothing reads the output"),
+])
+def test_a_written_out_step_that_changes_nothing_is_refused(edit, why):
+    """A node ``add_node`` adds whole is held to the rule the operators' steps are: one
+    that makes no output, only overwrites names nothing after it reads, or makes names
+    nothing reads, changes no result."""
+    reasons = _refused("fuzz_draft_review", edit)
+    assert any(r.startswith("E-unread") and why in r and "'x'" in r for r in reasons), reasons
+
+
+def test_a_written_out_step_rewriting_its_pass_s_result_is_accepted():
+    """Inside a per-item pass whose Task declares no scored files, any file the pass
+    leaves may be scored: a step that rewrites one at the end of the pass changes the
+    result. A step outside every pass writes nothing a Task scores."""
+    seed_state = _seed_state("fuzz_data_pass")
+    parent = Candidate.from_state(seed_state)
+    inside = _attempt(seed_state, parent, {"op": "add_node", "position": {"after": "check"},
+                                           "node": {**_RAW_STEP, "writes": ["answer.txt"]}})
+    assert isinstance(inside, Candidate), inside
+    outside = _attempt(seed_state, parent, {"op": "add_node", "position": {"after": "report"},
+                                            "node": {**_RAW_STEP, "writes": ["result.json"]}})
+    assert isinstance(outside, list), outside
+    assert any("only writes result.json" in r for r in outside), outside
+
+
+def test_a_written_out_step_a_later_step_reads_is_accepted():
+    """Overwriting a name a later step reads does change what that step is given; and the
+    no-op step that ends a pass after a loop's gate is the system's own."""
+    _applier, out = _ok("fuzz_draft_review", {
+        "op": "add_node", "position": {"after": "draft"},
+        "node": {**_RAW_STEP, "writes": ["draft.txt"], "produces": ["draft"]}})
+    assert "x" in _graph(out).nodes
+    _applier, looped = _ok("fuzz_multi_terminal", {"op": "loop", "target": "escalate",
+                                                   "gate": _FN_GATE})
+    assert "escalate_done" in _graph(looped).nodes
+
+
+def test_revise_path_under_in_proposal(tmp_path, monkeypatch):
+    """The whole proposal path runs with the proposal flag set, the revise call
+    included: a refused proposal reaches `_revise` with `_IN_PROPOSAL` true, and the flag
+    is off again once the round is done."""
+    from refactory_dsh.loop import Loop
     from refactory_dsh.nn.core_ops._common import _IN_PROPOSAL
     from refactory_dsh.optim import Optimizer
+    from test_compound_proposals import TwoLevels
+    from test_skillopt import _patch_mode
+    from test_val_gate import _loop
 
-    # Use the spreadsheetbench solver seed which has a per-item list for map
-    try:
-        from refactory_packages.spreadsheetbench import mode as sb_mode
-        mode = sb_mode.Solver()
-    except Exception:
-        pytest.skip("spreadsheetbench solver mode not available")
-    seed_state = mode.state_dict()
-    parent = Candidate.from_state(seed_state)
-    optimizer = Optimizer()
-    token = _IN_PROPOSAL.set(True)
-    try:
-        result = optimizer.attempt(
-            Proposal(edit={"op": "map", "after": "frame", "over": "solver_prompt",
-                           "text": "Do one.", "to": "solve",
-                           "combine": {"kind": "code",
-                                       "text": "def main(inp): return {}",
-                                       "sealed": True}}),
-            parent, (), False, (), seed_state=seed_state, record=False)
-    finally:
-        _IN_PROPOSAL.reset(token)
-    assert isinstance(result, Candidate), f"map combine should be accepted: {result}"
+    class Scripted(Optimizer):
+        name = "scripted_refused"
 
+        def __init__(self) -> None:
+            super().__init__(k=1)
+            self.plan = [[Proposal(edit={"op": "set_knob", "name": "no_such_knob", "value": "x"})]]
 
-def test_wire_files_refuses_when_no_reader():
-    """The _wire_files refusal fires when no downstream reader exists."""
-    from refactory_dsh.nn.core_ops._common import _Refused
-    from refactory_dsh.nn.core_ops.placement import _wire_files
-    from refactory_dsh.nn.core_ops.build import _Steps
+        def propose(self, ctx, n, parents):  # type: ignore[no-untyped-def]
+            return self.plan.pop(0) if self.plan else []
 
-    applier = sf.Applier(sf.seeds()["fuzz_draft_review"])
-    state = applier.seed_state
-    build = _Steps(state)
-    # Try to wire files with an explicit 'to' that can't be found — refused
-    with pytest.raises(_Refused, match="no step reads"):
-        _wire_files(build, ["unreadable.md"], after="ship", to="nonexistent")
-
-
-def test_revise_path_under_in_proposal():
-    """Fix 6: the _revise path runs under _IN_PROPOSAL so placeholder
-    stripping is refused there too."""
-    from refactory_dsh.loop.propose import _ProposeMixin
-    import inspect
-
-    # Verify the _revise call is inside the try block (before the finally
-    # that resets _IN_PROPOSAL)
-    source = inspect.getsource(_ProposeMixin.install)
-    # Find the positions of key markers
-    try_pos = source.find("proposal_token = _IN_PROPOSAL.set(True)")
-    finally_pos = source.find("_IN_PROPOSAL.reset(proposal_token)")
-    revise_pos = source.find("self._revise(")
-    assert try_pos >= 0 and finally_pos >= 0 and revise_pos >= 0, \
-        "_IN_PROPOSAL, its reset, and _revise must all be in install"
-    assert try_pos < revise_pos < finally_pos, \
-        "_revise must be called between _IN_PROPOSAL.set and its reset"
+    seen: dict[str, list[bool]] = {"repair": [], "revise": []}
+    monkeypatch.setattr(Loop, "_seed_population", lambda self, seed: None)
+    monkeypatch.setattr(Loop, "_repair", lambda self, *a, **k: seen["repair"].append(
+        _IN_PROPOSAL.get()))
+    monkeypatch.setattr(Loop, "_revise", lambda self, *a, **k: seen["revise"].append(
+        _IN_PROPOSAL.get()))
+    with _patch_mode(TwoLevels):
+        loop = _loop(tmp_path, epochs=1, batch_size=1, allowed_ops=(), edit_preset="broad")
+        loop.optimizer = Scripted()
+        loop.run()
+    assert seen["repair"] and all(seen["repair"]), seen
+    assert seen["revise"] and all(seen["revise"]), seen
+    assert _IN_PROPOSAL.get() is False
 
 
 # ── Multi-field category pass rates ──────────────────────────────────────
