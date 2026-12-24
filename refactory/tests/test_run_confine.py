@@ -3498,6 +3498,83 @@ def test_vertex_route_without_key_does_not_raise(tmp_path, monkeypatch):
                 p.write_text(content)
 
 
+_VERTEX_SETTINGS = run_confine.PROVIDER_SETTINGS["google-vertex"]
+
+
+def _no_vertex_settings(monkeypatch, account: Path) -> None:
+    """No Google setting anywhere but where the test puts one; the account's home is
+    ``account``, so gcloud's default credentials file is the test's own."""
+    for name in _VERTEX_SETTINGS:
+        monkeypatch.delenv(name, raising=False)
+    account.mkdir(exist_ok=True)
+    monkeypatch.setattr(run_confine, "_homes", lambda: [account])
+
+
+def test_a_keyless_providers_settings_are_found_where_its_key_would_be(tmp_path, monkeypatch):
+    """pi-ai's ``google-vertex`` route needs no key: it reads its Google Cloud project,
+    location and credentials file from its environment. A sandboxed check's model workers
+    lose that environment and HOME, so the trusted process finds the settings -- exported,
+    or in the DSH home's ``.env`` -- and hands them down with the run's keys
+    (`worker_keys`). With no credentials file named, gcloud's default one under the
+    account's home is named in its place; a provider with no such settings gets none.
+
+    Mutation: drop the ``provider_settings`` line from ``worker_keys`` → the check's
+    workers start with no project and DSH says "Provider is not configured: google-vertex"."""
+    account = tmp_path / "account"
+    _no_vertex_settings(monkeypatch, account)
+    home = Path(os.environ["DSH_HOME"])
+    context = {"dsh_home": str(home), "worker_backend": "dsh", "provider": "google-vertex",
+               "model": "claude-opus-5-5"}
+    assert run_confine.provider_settings("google-vertex") == {}
+    assert run_confine.worker_keys(context) == {}
+    monkeypatch.setenv("GOOGLE_CLOUD_PROJECT", "placeholder-project")
+    (home / ".env").write_text("GOOGLE_CLOUD_LOCATION=global\n")
+    adc = account / ".config" / "gcloud" / "application_default_credentials.json"
+    adc.parent.mkdir(parents=True)
+    adc.write_text("{}")
+    found = {"GOOGLE_CLOUD_PROJECT": "placeholder-project", "GOOGLE_CLOUD_LOCATION": "global",
+             "GOOGLE_APPLICATION_CREDENTIALS": str(adc)}
+    assert run_confine.provider_settings("google-vertex") == found
+    assert run_confine.worker_keys(context) == found
+    # A credentials file that is named wins over gcloud's default one.
+    monkeypatch.setenv("GOOGLE_APPLICATION_CREDENTIALS", str(tmp_path / "service-account.json"))
+    assert run_confine.provider_settings("google-vertex")["GOOGLE_APPLICATION_CREDENTIALS"] \
+        == str(tmp_path / "service-account.json")
+    assert run_confine.provider_settings("anthropic") == {}
+
+
+def test_a_confined_call_gives_a_keyless_provider_its_settings_but_not_its_commands(tmp_path, monkeypatch):
+    """A confined run's model worker has a sanitized DSH home with no ``.env``: the
+    ``google-vertex`` route's settings are granted to it as a key is, and dropped from the
+    agent's commands by the shield as a key is.
+
+    Mutation: drop the settings from ``api_grant`` in ``apply`` → the agent's commands are
+    handed the path of the person's Google credentials."""
+    _no_vertex_settings(monkeypatch, tmp_path / "account")
+    (Path(os.environ["DSH_HOME"]) / ".env").write_text(
+        "GOOGLE_CLOUD_PROJECT=placeholder-project\nGOOGLE_CLOUD_LOCATION=global\n"
+        f"GOOGLE_APPLICATION_CREDENTIALS={tmp_path / 'adc.json'}\n")
+    confinement = _confined(tmp_path)
+    monkeypatch.delenv(OPT_OUT[0], raising=False)
+    monkeypatch.setattr(workspace, "_sandbox_runner", lambda root: ("landlock", ""))
+    dropped: list[tuple[str, ...]] = []
+
+    def fake_shield(kind, root, conf, where, **kw):
+        dropped.append(kw["drop"])
+        return ("/bin/bash", "shield"), ""
+
+    monkeypatch.setattr(run_confine, "shield", fake_shield)
+    call = run_confine.apply(confinement, route={"worker_backend": "dsh", "provider": "google-vertex"},
+                             runtime_root=ROOT, workdir=confinement.run, cwd=None, confine=False, env=None)
+    settings = ("GOOGLE_CLOUD_PROJECT", "GOOGLE_CLOUD_LOCATION", "GOOGLE_APPLICATION_CREDENTIALS")
+    assert {name: call.env[name] for name in settings} == {
+        "GOOGLE_CLOUD_PROJECT": "placeholder-project", "GOOGLE_CLOUD_LOCATION": "global",
+        "GOOGLE_APPLICATION_CREDENTIALS": str(tmp_path / "adc.json")}
+    from refactory_dsh.secrets import GRANTED_ENV
+    assert set(settings) <= set(str(call.env[GRANTED_ENV]).split(":"))
+    assert dropped and set(settings) <= set(dropped[0])
+
+
 # ── credential store parse error (review item 3) ────────────────────────────
 
 
