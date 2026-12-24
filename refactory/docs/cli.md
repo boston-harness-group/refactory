@@ -425,6 +425,23 @@ The `--graph` argument is the path to the run's `.refactory/code-graph/` directo
 
 The three are also persistent settings, read for design runs only: the project's `refactory.workers.json` may carry `"code_graph": {"enabled": false, "timeout_s": 600, "max_files": 50000}`, and `REFACTORY_CODE_GRAPH`, `REFACTORY_CODE_GRAPH_TIMEOUT_S` and `REFACTORY_CODE_GRAPH_MAX_FILES` set the same things. The project file wins over the environment, `--no-graph` over both, and `--knob` over everything. `install.sh` installs graphify with `uv tool install` (its own environment, so a later `uv sync` keeps it); if that fails it warns with the reason and design mode greps instead.
 
+## Playbook
+
+The playbook is the checked guide for coding agents working on this repository: the root `AGENTS.md`, an `AGENTS.md` per major area (copied to `.claude/rules/` for Claude Code), the skills under `.agents/skills/`, and the lessons under `playbook/lessons/`, one JSON file each, every one anchored to code and citing its evidence. The commands work on the git top level of the current folder, or on `--root DIR`.
+
+| command | what it does |
+|---|---|
+| `refactory playbook query PATHS... [--changed [BASE]] [--phase P] [--limit N] [--graph DIR]` | Print the area guides for the paths and the 3 to 5 lessons that apply (scoped by path glob and phase: plan, implement, test, review, debug), each anchor re-checked; `--changed` adds the paths changed since BASE (default `origin/main`, else `main`); `--graph` adds how to ask the code graph about structure. |
+| `refactory playbook verify [--stamp ID]... [--base REF]` | Check the lessons, guides, skills and rule copies; `--stamp` marks re-read lessons verified at the merge base with `--base`. |
+| `refactory playbook render [--check]` | Generate `.claude/rules/*.md` from the area guides; `--check` writes nothing and exits 1 when a copy differs. |
+| `refactory playbook propose SHA [--add] [--feedback]` | Print, as a diff of lesson files, the updates and deprecations a merged PR implies; `--add` drafts a new lesson citing the PR, `--feedback` folds in the local tally. Writes nothing. |
+| `refactory playbook feedback [ID] (--helpful \| --harmful \| --clear)` | Record locally (under `.factory/`) whether a lesson helped or misled; `--clear` zeroes the tally after propose's diff was merged. |
+| `refactory playbook eval [--commit SHA]... [--last N] [--seeds N] [--condition C]... --model M [--provider P] [--out FILE]` | Replay merged PRs from their parent under the conditions `none`, `l0`, `l0-l2` and `all`, judged by each PR's own tests; print resolve rate, turns, tokens and wall time per condition. |
+
+`verify` exits 1 when a lesson file breaks the schema, an anchor no longer resolves, evidence does not resolve offline (a `PR #N` not in the first-parent history, an unknown commit, a missing heading), a guide or skill links to a missing file or heading or names an anchor that does not resolve, a skill's frontmatter is not the agentskills form, the root `AGENTS.md` grows past its bound, or a rule copy is stale. It reports, with exit 0, the lessons whose anchored code changed since their `last_verified_sha`, and those whose sha is not in the branch's history (`unverifiable: re-verify <id>`). CI runs it on every pull request.
+
+`eval` calls a model (`--model` is required) and needs your saved model credentials; it refuses when the model home holds a personal `AGENTS.md`. Usage numbers come from the dsh backend only; a value it did not measure is printed `unavailable` and left out of the means.
+
 ## Everything else
 
 | command | what it does |

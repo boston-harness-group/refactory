@@ -66,7 +66,7 @@ def review_functions(entries: list[dict[str, Any]]) -> list[str]:
             and not entry.get("test") and not entry.get("generated")]
 
 
-def _parse_diff(diff_text: str) -> dict[str, dict[str, list[int]]]:
+def parse_diff(diff_text: str) -> dict[str, dict[str, list[int]]]:
     """Parse unified diff into per-file added/removed line numbers.
 
     Returns ``{path: {"added": [line, ...], "removed": [line, ...]}}``.
@@ -165,7 +165,7 @@ def _parse_diff_ts_hunks(diff_text: str) -> dict[str, list[tuple[int, int]]]:
 
 # ── Python span mapping ──────────────────────────────────────────────────────
 
-def _python_spans(source: str) -> list[tuple[int, int, str]]:
+def python_spans(source: str) -> list[tuple[int, int, str]]:
     """Return (start, end, qualname) for each function/class in *source*.
 
     A decorator counts as part of the function: the span starts at
@@ -195,7 +195,7 @@ def _python_spans(source: str) -> list[tuple[int, int, str]]:
     return spans
 
 
-def _python_top_level_names(source: str) -> list[tuple[int, int, str]]:
+def python_top_level_names(source: str) -> list[tuple[int, int, str]]:
     """Return (start, end, NAME) for top-level assignments outside any function."""
     try:
         tree = ast.parse(source)
@@ -217,7 +217,7 @@ def _python_top_level_names(source: str) -> list[tuple[int, int, str]]:
     return names
 
 
-def _git_show(source_root: Path, base_ref: str, path: str) -> str | None:
+def git_show(source_root: Path, base_ref: str, path: str) -> str | None:
     """Read a file from the base revision; return None if it does not exist."""
     try:
         result = subprocess.run(
@@ -259,6 +259,14 @@ def _match_lines_to_spans(
     return matched
 
 
+#: The names other modules used before these were public (`test_changed_functions.py`
+#: imports them); kept so no caller has to change.
+_parse_diff = parse_diff
+_python_spans = python_spans
+_python_top_level_names = python_top_level_names
+_git_show = git_show
+
+
 def changed_functions(diff_text: str, source_root: Path, base_ref: str) -> list[dict[str, Any]]:
     """Map diff hunk line ranges onto function spans.
 
@@ -269,7 +277,7 @@ def changed_functions(diff_text: str, source_root: Path, base_ref: str) -> list[
     if not diff_text.strip():
         return []
 
-    per_file = _parse_diff(diff_text)
+    per_file = parse_diff(diff_text)
     ts_hunks = _parse_diff_ts_hunks(diff_text)
     result: list[dict[str, Any]] = []
     seen: set[str] = set()
@@ -289,8 +297,8 @@ def changed_functions(diff_text: str, source_root: Path, base_ref: str) -> list[
                     pass
 
             if head_source and changes["added"]:
-                func_spans = _python_spans(head_source)
-                top_names = _python_top_level_names(head_source)
+                func_spans = python_spans(head_source)
+                top_names = python_top_level_names(head_source)
                 matched = _match_lines_to_spans(changes["added"], func_spans, top_names)
                 for name in sorted(matched):
                     key = f"{path}::{name}"
@@ -309,16 +317,16 @@ def changed_functions(diff_text: str, source_root: Path, base_ref: str) -> list[
 
             # ── base-side: removed lines ──
             if changes["removed"]:
-                base_source = _git_show(source_root, base_ref, path)
+                base_source = git_show(source_root, base_ref, path)
                 if base_source:
-                    base_func_spans = _python_spans(base_source)
-                    base_top_names = _python_top_level_names(base_source)
+                    base_func_spans = python_spans(base_source)
+                    base_top_names = python_top_level_names(base_source)
                     base_matched = _match_lines_to_spans(changes["removed"], base_func_spans, base_top_names)
                     # Only add functions that exist in the base but not in the head
                     head_names = set()
                     if head_source:
-                        head_names = {n for _, _, n in _python_spans(head_source)}
-                        head_names |= {n for _, _, n in _python_top_level_names(head_source)}
+                        head_names = {n for _, _, n in python_spans(head_source)}
+                        head_names |= {n for _, _, n in python_top_level_names(head_source)}
                     for name in sorted(base_matched):
                         key = f"{path}::{name}"
                         if key not in seen:

@@ -183,6 +183,16 @@
   ],
   "product": [
     "refactory_dsh.adversarial",
+    "refactory_dsh.detached_worktree",
+    "refactory_dsh.playbook_anchors",
+    "refactory_dsh.playbook_cli",
+    "refactory_dsh.playbook_eval",
+    "refactory_dsh.playbook_feedback",
+    "refactory_dsh.playbook_items",
+    "refactory_dsh.playbook_propose",
+    "refactory_dsh.playbook_query",
+    "refactory_dsh.playbook_render",
+    "refactory_dsh.playbook_verify",
     "refactory_dsh.authoring_evidence",
     "refactory_dsh.base_check",
     "refactory_dsh.brief_guard",
@@ -406,6 +416,11 @@
     "@deepseek-ai/dsh-tool-refactory"
   ],
   "non_python_files": [
+    {
+      "path": "refactory_dsh/AGENTS.md",
+      "classification": "product",
+      "reason": "L1 agent guide (playbook source, rendered to .claude/rules)"
+    },
     {
       "path": "refactory_dsh/spawn_count.cjs",
       "classification": "core",

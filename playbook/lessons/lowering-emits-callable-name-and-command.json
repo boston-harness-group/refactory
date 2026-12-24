@@ -1,0 +1,24 @@
+{
+  "id": "lowering-emits-callable-name-and-command",
+  "scope": {
+    "paths": [
+      "refactory/refactory_dsh/lowering.py",
+      "refactory/refactory_dsh/ir.py"
+    ],
+    "phases": [
+      "implement"
+    ]
+  },
+  "claim": "Emit both callable_name and command for an op node when lowering, because the DSH spine runs only the command.",
+  "why": "The lowering once dropped callable_name; emitting only it would give nodes the shipped runtime never runs, so both are emitted and tested (#21).",
+  "anchors": [
+    "refactory/refactory_dsh/lowering.py::to_workflow"
+  ],
+  "evidence": [
+    "refactory/docs/hardening.md#5-the-lowering-dropped-callable_name-21"
+  ],
+  "helpful": 0,
+  "harmful": 0,
+  "last_verified_sha": "34b42cca122a6a13d56412a900bc061940b10bdf",
+  "status": "active"
+}

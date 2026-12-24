@@ -1,0 +1,321 @@
+"""Check the playbook against the code: CI fails a pull request that breaks it.
+
+Failures (exit 1): a lesson file that breaks the schema; an anchor that no longer
+resolves; evidence that does not resolve offline (a ``PR #N`` absent from the
+first-parent history, an unknown commit, a missing heading); in the guides and skills, a
+relative link whose file or ``#slug`` is missing, a backticked ``path::symbol`` that does
+not resolve, a skill whose frontmatter is not the agentskills form; a root ``AGENTS.md``
+over `L0_MAX_BYTES`; an area guide's legacy block missing from a sibling ``CLAUDE.md``
+that does not import it; a rule copy that differs from a fresh render (`playbook_render`).
+
+Reported, not failed (exit 0): a lesson whose anchored code changed since its
+``last_verified_sha`` (stale: re-read the claim, then ``--stamp`` it), and one whose sha is
+not in this branch's history (``unverifiable: re-verify <id>``; main is squash-merged, so
+a sha from a side branch is never diffed).
+"""
+from __future__ import annotations
+
+import json
+import posixpath
+import re
+import subprocess
+from collections import defaultdict
+from dataclasses import dataclass, field, replace
+from pathlib import Path
+from typing import Any
+from urllib.parse import unquote, urlsplit
+
+from refactory_dsh import playbook_render
+from refactory_dsh.changed_functions import changed_functions, parse_diff
+from refactory_dsh.playbook_anchors import parse_anchor, read_source, resolve, slugs
+from refactory_dsh.playbook_items import (
+    EVIDENCE_COMMIT, EVIDENCE_DOC, EVIDENCE_PR, ID_PATTERN, SKILLS_DIR, evidence_kind,
+    l1_sources, lesson_path, load_bank, parse_lesson,
+)
+
+#: The root guide's size bound: the size it had when the playbook began. Curate, do not grow.
+L0_MAX_BYTES = 2078
+LEGACY_OPEN = "<!-- playbook:legacy-header -->"
+LEGACY_CLOSE = "<!-- /playbook:legacy-header -->"
+_LINK = re.compile(r"\]\(([^)\s]+)\)")
+_TICKED_ANCHOR = re.compile(r"`([A-Za-z0-9_.@/-]+::[A-Za-z0-9_$][A-Za-z0-9_$.-]*)`")
+_FENCE = re.compile(r"^```.*?^```[^\n]*$", re.MULTILINE | re.DOTALL)
+
+
+@dataclass
+class VerifyReport:
+    failures: list[str] = field(default_factory=list)
+    stale: list[str] = field(default_factory=list)
+    unverifiable: list[str] = field(default_factory=list)
+    checked: dict[str, int] = field(default_factory=dict)
+
+    @property
+    def ok(self) -> bool:
+        return not self.failures
+
+
+def _git(root: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True, timeout=120)
+
+
+def _is_ancestor(root: Path, sha: str, rev: str) -> bool:
+    return _git(root, "merge-base", "--is-ancestor", sha, rev).returncode == 0
+
+
+def evidence_resolves(root: Path, entry: str, *, rev: str | None = None) -> bool:
+    """Whether one evidence entry resolves offline in the working tree (or at commit *rev*).
+
+    ``PR #N``: a first-parent commit titled ``(#N)``; ``commit <sha>``: a commit in the
+    history; ``<path>.md#<slug>``: a heading of that file. A URL is context and is not
+    fetched. The evaluator asks the same at a PR's parent, so a lesson citing that PR (or
+    a later one) is left out of its replay.
+    """
+    at = rev or "HEAD"
+    kind = evidence_kind(entry)
+    if kind == "pr":
+        number = EVIDENCE_PR.match(entry).group("number")
+        found = _git(root, "log", "--first-parent", "-F", "--grep", f"(#{number})", "--format=%H", at)
+        return found.returncode == 0 and bool(found.stdout.strip())
+    if kind == "commit":
+        sha = EVIDENCE_COMMIT.match(entry).group("sha")
+        typed = _git(root, "cat-file", "-t", sha)
+        return typed.returncode == 0 and typed.stdout.strip() == "commit" and _is_ancestor(root, sha, at)
+    if kind == "doc":
+        match = EVIDENCE_DOC.match(entry)
+        text = read_source(root, match.group("path"), rev=rev)
+        return text is not None and match.group("slug") in slugs(text)
+    return kind == "url"
+
+
+def anchor_touched(root: Path, anchor: str, entries: list[dict[str, Any]],
+                   parsed: dict[str, dict[str, list[int]]], *, head_rev: str | None,
+                   base_rev: str) -> bool:
+    """Whether a diff from *base_rev* to *head_rev* (None: the working tree) changed *anchor*.
+
+    *entries* are `changed_functions` over that diff, *parsed* its `parse_diff`. A Python
+    symbol is touched when a changed function is it or one of its members; a TypeScript or
+    Markdown symbol when an added line falls in its span at the head or a removed line in
+    its span at the base; a bare path when anything under it changed.
+    """
+    path, symbol = parse_anchor(anchor)
+    if symbol is None:
+        return any(changed == path or changed.startswith(path.rstrip("/") + "/")
+                   for changed, lines in parsed.items() if lines["added"] or lines["removed"])
+    changes = parsed.get(path)
+    if not changes:
+        return False
+    if path.endswith(".py"):
+        key = f"{path}::{symbol}"
+        return any(entry.get("function") == key or str(entry.get("function", "")).startswith(key + ".")
+                   for entry in entries)
+    head = resolve(root, anchor, rev=head_rev)
+    base = resolve(root, anchor, rev=base_rev)
+    return bool((head and any(head.start <= line <= head.end for line in changes["added"]))
+                or (base and any(base.start <= line <= base.end for line in changes["removed"])))
+
+
+def _strip_fences(text: str) -> str:
+    return _FENCE.sub("", text)
+
+
+def _frontmatter(text: str) -> dict[str, str] | None:
+    lines = text.splitlines()
+    if not lines or lines[0].strip() != "---":
+        return None
+    fields: dict[str, str] = {}
+    for line in lines[1:]:
+        if line.strip() == "---":
+            return fields
+        if ":" in line and not line.startswith((" ", "\t")):
+            key, value = line.split(":", 1)
+            fields[key.strip()] = value.strip().strip('"').strip("'")
+    return None
+
+
+def _check_links(root: Path, rel: str, text: str) -> list[str]:
+    problems = []
+    body = _strip_fences(text)
+    for target in _LINK.findall(body):
+        parsed = urlsplit(target)
+        if parsed.scheme or parsed.netloc:
+            continue
+        if parsed.path:
+            resolved = posixpath.normpath(posixpath.join(posixpath.dirname(rel), unquote(parsed.path)))
+            if resolved.startswith("../") or resolved == ".." or not (root / resolved).exists():
+                problems.append(f"{rel}: link {target} points at a file that does not exist")
+                continue
+        else:
+            resolved = rel
+        if parsed.fragment and resolved.endswith(".md"):
+            linked = read_source(root, resolved) or ""
+            if unquote(parsed.fragment) not in slugs(linked):
+                problems.append(f"{rel}: link {target} names a heading {resolved} does not have")
+    for anchor in _TICKED_ANCHOR.findall(body):
+        if resolve(root, anchor) is None:
+            problems.append(f"{rel}: anchor `{anchor}` no longer resolves; fix the guide")
+    return problems
+
+
+def _check_skill(root: Path, rel: str, text: str) -> list[str]:
+    folder = rel.split("/")[-2]
+    meta = _frontmatter(text)
+    if meta is None:
+        return [f"{rel}: a skill starts with a '---' frontmatter holding name and description"]
+    problems = []
+    name = meta.get("name", "")
+    if not ID_PATTERN.match(name) or len(name) > 64:
+        problems.append(f"{rel}: name {name!r} must be lower-case words joined by '-', at most 64")
+    elif name != folder:
+        problems.append(f"{rel}: name {name!r} must equal its folder {folder!r}")
+    description = meta.get("description", "")
+    if not description:
+        problems.append(f"{rel}: description is missing")
+    elif len(description) > 1024:
+        problems.append(f"{rel}: description is longer than 1024 characters")
+    return problems
+
+
+def _skills(root: Path) -> list[str]:
+    folder = root / SKILLS_DIR
+    if not folder.is_dir():
+        return []
+    return sorted(f"{SKILLS_DIR}/{path.parent.name}/SKILL.md" for path in folder.glob("*/SKILL.md"))
+
+
+def _legacy_block(text: str) -> str | None:
+    start = text.find(LEGACY_OPEN)
+    end = text.find(LEGACY_CLOSE)
+    if start < 0 or end < start:
+        return None
+    return text[start:end + len(LEGACY_CLOSE)]
+
+
+def check_layers(root: Path) -> tuple[list[str], int]:
+    """L0, L1 and L2 problems, and how many files were checked."""
+    root = Path(root)
+    problems: list[str] = []
+    files = []
+    l0 = root / "AGENTS.md"
+    if not l0.is_file():
+        problems.append("AGENTS.md (the always-loaded root guide) is missing")
+    else:
+        size = len(l0.read_bytes())
+        if size > L0_MAX_BYTES:
+            problems.append(f"AGENTS.md is {size} bytes, over the {L0_MAX_BYTES}-byte bound: "
+                            "curate it (move area detail to an area guide or a lesson)")
+        files.append("AGENTS.md")
+    sources = l1_sources(root)
+    files += sources
+    skills = _skills(root)
+    files += skills
+    for rel in files:
+        text = (root / rel).read_text(encoding="utf-8", errors="replace")
+        problems += _check_links(root, rel, text)
+        if rel in skills:
+            problems += _check_skill(root, rel, text)
+    for source in sources:
+        sibling = root / source.rsplit("/", 1)[0] / "CLAUDE.md"
+        if not sibling.is_file():
+            continue
+        sibling_text = sibling.read_text(encoding="utf-8", errors="replace")
+        if "@AGENTS.md" in sibling_text:
+            continue
+        sibling_rel = sibling.relative_to(root).as_posix()
+        block = _legacy_block((root / source).read_text(encoding="utf-8", errors="replace"))
+        if block is None:
+            problems.append(f"{sibling_rel} does not import @AGENTS.md, so {source} must carry a "
+                            f"{LEGACY_OPEN} block that {sibling_rel} repeats verbatim")
+        elif block not in sibling_text:
+            problems.append(f"{sibling_rel} does not repeat {source}'s legacy block verbatim; "
+                            "copy the block between the playbook:legacy-header markers")
+    try:
+        problems += playbook_render.check(root)
+    except ValueError as exc:
+        problems.append(str(exc))
+    return problems, len(files)
+
+
+def _staleness(root: Path, lessons: list, report: VerifyReport) -> None:
+    groups: dict[str, list] = defaultdict(list)
+    for lesson in lessons:
+        groups[lesson.last_verified_sha].append(lesson)
+    for sha, group in sorted(groups.items()):
+        exists = _git(root, "cat-file", "-e", f"{sha}^{{commit}}").returncode == 0
+        if not exists or not _is_ancestor(root, sha, "HEAD"):
+            why = "is not a known commit" if not exists else "is not in this branch's history"
+            report.unverifiable += [f"unverifiable: re-verify {lesson.id} "
+                                    f"(last_verified_sha {sha[:12]} {why})" for lesson in group]
+            continue
+        anchored = sorted({parse_anchor(anchor)[0] for lesson in group for anchor in lesson.anchors})
+        diff = _git(root, "diff", sha, "--", *anchored).stdout if anchored else ""
+        entries = changed_functions(diff, root, sha) if diff.strip() else []
+        parsed = parse_diff(diff)
+        for lesson in group:
+            changed = [anchor for anchor in lesson.anchors
+                       if anchor_touched(root, anchor, entries, parsed, head_rev=None, base_rev=sha)]
+            if changed:
+                report.stale.append(
+                    f"stale: {lesson.id}: {', '.join(changed)} changed since {sha[:12]}; re-read "
+                    f"the claim, then uv run refactory playbook verify --stamp {lesson.id}")
+
+
+def verify(root: Path, *, staleness: bool = True) -> VerifyReport:
+    """Check the bank, the anchors, the evidence, the guides and the rule copies."""
+    root = Path(root)
+    report = VerifyReport()
+    lessons, problems = load_bank(root)
+    report.failures += problems
+    for lesson in lessons:
+        for anchor in lesson.anchors:
+            if resolve(root, anchor) is None:
+                report.failures.append(f"lesson {lesson.id}: anchor no longer resolves: {anchor} "
+                                       "(fix the anchor or deprecate the lesson in the same change)")
+        for entry in lesson.evidence:
+            if evidence_kind(entry) != "url" and not evidence_resolves(root, entry):
+                report.failures.append(f"lesson {lesson.id}: evidence does not resolve: {entry}")
+    layer_problems, files = check_layers(root)
+    report.failures += layer_problems
+    report.checked = {"lessons": len(lessons), "guides": files}
+    if staleness:
+        _staleness(root, [lesson for lesson in lessons if lesson.status == "active"], report)
+    return report
+
+
+def stamp(root: Path, ids: list[str], *, base: str) -> list[Path]:
+    """Set each lesson's ``last_verified_sha`` to ``git merge-base HEAD <base>``.
+
+    The merge base, never the pull request's head: main is squash-merged, so a PR head
+    is not in main's history and the stamp would read as unverifiable after the merge.
+    Raises ``ValueError`` for an unknown lesson or a base that does not resolve.
+    """
+    root = Path(root)
+    found = _git(root, "merge-base", "HEAD", base)
+    if found.returncode != 0 or not found.stdout.strip():
+        raise ValueError(f"no merge base between HEAD and {base!r}: {found.stderr.strip()}")
+    sha = found.stdout.strip()
+    written = []
+    for lesson_id in ids:
+        path = lesson_path(root, lesson_id)
+        if not path.is_file():
+            raise ValueError(f"no lesson {lesson_id!r} in the bank")
+        try:
+            lesson = parse_lesson(json.loads(path.read_text(encoding="utf-8")), stem=path.stem)
+        except ValueError as exc:
+            raise ValueError(f"{lesson_id}: fix the lesson before stamping it: {exc}") from exc
+        path.write_text(replace(lesson, last_verified_sha=sha).to_json(), encoding="utf-8")
+        written.append(path)
+    return written
+
+
+def format_report(report: VerifyReport) -> str:
+    lines = [f"Playbook: {report.checked.get('lessons', 0)} lessons, "
+             f"{report.checked.get('guides', 0)} guides and skills checked."]
+    lines += [f"FAIL {problem}" for problem in report.failures]
+    lines += report.stale
+    lines += report.unverifiable
+    if report.failures:
+        lines.append(f"{len(report.failures)} failure(s): fix them in this change.")
+    else:
+        lines.append("OK" + (f" ({len(report.stale)} stale, {len(report.unverifiable)} unverifiable "
+                             "to re-read)" if report.stale or report.unverifiable else ""))
+    return "\n".join(lines) + "\n"
