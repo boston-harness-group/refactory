@@ -30,7 +30,7 @@ Key flags:
 
 | flag | what it sets |
 |---|---|
-| `--optimizer <name>` | how candidates are proposed: `random`, `autoresearch`, `hill_climb`, `evolutionary`, `archive`, `islands`, `map_elites`, or one a package contributes |
+| `--optimizer <name>` | how candidates are proposed: `random`, `autoresearch`, `agentic`, `hill_climb`, `evolutionary`, `archive`, `islands`, `map_elites`, or one a package contributes |
 | `--strategy <name>` | which outer loop drives the search: `default`, `best_of_n`, `reflective`, `tree_search`, `staged_curriculum`, `adaptive_meta`, `autoscientists`, `research_then_optimize`, `structure_step`, or one a package contributes |
 | `--profile <name>` | a saved, immutable set of settings (see [optimization profiles](optimization-profiles.md)) |
 | `--resume` | continue from the journal in the run directory |
@@ -1266,6 +1266,71 @@ Then set `proposal_ranker: high_confidence` in the run config.
 **Record.** The ranked `DraftSet` is recorded in `optimizer_trace.jsonl` as a following
 row with `kind="ranked_drafts"`, and the journal `proposal` record names the ranker
 when K > 1.  Drafts are NOT shown to later rounds.
+
+### The agentic proposer (`optimizer: agentic`)
+
+`autoresearch` writes a change in one model call, without running anything. `agentic`
+is a second proposer beside it, chosen with `--optimizer agentic` (the default stays
+`autoresearch`): each proposal is one agent session in a fresh workspace, where the
+agent inspects the parent's results, changes the pipeline, tries the change on train
+items it names, and submits one change. Every strategy that asks the loop for a proposal
+can use it, `structure_step` included: the strategy's purpose for the round is the
+session's task.
+
+What the session returns is a proposal like any other. Validation, refusals, the wiring
+review, the integrity judge, the smoke check, the trial, the val gate and the journal
+are the loop's, unchanged.
+
+**The workspace** (`optim/agentic_workspace.py`) is a sealed `scratch` workspace on the
+run's optimizer route, the sandbox a step with tools that an edit adds runs in
+(`refactory_dsh.seal`): a fresh folder that is the agent's HOME, where each of its
+commands reads and writes that folder and the operating system's programs and nothing
+else: no run directory, no project, no home directory, no network. The session's tool is
+the shell (on the `claude_code` backend, Claude Code's own `Read` and `Bash`). Where the
+seal cannot run, or the optimizer's route cannot run a sealed session, the run is refused
+before it starts. The workspace holds:
+
+| in the workspace | what it is |
+|---|---|
+| `pipeline/` | the pipeline as it is now: `view.txt` (an outline), `mode.py` (its `build()` and `declare()`, rendered as adopt renders a winner) and `state.json`; written for reading |
+| `edits.json` | the edits applied to the parent so far |
+| `items.json`, `parent/<item>/` | the train items, and the parent's result on each: the loop's own train record (score, the task's feedback, every step's exchange) and the files the item's steps read and wrote |
+| `facts.json` | what this run already tried: its candidates with their edits and train scores, and its refused proposals with why; empty lists at the start of a run |
+| `tries/<n>/` | each try: its summary, and per item the record and the files |
+| `bin/` | `refactory-graph-op`, `refactory-try`, `refactory-reset`, run from the workspace |
+| `submission.json` | written by the agent: `edits`, `rationale`, `prediction`, and for a structural change `addresses` and `flow_change` |
+
+**The commands run nothing in the workspace.** Each leaves a request for the run, which
+answers it in its own process:
+
+- `refactory-graph-op <package>/<mode> <operator> --args '<json>'` applies one edit (a
+  structural operator, or `set_knob`), checked as the run checks every proposal
+  (`Run.mechanics`: the permitted operations, the run's frozen knobs and protected
+  steps, the states already tried, a structure step's own check). A refused edit prints
+  its reasons and changes nothing.
+- `refactory-try <item> [<item> ...]` runs the pipeline as it is now on the train items
+  named, through the loop's own evaluation (`Loop._measure`) on the run's evaluator
+  (`walker` or `dsh`), with the seed and feedback setting of the loop's train runs. Its
+  items count as rollouts within `max_rollouts`; it is not an evaluation and adds no
+  train record. Journaled as `try`.
+- `refactory-reset` returns to the parent.
+
+**Train items only.** The workspace holds no val or test item, no result of one, and
+nothing of the task or the grader beyond the feedback a train record already carries. A
+try on any other id is refused without running. The seal keeps the rest of the run (its
+journal, every candidate's run folder, the val and test results) out of the agent's reach.
+
+**Budgets** are the optimizer's options (`optimizer_options` in a profile, or
+`LoopConfig(optimizer_options={...})`): `session_s` (1800), `max_tries` (8) and
+`try_items` (4). When the wall clock ends, `submission.json` as it stands is the answer.
+
+**Nothing falls back silently.** A session that fails, writes no submission, or writes
+one that cannot be read proposes nothing: the round is recorded as a failed proposal
+with the reason (`proposal_failed` in the progress stream, `proposal_failures` in the
+report). Every session is journaled as `agentic_session` with how it ended, the budgets
+it hit, the edits it submitted, whether a try ran exactly those edits, and its folder
+under the run, `proposer/sessions/<n>/`, which keeps the prompt, the reply, the
+submission, the applied edits and each try's summary and records.
 
 ### Item traces as files (`traces/`, written, not read)
 

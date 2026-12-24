@@ -30,7 +30,9 @@ _FORWARDED = ("trace_path", "max_edits", "allow_code_nodes", "new_step_tools", "
               # so the proposer's trace records which round each call belongs to
               "proposal_rounds",
               # what a retry's wait checks for a person's stop (`_wait`)
-              "stop_check")
+              "stop_check",
+              # what a proposer that tries its change works with (`optim.agentic`)
+              "workbench")
 
 
 class PickedParent(Optimizer):
@@ -48,6 +50,7 @@ class PickedParent(Optimizer):
         super().__init__(k=proposer.k)
         self.name = f"{proposer.name}+{picker.name}"
         self.uses_model = bool(getattr(proposer, "uses_model", False))
+        self.uses_tools = bool(getattr(proposer, "uses_tools", False))
         self._picked: tuple[tuple[int, int], str] | None = None
 
     # The loop sets these on its optimizer; the proposer is what reads them.

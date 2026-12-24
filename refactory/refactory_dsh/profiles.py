@@ -305,11 +305,12 @@ def normalize(settings: dict[str, Any], project: Path | None = None) -> dict[str
         raise ProfileError(f"portfolio {portfolio} asks the model proposer for one candidate per "
                            "edit level; use optimizer autoresearch")
     result["portfolio"] = portfolio
-    for key in ("knobs", "role_routes", "node_routes", "strategy_options"):
+    for key in ("knobs", "role_routes", "node_routes", "strategy_options", "optimizer_options"):
         if not isinstance(result[key], dict):
             raise ProfileError(f"{key} must be an object")
     try:
         strategies.check_options(result["strategy"], result["strategy_options"], project)
+        optim.check_options(result["optimizer"], result["optimizer_options"], project)
     except ValueError as error:
         raise ProfileError(str(error)) from error
     from refactory_dsh.worker_config import validate_provider_config
@@ -467,6 +468,8 @@ def _evaluation_fields(settings: dict[str, Any]) -> dict[str, Any]:
         "proposal_drafts",
         # Which ranker picks among drafts; it scores nothing.
         "proposal_ranker",
+        # The proposer's own options (the agentic proposer's budgets); they score nothing.
+        "optimizer_options",
         # Limits decide which candidates may be kept; no item scores differently
         # (the primary metric is the Task's own).
         "objective")}
@@ -594,7 +597,7 @@ def resolve(project: Path, mode_id: str, *, name: str = "", version: int | None 
                 "training": {"holdout": settings["holdout"], "proposal_access": "training only"},
                 "termination": {k: settings[k] for k in ("epochs", "max_evaluations", "max_elapsed_s", "max_tokens", "repeats")}}
     evaluation_fields = _evaluation_fields(settings)
-    route_context = runtime_identity(settings, project, model_client=model_client, uses_models=settings["optimizer"] == "autoresearch" or any(n.get("kind") == "agent" for n in (nodes.values() if isinstance(nodes, dict) else nodes) if isinstance(n, dict)))
+    route_context = runtime_identity(settings, project, model_client=model_client, uses_models=settings["optimizer"] in ("autoresearch", "agentic") or any(n.get("kind") == "agent" for n in (nodes.values() if isinstance(nodes, dict) else nodes) if isinstance(n, dict)))
     context = {"mode": mode_id, "seed_state": digest(state), "implementation": hashlib.sha256(source.read_bytes()).hexdigest(), "dependencies": implementations, "routing": route_context,
                "inputs": inputs, "contract": digest({k: v for k, v in contract.items() if k != "termination"}),
                "settings": digest(evaluation_fields),
@@ -723,7 +726,7 @@ def add_arguments(parser: Any) -> None:
         flag = "--" + ("preset" if key == "edit_preset" else key.replace("_", "-"))
         # provider_config travels in the project file and saved profile
         # snapshots, not as a command-line object.
-        if key in ("knobs", "frozen", "allowed_ops", "role_routes", "node_routes", "provider_config", "strategy_options", "objective"):
+        if key in ("knobs", "frozen", "allowed_ops", "role_routes", "node_routes", "provider_config", "strategy_options", "optimizer_options", "objective"):
             continue
         # A path given as ~/... is stored expanded: a route's executable is absolute.
         kind = os.path.expanduser if key == "claude_executable" else float if key in ("holdout", "max_elapsed_s", "validation_reserve_s") else int if isinstance(value, int) or key in ("max_tokens", "max_rollouts", "max_items_in_flight") else str
@@ -752,8 +755,8 @@ CLI_SETTINGS: dict[str, str] = {
     "batch_size": "candidates proposed per epoch (default: 4)",
     "max_evaluations": "a hard ceiling on evaluated candidates (default: 64)",
     "optimizer": "how candidates are proposed: random, hill_climb, evolutionary, archive, "
-                 "islands, map_elites, pareto, autoresearch or one a package contributes "
-                 "(default: autoresearch)",
+                 "islands, map_elites, pareto, autoresearch, agentic or one a package "
+                 "contributes (default: autoresearch)",
     "edit_preset": "which edits are allowed: broad, conservative or knob_only "
                    "(default: broad)",
     "evaluator": "which runtime scores a candidate: walker (fast) or dsh (the spine) "

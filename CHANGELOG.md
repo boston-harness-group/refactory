@@ -4,6 +4,9 @@ Each release lists what changed, and the behaviour changes a user would notice. 
 
 ## Unreleased
 
+### Added
+- **An agentic proposer for the outer loop (`--optimizer agentic`, off by default).** Each proposal is one agent session in a sealed workspace (its files only, no network) that holds the parent pipeline, its results on the train items and this run's history. The agent edits the pipeline with `refactory-graph-op`, tries the change on train items it names with `refactory-try`, and submits one change, which the loop validates and scores as any other. Budgets (`session_s`, `max_tries`, `try_items`) are set in a profile's `optimizer_options`. See `docs/outer-loop.md`, "The agentic proposer".
+
 ### Restored
 - **The `v1/` tree (remote-factory) is back on main**, byte for byte as it was before #856 removed it. Its release builds and pull requests work from main again. Refactory does not import it.
 

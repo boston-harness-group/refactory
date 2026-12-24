@@ -376,6 +376,15 @@ class Optimizer:
     #: Whether ``propose`` asks a model, so its calls must run on a route without tools
     #: (``Loop._check_optimizer_route``) and a strategy may hand it the round's sampling.
     uses_model: bool = False
+    #: Whether ``propose`` runs an agent session with tools in a workspace of its own
+    #: (`optim.agentic`): its route is then not held to the no-tools rule.
+    uses_tools: bool = False
+    #: The options a run may set for this optimizer (``LoopConfig.optimizer_options``),
+    #: passed to its constructor; none by default (`optim.check_options`).
+    accepted_options: tuple[str, ...] = ()
+    #: What the loop lends a proposer that tries its change before proposing it
+    #: (`loop.workbench.Workbench`): the loop sets it; ``None`` outside a loop.
+    workbench: Any = None
 
     #: Whether someone answers gates while this run's candidates run. An outer loop's
     #: candidates run headless, so an edit adding a gate a person or an agent answers is
