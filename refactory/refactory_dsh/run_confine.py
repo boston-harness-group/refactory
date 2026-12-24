@@ -875,18 +875,24 @@ def refusal(confinement: Confinement, why: str) -> str:
     name = confinement.package or "this mode"
     return (f"refactory did not run {name}: a model wrote its code, and nothing on this machine "
             f"can keep that code and its agents away from your keys and inside the run folder "
-            f"{confinement.run} ({why}). {_remedy()}; or set "
+            f"{confinement.run} ({why}). {_remedy(why)}; or set "
             f"{UNCONFINED_OPT_IN[0]}={UNCONFINED_OPT_IN[1]} to run it with your account's full access")
 
 
-def _remedy(again: str = "run it again") -> str:
-    """What a refusal tells a person to do so the shield works here: on Linux, install
-    bubblewrap; on macOS, where Seatbelt is always there but cannot be applied inside
-    another sandbox, run refactory outside it."""
-    if sys.platform == "darwin":
+def _remedy(why: str = "", again: str = "run it again") -> str:
+    """What a refusal tells a person to do so the shield works here, for the reason
+    ``why`` it did not: on Linux, install bubblewrap; on macOS, where Seatbelt is always
+    there, what that reason calls for -- run refactory outside the other sandbox that
+    keeps a profile from applying, or move a path a profile cannot name."""
+    if sys.platform != "darwin":
+        return f"Install bubblewrap (`apt install bubblewrap` or `dnf install bubblewrap`) and {again}"
+    if "cannot apply a profile" in why or "sandbox_apply" in why:
         return ("macOS's Seatbelt (sandbox-exec) could not confine it here, which happens inside "
                 f"another sandbox: run refactory outside it and {again}")
-    return f"Install bubblewrap (`apt install bubblewrap` or `dnf install bubblewrap`) and {again}"
+    if "cannot name the path" in why:
+        return ("macOS's Seatbelt (sandbox-exec) cannot name that path in its profile: move or "
+                f"rename it and {again}")
+    return f"macOS's Seatbelt (sandbox-exec) could not confine it here: fix what is said above and {again}"
 
 
 def _shielded_platform() -> bool:
@@ -1178,8 +1184,9 @@ def shield(kind: str, runtime_root: Path | None, confinement: Confinement,
     ``cover_only`` is the shield of an agent of a hand-written mode (`agent_cover`): the
     credential paths read empty and credential variables are dropped, and nothing else
     changes -- the network, /tmp, sockets and processes stay as DSH's own policy leaves
-    them (``asis`` to the script); on macOS its writes stay DSH's write set and unix
-    sockets in the shared temporary folders are closed. ``drop`` are variables to take out
+    them (``asis`` to the script); on macOS its writes stay DSH's write set, and every
+    unix socket is closed but its own (in its workspace, and in the folder of its own
+    inside DSH's temporary folder that its TMPDIR names). ``drop`` are variables to take out
     whatever they are called, with each key variable the run's provider settings name
     (`sandbox.declared_key_variables`): a worker authenticates with its provider's key, and
     the commands it runs never see it. ``writes`` are the folders besides the run package
@@ -1272,6 +1279,11 @@ def shield(kind: str, runtime_root: Path | None, confinement: Confinement,
             names), ""
 
 
+#: ``confstr``'s name for the account's temporary folder on macOS (``<unistd.h>``), which
+#: Python's table of names does not hold.
+_CS_DARWIN_USER_TEMP_DIR = 65537
+
+
 def _seatbelt_shield(confinement: Confinement, root: Path, *, known: list[str], names: str,
                      cover_only: bool, keep_record: bool, also_keep: tuple[str, ...],
                      network: bool, writes: tuple[str, ...]) -> tuple[tuple[str, ...] | None, str]:
@@ -1286,10 +1298,13 @@ def _seatbelt_shield(confinement: Confinement, root: Path, *, known: list[str], 
     script gives the profile, and the shared /tmp, named here -- and keeps the host's IP
     network. Otherwise the command writes the folder it works in, ``writes`` (package
     code's declared folders) and the run's own temporary folder (`agent_tmp`), which a
-    built mode's agent keeps between its commands; the run's records are read only, and
-    the network is closed but for NETWORK's outbound, never the host's loopback. Unix
-    sockets are reachable only in the run and in the command's own folders. None, and why,
-    when a path cannot be named in a profile: no key is left out."""
+    built mode's agent keeps between its commands, and what macOS's own ``mktemp`` makes in
+    the account's temporary folder, where it makes it whatever TMPDIR says; the run's
+    records are read only, and the network is closed but for NETWORK's outbound, never the
+    host's loopback. In every arm unix sockets are reachable only in the folder the command
+    works in, the run and the folder the script gives the command's own (``SOCKETS``), and
+    macOS's name service. None, and why, when a path cannot be named in a profile: no key
+    is left out."""
     from refactory_dsh import seatbelt
 
     root = Path(root).resolve()
@@ -1298,11 +1313,17 @@ def _seatbelt_shield(confinement: Confinement, root: Path, *, known: list[str], 
     cover = [path for path in dict.fromkeys((*sockets, *known, *keychains))
              if os.path.lexists(path) and ":" not in path
              and not (Path(path) == root or Path(path) in root.parents)]
+    mktemp_in = ""
     if cover_only:
         kept: list[str] = []
         word = "asis"
         allowed: tuple[str, ...] = (os.path.realpath("/tmp"),)
     else:
+        if sys.platform == "darwin":
+            try:
+                mktemp_in = os.confstr(_CS_DARWIN_USER_TEMP_DIR) or ""
+            except (ValueError, OSError):
+                mktemp_in = ""
         own = confinement.run / ".refactory"
         kept = [str(own)] if keep_record and own.is_dir() and (own == root or root in own.parents) else []
         kept += [path for path in also_keep if ":" not in path]
@@ -1312,7 +1333,8 @@ def _seatbelt_shield(confinement: Confinement, root: Path, *, known: list[str], 
         allowed = (*(str(path) for path in writes), os.path.realpath(agent_tmp(confinement.run)))
     try:
         profile = seatbelt.shield_profile(cover=cover, kept=kept, writes=allowed, network=word,
-                                          sockets=(str(confinement.run.resolve()),))
+                                          sockets=(str(confinement.run.resolve()),),
+                                          mktemp_in=mktemp_in)
     except seatbelt.SeatbeltError as exc:
         return None, str(exc)
     script = Path(__file__).with_name("run_shield.sh")
@@ -1363,7 +1385,7 @@ def agent_refusal(root: Path, why: str) -> str:
 
     return (f"refactory did not start this agent: its commands could read your keys, and "
             f"nothing on this machine can cover them while it works in {root} ({why}). "
-            f"{_remedy()}; or set {UNCONFINED_OPT_IN[0]}={UNCONFINED_OPT_IN[1]} to let it run "
+            f"{_remedy(why)}; or set {UNCONFINED_OPT_IN[0]}={UNCONFINED_OPT_IN[1]} to let it run "
             "with your account's full access")
 
 
@@ -1386,7 +1408,8 @@ def agent_cover(route: dict[str, Any], runtime_root: Path | None, root: Path, *,
     writes, its network and its /tmp are what DSH's policy for its workspace already made
     them: on macOS, where the runner replaces DSH's own Seatbelt profile, the shield's
     profile gives it the same writes (its workspace, the shared /tmp and DSH's temporary
-    folder) and closes unix sockets in the shared temporary folders.
+    folder) and closes every unix socket but its own (in its workspace, and in the folder
+    of its own inside DSH's temporary folder that its TMPDIR names).
 
     None where it does not apply: no shield on this platform, another worker backend or
     permission mode (it brings its own sandbox settings), or the person opted out. Raises

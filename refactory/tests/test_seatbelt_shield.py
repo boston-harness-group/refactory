@@ -122,13 +122,24 @@ def _env(**extra: str) -> dict[str, str]:
     return {"PATH": os.environ["PATH"], "HOME": os.environ["HOME"], **extra}
 
 
-def _run(runner: tuple[str, ...], work: Path, command: list[str], env: dict[str, str],
-         timeout: int = 120) -> subprocess.CompletedProcess:
+def _argv(runner: tuple[str, ...], work: Path, command: list[str]) -> list[str]:
     """The runner as DSH's local sandbox provider starts it: its profile arguments, the
-    folder to write last, ``--`` and the command, in that folder."""
-    argv = [*runner, "--ro-bind", "/", "/", "--dev", "/dev", "--bind", str(work), str(work), "--", *command]
-    return subprocess.run(argv, cwd=str(work), env=env, capture_output=True, text=True,
-                          timeout=timeout, stdin=subprocess.DEVNULL)
+    folder to write last, ``--`` and the command."""
+    return [*runner, "--ro-bind", "/", "/", "--dev", "/dev", "--bind", str(work), str(work), "--", *command]
+
+
+def _run(runner: tuple[str, ...], work: Path, command: list[str], env: dict[str, str],
+         timeout: int = 120, leader: bool = False) -> subprocess.CompletedProcess:
+    """`_argv`, run in that folder; ``leader`` starts it leading a process group of its
+    own, as DSH does."""
+    return subprocess.run(_argv(runner, work, command), cwd=str(work), env=env, capture_output=True,
+                          text=True, timeout=timeout, stdin=subprocess.DEVNULL, start_new_session=leader)
+
+
+def _gone(pid: int) -> list[str]:
+    """What ``ps`` says of ``pid``, asked a few times (nothing, or a zombie, once it ended)."""
+    return [subprocess.run(["/bin/ps", "-o", "stat=", "-p", str(pid)], capture_output=True,
+                           text=True).stdout.strip() for _ in range(20)]
 
 
 def _probe(tmp_path: Path, runner: tuple[str, ...], work: Path, env: dict[str, str],
@@ -344,26 +355,39 @@ def test_seatbelt_cover_only_arm_covers_keys_and_keeps_dshs_write_set(
         tmp_path, home, short, monkeypatch, seatbelt_applies):
     """[S8] A hand-written mode's agent (`agent_cover`, ``asis``): its keys are covered,
     and it writes what DSH's own profile let it write -- its workspace, the shared /tmp
-    and DSH's temporary folder (TMPDIR here) -- and nothing else; an ssh-agent's socket in
-    the shared /tmp is closed, one in its temporary folder answers.
+    and DSH's temporary folder -- and nothing else. Unix sockets are not its to reach:
+    an ssh-agent's in the shared /tmp, another program's in DSH's temporary folder and a
+    docker socket elsewhere (Colima's) are closed; one in its own folder, which TMPDIR
+    names, answers, and so does one in its workspace.
 
-    Mutation: give the cover-only arm the built arm's writes → /private/tmp is refused."""
+    Mutation: open unix sockets in TMP for the cover-only arm → another program's socket
+    in DSH's temporary folder answers."""
     place = short / "workspace"
     place.mkdir()
     dsh_tmp = short / "dsh-tmp"
     dsh_tmp.mkdir()
     agent = Path(f"/private/tmp/com.apple.launchd.rfs{uuid.uuid4().hex[:8]}") / "Listeners"
-    own = dsh_tmp / "own.sock"
-    servers = [_listening(agent), _listening(own)]
+    beside = dsh_tmp / "app" / "SingletonSocket"
+    colima = short / "colima" / "default" / "docker.sock"
+    in_place = place / "w.sock"
+    servers = [_listening(agent), _listening(beside), _listening(colima), _listening(in_place)]
     shared = Path("/private/tmp") / f"rfs-s8-{uuid.uuid4().hex}"
+    script = tmp_path / "own_socket.py"
+    script.write_text("import os, socket, tempfile\n"
+                      "path = os.path.join(tempfile.gettempdir(), 's8.sock')\n"
+                      "server = socket.socket(socket.AF_UNIX); server.bind(path); server.listen(1)\n"
+                      "client = socket.socket(socket.AF_UNIX); client.connect(path)\n"
+                      "print(os.path.dirname(path))\n")
     try:
         runner = run_confine.agent_cover({"worker_backend": "dsh"}, ROOT, place)
         assert runner is not None and runner[3] == "seatbelt" and runner[9] == "asis"
-        seen = _probe(tmp_path, runner, place, _env(TMPDIR=str(dsh_tmp)),
+        env = _env(TMPDIR=str(dsh_tmp))
+        seen = _probe(tmp_path, runner, place, env,
                       f"read:{home / '.ssh' / 'id_ed25519'}", f"read:{home / '.aws' / 'credentials'}",
                       f"write:{place / 'x'}", f"write:{shared}", f"write:{dsh_tmp / 'x'}",
                       f"write:{home / '.profile'}", f"write:{tmp_path / 'elsewhere'}",
-                      f"connect:{agent}", f"connect:{own}")
+                      f"connect:{agent}", f"connect:{beside}", f"connect:{colima}", f"connect:{in_place}")
+        own = _run(runner, place, [sys.executable, "-I", str(script)], env)
     finally:
         for server in servers:
             server.close()
@@ -373,22 +397,28 @@ def test_seatbelt_cover_only_arm_covers_keys_and_keeps_dshs_write_set(
                     f"read:{home / '.aws' / 'credentials'}": "EPERM",
                     f"write:{place / 'x'}": "ok", f"write:{shared}": "ok", f"write:{dsh_tmp / 'x'}": "ok",
                     f"write:{home / '.profile'}": "EPERM", f"write:{tmp_path / 'elsewhere'}": "EPERM",
-                    f"connect:{agent}": "EPERM", f"connect:{own}": "ok"}, seen
+                    f"connect:{agent}": "EPERM", f"connect:{beside}": "EPERM",
+                    f"connect:{colima}": "EPERM", f"connect:{in_place}": "ok"}, seen
+    # Its own sockets (multiprocessing's, a test server's) work in the folder TMPDIR names,
+    # which lies inside DSH's temporary folder.
+    assert own.returncode == 0, own.stderr[-3000:]
+    assert Path(own.stdout.strip()).parent == dsh_tmp
 
 
 def test_seatbelt_arm_ends_leftover_background_processes(tmp_path, home, seatbelt_applies):
-    """[S9] What a command leaves running in the background is ended with it, as the
-    Linux shield's PID namespace ends it.
+    """[S9] What a command leaves running in the background is stopped with it, as the
+    Linux shield's PID namespace ends it, where the runner leads its process group (DSH
+    starts it so).
 
-    Mutation: drop the final ``kill -KILL -- -$pid`` → the sleep outlives the command."""
+    Mutation: drop the final ``kill -TERM -- "-$$"`` → the sleep outlives the command."""
     confinement = _built_run(tmp_path)
     runner, why = run_confine.shield("seatbelt", ROOT, confinement, confinement.run)
     assert runner is not None, why
-    done = _run(runner, confinement.run, ["/bin/sh", "-c", "sleep 300 >/dev/null 2>&1 & echo $!"], _env())
+    done = _run(runner, confinement.run, ["/bin/sh", "-c", "sleep 300 >/dev/null 2>&1 & echo $!"], _env(),
+                leader=True)
     assert done.returncode == 0, done.stderr
     left = int(done.stdout.split()[-1])
-    states = [subprocess.run(["/bin/ps", "-o", "stat=", "-p", str(left)], capture_output=True,
-                             text=True).stdout.strip() for _ in range(20)]
+    states = _gone(left)
     if states[-1] and not states[-1].startswith("Z"):
         os.kill(left, signal.SIGKILL)
     assert not states[-1] or states[-1].startswith("Z"), f"the sleep is still running: {states}"
@@ -429,7 +459,10 @@ def test_seatbelt_agent_keeps_the_runs_temporary_folder_between_commands(tmp_pat
     is the one DSH hands it, what one command writes there the next reads, the shared
     /tmp is not writable, and the folder stays when the command ends.
 
-    Mutation: give an agent's command a fresh folder → the second command finds nothing."""
+    macOS's own ``mktemp``, which ignores TMPDIR, still makes a folder.
+
+    Mutation: give an agent's command a fresh folder → the second command finds nothing;
+    drop ``mktemp_in`` from the profile → a bare ``mktemp -d`` is refused."""
     confinement = _built_run(tmp_path)
     tmp = run_confine.agent_environment(confinement.run)["TMPDIR"]
     runner, why = run_confine.shield("seatbelt", ROOT, confinement, confinement.run)
@@ -439,19 +472,23 @@ def test_seatbelt_agent_keeps_the_runs_temporary_folder_between_commands(tmp_pat
                  ["/bin/sh", "-c", f'echo "$TMPDIR"; echo kept > "$TMPDIR/note"; echo x > {shared} || echo refused'],
                  _env(TMPDIR=tmp))
     second = _run(runner, confinement.run, ["/bin/sh", "-c", 'cat "$TMPDIR/note"'], _env(TMPDIR=tmp))
+    made = _run(runner, confinement.run, ["/bin/sh", "-c", 'd="$(mktemp -d)" && echo x > "$d/x" && echo "$d"'],
+                _env(TMPDIR=tmp))
     shared.unlink(missing_ok=True)
     assert first.returncode == 0 and second.returncode == 0, first.stderr + second.stderr
     assert first.stdout.splitlines()[0] == tmp and first.stdout.splitlines()[-1] == "refused"
     assert second.stdout.strip() == "kept" and Path(tmp, "note").is_file()
+    assert made.returncode == 0, made.stderr
+    shutil.rmtree(made.stdout.strip(), ignore_errors=True)
 
 
 def test_seatbelt_cover_only_agent_can_write_tmp_and_os_tmpdir_and_run_uv_pytest(
         tmp_path, home, short, seatbelt_applies):
     """[S18] A design run's agent on macOS does not regress: under the cover-only arm, as
     `agent_cover` gives it for a hand-written mode's agent, its command still writes the
-    shared /tmp and DSH's temporary folder (TMPDIR here, outside its workspace) and runs
-    ``uv run pytest`` in its worktree, with uv's cache where `workspace.cache_environment`
-    puts it.
+    shared /tmp and DSH's temporary folder (``os.tmpdir()``, outside its workspace: TMPDIR
+    as DSH starts it), and the folder TMPDIR names inside it, and runs ``uv run pytest``
+    in its worktree, with uv's cache where `workspace.cache_environment` puts it.
 
     Mutation: give the cover-only arm the built arm's write set → the /tmp write fails."""
     uv = shutil.which("uv")
@@ -475,12 +512,70 @@ def test_seatbelt_cover_only_agent_can_write_tmp_and_os_tmpdir_and_run_uv_pytest
     env = _env(TMPDIR=str(dsh_tmp), UV_PYTHON=sys.executable, UV_PYTHON_DOWNLOADS="never", **caches)
     try:
         done = _run(runner, place, ["/bin/sh", "-c",
-                                    f'set -e; echo x > {shared}; echo x > "$TMPDIR/s18"; '
+                                    f'set -e; echo x > {shared}; echo x > {dsh_tmp / "s18"}; '
+                                    'echo x > "$TMPDIR/s18-own"; '
                                     f'"{uv}" run -q pytest -q -p no:cacheprovider'], env, timeout=600)
     finally:
         Path(shared).unlink(missing_ok=True)
     assert done.returncode == 0, done.stdout[-2000:] + done.stderr[-3000:]
     assert "1 passed" in done.stdout and (dsh_tmp / "s18").is_file()
+    assert [path.parent.parent for path in dsh_tmp.glob("*/s18-own")] == [dsh_tmp]
+
+
+def test_seatbelt_arm_cannot_read_a_dsh_home(tmp_path, home, monkeypatch, seatbelt_applies):
+    """[S19] Every DSH home is unreadable to an agent's shell, as on Linux (where it reads
+    empty): ``~/.dsh``, the home the run uses (``DSH_HOME`` wherever it is) and the model
+    home (``REFACTORY_MODEL_DSH_HOME``) -- for a built mode's agent (`shield`, from this
+    process's environment) and for a hand-written mode's (`agent_cover`, the homes the
+    call uses).
+
+    Mutation: drop DSH_HOME from `_named_by_environment` → the run's DSH home lists."""
+    homes = {"home": home / ".dsh", "run": tmp_path / "x" / "dsh-home", "model": tmp_path / "y" / "model-home"}
+    for found in homes.values():
+        (found / "profiles" / "graph").mkdir(parents=True)
+        (found / ".credentials.yaml").write_text("version: 1\nrefs: {}\n")
+    monkeypatch.setenv("DSH_HOME", str(homes["run"]))
+    monkeypatch.setenv("REFACTORY_MODEL_DSH_HOME", str(homes["model"]))
+    confinement = _built_run(tmp_path)
+    built, why = run_confine.shield("seatbelt", ROOT, confinement, confinement.run)
+    assert built is not None, why
+    place = tmp_path / "workspace"
+    place.mkdir()
+    cover = run_confine.agent_cover({"worker_backend": "dsh"}, ROOT, place, dsh_home=homes["run"])
+    specs = [f"{kind}:{path}" for found in homes.values()
+             for kind, path in (("list", found / "profiles"), ("read", found / ".credentials.yaml"))]
+    for runner, work in ((built, confinement.run), (cover, place)):
+        seen = _probe(tmp_path, runner, work, _env(), *specs)
+        assert set(seen.values()) == {"EPERM"}, seen
+
+
+def test_seatbelt_arm_is_stopped_with_the_group_dsh_stops(tmp_path, home, seatbelt_applies):
+    """[S20] DSH ends a command by signalling the runner's process group (TERM, then KILL
+    after its grace): the command, which ignores TERM here, is in that group and ends with
+    it, never left running where DSH no longer looks.
+
+    Mutation: start the command in a process group of its own (``set -m``) → it survives."""
+    confinement = _built_run(tmp_path)
+    runner, why = run_confine.shield("seatbelt", ROOT, confinement, confinement.run)
+    assert runner is not None, why
+    proc = subprocess.Popen(_argv(runner, confinement.run,
+                                  ["/bin/sh", "-c", "trap '' TERM; echo $$; while :; do sleep 1; done"]),
+                            cwd=str(confinement.run), env=_env(), stdout=subprocess.PIPE,
+                            stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, start_new_session=True)
+    try:
+        command = int(proc.stdout.readline())
+        os.killpg(proc.pid, signal.SIGTERM)
+        os.killpg(proc.pid, signal.SIGKILL)
+        proc.wait(timeout=30)
+        states = _gone(command)
+    finally:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+    if states[-1] and not states[-1].startswith("Z"):
+        os.kill(command, signal.SIGKILL)
+    assert not states[-1] or states[-1].startswith("Z"), f"the command outlived its group: {states}"
 
 
 # ── on any platform ───────────────────────────────────────────────────────────
@@ -510,22 +605,40 @@ def test_shield_profile_denies_every_credential_path_and_its_realpath(tmp_path, 
     writes = [line for line in runner[4].splitlines() if line.startswith("(allow file-write*")]
     assert tmp_rule not in writes[0]
     assert f'(subpath "{os.path.realpath(run_confine.agent_tmp(confinement.run))}")' in writes[0]
+    # macOS's own mktemp makes what it makes without a template in the account's
+    # temporary folder, whatever TMPDIR says: there, those names alone are writable.
+    if sys.platform == "darwin":
+        account = os.path.realpath(os.confstr(65537)).rstrip("/")
+        assert f'/{seatbelt.MKTEMP_NAME}(/|$)")' in writes[0] and account.split("/")[-2] in writes[0]
+        assert f'(subpath "{account}")' not in writes[0]
     only = run_confine.shield("seatbelt", ROOT, confinement, tmp_path / "place", cover_only=True)[0]
     assert only[9] == "asis" and only[8] == ""
-    assert tmp_rule in [line for line in only[4].splitlines() if line.startswith("(allow file-write*")][0]
+    only_writes = [line for line in only[4].splitlines() if line.startswith("(allow file-write*")][0]
+    assert tmp_rule in only_writes and seatbelt.MKTEMP_NAME not in only_writes
     assert _cover_line(only[4]) == cover
 
 
-def test_shield_profile_refuses_a_path_it_cannot_quote(tmp_path, home):
+def test_shield_profile_refuses_a_path_it_cannot_quote(tmp_path, home, monkeypatch):
     """[S12] A key path a profile cannot name (a quote in it) refuses the shield, with the
     reason: no key is ever left out of the cover.
 
-    Mutation: skip the paths `seatbelt.sbpl` refuses → a runner with that key readable."""
+    Mutation: skip the paths `seatbelt.sbpl` refuses → a runner with that key readable;
+    tell every macOS refusal to leave another sandbox → the advice here is wrong."""
     odd = tmp_path / 'keys "here"'
     odd.mkdir()
     confinement = _built_run(tmp_path)
     runner, why = run_confine.shield("seatbelt", ROOT, confinement, confinement.run, also_cover=(odd,))
     assert runner is None and "cannot name the path" in why and str(odd) in why
+    # A hand-written mode's agent whose DSH home is such a path is refused, told what helps.
+    monkeypatch.setattr(workspace, "_sandbox_runner", lambda root: ("seatbelt", ""))
+    place = tmp_path / "workspace"
+    place.mkdir()
+    with pytest.raises(run_confine.ConfinementRefused) as refused:
+        run_confine.agent_cover({"worker_backend": "dsh"}, ROOT, place, dsh_home=odd)
+    text = str(refused.value)
+    assert "cannot name the path" in text and "=".join(OPT_OUT) in text
+    if sys.platform == "darwin":
+        assert "move or rename it" in text and "another sandbox" not in text
 
 
 def test_a_profile_that_will_not_apply_is_a_shield_failure(tmp_path, home):
@@ -644,8 +757,9 @@ def test_seatbelt_probe_refuses_with_the_reason_when_sandbox_exec_cannot_apply(t
 def test_shield_profile_network_words(tmp_path, home, monkeypatch):
     """[S16] The network each arm gets: none closes every socket but unix ones in the run;
     NETWORK (here --network) opens outbound IP and the name service, never the host's
-    loopback, and binds nothing on IP; the cover-only arm adds no IP rule and closes unix
-    sockets in the shared temporary folders.
+    loopback, and binds nothing on IP; the cover-only arm adds no IP rule and closes every
+    unix socket but in the folder it works in, its own socket folder and the run, and the
+    name service: never DSH's temporary folder (``TMP``).
 
     Mutation: forget the ``localhost`` deny → NETWORK reaches the host's own services."""
     confinement = _built_run(tmp_path)
@@ -661,7 +775,11 @@ def test_shield_profile_network_words(tmp_path, home, monkeypatch):
     assert '(allow network-outbound (literal "/private/var/run/mDNSResponder"))' in lines
     assert not any("network-bind" in line and "remote ip" in line for line in lines)
     assert "(deny network*)" not in asis[4] and "(remote ip" not in asis[4]
-    assert '(deny network-outbound (subpath "/private/tmp") (subpath "/private/var/folders"))' in asis[4]
+    lines = asis[4].splitlines()
+    assert lines.index("(deny network-outbound (remote unix-socket))") < lines.index(
+        "(allow network-bind network-outbound (subpath (param \"WORK\")) (subpath (param \"SOCKETS\")) "
+        f"(subpath \"{os.path.realpath(confinement.run)}\"))")
+    assert not any("network" in line and '(param "TMP")' in line for line in lines)
     for profile in (none[4], outbound[4], asis[4]):
         assert profile.endswith(seatbelt.PROCESS_INFO_SELF + "(allow process-info* (target same-sandbox))\n"
                                 "(deny signal)\n" + seatbelt.SIGNAL_SAME_SANDBOX)

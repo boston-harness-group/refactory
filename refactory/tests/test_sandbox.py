@@ -1448,6 +1448,35 @@ def _working_in_on_macos(run: Path) -> list[int]:
     return found
 
 
+def test_a_recorded_process_is_told_apart_on_macos_without_starting_a_program(monkeypatch):
+    """An op behind the shield records itself (`activity.record_process`) so that what it
+    leaves is ended from outside (`activity.end_recorded`), which checks the process is
+    still the one recorded by when it started. Behind the shield's Seatbelt profile a
+    started ``ps`` cannot report it, so the record held no start and the outside check
+    skipped the op's group, leaving it running: macOS's start time is asked in process.
+
+    Mutation: ask ``ps`` again → no start time here, and the record cannot be matched."""
+    import subprocess
+
+    from refactory_dsh import activity
+
+    if sys.platform != "darwin":
+        pytest.skip("libproc is macOS's; Linux reads /proc/<pid>/stat")
+
+    def no_program(*args: Any, **kwargs: Any) -> Any:
+        raise OSError("no program may be started here")
+
+    monkeypatch.setattr(activity.subprocess, "run", no_program)
+    child = subprocess.Popen([sys.executable, "-c", "import sys; sys.stdin.read()"],
+                             stdin=subprocess.PIPE)
+    try:
+        own, other = activity.start_time(os.getpid()), activity.start_time(child.pid)
+        assert own is not None and other is not None and own != other
+        assert activity.start_time(os.getpid()) == own
+    finally:
+        child.communicate(b"")
+
+
 @pytest.mark.parametrize("runtime", ["spine", "walker"])
 def test_a_smoke_whose_op_goes_quiet_is_stopped_and_leaves_no_op_running(
         tmp_path, graph_profile_home, runtime):

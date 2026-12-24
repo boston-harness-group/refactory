@@ -506,7 +506,7 @@ def refusal(name: str, why: str) -> str:
     from refactory_dsh.run_confine import _remedy
 
     return (f"refactory did not load {name}: a model wrote its code, and nothing on this machine "
-            f"can keep that code away from your keys ({why}). {_remedy('try again')}; or set "
+            f"can keep that code away from your keys ({why}). {_remedy(why, 'try again')}; or set "
             f"{UNCONFINED_OPT_IN[0]}={UNCONFINED_OPT_IN[1]} to load and run it with your "
             "account's full access")
 

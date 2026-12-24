@@ -156,6 +156,28 @@ def look_interval(limit_s: float, floor_s: float) -> float:
 
 # ── the node commands a run started ─────────────────────────────────────────
 
+def _darwin_start_time(pid: int) -> str | None:
+    """When process ``pid`` started, from macOS's ``proc_pidinfo`` (``PROC_PIDTBSDINFO``:
+    ``struct proc_bsdinfo``, whose start time is its seconds and microseconds at bytes
+    120 and 128), or None when it cannot be asked of this process."""
+    import ctypes
+    import struct
+
+    try:
+        lib = ctypes.CDLL("/usr/lib/libproc.dylib")
+        lib.proc_pidinfo.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_uint64, ctypes.c_void_p,
+                                     ctypes.c_int]
+        info = ctypes.create_string_buffer(136)
+        if lib.proc_pidinfo(int(pid), 3, 0, info, 136) != 136:
+            return None
+    except (OSError, AttributeError, ValueError, OverflowError):
+        return None
+    if struct.unpack_from("I", info.raw, 12)[0] != int(pid):
+        return None
+    seconds, microseconds = struct.unpack_from("QQ", info.raw, 120)
+    return f"{seconds}.{microseconds:06d}"
+
+
 def start_time(pid: int) -> str | None:
     """When process ``pid`` started, as the system reports it, or None when it is gone.
 
@@ -167,6 +189,13 @@ def start_time(pid: int) -> str | None:
             return None
         fields = raw.rsplit(")", 1)[-1].split()
         return fields[19] if len(fields) > 19 else None
+    if sys.platform == "darwin":
+        # Asked of the system in this process (libproc), not of ``ps``: the same answer
+        # behind the shield's Seatbelt profile, which shows a process only itself and what
+        # it started, as outside it, and no program started for it.
+        started = _darwin_start_time(pid)
+        if started is not None:
+            return started
     try:
         out = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], capture_output=True,
                              text=True, timeout=5, check=False)

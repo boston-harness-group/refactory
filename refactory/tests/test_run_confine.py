@@ -633,7 +633,7 @@ def test_an_agents_shell_cannot_list_or_read_a_dsh_home(runtime, built, tmp_path
     if sys.platform == "darwin":
         pytest.skip("an empty folder over each home is bubblewrap's and Landlock's (Linux); Seatbelt "
                     "refuses a covered folder instead, held under real sandbox-exec by "
-                    "test_seatbelt_shield (S1, S2, S8)")
+                    "test_seatbelt_shield (S19: every DSH home, for both kinds of agent; S1, S2)")
     if not sys.platform.startswith("linux") or not _machine_shields:
         pytest.skip("needs bubblewrap or DSH's Landlock launcher on Linux")
     monkeypatch.delenv(OPT_OUT[0], raising=False)
@@ -917,8 +917,11 @@ def test_a_socket_reached_through_an_absolute_symlink_is_covered(tmp_path, monke
          + _why_no_runner())
     if NODE is None:
         pytest.skip("no node to drive DSH's sandbox provider")
-    # Outside /tmp (each command gets a /tmp of its own) and short enough for a socket path.
-    base = Path(tempfile.mkdtemp(dir=ROOT, prefix=".sock-"))
+    # Outside /tmp (each command gets a /tmp of its own under bubblewrap) and short enough
+    # for a socket path; on macOS, whose /tmp is not the command's own, and whose socket
+    # paths hold 104 bytes, in the shared /tmp.
+    base = Path(tempfile.mkdtemp(dir=ROOT if sys.platform.startswith("linux") else "/tmp",
+                                 prefix=".sock-")).resolve()
     request_cleanup.append(base)
     (base / "real").mkdir()
     server = socket.socket(socket.AF_UNIX)
@@ -1375,10 +1378,7 @@ def test_a_confined_agents_temporary_folder_is_one_it_can_write(tmp_path, monkey
     tmp = run / ".agent" / "tmp"
     assert call.env["TMPDIR"] == call.env["TMP"] == call.env["TEMP"] == str(tmp) and tmp.is_dir()
     (run / "test_tmp.py").write_text("def test_it(tmp_path):\n    (tmp_path / 'x').write_text('x')\n")
-    # macOS's mktemp makes a bare ``mktemp -d`` in the account's own temporary folder
-    # (``_CS_DARWIN_USER_TEMP_DIR``), whatever TMPDIR says: there it is given TMPDIR's.
-    made = 'mktemp -d' if sys.platform.startswith("linux") else 'mktemp -d "$TMPDIR/tmp.XXXXXX"'
-    commands = [f'd="$({made})" && echo x > "$d/x" && echo "made $d"',
+    commands = ['d="$(mktemp -d)" && echo x > "$d/x" && echo "made $d"',
                 'python3 -c "import tempfile, pathlib; d = tempfile.mkdtemp(); '
                 'pathlib.Path(d, \'x\').write_text(\'x\'); print(\'made\', d)"',
                 # What it was handed before: inside the folder that is read only to it.
@@ -1394,7 +1394,15 @@ def test_a_confined_agents_temporary_folder_is_one_it_can_write(tmp_path, monkey
     for result in results[:-1]:
         assert result["status"] == 0, result
         assert "Read-only" not in result["stderr"] and "denied" not in result["stderr"], result
-    assert f"made {tmp}" in results[0]["stdout"] and f"made {tmp}" in results[1]["stdout"]
+    assert f"made {tmp}" in results[1]["stdout"]
+    if sys.platform.startswith("linux"):
+        assert f"made {tmp}" in results[0]["stdout"]
+    else:
+        # macOS's own mktemp makes it in the account's temporary folder whatever TMPDIR
+        # says (``_CS_DARWIN_USER_TEMP_DIR``), and there the shield lets it.
+        made = Path(results[0]["stdout"].split("made ", 1)[1].strip())
+        assert made.resolve().parent == Path(os.confstr(65537)).resolve() and (made / "x").is_file()
+        shutil.rmtree(made, ignore_errors=True)
     if arm == "as-this-machine" and kind in ("bwrap", "seatbelt"):
         assert results[-1]["status"] != 0, "the run's .refactory stays read only to the agent"
 

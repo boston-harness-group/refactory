@@ -435,8 +435,9 @@ def prepare(workdir: Path, node: str, declaration: Any, *, knobs: dict[str, Any]
     if not confine and _needs_confinement(route) and not _opted_in(UNCONFINED_OPT_IN):
         # Its shell would run with full access to the person's files and DSH home while the
         # prompt asks it to install and run things: refused, unless the person chose that.
-        remedy = ("run refactory outside the sandbox that keeps macOS's Seatbelt (sandbox-exec) "
-                  "from applying" if sys.platform == "darwin"
+        from refactory_dsh.run_confine import _remedy
+
+        remedy = (_remedy(unconfined) if sys.platform == "darwin"
                   else "Install bubblewrap, or run where Landlock is enabled")
         raise WorkspaceError(
             f"agent node {node!r} works in a workspace with a shell, and nothing on this machine "

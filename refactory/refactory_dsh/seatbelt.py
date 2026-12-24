@@ -9,8 +9,9 @@ way (`sbpl`), keep other processes out the same way (`PROCESS_INFO_SELF`,
 `SIGNAL_SAME_SANDBOX`) and run the same program (`SANDBOX_EXEC`).
 
 The shield's profile is written here, once, in Python; `run_shield.sh` only applies the
-text it is given, with the folder the command works in (``WORK``) and its temporary folder
-(``TMP``) as parameters, so the text is the same for every command of an agent.
+text it is given, with the folder the command works in (``WORK``), its temporary folder
+(``TMP``) and the folder its own unix sockets go in (``SOCKETS``) as parameters, so the
+text is the same for every command of an agent.
 """
 
 from __future__ import annotations
@@ -33,12 +34,11 @@ SIGNAL_SAME_SANDBOX = "(allow signal (target same-sandbox))\n"
 #: The network words `run_shield.sh` takes: no network but unix sockets in the run;
 #: outbound IP but never the host's loopback; or the host's network as DSH leaves it.
 NETWORKS = ("none", "outbound", "asis")
-#: Where the cover-only arm (``asis``) keeps unix sockets closed: the shared temporary
-#: folders, where ssh-agent's (launchd's ``com.apple.launchd.*``), tmux's and other
-#: programs' sockets live. The command's own folders are opened again.
-SHARED_SOCKET_FOLDERS = ("/private/tmp", "/private/var/folders")
-#: macOS's name service socket: names resolve for a command with outbound network.
+#: macOS's name service socket: names resolve for a command with the network.
 NAME_SERVICE = "/private/var/run/mDNSResponder"
+#: The name macOS's own ``mktemp`` gives what it makes without a template: in the
+#: account's temporary folder (``_CS_DARWIN_USER_TEMP_DIR``), whatever TMPDIR says.
+MKTEMP_NAME = "tmp[.][A-Za-z0-9]+"
 
 
 class SeatbeltError(RuntimeError):
@@ -84,19 +84,30 @@ def _folders(paths: Iterable[str]) -> list[str]:
     return list(dict.fromkeys(f"(subpath {sbpl(os.path.realpath(path))})" for path in paths if path))
 
 
+def _regex_path(path: str) -> str:
+    """``path`` as the start of a Seatbelt regex: each character a regex treats as special
+    in a bracket of its own; a path a regex cannot hold plainly is refused."""
+    sbpl(path)
+    if any(ch in path for ch in "[]^"):
+        raise SeatbeltError(f"the sandbox cannot name the path {path!r}")
+    return "".join(ch if ch.isalnum() or ch in "/_-" else f"[{ch}]" for ch in path)
+
+
 def shield_profile(*, cover: Iterable[str], kept: Iterable[str], writes: Iterable[str],
-                   network: str, sockets: Iterable[str]) -> str:
+                   network: str, sockets: Iterable[str], mktemp_in: str = "") -> str:
     """The shield's profile (`run_shield.sh`'s ``seatbelt`` arm): allow by default, then,
     each later rule winning over an earlier one:
 
     - writes only to ``/dev/null``, the terminal, the command's own descriptors, the folder
-      it works in (``WORK``), its temporary folder (``TMP``) and ``writes``;
+      it works in (``WORK``), its temporary folder (``TMP``) and ``writes``; and, in
+      ``mktemp_in`` (the account's temporary folder), what macOS's ``mktemp`` makes there
+      without a template (`MKTEMP_NAME`), which it makes nowhere else;
     - none to ``kept`` (the run's records);
-    - by ``network``: ``none``, no network but unix sockets in ``WORK``, ``TMP`` and
-      ``sockets``; ``outbound``, the same and outbound IP, but never the host's loopback
-      (``localhost``) and nothing bound or accepted on IP; ``asis``, IP as DSH leaves it and
-      no unix socket in the shared temporary folders (`SHARED_SOCKET_FOLDERS`) but in
-      ``WORK``, ``TMP`` and ``sockets``;
+    - unix sockets only in ``WORK``, the folder the command keeps its own in (``SOCKETS``)
+      and ``sockets``, by ``network``: ``none``, and no other network; ``outbound``, the
+      same and outbound IP and the name service, but never the host's loopback
+      (``localhost``) and nothing bound or accepted on IP; ``asis``, the same and IP as
+      DSH leaves it;
     - no read, write or socket connection of anything in ``cover`` (the person's
       credentials and the socket files), by the name given and by where it leads;
     - no other process's information and no signal but to what the command started.
@@ -105,9 +116,10 @@ def shield_profile(*, cover: Iterable[str], kept: Iterable[str], writes: Iterabl
     than one of them left open."""
     if network not in NETWORKS:
         raise SeatbeltError(f"unknown network {network!r}")
-    own = '(subpath (param "WORK")) (subpath (param "TMP"))'
-    writable = " ".join([own, *_folders(writes)])
-    reachable = " ".join([own, *_folders(sockets)])
+    writable = " ".join(['(subpath (param "WORK")) (subpath (param "TMP"))', *_folders(writes)])
+    if mktemp_in:
+        writable += f' (regex #"^{_regex_path(os.path.realpath(mktemp_in).rstrip("/"))}/{MKTEMP_NAME}(/|$)")'
+    reachable = " ".join(['(subpath (param "WORK")) (subpath (param "SOCKETS"))', *_folders(sockets)])
     lines = ["(version 1)", "(allow default)",
              "(deny file-write*)",
              f'(allow file-write* (literal "/dev/null") (literal "/dev/tty") (regex #"^/dev/fd/") {writable})']
@@ -115,9 +127,12 @@ def shield_profile(*, cover: Iterable[str], kept: Iterable[str], writes: Iterabl
     if held:
         lines.append(f"(deny file-write* {' '.join(held)})")
     if network == "asis":
-        shared = " ".join(f"(subpath {sbpl(path)})" for path in SHARED_SOCKET_FOLDERS)
-        lines += [f"(deny network-outbound {shared})",
-                  f"(allow network-bind network-outbound {reachable})"]
+        # The host's IP network stays as DSH leaves it; unix sockets do not: every one
+        # outside the command's own folders is closed (another program's in the shared
+        # temporary folders, a docker or ssh-agent socket anywhere), but the name service.
+        lines += ["(deny network-outbound (remote unix-socket))",
+                  f"(allow network-bind network-outbound {reachable})",
+                  f"(allow network-outbound (literal {sbpl(NAME_SERVICE)}))"]
     else:
         lines += ["(deny network*)",
                   f"(allow network-bind network-outbound {reachable})"]
@@ -145,7 +160,7 @@ def probe() -> tuple[bool, str]:
         try:
             profile = shield_profile(cover=(), kept=(), writes=(), network="outbound", sockets=())
             done = subprocess.run([SANDBOX_EXEC, "-D", f"WORK={real}", "-D", f"TMP={real}",
-                                   "-p", profile, "/usr/bin/true"],
+                                   "-D", f"SOCKETS={real}", "-p", profile, "/usr/bin/true"],
                                   capture_output=True, text=True, timeout=10)
         except (OSError, subprocess.SubprocessError) as exc:
             return False, f"sandbox-exec cannot apply a profile here: {exc}"

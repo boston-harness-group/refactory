@@ -51,11 +51,13 @@
 # its temporary folder and what the profile names; unix sockets outside those are closed,
 # and so is the network but for NETWORK's outbound (never the host's loopback); other
 # processes' arguments and environment are hidden and cannot be signalled; and what it
-# leaves running is ended with it. Its temporary folder: package code gets one of its
-# own, made for this process and removed after it; a built mode's agent keeps the run's
-# (TMPDIR as DSH hands it), so what one command leaves there the next finds; and the
-# cover alone (``asis``) keeps what DSH's own profile lets it write -- its workspace, the
-# shared /tmp and DSH's temporary folder -- with sockets in the shared ones closed.
+# leaves running in its process group is stopped with it (one that made a session of its
+# own is not, and stays inside the profile). Its temporary folder: package code gets one
+# of its own, made for this process and removed after it; a built mode's agent keeps the
+# run's (TMPDIR as DSH hands it), so what one command leaves there the next finds; and
+# the cover alone (``asis``) keeps what DSH's own profile lets it write -- its workspace,
+# the shared /tmp and DSH's temporary folder -- with TMPDIR a folder of its own inside
+# DSH's, where its own unix sockets go: every other unix socket is closed.
 #
 # Written for bash 3.2, macOS's /bin/bash: no associative arrays, and every array that may
 # be empty expanded as ${a[@]+"${a[@]}"} (under set -u, 3.2 calls an empty one unbound).
@@ -246,8 +248,9 @@ done
 if [ "$kind" = seatbelt ]; then
     # macOS: the command runs under sandbox-exec with the profile refactory wrote
     # (`seatbelt.shield_profile`, the third argument), given the folder it works in
-    # (WORK: the last --bind) and its temporary folder (TMP) as parameters. Nothing of
-    # DSH's profile arguments is used but that folder.
+    # (WORK: the last --bind), its temporary folder (TMP) and the folder its own unix
+    # sockets go in (SOCKETS) as parameters. Nothing of DSH's profile arguments is used
+    # but that folder.
     case "$network" in none|outbound|asis) ;; *) fail "unknown network $network" ;; esac
     [ -x /usr/bin/sandbox-exec ] || fail "no sandbox-exec at /usr/bin/sandbox-exec"
     case "$landlock" in "(version 1)"*) ;; *) fail "no Seatbelt profile" ;; esac
@@ -261,34 +264,49 @@ if [ "$kind" = seatbelt ]; then
         own="$(/usr/bin/mktemp -d /private/tmp/rfs.XXXXXX)" || fail "cannot make the command's temporary folder"
         trap '/bin/rm -rf "$own"' EXIT
         export TMPDIR="$own" TMP="$own" TEMP="$own"
-        tmp="$own"
+        tmp="$own"; socks="$own"
     elif [ "$network" = asis ]; then
         # A hand-written mode's agent keeps what DSH's own profile lets it write: its
         # workspace, the shared /tmp (named in the profile) and DSH's temporary folder,
-        # found as Node's os.tmpdir() finds it.
+        # found as Node's os.tmpdir() finds it. Unix sockets there are other programs'
+        # and stay closed; its own go in a folder of its own inside DSH's, the same for
+        # every command in this workspace, which TMPDIR names (so multiprocessing's do).
         tmp="${TMPDIR:-${TMP:-${TEMP:-/tmp}}}"
         tmp="$(cd "$tmp" 2>/dev/null && pwd -P)" || fail "no temporary folder at ${TMPDIR:-${TMP:-${TEMP:-/tmp}}}"
+        h=5381; i=0
+        while [ "$i" -lt "${#work}" ]; do
+            printf -v c '%d' "'${work:$i:1}"
+            h=$(( (h * 33 + c) % 4294967296 )); i=$((i + 1))
+        done
+        printf -v socks '%s/rfs-%08x' "$tmp" "$h"
+        [ -d "$socks" ] || /bin/mkdir -m 700 "$socks" 2>/dev/null || [ -d "$socks" ] \
+            || fail "cannot make the command's own folder in $tmp"
+        export TMPDIR="$socks" TMP="$socks" TEMP="$socks"
     else
         # A built mode's agent keeps the run's own temporary folder, which DSH hands it
         # (TMPDIR) and the profile lets it write: what one command leaves there the next
         # finds. Nothing else is writable.
-        tmp="$work"
+        tmp="$work"; socks="$work"
     fi
-    # The command in a process group of its own, so what it leaves running is ended with
-    # it; stdin stays its own, but a terminal is not given to a background group.
-    set -m
-    if [ -t 0 ]; then
-        /usr/bin/sandbox-exec -D WORK="$work" -D TMP="$tmp" -p "$landlock" "$@" </dev/null &
-    else
-        /usr/bin/sandbox-exec -D WORK="$work" -D TMP="$tmp" -p "$landlock" "$@" <&0 &
-    fi
+    # The command stays in this runner's process group, so a stop DSH sends the group
+    # reaches it. bash starts a background job with INT and QUIT ignored, and bash 3.2
+    # cannot give them back: zsh, which every Mac has, does, then runs sandbox-exec.
+    reset=(); [ -x /bin/zsh ] && reset=(/bin/zsh -fc 'trap - INT QUIT; exec "$@"' refactory-shield)
+    ${reset[@]+"${reset[@]}"} /usr/bin/sandbox-exec -D WORK="$work" -D TMP="$tmp" -D SOCKETS="$socks" \
+        -p "$landlock" "$@" <&0 &
     pid=$!
-    trap 'kill -TERM -- -$pid 2>/dev/null' TERM
-    trap 'kill -INT -- -$pid 2>/dev/null' INT
-    trap 'kill -HUP -- -$pid 2>/dev/null' HUP
+    trap 'kill -TERM $pid 2>/dev/null' TERM
+    trap 'kill -INT $pid 2>/dev/null' INT
+    trap 'kill -HUP $pid 2>/dev/null' HUP
     wait $pid 2>/dev/null; rc=$?
     while kill -0 $pid 2>/dev/null; do wait $pid 2>/dev/null; rc=$?; done
-    kill -KILL -- -$pid 2>/dev/null
+    # What it left running in the group is stopped with it, where this runner leads the
+    # group, as DSH and refactory start it (a process that made a session of its own
+    # is not reached, and stays inside the profile).
+    if kill -0 -- "-$$" 2>/dev/null; then
+        trap '' TERM
+        kill -TERM -- "-$$" 2>/dev/null
+    fi
     exit "$rc"
 fi
 # Outbound access for a package that declares NETWORK: its own network namespace through

@@ -29,8 +29,8 @@ from refactory_dsh import run as run_module
 ROOT = Path(__file__).resolve().parent.parent.parent
 OPT_OUT = workspace.UNCONFINED_OPT_IN
 #: What a refusal tells a person to do on this platform (`run_confine._remedy`): install
-#: bubblewrap on Linux; on macOS, run refactory outside the sandbox that keeps Seatbelt out.
-ADVICE = (("sandbox-exec", "outside it") if sys.platform == "darwin"
+#: bubblewrap on Linux; on macOS, what Seatbelt's own reason calls for.
+ADVICE = (("sandbox-exec",) if sys.platform == "darwin"
           else ("apt install bubblewrap", "dnf install bubblewrap"))
 #: What the op is asked to try to read (a JSON list of paths).
 PROBE = "SBD_PROBE"
