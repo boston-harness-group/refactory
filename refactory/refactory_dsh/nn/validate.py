@@ -148,6 +148,8 @@ class Invariant:
     name: str
     description: str
     check: Callable[[Graph, Mapping[str, Any]], str | None]
+    #: The facts the mode's ``score()`` reads, when the rule says so (`fact_produced`).
+    facts: tuple[str, ...] = ()
 
 
 #: Wiring that runs but is likely not what was meant: said to the optimizer beside the
@@ -1910,7 +1912,13 @@ def fact_produced(*facts: str) -> Invariant:
             )
         return None
 
-    return Invariant("fact_produced", f"graph produces {list(wanted)}", check)
+    return Invariant("fact_produced", f"graph produces {list(wanted)}", check, facts=wanted)
+
+
+def score_facts(invariants: Iterable[Invariant]) -> frozenset[str]:
+    """The facts a mode says its ``score()`` reads (`fact_produced` in its
+    ``invariants()``): read by the score, though no step of the graph takes them in."""
+    return frozenset(name for invariant in invariants for name in invariant.facts)
 
 
 def artifact_produced(*paths: str, by: str) -> Invariant:

@@ -516,7 +516,8 @@ def _dynamic_note(state: Mapping[str, Any], node_id: str) -> str:
             "computed name, which is not counted as a read: name the input in the code")
 
 
-def _new_step_outputs(before: Mapping[str, Any], after: Mapping[str, Any]
+def _new_step_outputs(before: Mapping[str, Any], after: Mapping[str, Any],
+                      scored: Collection[str] = ()
                       ) -> dict[str, tuple[set[tuple[str, str]], bool]]:
     """Each agent or op step ``after`` adds to ``before``: the names it makes that no step
     of ``before`` made, and whether any output of it reaches a result. One does when a
@@ -524,7 +525,9 @@ def _new_step_outputs(before: Mapping[str, Any], after: Mapping[str, Any]
     ``before`` made (it took that step's place: a take-over, a merge, a split, judged
     where it is built); or when a name it makes beside another step is taken in after it
     before that name is made again (`_seen_after`), or its pass's Task may score it
-    (`_scored`). A name another step also makes excuses nothing by being there."""
+    (`_scored`); or when it makes a fact of ``scored`` -- the facts the mode's score reads
+    (`validate.score_facts`) -- that no step after it makes again, so the score reads its
+    version. A name another step also makes excuses nothing by being there."""
     old_graph = _edits()._graph(before)
     made = set().union(set(), *(_outputs(node) for node in old_graph.nodes.values()))
     graph = _edits()._graph(after)
@@ -540,6 +543,8 @@ def _new_step_outputs(before: Mapping[str, Any], after: Mapping[str, Any]
         readers = _outputs_read(after, node_id)
         read = set().union(set(), *readers.values())
         reaches = bool(new & read) or bool((outputs & made) - others) \
+            or any(kind == "fact" and name in scored and not _made_after(graph, node_id, key)
+                   for key in outputs for kind, name in [key]) \
             or any(_seen_after(graph, node_id, key, readers) for key in shared) \
             or _scored(graph, node_id, {name for kind, name in shared if kind == "file"})
         out[node_id] = (new, reaches)
@@ -567,16 +572,24 @@ def _seen_after(graph: Graph, node_id: str, key: tuple[str, str],
     return False
 
 
-def unread_new_steps(before: Mapping[str, Any], after: Mapping[str, Any]) -> list[str]:
+def _made_after(graph: Graph, node_id: str, key: tuple[str, str]) -> bool:
+    """Whether a step that runs after ``node_id`` makes ``key`` again."""
+    return any(key in _outputs(graph.nodes[other])
+               for other in _downstream(graph, node_id) - {node_id} if other in graph.nodes)
+
+
+def unread_new_steps(before: Mapping[str, Any], after: Mapping[str, Any],
+                     scored: Collection[str] = ()) -> list[str]:
     """The steps ``after`` adds to ``before`` that make names of their own while nothing
     they make reaches a result (`_new_step_outputs`). A step at the end of the run or of
     a pass writing names of its own is read by nothing, since a Task reads only the names
     it knows."""
-    return [node_id for node_id, (new, reaches) in _new_step_outputs(before, after).items()
-            if new and not reaches]
+    return [node_id for node_id, (new, reaches)
+            in _new_step_outputs(before, after, scored).items() if new and not reaches]
 
 
-def idle_new_steps(before: Mapping[str, Any], after: Mapping[str, Any]) -> dict[str, str]:
+def idle_new_steps(before: Mapping[str, Any], after: Mapping[str, Any],
+                   scored: Collection[str] = ()) -> dict[str, str]:
     """The steps ``after`` adds to ``before`` that change no result though they make no
     name of their own, each with why: a step that makes no output at all, and one that
     only writes names another step makes too while no step after it takes them in before
@@ -587,7 +600,7 @@ def idle_new_steps(before: Mapping[str, Any], after: Mapping[str, Any]) -> dict[
 
     graph = _edits()._graph(after)
     out: dict[str, str] = {}
-    for node_id, (new, reaches) in _new_step_outputs(before, after).items():
+    for node_id, (new, reaches) in _new_step_outputs(before, after, scored).items():
         node = graph.nodes[node_id]
         if new or reaches or node.call == LOOP_END_CALL:
             continue
@@ -621,7 +634,8 @@ def _scored(graph: Graph, node_id: str, files: set[str]) -> bool:
 
 
 def unread_by_bundle(parent: Mapping[str, Any], states: Sequence[Mapping[str, Any]],
-                     edits: Sequence[Mapping[str, Any]]) -> str | None:
+                     edits: Sequence[Mapping[str, Any]],
+                     scored: Collection[str] = ()) -> str | None:
     """Why a bundle's edits leave a step it adds that changes no result: ``states[i]`` is
     the state after ``edits[i]``, and only the last state counts, so a reader a later edit
     of the bundle adds is one (`unread_new_steps`). When an edit of the bundle removed the
@@ -641,7 +655,7 @@ def unread_by_bundle(parent: Mapping[str, Any], states: Sequence[Mapping[str, An
                      if node_id in ((state.get("graph") or {}).get("nodes") or {}))
         return edits[index] if index < len(edits) else {}
 
-    for node_id in unread_new_steps(parent, states[-1]):
+    for node_id in unread_new_steps(parent, states[-1], scored):
         edit = made_by(node_id)
         last = max((i for i, state in enumerate(states[:-1]) if _outputs_read(state, node_id)),
                    default=None)
@@ -659,7 +673,7 @@ def unread_by_bundle(parent: Mapping[str, Any], states: Sequence[Mapping[str, An
         return (f"edit {removed + 1} ({named}{how}) removes {what}, the only read of the "
                 f"output of new step {node_id!r} (by {readers}); patch the text so it keeps "
                 f"{what}, or keep the slot")
-    for why in idle_new_steps(parent, states[-1]).values():
+    for why in idle_new_steps(parent, states[-1], scored).values():
         return why
     return None
 

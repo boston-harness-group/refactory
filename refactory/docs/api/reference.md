@@ -29,7 +29,7 @@ The mode library: the ``nn`` of the harness world.
 | class | `Edge` | `(source: 'str', target: 'str', condition: 'str \| None' = None) -> None` |
 | constant | `GATE` | `` |
 | class | `Graph` | `(*, auto_start: 'bool' = True) -> 'None'` |
-| class | `Invariant` | `(name: 'str', description: 'str', check: 'Callable[[Graph, Mapping[str, Any]], str \| None]') -> None` |
+| class | `Invariant` | `(name: 'str', description: 'str', check: 'Callable[[Graph, Mapping[str, Any]], str \| None]', facts: 'tuple[str, ...]' = ()) -> None` |
 | class | `Knob` | `(default: 'Any', kind: 'str' = 'float', lo: 'float \| None' = None, hi: 'float \| None' = None, enum: 'tuple[Any, ...]' = (), values: 'tuple[str, ...]' = (), frozen: 'bool' = False, description: 'str' = '', required: 'bool' = False) -> None` |
 | class | `Memory` | `(namespace: 'str', kind: 'str' = 'log', retention: 'str' = 'run', description: 'str' = '') -> None` |
 | class | `Mode` | `(state: 'dict[str, Any] \| None' = None, *, knobs: 'dict[str, Any] \| None' = None) -> 'None'` |
@@ -244,7 +244,7 @@ The validator: what makes architecture-in-the-state safe.
 
 | kind | name | signature |
 |---|---|---|
-| class | `Invariant` | `(name: 'str', description: 'str', check: 'Callable[[Graph, Mapping[str, Any]], str \| None]') -> None` |
+| class | `Invariant` | `(name: 'str', description: 'str', check: 'Callable[[Graph, Mapping[str, Any]], str \| None]', facts: 'tuple[str, ...]' = ()) -> None` |
 | class | `Issue` | `(code: 'str', message: 'str', node: 'str \| None' = None, knob: 'str \| None' = None) -> None` |
 | function | `agent_input_issues` | `(graph: 'Graph', knob_values: 'Mapping[str, Any]', *, resolve_calls: 'bool' = True, baseline: 'tuple[Graph, Mapping[str, Any]] \| None' = None) -> 'list[Issue]'` |
 | function | `answer_label_issues` | `(graph: 'Graph') -> 'list[Issue]'` |
@@ -275,6 +275,7 @@ The validator: what makes architecture-in-the-state safe.
 | function | `required_slots` | `(template: 'str') -> 'set[str]'` |
 | function | `role_read_issues` | `(graph: 'Graph') -> 'list[Issue]'` |
 | function | `rules_text` | `() -> 'str'` |
+| function | `score_facts` | `(invariants: 'Iterable[Invariant]') -> 'frozenset[str]'` |
 | function | `template_facts` | `(node: 'Node', knob_values: 'Mapping[str, Any]') -> 'set[str]'` |
 | function | `template_names` | `(template: 'str') -> 'set[str]'` |
 | function | `unfilled_slot_issues` | `(graph: 'Graph', knob_values: 'Mapping[str, Any]', *, baseline: 'tuple[Graph, Mapping[str, Any]] \| None' = None, resolve_calls: 'bool' = True) -> 'list[Issue]'` |
@@ -315,6 +316,7 @@ The validator: what makes architecture-in-the-state safe.
 - **`required_slots`** — The ``{{name}}`` slots a template needs filled: all of them, except a slot inside
 - **`role_read_issues`** — V21: an op or gate that finds its files by role (`nn.declared_files`) and could not
 - **`rules_text`** — The rules, as the optimizer prompt shows them (without `INTERNAL_RULES`).
+- **`score_facts`** — The facts a mode says its ``score()`` reads (`fact_produced` in its
 - **`template_facts`** — The run facts an agent's prompts fill in: their ``{{name}}`` slots, less the knobs
 - **`template_names`** — Every run value a template reads when rendered: its ``{{name}}`` slots and the
 - **`unfilled_slot_issues`** — V20: a ``{{name}}`` slot an edit leaves where nothing fills it.

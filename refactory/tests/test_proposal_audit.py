@@ -1160,6 +1160,63 @@ def test_a_file_opened_through_a_name_or_an_opening_call_is_read(code):
                                           "    return {}", "file")
 
 
+def _score_fact_cases() -> list[tuple[str, str, str]]:
+    return [("counting_pack", "finish", "closeness"), ("circle_packing", "exit", "best_score")]
+
+
+@pytest.mark.parametrize("form", ["insert_after", "add_node", "insert"])
+@pytest.mark.parametrize("package,last,fact", _score_fact_cases())
+def test_a_step_rewriting_a_fact_the_score_reads_is_accepted(package, last, fact, form):
+    """A fact the mode declares its score reads (`nn.fact_produced` in `invariants()`) is
+    read, though by no step: a step after the run's last step that rewrites it changes
+    the result. Without the mode's declaration the same step is refused."""
+    from refactory_dsh.optim import Optimizer
+
+    if package == "counting_pack":
+        from refactory_packages.counting_pack.mode import RandomWalk as Mode
+    else:
+        from refactory_packages.circle_packing.mode import CirclePacking as Mode
+    mode = Mode()
+    assert any(fact in invariant.facts for invariant in mode.invariants())
+    seed_state = mode.state_dict()
+    code = f"def main(inp):\n    return {{'facts': {{{fact!r}: inp['facts'][{fact!r}]}}}}\n"
+    node = {"id": "post", "kind": "op", "call": "refactory_dsh.snippet:run", "inputs": [fact],
+            "produces": [fact], "code": code}
+    edit = {"insert_after": {"op": "insert_after", "target": last, "node": node},
+            "add_node": {"op": "add_node", "position": {"after": last}, "node": node},
+            "insert": {"op": "insert", "after": last, "kind": "code", "id": "post", "text": code,
+                       "produces": [fact], "sees": [fact]}}[form]
+
+    def attempt(invariants: tuple) -> Candidate | list[str]:
+        return Optimizer().attempt(Proposal(edit=edit), Candidate.from_state(seed_state),
+                                   invariants, False, (), seed_state=seed_state, record=False)
+
+    accepted = attempt(mode.invariants())
+    assert isinstance(accepted, Candidate), accepted
+    assert "post" in accepted.state["graph"]["nodes"]
+    undeclared = attempt(())
+    assert isinstance(undeclared, list) and any(
+        r.startswith("E-unread") and fact in r for r in undeclared), undeclared
+
+
+def test_a_score_fact_made_again_after_the_new_step_does_not_excuse_it():
+    """The score reads the last version of its fact: a step that rewrites it before the
+    step that makes it again changes nothing."""
+    from refactory_dsh.optim import Optimizer
+    from refactory_packages.counting_pack.mode import RandomWalk
+
+    mode = RandomWalk()
+    seed_state = mode.state_dict()
+    node = {"id": "early", "kind": "op", "call": "refactory_dsh.snippet:run",
+            "produces": ["closeness"],
+            "code": "def main(inp):\n    return {'facts': {'closeness': 0}}\n"}
+    out = Optimizer().attempt(
+        Proposal(edit={"op": "insert_before", "target": "finish", "node": node}),
+        Candidate.from_state(seed_state), mode.invariants(), False, (),
+        seed_state=seed_state, record=False)
+    assert isinstance(out, list) and any(r.startswith("E-unread") for r in out), out
+
+
 def test_a_written_out_step_rewriting_its_pass_s_result_is_accepted():
     """Inside a per-item pass whose Task declares no scored files, any file the pass
     leaves may be scored: a step that rewrites one at the end of the pass changes the
