@@ -9,7 +9,7 @@ from ._common import MAX_ROUTES, NEUTRAL_REVIEW, NEUTRAL_ROUTE, _Refused, _edits
 from .state import _available, _downstream, _fresh, _outputs, _sole_out
 from .visibility import _not_on_every_path_hint, _readable, _seen
 from .build import _Steps, _add_chain, _add_detached, _copy_spec, _spec, _step_nodes
-from .placement import _new_facts, _new_files, _place, _place_all, _readers_from
+from .placement import _new_facts, _new_files, _place, _place_all, _readers_from, _wire_files
 from .checks import _head, _plain_step, _upstream
 from .insert import _neighbour_view, _runs_first_on_every_path, _unscored_take_over
 from .loop import _forward_flow, _gate_state, _judge, _judge_spec, _reach
@@ -166,6 +166,7 @@ def _expand_route(edit: dict, state: dict) -> list[dict]:
                   [{"op": "add_node", "node": gate, "position": {"after": anchor.id}}])
     build.add([{"op": "remove_edge", "source": gate_id, "target": succ, "condition": None}])
     new_facts: list[str] = []
+    new_files: list[str] = []
     for label, target in routes.items():
         if isinstance(target, str):
             # Into the step's own collect step, when it has one (`_head`).
@@ -208,6 +209,7 @@ def _expand_route(edit: dict, state: dict) -> list[dict]:
                        files=_new_files(nodes))
         else:
             new_facts += _new_facts(nodes)
+            new_files += _new_files(nodes)
     for fact in new_facts:
         try:
             readers = _readers_from(build.graph, succ, build.state)
@@ -223,4 +225,6 @@ def _expand_route(edit: dict, state: dict) -> list[dict]:
                 "route to an existing step instead, or add the route before the "
                 "edit that closed the cycle") from exc
         build.add(_place(build.state, fact, readers=readers, guarded=True))
+    if new_files:
+        _wire_files(build, new_files, after=succ)
     return build.steps

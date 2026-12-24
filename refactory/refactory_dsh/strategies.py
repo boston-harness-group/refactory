@@ -831,9 +831,10 @@ class StructureStep(Loop):
     normal_ends = ("epochs", "structure_complete")
     #: Its result is the kept candidates, not a winner: reaching its end is success.
     names_winner = False
-    accepted_options: tuple[str, ...] | None = ("variants", "removals")
+    accepted_options: tuple[str, ...] | None = ("variants", "removals", "memory_from")
     _variants: int = 3
     _removals: int = 1
+    _memory_from: list[str] = []
 
     def configure(self, *, model: Any = None, model_name: str = "",
                   provider: str = "auto", **options: Any) -> None:
@@ -845,11 +846,14 @@ class StructureStep(Loop):
             raise ValueError(
                 f"removals ({self._removals}) must be between 0 and variants "
                 f"({self._variants})")
+        raw = options.get("memory_from", "")
+        self._memory_from = [p.strip() for p in str(raw).split(",") if p.strip()] if raw else []
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
         # Isolated from earlier runs and shown what makes a step pay off; set here so
         # the run's config.json records what it uses.
+        self.config.prior_runs = 0
         self.config.structure_guidance = True
 
     def _seed_population(self, seed: Candidate) -> None:

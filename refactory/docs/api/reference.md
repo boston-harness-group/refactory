@@ -665,12 +665,14 @@ Reading a finished run: the past an optimizer is allowed to learn from.
 | function | `find_runs` | `(root: 'Path', *, limit: 'int' = 3, exclude: 'Path \| None' = None) -> 'list[RunArchive]'` |
 | function | `prior_summaries` | `(root: 'Path', *, limit: 'int' = 3, exclude: 'Path \| None' = None) -> 'list[dict[str, Any]]'` |
 | function | `read_run` | `(path: 'Path', *, limit: 'int' = 40) -> 'RunArchive'` |
+| function | `structural_history_from_paths` | `(paths: 'Sequence[str \| Path]') -> 'list[dict[str, Any]]'` |
 
 - **`RunArchive`** — A finished run, as much of it as is worth carrying forward.
 - **`RunVersionError`** — A run directory was written by a different layout.
 - **`find_runs`** — Readable runs under ``root``, newest first, excluding one directory.
 - **`prior_summaries`** — The bounded summaries an optimizer prompt carries.
 - **`read_run`** — Read one run directory. Raises when there is nothing readable there.
+- **`structural_history_from_paths`** — Load structural history from explicit campaign cycle folders (memory_from).
 
 
 <a id="refactory_dsh-ir"></a>

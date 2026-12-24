@@ -443,6 +443,10 @@ class ProposalContext:
     #: Whether "How nodes compose" says what makes a new step pay off
     #: (``LoopConfig.structure_guidance``; ``feedback.STRUCTURE_GUIDANCE``).
     structure_guidance: bool = False
+    #: Structural candidates this run proposed, for the "Structural changes tried"
+    #: section (correction 11: this run only, not cross-run).  Each entry:
+    #: ``{"edits", "refused", "refusal_text", "per_item_effect", "val"}``.
+    structural_memory: list[dict[str, Any]] = field(default_factory=list)
     #: The analyst stage's settings (``LoopConfig.analysts``; `optim.analysts.settings`):
     #: ``{"group_size", "merge_batch_size", "max_batches"}``; empty is off. A model
     #: proposer then runs failure and success analysts over ``item_records`` and merges
@@ -644,8 +648,8 @@ class ProposalContext:
                     ],
                 ),
             ]
-            # Structural memory: show every structural change already tried.
-            struct_lines = _structural_history_lines(self.prior_runs)
+        if self.structural_memory:
+            struct_lines = _structural_memory_lines(self.structural_memory)
             if struct_lines:
                 lines += ["", "## Structural changes tried", *struct_lines]
         if self.rejections:
@@ -1079,33 +1083,28 @@ def levels_instructions(levels: Sequence[str], *, code_nodes: bool = False) -> l
             "not choose between them, and do not leave one out."]
 
 
-def _structural_history_lines(prior_runs: Sequence[Mapping[str, Any]]) -> list[str]:
-    """Render the structural changes tried in prior runs. Facts and evidence only."""
+def _structural_memory_lines(entries: Sequence[Mapping[str, Any]]) -> list[str]:
+    """Render the structural changes this run tried. Facts and evidence only."""
     lines: list[str] = []
-    for run in prior_runs:
-        history = run.get("structural_history") or []
-        if not history:
-            continue
-        run_path = run.get("path", "?")
-        lines.append(f"From `{run_path}`:")
-        for entry in history:
-            kind = entry.get("kind", "?")
-            refused = entry.get("refused", False)
-            status = "refused" if refused else "accepted"
-            val = entry.get("val")
-            desc = f"- {kind} ({status})"
-            if val is not None:
-                desc += f", val={val}"
-            refusal_text = entry.get("refusal_text", "")
-            if refused and refusal_text:
-                desc += f": {refusal_text[:200]}"
-            effect = entry.get("per_item_effect")
-            if effect:
-                fixed = len(effect.get("fixed") or [])
-                broken = len(effect.get("broken") or [])
-                unchanged = len(effect.get("unchanged") or [])
-                desc += f" [fixed {fixed}, broken {broken}, unchanged {unchanged}]"
-            lines.append(desc)
+    for entry in entries:
+        edits = entry.get("edits") or []
+        ops = ", ".join(str(e.get("op", "?")) for e in edits if isinstance(e, dict))
+        refused = entry.get("refused", False)
+        status = "refused" if refused else "accepted"
+        val = entry.get("val")
+        desc = f"- {ops or '?'} ({status})"
+        if val is not None:
+            desc += f", val={val}"
+        refusal_text = entry.get("refusal_text", "")
+        if refused and refusal_text:
+            desc += f": {refusal_text[:200]}"
+        effect = entry.get("per_item_effect")
+        if effect:
+            fixed = len(effect.get("fixed") or [])
+            broken = len(effect.get("broken") or [])
+            unchanged = len(effect.get("unchanged") or [])
+            desc += f" [fixed {fixed}, broken {broken}, unchanged {unchanged}]"
+        lines.append(desc)
     return lines
 
 

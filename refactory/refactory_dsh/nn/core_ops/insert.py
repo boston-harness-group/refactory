@@ -84,7 +84,9 @@ def _pre_insert(edit: dict, state: dict) -> str | None:
         raise _Refused("a step cannot write 'current_item.json': that is the item's own input")
     if edit.get("takes_over") is not None:
         target_id, only = _parse_takes_over(edit["takes_over"])
-        target = _take_over_plan(graph, state, target_id, side, anchor, only=only)[0]
+        plan = _take_over_plan(graph, state, target_id, side, anchor, only=only)
+        target = plan[0]
+        names = plan[1]  # dict[(kind, old_name)] -> new_name
         if only is not None:
             if spec["kind"] == "agent" and not spec.get("tools"):
                 raise _Refused("a selective 'takes_over' ([step, output, ...]) adds files the new "
@@ -94,6 +96,17 @@ def _pre_insert(edit: dict, state: dict) -> str | None:
             raise _Refused(f"{target.id!r} writes {len(target.writes)} files, and a new agent "
                            "step without tools writes only its reply; take it over with a "
                            f"code step{TOOLS_HINTS[0]}")
+        # Correction 10: when a code step takes_over, check that its code does not
+        # reference the old output names (which have been renamed).
+        code = spec.get("text") if spec.get("kind") == "code" else None
+        if code:
+            old_names = sorted({old for (kind, old), new in names.items() if old != new})
+            for old_name in old_names:
+                if re.search(rf'\b{re.escape(old_name)}\b', code):
+                    new_name = names.get(("fact", old_name)) or names.get(("file", old_name), old_name)
+                    raise _Refused(
+                        f"the code references {old_name!r}, which 'takes_over' renames to "
+                        f"{new_name!r}; use the new name in the code")
     return None
 
 

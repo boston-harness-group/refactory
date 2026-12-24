@@ -1,4 +1,3 @@
-
 from __future__ import annotations
 
 import dataclasses
@@ -57,6 +56,21 @@ from refactory_dsh.workers import StepRoutes
 from refactory_dsh.loop.config import NOT_APPLIED, _new_steps, _train_key, _values_before
 from refactory_dsh.loop.evaluate import _new_wiring_warnings, _wiring_warnings
 
+
+def _per_item_effect(parent_items: Mapping[str, Any],
+                     child_items: Mapping[str, Any]) -> dict[str, list[str]]:
+    """Per-item effect of a candidate against its parent: fixed/broken/unchanged."""
+    fixed, broken, unchanged = [], [], []
+    for item_id in sorted(set(parent_items) | set(child_items)):
+        parent_ok = bool((parent_items.get(item_id) or {}).get("passed"))
+        child_ok = bool((child_items.get(item_id) or {}).get("passed"))
+        if child_ok and not parent_ok:
+            fixed.append(item_id)
+        elif parent_ok and not child_ok:
+            broken.append(item_id)
+        else:
+            unchanged.append(item_id)
+    return {"fixed": fixed, "broken": broken, "unchanged": unchanged}
 
 
 class _ContextMixin:
@@ -134,6 +148,7 @@ class _ContextMixin:
             ledger=self._ledger() if self.config.run_ledger else [],
             memory=dict(self._memory) if self.config.lessons else {},
             added_steps=self._added_steps() if self.config.step_review else [],
+            structural_memory=self._structural_memory(),
             structure_guidance=bool(self.config.structure_guidance),
             # What the mode's author says is worth doing, and the edits to try first
             # (``Mode.guidance``/``preferred_edits``): the request has their sections.
@@ -1211,6 +1226,57 @@ class _ContextMixin:
                     **step_evidence(step, parent_records=parent_records if same else [],
                                     child_records=child_records, graph=candidate.state)})
         return entries
+
+    def _structural_memory(self) -> list[dict[str, Any]]:
+        """Structural candidates this run proposed: their edits, refusal status,
+        per-item effects, and score.  Correction 11: this run only."""
+        from refactory_dsh.nn.core_ops._common import CORE_OPS
+
+        entries: list[dict[str, Any]] = []
+        try:
+            by_id = {c.id: c for c in self.population}
+            # 1. Refused structural proposals (from this run's rejections).
+            for rejection in self.rejections:
+                edit = rejection.edit
+                steps = edit if isinstance(edit, list) else [edit] if isinstance(edit, dict) else []
+                if not any(isinstance(s, dict) and s.get("op") in CORE_OPS
+                           for s in steps):
+                    continue
+                entries.append({
+                    "edits": [s for s in steps if isinstance(s, dict)],
+                    "refused": True,
+                    "refusal_text": "; ".join(rejection.reasons),
+                })
+            # 2. Accepted structural candidates (from this run's population).
+            for candidate in self.population:
+                if not candidate.is_structural():
+                    continue
+                parent = by_id.get(candidate.parent or "")
+                entry: dict[str, Any] = {
+                    "edits": candidate.own_edits(),
+                    "refused": False,
+                    "refusal_text": "",
+                    "val": candidate.score,
+                }
+                if parent is not None and candidate.evaluated and parent.evaluated:
+                    entry["per_item_effect"] = _per_item_effect(
+                        getattr(parent, "item_results", None) or {},
+                        getattr(candidate, "item_results", None) or {})
+                entries.append(entry)
+            # 3. Memory from explicit campaign paths (memory_from option).
+            entries += self._memory_from_entries()
+        except Exception:  # noqa: BLE001 - memory is best-effort
+            pass
+        return entries
+
+    def _memory_from_entries(self) -> list[dict[str, Any]]:
+        """Structural memory from explicit campaign cycle folders (memory_from option)."""
+        from refactory_dsh.history import structural_history_from_paths
+
+        paths = getattr(self, '_memory_from', None) or []
+        if not paths:
+            return []
+        return structural_history_from_paths(paths)
 
     def _edited_candidate(self, board: list[Candidate]) -> Candidate | None:
         """The candidate this step edits: the strategy's, else the one ``optimizer_step``

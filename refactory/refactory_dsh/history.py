@@ -16,7 +16,7 @@ import json
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Sequence
 
 #: The file every complete run writes, and the marker of a readable run.
 REPORT = "report.json"
@@ -264,6 +264,29 @@ def find_runs(root: Path, *, limit: int = 3, exclude: Path | None = None) -> lis
 def prior_summaries(root: Path, *, limit: int = 3, exclude: Path | None = None) -> list[dict[str, Any]]:
     """The bounded summaries an optimizer prompt carries."""
     return [archive.summary() for archive in find_runs(root, limit=limit, exclude=exclude)]
+
+
+def structural_history_from_paths(paths: Sequence[str | Path]) -> list[dict[str, Any]]:
+    """Load structural history from explicit campaign cycle folders (memory_from).
+
+    Each path should be a run directory with a report.json.  Returns structural
+    candidate entries in the same format as the within-run memory."""
+    entries: list[dict[str, Any]] = []
+    for raw_path in paths:
+        path = Path(raw_path)
+        report_path = path / REPORT
+        if not report_path.exists():
+            continue
+        try:
+            report = json.loads(report_path.read_text())
+        except (json.JSONDecodeError, OSError):
+            continue
+        if not isinstance(report, dict):
+            continue
+        archive = _from_report(path, report, limit=DEFAULT_LIMIT)
+        for entry in archive._structural_history():
+            entries.append(entry)
+    return entries
 
 
 def _number(value: Any) -> float | None:
