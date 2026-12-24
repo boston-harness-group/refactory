@@ -66,7 +66,7 @@ pi-ai's `google-vertex` route serves Claude as well as Gemini, through a compati
    GOOGLE_APPLICATION_CREDENTIALS=/home/you/.config/gcloud/application_default_credentials.json
    ```
 
-   Give the credentials file's absolute path. A workspace worker's `HOME` is its own folder, so gcloud's default location is not found there.
+   Give the credentials file's absolute path. A workspace worker's `HOME` is its own folder, so gcloud's default location is not found there. The location can be `global`, a multi-region location (`us` or `eu`), or a region such as `us-east5`. A sign-in through DSH's provider login (Application Default Credentials, or a service-account file) stores the same three settings in its credential record, and works in place of `.env`.
 3. Declare the route in each profile's `llm-pi-ai` row (`headless`, `graph`, and the GUI's `refactory`):
 
    ```yaml
