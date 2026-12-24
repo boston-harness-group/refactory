@@ -266,102 +266,79 @@ def prior_summaries(root: Path, *, limit: int = 3, exclude: Path | None = None) 
     return [archive.summary() for archive in find_runs(root, limit=limit, exclude=exclude)]
 
 
-def structural_history_from_paths(paths: Sequence[str | Path]) -> list[dict[str, Any]]:
-    """Load structural history from explicit campaign cycle folders (memory_from).
-
-    Each path should be a run directory with a ``journal.jsonl``.  Returns
-    structural candidate entries in the same format as the within-run memory.
-    Raises ``FileNotFoundError`` when a path does not exist or has no readable
-    journal — missing paths are errors, not silently skipped."""
-    entries: list[dict[str, Any]] = []
+def memory_paths(paths: Sequence[str | Path]) -> list[Path]:
+    """The ``memory_from`` run folders, each checked to be a folder holding a
+    ``journal.jsonl``: a missing one is an error (``FileNotFoundError``), never skipped."""
+    found = []
     for raw_path in paths:
         path = Path(raw_path)
         if not path.is_dir():
             raise FileNotFoundError(
                 f"memory_from path does not exist or is not a directory: {path}")
-        journal_path = path / "journal.jsonl"
-        if not journal_path.exists():
+        if not (path / "journal.jsonl").is_file():
             raise FileNotFoundError(
                 f"memory_from path has no journal.jsonl: {path}")
-        entries += _structural_entries_from_journal(journal_path)
+        found.append(path)
+    return found
+
+
+def structural_history_from_paths(paths: Sequence[str | Path]) -> list[dict[str, Any]]:
+    """The structural changes earlier runs tried, from explicit run folders
+    (``memory_from``): `optim.structure_memory.structural_entries` of each folder's
+    ``journal.jsonl``, each entry naming its folder under ``run``. A missing folder or
+    journal (`memory_paths`) and a journal line that is not a JSON object
+    (``ValueError``, with its line number) are errors, never skipped."""
+    entries: list[dict[str, Any]] = []
+    for path in memory_paths(paths):
+        entries += [{**entry, "run": str(path)}
+                    for entry in _structural_entries_from_journal(path / "journal.jsonl")]
     return entries
 
 
 def _structural_entries_from_journal(journal_path: Path) -> list[dict[str, Any]]:
-    """Parse a journal file and extract structural candidate entries.
+    """`structural_entries` from a run's journal: its ``candidate``, ``rejection``,
+    ``train_records``, ``part_result`` and ``smoke`` events, as the loop that wrote
+    them held them."""
+    from refactory_dsh.optim.structure_memory import structural_entries
+    from refactory_dsh.optim.types import Candidate, Rejection
 
-    Reads ``candidate``, ``rejection``, ``score`` and ``train_records`` events
-    to build the same entry format as the within-run ``_structural_memory``."""
-    candidates: dict[str, dict[str, Any]] = {}  # id → candidate event data
-    scores: dict[str, float] = {}  # id → score
-    train_records: dict[str, list[dict[str, Any]]] = {}  # id → item records
-    rejections: list[dict[str, Any]] = []
-
-    with open(journal_path) as f:
-        for line in f:
-            line = line.strip()
-            if not line:
+    candidates: dict[str, Candidate] = {}
+    rejections: list[Rejection] = []
+    train_records: dict[str, list[dict[str, Any]]] = {}
+    part_results: dict[str, dict[str, list[dict[str, Any]]]] = {}
+    trials: dict[str, dict[str, Any]] = {}
+    with open(journal_path) as lines:
+        for number, line in enumerate(lines, 1):
+            if not line.strip():
                 continue
             try:
-                ev = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            if not isinstance(ev, dict):
-                continue
-            event_type = ev.get("event")
-            if event_type == "candidate":
-                cid = ev.get("id")
-                if cid:
-                    candidates[cid] = ev
-            elif event_type == "rejection":
-                rejections.append(ev)
-            elif event_type == "score":
-                cid = ev.get("id")
-                if cid and ev.get("score") is not None:
-                    scores[cid] = ev["score"]
-            elif event_type == "train_records":
-                cid = ev.get("id")
-                if cid:
-                    train_records[cid] = ev.get("records") or []
-
-    entries: list[dict[str, Any]] = []
-
-    # 1. Refused structural proposals from rejection events.
-    for rej in rejections:
-        edit = rej.get("edit")
-        edits = edit if isinstance(edit, list) else [edit] if isinstance(edit, dict) else []
-        structural = [e for e in edits if isinstance(e, dict) and e.get("op") in _STRUCTURAL_OPS]
-        if not structural:
-            continue
-        entries.append({
-            "edits": [e for e in edits if isinstance(e, dict)],
-            "refused": True,
-            "refusal_text": "; ".join(rej.get("reasons") or [rej.get("reason", "")]),
-        })
-
-    # 2. Accepted structural candidates.
-    from refactory_dsh.loop.context import _per_item_effect
-    from refactory_dsh.optim.edit_effect import _by_item
-
-    for cid, cev in candidates.items():
-        edits = cev.get("edits") or []
-        structural = [e for e in edits if isinstance(e, dict) and e.get("op") in _STRUCTURAL_OPS]
-        if not structural:
-            continue
-        parent_id = cev.get("parent")
-        entry: dict[str, Any] = {
-            "edits": [e for e in edits if isinstance(e, dict)],
-            "refused": False,
-            "refusal_text": "",
-            "val": scores.get(cid),
-        }
-        # Per-item effect from train records (compare only shared items).
-        if parent_id and parent_id in train_records and cid in train_records:
-            parent_items = dict(_by_item(train_records[parent_id]))
-            child_items = dict(_by_item(train_records[cid]))
-            entry["per_item_effect"] = _per_item_effect(parent_items, child_items)
-        entries.append(entry)
-    return entries
+                record = json.loads(line)
+            except json.JSONDecodeError as exc:
+                raise ValueError(f"{journal_path}: line {number} is not readable JSON "
+                                 f"({exc.msg}); memory_from reads whole journals only") from exc
+            if not isinstance(record, dict):
+                raise ValueError(f"{journal_path}: line {number} is not a JSON object; "
+                                 "memory_from reads whole journals only")
+            event, cid = record.get("event"), str(record.get("id") or "")
+            if event == "candidate" and cid:
+                candidates.setdefault(cid, Candidate(
+                    id=cid, parent=record.get("parent"), state=dict(record.get("state") or {}),
+                    edits=list(record.get("edits") or ()),
+                    step_edits=int(record.get("step_edits", 1))))
+            elif event == "rejection":
+                rejections.append(Rejection(
+                    attempt=int(record.get("attempt") or 0), edit=record.get("edit") or {},
+                    reasons=list(record.get("reasons") or ()),
+                    repaired=str(record.get("repaired") or "")))
+            elif event == "train_records" and cid:
+                train_records[cid] = list(record.get("records") or ())
+            elif event == "part_result" and cid:
+                part_results.setdefault(cid, {}).setdefault(
+                    str(record.get("part")), []).append(dict(record.get("result") or {}))
+            elif event == "smoke" and cid:
+                trials[cid] = record
+    return structural_entries(list(candidates.values()), rejections, train_records,
+                              part_results, trials)
 
 
 def _number(value: Any) -> float | None:

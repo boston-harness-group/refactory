@@ -723,48 +723,33 @@ def item_history(outcomes: Sequence[tuple[str, bool]]) -> str:
 
 
 def _timeout_detail(record: Mapping[str, Any]) -> list[str]:
-    """For an item with no model exchanges, show timeout detail from missing_steps
-    and worker data: which step timed out, its declared timeout_s, the actual elapsed
-    time, and its last ~5 tool calls."""
-    missing = record.get("missing_steps") or {}
-    if not missing:
-        return []
+    """What is known of each step of the item that ran out of time (every cause in
+    `node_retry.MISSING_CAUSES`), from its ``missing_steps`` (`items.missing_steps`):
+    the cause, the declared ``timeout_s``, how long its last session ran and its last
+    tool calls. A field that could not be read says so and why; none is left out."""
+    from refactory_dsh.node_retry import MISSING_CAUSES
+    from refactory_dsh.optim.request.items import NO_ANSWER_CAUSES
+
+    def said(info: Mapping[str, Any], key: str) -> Any:
+        return info.get(key, "unavailable: not on this item's record")
+
     lines: list[str] = []
-    for step_name, info in sorted(missing.items()):
-        if not isinstance(info, dict):
+    for step, info in sorted((record.get("missing_steps") or {}).items()):
+        if not isinstance(info, Mapping) or info.get("cause") not in MISSING_CAUSES:
             continue
-        cause = info.get("cause", "")
-        if cause != "declared_timeout":
-            continue
-        declared = info.get("timeout_s")
-        elapsed = info.get("elapsed_s")
-        last_calls = info.get("last_tool_calls")
-        parts = [f"Step `{step_name}` stopped at its declared timeout"]
-        if declared is not None:
-            if elapsed is not None:
-                parts.append(f"(timeout_s={declared}, ran {elapsed:.1f}s)")
-            else:
-                parts.append(f"(timeout_s={declared})")
-        elif elapsed is not None:
-            parts.append(f"(ran {elapsed:.1f}s)")
-        lines.append(" ".join(parts))
-        if isinstance(last_calls, str):
-            # Unavailability message (e.g. "last tool calls unavailable: ...").
-            lines.append(last_calls)
-        elif isinstance(last_calls, list) and last_calls:
-            lines.append(f"Last {len(last_calls)} tool call(s):")
-            for call in last_calls[-5:]:
-                if isinstance(call, dict):
-                    name = call.get("name", "?")
-                    args_text = str(call.get("args", ""))[:120]
-                    lines.append(f"  - {name}({args_text})")
-                else:
-                    lines.append(f"  - {str(call)[:140]}")
-    if not lines:
-        for step_name, info in sorted(missing.items()):
-            if isinstance(info, dict):
-                cause = info.get("cause", "unknown")
-                lines.append(f"Step `{step_name}` missing (cause: {cause})")
+        declared, elapsed, calls = (said(info, key) for key in
+                                    ("timeout_s", "elapsed_s", "last_tool_calls"))
+        lines.append(
+            f"Step `{step}` {NO_ANSWER_CAUSES[info['cause']]} (cause `{info['cause']}`): "
+            f"declared timeout_s {declared if isinstance(declared, str) else f'{declared:g}'}; "
+            f"last session ran {elapsed if isinstance(elapsed, str) else f'{elapsed:.1f}s'}.")
+        if isinstance(calls, str):
+            lines.append(f"Its last tool calls: {calls}")
+        else:
+            lines.append(f"Its last {len(calls)} tool call(s):")
+            lines += [f"  - {call.get('name', '?')}({call.get('args', '')})" for call in calls]
+        if info.get("tool_calls_note"):
+            lines.append(f"({info['tool_calls_note']})")
     return lines
 
 
@@ -878,13 +863,14 @@ def render_item(record: Mapping[str, Any], *, input_keys: Sequence[str],
                         None if reply == whole else _complete(whole, reply)),
                  (f"{node}'s prompt (step {number})", exchange.get("prompt"), ranges, visible)
                  if shown else None)
-    # Show timeout detail from worker data for any timed-out step, whether or
-    # not the item has other model exchanges (correction 3).
+    # A step that ran out of time is detailed whether or not other steps answered.
     timeout_detail = _timeout_detail(record)
-    if timeout_detail:
-        lines += timeout_detail
+    lines += timeout_detail
     if not exchanges and not timeout_detail:
-        lines.append("(no step recorded a model call for this item)")
+        lines += [f"Step `{step}` missing (cause: {info.get('cause', 'unknown')})"
+                  for step, info in sorted((record.get("missing_steps") or {}).items())
+                  if isinstance(info, Mapping)
+                  ] or ["(no step recorded a model call for this item)"]
     return "\n".join(lines)
 
 

@@ -44,6 +44,7 @@ import sys
 import time
 from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
+from datetime import datetime
 from typing import Any, Mapping, Sequence
 
 from refactory_dsh import objective
@@ -972,11 +973,10 @@ def missing_steps(pass_dir: Path) -> dict[str, dict[str, Any]]:
     `node_retry.record_spent` record. A map's run the list had no element for is left
     out (`nn.operators.NOT_NEEDED_DIR`): it had nothing to do.
 
-    For ``declared_timeout`` steps, also populates ``timeout_s`` (the declared
-    wall), ``elapsed_s`` (actual run time from worker records), and
-    ``last_tool_calls`` (from the worker's transcript)."""
+    A step that ran out of time (any of `node_retry.MISSING_CAUSES`) also carries
+    ``timeout_s``, ``elapsed_s`` and ``last_tool_calls`` (`_timeout_detail`)."""
     from refactory_dsh.nn.operators import NOT_NEEDED_DIR
-    from refactory_dsh.node_retry import MISSING_DIR
+    from refactory_dsh.node_retry import MISSING_CAUSES, MISSING_DIR
 
     reviews = Path(pass_dir) / "reviews"
     found: dict[str, dict[str, Any]] = {}
@@ -996,104 +996,114 @@ def missing_steps(pass_dir: Path) -> dict[str, dict[str, Any]]:
         if (Path(pass_dir) / NOT_NEEDED_DIR / f"{step}.txt").exists():
             # A map's run with no element this time: nothing to do, never a missing answer.
             continue
-        # For declared_timeout steps: fill timeout_s, elapsed_s, last_tool_calls
-        # from worker records and the worker's transcript.
-        if info.get("cause") == "declared_timeout":
-            _enrich_timeout_detail(info, step, Path(pass_dir))
+        if info.get("cause") in MISSING_CAUSES:
+            info.update(_timeout_detail(info, step, Path(pass_dir)))
         found[step] = info
     return found
 
 
-#: Pattern matching the DeclaredTimeout message format:
-#: "model session timed out at its node's declared timeout_s ({wall}s) after {elapsed}s; ..."
-_TIMEOUT_MSG_RE = re.compile(r"\((\d+(?:\.\d+)?)s\)\s+after\s+(\d+(?:\.\d+)?)s")
+#: The declared wall in a `model.declared_timeout` message.
+_DECLARED_WALL = re.compile(re.escape(DECLARED_TIMEOUT_TEXT) + r" \((\d+(?:\.\d+)?)s\)")
+
+#: How many of a timed-out step's last tool calls its detail keeps, and of each one's input.
+TIMEOUT_TOOL_CALLS = 5
+TIMEOUT_TOOL_CALL_CHARS = 120
 
 
-def _enrich_timeout_detail(info: dict[str, Any], step: str, pass_dir: Path) -> None:
-    """Fill timeout_s, elapsed_s and last_tool_calls on a declared_timeout step's info.
-
-    ``timeout_s`` and ``elapsed_s`` come from the error message text
-    (``DeclaredTimeout`` includes both in its message) with a worker-record
-    fallback for ``elapsed_s``.  ``last_tool_calls`` come from the worker's
-    plain transcript (``worker-*.transcript.jsonl``); when no readable
-    transcript exists, the field says why (never omitted)."""
-    # 1. Parse timeout_s and elapsed_s from the error message.
-    error_text = info.get("error") or ""
-    m = _TIMEOUT_MSG_RE.search(error_text)
-    if m:
-        info["timeout_s"] = float(m.group(1))
-        info["elapsed_s"] = float(m.group(2))
-
-    # 2. Worker-record fallback for elapsed_s (and to confirm timeout_s).
-    workers_dir = pass_dir / ".refactory" / "workers"
-    worker_json = None
-    if workers_dir.is_dir():
-        for wpath in sorted(workers_dir.glob("worker-*.json")):
-            if wpath.name.endswith(".transcript.jsonl"):
-                continue
-            try:
-                wdata = json.loads(wpath.read_text())
-            except (OSError, json.JSONDecodeError):
-                continue
-            if isinstance(wdata, dict) and wdata.get("node_id") == step:
-                worker_json = wdata
-                break
-    if worker_json and "elapsed_s" not in info:
-        started = worker_json.get("started")
-        finished = worker_json.get("finished")
-        if started and finished:
-            try:
-                from datetime import datetime, timezone
-                t0 = datetime.fromisoformat(str(started))
-                t1 = datetime.fromisoformat(str(finished))
-                info["elapsed_s"] = (t1 - t0).total_seconds()
-            except (ValueError, TypeError):
-                pass
-
-    # 3. Last tool calls from the worker's plain transcript.
-    transcript_path = None
-    if workers_dir.is_dir():
-        for tpath in sorted(workers_dir.glob("worker-*.transcript.jsonl")):
-            # Match transcript to the step's worker: the transcript file has the
-            # same UUID stem as the worker JSON.
-            if worker_json is not None:
-                wid = worker_json.get("worker_id", "")
-                if wid and tpath.name.startswith(wid):
-                    transcript_path = tpath
-                    break
-            else:
-                # No worker JSON found; try the first transcript.
-                transcript_path = tpath
-                break
-
-    if transcript_path is not None and transcript_path.exists():
+def _step_worker(step: str, workers: Path) -> tuple[Path | None, dict[str, Any], str]:
+    """The worker record of ``step``'s latest session (``.refactory/workers/
+    worker-*.json`` whose ``node_id`` is the step, the latest ``started`` of a retried
+    step): ``(path, record, "")``, or ``(None, {}, why)`` when none can be named."""
+    matches: list[tuple[datetime, Path, dict[str, Any]]] = []
+    unread: list[str] = []
+    for path in sorted(workers.glob("worker-*.json")) if workers.is_dir() else ():
         try:
-            tool_calls: list[dict[str, Any]] = []
-            with open(transcript_path) as f:
-                for line in f:
-                    try:
-                        ev = json.loads(line.strip())
-                    except json.JSONDecodeError:
-                        continue
-                    if not isinstance(ev, dict) or ev.get("type") != "assistant":
-                        continue
-                    msg = ev.get("message", {})
-                    content = msg.get("content", []) if isinstance(msg, dict) else []
-                    if isinstance(content, list):
-                        for c in content:
-                            if isinstance(c, dict) and c.get("type") == "tool_use":
-                                tool_calls.append({
-                                    "name": c.get("name", "?"),
-                                    "args": str(c.get("input", ""))[:120],
-                                })
-            info["last_tool_calls"] = tool_calls[-5:] if tool_calls else \
-                "last tool calls unavailable: transcript contains no tool calls"
-        except OSError as exc:
-            info["last_tool_calls"] = f"last tool calls unavailable: {exc}"
+            record = json.loads(path.read_text())
+            if not isinstance(record, dict):
+                raise ValueError("not a JSON object")
+            if record.get("node_id") != step:
+                continue
+            matches.append((datetime.fromisoformat(str(record.get("started"))), path, record))
+        except (OSError, ValueError) as exc:
+            unread.append(f"{path.name}: {exc}")
+    if unread:
+        # One of them may be this step's, or its latest session's: none is picked.
+        return None, {}, f"worker record unreadable ({'; '.join(unread)})"
+    if not matches:
+        return None, {}, f"no worker record names step {step} in {workers}"
+    _started, path, record = max(matches, key=lambda match: match[0])
+    return path, record, ""
+
+
+def _last_tool_calls(transcript: Path) -> tuple[list[dict[str, str]] | str, str]:
+    """The last `TIMEOUT_TOOL_CALLS` tool calls of a worker's plain transcript, each
+    ``{"name", "args"}`` (the input cut to `TIMEOUT_TOOL_CALL_CHARS`), or why there are
+    none; and a note of the transcript lines that could not be read, or empty."""
+    try:
+        lines = transcript.read_text().splitlines()
+    except OSError as exc:
+        return f"unavailable: transcript {transcript.name} unreadable ({exc})", ""
+    calls: list[dict[str, str]] = []
+    torn = 0
+    for line in lines:
+        try:
+            event = json.loads(line)
+        except ValueError:
+            torn += 1
+            continue
+        message = event.get("message") if isinstance(event, dict) else None
+        content = message.get("content") if isinstance(message, dict) else None
+        if not isinstance(event, dict) or event.get("type") != "assistant" \
+                or not isinstance(content, list):
+            continue
+        calls += [{"name": str(part.get("name", "?")),
+                   "args": json.dumps(part.get("input"), default=str)[:TIMEOUT_TOOL_CALL_CHARS]}
+                  for part in content if isinstance(part, dict) and part.get("type") == "tool_use"]
+    note = f"{torn} transcript line(s) unreadable and left out" if torn else ""
+    if not calls:
+        return f"unavailable: transcript {transcript.name} holds no tool call", note
+    return calls[-TIMEOUT_TOOL_CALLS:], note
+
+
+def _timeout_detail(info: Mapping[str, Any], step: str, pass_dir: Path) -> dict[str, Any]:
+    """What is known of a step that ran out of time (any of `node_retry.MISSING_CAUSES`):
+    ``timeout_s``, ``elapsed_s`` and ``last_tool_calls``, each its value or
+    ``"unavailable: <why>"``, never left out.
+
+    ``timeout_s`` is the declared wall, read from the recorded `model.declared_timeout`
+    message; only ``declared_timeout`` has one (the other causes stop at a limit that is
+    not the step's declaration, and the detail says so). ``elapsed_s`` is the step's
+    latest session, ``finished`` minus ``started`` of its worker record (`_step_worker`),
+    and ``last_tool_calls`` is from that worker's plain transcript beside it
+    (`_last_tool_calls`; ``tool_calls_note`` when some of its lines were unreadable)."""
+    detail: dict[str, Any] = {}
+    cause = str(info.get("cause"))
+    if cause == "declared_timeout":
+        wall = _DECLARED_WALL.search(str(info.get("error") or ""))
+        detail["timeout_s"] = (float(wall.group(1)) if wall else
+                               "unavailable: no declared timeout_s in the recorded message")
     else:
-        reason = "no transcript file found" if transcript_path is None else \
-            f"transcript not readable: {transcript_path}"
-        info["last_tool_calls"] = f"last tool calls unavailable: {reason}"
+        detail["timeout_s"] = f"unavailable: a {cause} stop is not at a declared timeout_s"
+    path, record, why = _step_worker(step, pass_dir / ".refactory" / "workers")
+    if path is None:
+        detail["elapsed_s"] = f"unavailable: {why}"
+        detail["last_tool_calls"] = f"unavailable: {why}"
+        return detail
+    try:
+        finished = datetime.fromisoformat(str(record["finished"]))
+        detail["elapsed_s"] = (
+            finished - datetime.fromisoformat(str(record["started"]))).total_seconds()
+    except (KeyError, ValueError, TypeError) as exc:
+        detail["elapsed_s"] = (f"unavailable: no readable finished time in {path.name} "
+                               f"({type(exc).__name__}: {exc})")
+    transcript = path.with_name(path.stem + ".transcript.jsonl")
+    if not transcript.is_file():
+        detail["last_tool_calls"] = f"unavailable: no transcript {transcript.name} beside the worker record"
+        return detail
+    detail["last_tool_calls"], note = _last_tool_calls(transcript)
+    if note:
+        detail["tool_calls_note"] = note
+    return detail
 
 
 def _declared_outputs(workdir: Path, step: str) -> list[str]:

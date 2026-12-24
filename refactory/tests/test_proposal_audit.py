@@ -307,7 +307,7 @@ def test_timeout_detail_shown_instead_of_bare_fallback():
     }
     lines = _timeout_detail(record)
     assert any("slow_step" in line for line in lines), lines
-    assert any("timeout_s=300" in line for line in lines), lines
+    assert any("declared timeout_s 300;" in line for line in lines), lines
     assert any("295.5" in line for line in lines), lines
     assert any("read_file" in line for line in lines), lines
 

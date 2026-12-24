@@ -57,28 +57,6 @@ from refactory_dsh.loop.config import NOT_APPLIED, _new_steps, _train_key, _valu
 from refactory_dsh.loop.evaluate import _new_wiring_warnings, _wiring_warnings
 
 
-def _per_item_effect(parent_items: Mapping[str, Any],
-                     child_items: Mapping[str, Any]) -> dict[str, Any]:
-    """Per-item effect of a candidate against its parent: fixed/broken/unchanged.
-
-    Compares only items both sides were scored on (the intersection) so that
-    different train minibatch items do not pollute the comparison.  Includes a
-    ``compared`` count so the reader knows how many items the comparison covers."""
-    fixed, broken, unchanged = [], [], []
-    shared = sorted(set(parent_items) & set(child_items))
-    for item_id in shared:
-        parent_ok = bool((parent_items.get(item_id) or {}).get("passed"))
-        child_ok = bool((child_items.get(item_id) or {}).get("passed"))
-        if child_ok and not parent_ok:
-            fixed.append(item_id)
-        elif parent_ok and not child_ok:
-            broken.append(item_id)
-        else:
-            unchanged.append(item_id)
-    return {"fixed": fixed, "broken": broken, "unchanged": unchanged,
-            "compared": len(shared)}
-
-
 class _ContextMixin:
 
     # ── context ────────────────────────────────────────────────────────────
@@ -1234,71 +1212,17 @@ class _ContextMixin:
         return entries
 
     def _structural_memory(self) -> list[dict[str, Any]]:
-        """Structural candidates this run proposed: their edits, refusal status,
-        per-item effects, and score.  Correction 11: this run only."""
-        from refactory_dsh.nn.core_ops._common import CORE_OPS
+        """The structural changes this run tried (`structure_memory.structural_entries`
+        of its own population, rejections, train records, val results and smoke
+        records), then those of the earlier runs ``memory_from`` names, loaded when the
+        strategy was configured (``StructureStep.configure``). This run only otherwise:
+        never another run's history."""
+        from refactory_dsh.optim.structure_memory import structural_entries
 
-        entries: list[dict[str, Any]] = []
-        by_id = {c.id: c for c in self.population}
-        # 1. Refused structural proposals (from this run's rejections).
-        for rejection in self.rejections:
-            edit = rejection.edit
-            steps = edit if isinstance(edit, list) else [edit] if isinstance(edit, dict) else []
-            if not any(isinstance(s, dict) and s.get("op") in CORE_OPS
-                       for s in steps):
-                continue
-            entries.append({
-                "edits": [s for s in steps if isinstance(s, dict)],
-                "refused": True,
-                "refusal_text": "; ".join(rejection.reasons),
-            })
-        # 2. Accepted structural candidates (from this run's population).
-        for candidate in self.population:
-            if not candidate.is_structural():
-                continue
-            parent = by_id.get(candidate.parent or "")
-            entry: dict[str, Any] = {
-                "edits": candidate.own_edits(),
-                "refused": False,
-                "refusal_text": "",
-                "val": candidate.score,
-            }
-            if parent is not None and candidate.evaluated and parent.evaluated:
-                parent_items = self._scored_items(parent.id)
-                child_items = self._scored_items(candidate.id)
-                entry["per_item_effect"] = _per_item_effect(parent_items, child_items)
-            entries.append(entry)
-        # 3. Memory from explicit campaign paths (memory_from option).
-        entries += self._memory_from_entries()
-        return entries
-
-    def _scored_items(self, cid: str) -> dict[str, dict[str, Any]]:
-        """Item-level passed/failed for a candidate from train records AND val
-        part results.  Used for per-item effect computation in structural memory."""
-        from refactory_dsh.optim.edit_effect import _by_item
-
-        items: dict[str, dict[str, Any]] = dict(_by_item(
-            self._train_item_records.get(cid) or ()))
-        # Add items from val part results (item_scores: [[id, score, repeat]])
-        for result in (self._part_results.get(cid) or {}).get("val") or ():
-            for entry in result.get("item_scores") or ():
-                if not isinstance(entry, (list, tuple)) or len(entry) < 2:
-                    continue
-                item_id = str(entry[0])
-                score = entry[1]
-                if item_id not in items:
-                    items[item_id] = {"passed": isinstance(score, (int, float)) and score > 0,
-                                      "score": score}
-        return items
-
-    def _memory_from_entries(self) -> list[dict[str, Any]]:
-        """Structural memory from explicit campaign cycle folders (memory_from option)."""
-        from refactory_dsh.history import structural_history_from_paths
-
-        paths = getattr(self, '_memory_from', None) or []
-        if not paths:
-            return []
-        return structural_history_from_paths(paths)
+        return [*structural_entries(self.population, self.rejections,
+                                    self._train_item_records, self._part_results,
+                                    self._smoke_verdicts),
+                *getattr(self, "_memory_entries", ())]
 
     def _edited_candidate(self, board: list[Candidate]) -> Candidate | None:
         """The candidate this step edits: the strategy's, else the one ``optimizer_step``

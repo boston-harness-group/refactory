@@ -1,760 +1,490 @@
-"""Tests for structural memory, timeout detail, and build_by_group.
+"""The structural memory (what a run's proposer is shown of the structural changes
+already tried), the detail of a step that ran out of time, and `build_by_group`.
 
-Each test fails when the fix it covers is reverted.  Tests moved from
-test_proposal_audit.py are updated to the new behaviour.
-"""
+Each test fails when the behaviour it covers is reverted."""
 
 from __future__ import annotations
 
 import json
-import os
-import re
+import shutil
+import subprocess
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from test_search_combo import AGENT, ComboModel, _run, _section
+from test_structure_check import AGENT_INSERT, CODE_INSERT, StructureModel, _combo_loop
 
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
-
-
-FIXTURE_DIR = Path(__file__).parent / "fixtures"
+FIXTURE = Path(__file__).parent / "fixtures" / "structure_journal.jsonl"
+SECTION = "Structural changes tried"
 
 
-def _make_journal(tmp_path: Path, events: list[dict[str, Any]]) -> Path:
-    """Write a journal.jsonl from a list of event dicts."""
-    journal = tmp_path / "journal.jsonl"
-    with open(journal, "w") as f:
-        for ev in events:
-            f.write(json.dumps(ev, separators=(",", ":")) + "\n")
-    return journal
+def _fixture_run(tmp_path: Path, name: str = "cycle-1") -> Path:
+    """A run folder holding the fixture: lines of a real structure-step journal
+    (sb2-topology pc-2), trimmed to the events and fields the memory reads."""
+    run = tmp_path / name
+    run.mkdir()
+    shutil.copy(FIXTURE, run / "journal.jsonl")
+    return run
 
 
-# ---------------------------------------------------------------------------
-# Fix 1: per-item effect uses train records + val, intersection only
-# ---------------------------------------------------------------------------
+# ── per-item effect ────────────────────────────────────────────────────────
 
 
-def test_per_item_effect_uses_train_records():
-    """_per_item_effect compares only items both sides were scored on (the
-    intersection), returns item IDs, and includes a 'compared' count.
+def test_per_item_effect_compares_shared_items_only():
+    """Items only one side was scored on (another train minibatch) are not compared,
+    and the count compared is said, by part."""
+    from refactory_dsh.optim.structure_memory import per_item_effect
 
-    Fails if reverted to union or if 'compared' is missing."""
-    from refactory_dsh.loop.context import _per_item_effect
+    def item(passed: bool, part: str = "train") -> dict[str, Any]:
+        return {"passed": passed, "score": float(passed), "part": part}
 
-    parent = {
-        "item-a": {"passed": True},
-        "item-b": {"passed": False},
-        "item-c": {"passed": True},
-        "item-only-parent": {"passed": True},
-    }
-    child = {
-        "item-a": {"passed": True},
-        "item-b": {"passed": True},   # fixed
-        "item-c": {"passed": False},  # broken
-        "item-only-child": {"passed": True},
-    }
-    effect = _per_item_effect(parent, child)
-    # Only shared items (a, b, c) should be compared
-    assert effect["compared"] == 3
-    assert "item-b" in effect["fixed"]
-    assert "item-c" in effect["broken"]
-    assert "item-a" in effect["unchanged"]
-    # Items scored by only one side must NOT appear
-    assert "item-only-parent" not in effect["fixed"]
-    assert "item-only-parent" not in effect["broken"]
-    assert "item-only-parent" not in effect["unchanged"]
-    assert "item-only-child" not in effect["fixed"]
-    assert "item-only-child" not in effect["broken"]
-    assert "item-only-child" not in effect["unchanged"]
+    effect = per_item_effect(
+        {"a": item(True), "b": item(False), "c": item(True), "only-parent": item(True),
+         "v": item(False, "val")},
+        {"a": item(True), "b": item(True), "c": item(False), "only-child": item(True),
+         "v": item(True, "val")})
+    assert effect == {"compared": 4, "parts": {"train": 3, "val": 1},
+                      "fixed": ["b", "v"], "broken": ["c"], "unchanged": ["a"]}
 
 
-def test_per_item_effect_blanket_except_removed():
-    """The blanket except Exception: pass around _structural_memory was
-    removed: the try/except block no longer swallows errors.
+def test_val_pass_is_the_tasks_flag_never_a_rule_on_the_score():
+    """A val item's pass is the Task's flag (``item_passed``): a partial score that did
+    not pass is not a pass. A val result with no flags is compared by score, said so."""
+    from refactory_dsh.optim.structure_memory import per_item_effect, scored_items
 
-    Fails if the blanket except is restored (inspect the source directly)."""
-    import inspect
-    from refactory_dsh.loop.context import _ContextMixin
+    def val(score: float, passed: bool | None) -> list[dict[str, Any]]:
+        return [{"part": "val", "score": score, "item_scores": [["v1", score, 1]],
+                 **({"item_passed": [["v1", passed, 1]]} if passed is not None else {})}]
 
-    source = inspect.getsource(_ContextMixin._structural_memory)
-    # The blanket except block must not be present
-    assert "except Exception" not in source, \
-        "_structural_memory still has a blanket except Exception block"
-
-
-# ---------------------------------------------------------------------------
-# Fix 2: renderer shows added step ids, full refusal, item IDs
-# ---------------------------------------------------------------------------
-
-
-def test_renderer_shows_step_ids_and_full_refusal():
-    """_structural_memory_lines shows the ADDED step id and kind, the full
-    refusal text (no 200-char cut), item IDs for fixed/broken, and the
-    compared count.
-
-    Fails if the 200-character truncation is restored, the anchor is shown
-    as the main step, item-ID display is reverted, or compared count is
-    missing."""
-    from refactory_dsh.optim.request.context import _structural_memory_lines
-
-    long_refusal = "E-smoke: " + "x" * 300  # > 200 chars
-    entries = [
-        {
-            "edits": [{"op": "insert", "after": "solve", "kind": "agent",
-                       "id": "new_checker"}],
-            "refused": True,
-            "refusal_text": long_refusal,
-        },
-        {
-            "edits": [{"op": "insert", "after": "implement", "kind": "code",
-                       "id": "diff_check"}],
-            "refused": False,
-            "refusal_text": "",
-            "val": 0.42,
-            "per_item_effect": {
-                "fixed": ["item-7", "item-12"],
-                "broken": ["item-3"],
-                "unchanged": ["item-1", "item-2"],
-                "compared": 5,
-            },
-        },
-        {
-            "edits": [{"op": "remove", "step": "old_step"}],
-            "refused": False,
-            "val": 0.5,
-        },
-    ]
-    lines = _structural_memory_lines(entries)
-    text = "\n".join(lines)
-
-    # 1. The ADDED step id and kind must appear, not just the anchor
-    assert "`new_checker`" in text
-    assert "(agent)" in text
-    assert "`diff_check`" in text
-    assert "(code)" in text
-
-    # 2. Full refusal text (no 200-char cut)
-    assert long_refusal in text
-
-    # 3. Item IDs for fixed/broken
-    assert "item-7" in text
-    assert "item-12" in text
-    assert "item-3" in text
-
-    # 4. Compared count
-    assert "compared 5" in text
-
-    # 5. Removal shows the removed step
-    assert "`old_step`" in text
+    assert scored_items([], val(0.4, False)) == {
+        "v1": {"passed": False, "score": 0.4, "part": "val"}}
+    assert per_item_effect(scored_items([], val(0.0, False)),
+                           scored_items([], val(0.4, False)))["fixed"] == []
+    assert scored_items([], val(0.4, None))["v1"]["passed"] is None
+    unflagged = per_item_effect(scored_items([], val(0.0, None)), scored_items([], val(0.4, None)))
+    assert unflagged["fixed"] == [] and unflagged["by_score"] == {
+        "up": ["v1"], "down": [], "same": []}
 
 
-def test_structural_memory_empty_when_no_entries():
-    """No structural memory lines when list is empty."""
-    from refactory_dsh.optim.request.context import _structural_memory_lines
+def test_in_run_effect_from_train_records_and_val_flags(tmp_path):
+    """Driven through the default loop with a val gate: the request after a structural
+    candidate was scored shows its status and its effect by item against its parent,
+    over train and val, from the Task's own pass flags."""
+    def script(model: ComboModel, request: Any) -> list[dict[str, Any]]:
+        if request.index:
+            return []
+        return [{"edits": [AGENT, {"op": "set_knob", "name": "solve__system_prompt",
+                                   "patch": [{"kind": "append", "content": " fix:c2"}]}],
+                 "rationale": "a new step"}]
 
-    assert _structural_memory_lines([]) == []
-
-
-def test_structural_memory_section_renders():
-    """The structural memory section renders with added step ids, full
-    refusal text, and item effect with compared count.
-
-    (Moved from test_proposal_audit.py, updated to new behaviour.)"""
-    from refactory_dsh.optim.request.context import _structural_memory_lines
-
-    lines = _structural_memory_lines([{
-        "edits": [{"op": "insert", "after": "solve", "id": "audit_step",
-                   "kind": "agent"}],
-        "refused": True,
-        "refusal_text": "E-smoke: audit_report.md not in reads",
-    }])
-    text = "\n".join(lines)
-    assert "insert" in text
-    assert "refused" in text
-    assert "audit_report.md" in text
-    assert "`audit_step`" in text
-
-
-# ---------------------------------------------------------------------------
-# Fix 3: memory_from reads journal, missing path errors
-# ---------------------------------------------------------------------------
+    model = ComboModel(script)
+    loop = _run("default", tmp_path, model, val_gate=True, epochs=2, batch_size=1)
+    child = next(c for c in loop.population if c.parent)
+    assert _section(model.requests[0].text, SECTION) == ""
+    line = _section(model.requests[1].text, SECTION).strip()
+    assert line == (
+        f"- candidate `{child.id}`: insert_after `extra_check` (agent) target `solve`; "
+        "set_knob `solve__system_prompt`. Steps added: `extra_check` (agent). Status: "
+        "passed the trial on 1 item(s); kept by the loop; scored, val 0.25 (its parent 0). "
+        "Against its parent on the 10 items both were scored on (train 6, val 4): "
+        "fixed t2, v2; broken none; unchanged 8.")
+    # The flag journaled with the val result is the Task's.
+    assert loop._part_results[child.id]["val"][0]["item_passed"] == [  # noqa: SLF001
+        ["v1", False, 1], ["v2", True, 1], ["v3", False, 1], ["v4", False, 1]]
 
 
-def test_memory_from_journal_shows_candidates(tmp_path):
-    """structural_history_from_paths reads journal.jsonl and returns
-    structural candidate entries with edits, refusal status, val.
+# ── the section, through a structure step ──────────────────────────────────
 
-    Fails if reverted to report.json reading (the fixture has no
-    report.json)."""
+
+def _structure_run(tmp_path: Path, **options: Any) -> tuple[Any, StructureModel]:
+    """A structure step whose proposer is first refused (a real refusal: its insert
+    names no step of the graph), then adds an agent step, then a code step."""
+    refused = {"edit": {**AGENT_INSERT["edit"], "target": "nowhere"}, "rationale": "x"}
+    model = StructureModel([[refused], [AGENT_INSERT], [CODE_INSERT]])
+    return _combo_loop(tmp_path, variants=2, removals=0, model=model, **options), model
+
+
+REFUSED_LINE = ("- refused proposal: insert_after `extra_check` (agent) target `nowhere`. "
+                "Status: refused: E-precondition: no node 'nowhere' to insert after")
+
+
+def test_second_structure_slot_sees_the_first(tmp_path):
+    """Within one run, the second slot's request shows the first slot's refusal, whole,
+    and its candidate: the step it added, that it passed the trial and was kept, and
+    that it was not scored (a structure step only trial-runs its candidates)."""
+    loop, model = _structure_run(tmp_path)
+    first, second = [c for c in loop.population if c.parent]
+    assert SECTION not in model.requests[0]
+    assert _section(model.requests[1], SECTION).strip() == REFUSED_LINE
+    assert _section(model.requests[2], SECTION).strip().splitlines() == [
+        REFUSED_LINE,
+        f"- candidate `{first.id}`: insert_after `extra_check` (agent) target `solve`. "
+        "Steps added: `extra_check` (agent). Status: passed the trial on 1 item(s); "
+        "kept by the loop; not scored (trial run only)."]
+
+
+def test_journal_gives_what_the_run_itself_showed(tmp_path):
+    """``memory_from`` reads a run's journal with the function the run itself used: the
+    entries are the same (the refusal here is a real one, journaled by the run)."""
     from refactory_dsh.history import structural_history_from_paths
 
-    # Copy the fixture journal into a run directory layout
-    run_dir = tmp_path / "cycle1"
-    run_dir.mkdir()
-    fixture = FIXTURE_DIR / "structure_journal.jsonl"
-    (run_dir / "journal.jsonl").write_text(fixture.read_text())
-
-    entries = structural_history_from_paths([str(run_dir)])
-    # The fixture has 2 structural candidates + 1 rejection
-    assert len(entries) >= 2
-    # Check that at least one accepted entry has edits with 'insert' op
-    accepted = [e for e in entries if not e["refused"]]
-    assert len(accepted) >= 1
-    assert any(
-        any(ed.get("op") == "insert" for ed in e.get("edits", []))
-        for e in accepted
-    )
-    # Check that at least one refused entry exists
-    refused = [e for e in entries if e["refused"]]
-    assert len(refused) >= 1
-    assert refused[0]["refusal_text"]
-
-    # Score must be populated from score events when the candidate has one
-    # (the seed's score event does not reach here because the seed has no
-    # structural edits; accepted candidates with a score event do).
-    scored = [e for e in accepted if e.get("val") is not None]
-    # At least one accepted candidate should not have val=None
-    # (they may or may not have score events in this trimmed fixture)
+    loop, _model = _structure_run(tmp_path)
+    run = tmp_path / "run"
+    in_run = loop._structural_memory()  # noqa: SLF001
+    assert [e["refused"] for e in in_run] == [True, False, False]
+    assert structural_history_from_paths([run]) == [{**e, "run": str(run)} for e in in_run]
 
 
-def test_no_memory_from_means_no_cross_run_history():
-    """structural_history_from_paths([]) returns empty."""
-    from refactory_dsh.history import structural_history_from_paths
-
-    assert structural_history_from_paths([]) == []
-
-
-def test_memory_from_missing_path_errors(tmp_path):
-    """structural_history_from_paths raises FileNotFoundError on a
-    non-existent path.
-
-    Fails if reverted to 'continue' on missing path."""
-    from refactory_dsh.history import structural_history_from_paths
-
-    with pytest.raises(FileNotFoundError):
-        structural_history_from_paths([str(tmp_path / "nonexistent")])
-
-
-def test_memory_from_no_journal_errors(tmp_path):
-    """structural_history_from_paths raises FileNotFoundError when the path
-    exists but has no journal.jsonl."""
-    from refactory_dsh.history import structural_history_from_paths
-
-    empty_dir = tmp_path / "empty_run"
-    empty_dir.mkdir()
-    with pytest.raises(FileNotFoundError):
-        structural_history_from_paths([str(empty_dir)])
-
-
-def test_memory_from_loads_explicit_paths(tmp_path):
-    """With memory_from set to an earlier cycle folder containing a journal,
-    that cycle's candidates appear; with it unset they do not.
-
-    (Moved from test_proposal_audit.py, updated to journal-based data.)"""
-    from refactory_dsh.history import structural_history_from_paths
-
-    # Create a cycle folder with a journal
-    cycle = tmp_path / "cycle1"
-    cycle.mkdir()
-    _make_journal(cycle, [
-        {"event": "candidate", "id": "seed", "parent": None, "edits": []},
-        {"event": "train_records", "id": "seed", "records": [
-            {"id": "i1", "passed": False, "score": 0.0},
-        ]},
-        {"event": "candidate", "id": "c1", "parent": "seed", "edits": [
-            {"op": "insert", "after": "step1", "kind": "agent", "id": "new_step"},
-        ]},
-        {"event": "train_records", "id": "c1", "records": [
-            {"id": "i1", "passed": True, "score": 1.0},
-        ]},
-        {"event": "score", "id": "c1", "score": 0.7},
-    ])
-
-    # Without memory_from: nothing
-    assert structural_history_from_paths([]) == []
-
-    # With memory_from pointing to cycle1: entries appear
-    entries = structural_history_from_paths([str(cycle)])
-    assert len(entries) >= 1
-    accepted = [e for e in entries if not e["refused"]]
-    assert len(accepted) >= 1
-    # The insert edit should be present
-    assert any(
-        any(ed.get("op") == "insert" for ed in e.get("edits", []))
-        for e in accepted
-    )
-    # Val score should be present
-    assert any(e.get("val") == 0.7 for e in accepted)
-    # Per-item effect should show item-i1 as fixed
-    for e in accepted:
-        effect = e.get("per_item_effect")
-        if effect:
-            assert "i1" in effect["fixed"]
-
-
-# ---------------------------------------------------------------------------
-# Fix 4: timeout detail from worker records
-# ---------------------------------------------------------------------------
-
-
-def _make_pass_folder(tmp_path: Path, step: str = "solve",
-                      *, with_transcript: bool = True,
-                      with_exchanges: bool = False) -> tuple[Path, str]:
-    """Lay out a pass-folder fixture with worker records like a real run.
-
-    Returns (pass_dir, error_message) where error_message is produced by the
-    real DeclaredTimeout exception so timeout_s parsing is format-sensitive."""
-    from refactory_dsh.model import DeclaredTimeout, DECLARED_TIMEOUT_TEXT
-
-    # Build the error message from the real DeclaredTimeout exception
-    wall = 120
-    elapsed = 115.3
-    try:
-        raise DeclaredTimeout(
-            f"{DECLARED_TIMEOUT_TEXT} ({wall}s) after {elapsed}s; "
-            "requested runtime shutdown; the client does not replay a deadline")
-    except DeclaredTimeout as exc:
-        error_msg = str(exc)
-
-    pass_dir = tmp_path / "passes" / "data" / "item-1_1"
-    pass_dir.mkdir(parents=True)
-
-    # reviews/<step>-missing.txt
-    reviews = pass_dir / "reviews"
-    reviews.mkdir()
-    (reviews / f"{step}-missing.txt").write_text(
-        f"{step}: DeclaredTimeout: {error_msg}")
-
-    # .refactory/missing/<step>.json
-    missing_dir = pass_dir / ".refactory" / "missing"
-    missing_dir.mkdir(parents=True)
-    (missing_dir / f"{step}.json").write_text(json.dumps({
-        "cause": "declared_timeout",
-        "sessions": 1,
-        "error": f"{step}: DeclaredTimeout: {error_msg}",
-    }))
-
-    # .refactory/workers/worker-*.json
-    workers_dir = pass_dir / ".refactory" / "workers"
-    workers_dir.mkdir(parents=True)
-    worker_id = "worker-abcdef123456"
-    (workers_dir / f"{worker_id}.json").write_text(json.dumps({
-        "schema_version": 1,
-        "worker_id": worker_id,
-        "node_id": step,
-        "started": "2026-12-21T00:35:50.417206+00:00",
-        "finished": "2026-12-21T00:37:45.717206+00:00",
-        "state": "failed",
-    }))
-
-    # .refactory/workers/worker-*.transcript.jsonl
-    if with_transcript:
-        transcript_lines = []
-        # System event
-        transcript_lines.append(json.dumps({"type": "system", "subtype": "init"}))
-        # Tool call events
-        for i in range(6):
-            transcript_lines.append(json.dumps({
-                "type": "assistant",
-                "message": {
-                    "content": [{
-                        "type": "tool_use",
-                        "name": f"tool_{i}",
-                        "input": {"arg": f"value_{i}"},
-                    }],
-                },
-            }))
-        (workers_dir / f"{worker_id}.transcript.jsonl").write_text(
-            "\n".join(transcript_lines) + "\n")
-
-    return pass_dir, error_msg
-
-
-def test_timeout_detail_from_worker_records(tmp_path):
-    """missing_steps fills timeout_s, elapsed_s and last_tool_calls from
-    worker records and transcript for a declared_timeout step.
-
-    The timeout error message is produced by raising the real DeclaredTimeout
-    exception, so timeout_s parsed from it fails the test if the message
-    format changes.
-
-    Fails if the missing_steps enhancement is reverted."""
-    from refactory_dsh.items import missing_steps
-
-    pass_dir, error_msg = _make_pass_folder(tmp_path, "solve")
-    result = missing_steps(pass_dir)
-
-    assert "solve" in result
-    info = result["solve"]
-    assert info["cause"] == "declared_timeout"
-    # timeout_s and elapsed_s must be present (parsed from DeclaredTimeout message)
-    assert "timeout_s" in info, "timeout_s not populated from worker records"
-    assert info["timeout_s"] == 120.0
-    assert "elapsed_s" in info
-    assert info["elapsed_s"] == 115.3
-    # last_tool_calls must be present (from transcript)
-    assert "last_tool_calls" in info
-    calls = info["last_tool_calls"]
-    assert isinstance(calls, list)
-    assert len(calls) == 5  # last 5 of 6
-    assert calls[-1]["name"] == "tool_5"
-
-
-def test_timeout_detail_no_transcript(tmp_path):
-    """When no readable transcript exists, last_tool_calls is set to an
-    unavailability message, never omitted.
-
-    Fails if the field is omitted (no silent fallbacks)."""
-    from refactory_dsh.items import missing_steps
-
-    pass_dir, _ = _make_pass_folder(tmp_path, "solve", with_transcript=False)
-    result = missing_steps(pass_dir)
-
-    info = result["solve"]
-    assert "last_tool_calls" in info, "last_tool_calls must never be omitted"
-    assert isinstance(info["last_tool_calls"], str)
-    assert info["last_tool_calls"].startswith("last tool calls unavailable:")
-
-
-def test_timeout_detail_shown_with_exchanges():
-    """render_item shows timeout detail even when exchanges are present.
-
-    Fails if the gate change in render_item is reverted."""
-    from refactory_dsh.optim.evidence import render_item
-
-    record: dict[str, Any] = {
-        "id": "item-1",
-        "passed": False,
-        "score": 0.0,
-        "prediction": "wrong",
-        "label": "right",
-        "fail_reason": "incorrect",
-        "error_text": None,
-        "metadata": {"question": "What?"},
-        "exchanges": [
-            {"node": "solve", "prompt": "Do it", "response": "Done"},
-        ],
-        "missing_steps": {
-            "review": {
-                "cause": "declared_timeout",
-                "sessions": 1,
-                "error": "timed out",
-                "timeout_s": 60,
-                "elapsed_s": 59.5,
-                "last_tool_calls": [{"name": "Bash", "args": "ls"}],
-            },
-        },
-    }
-    output = render_item(
-        record, input_keys=["question"], outcome="fail",
-        expected="right", metadata="", choices=[],
-    )
-    # Timeout detail must appear even though exchanges exist
-    assert "timeout_s=60" in output
-    assert "review" in output
-
-
-def test_timeout_render_item_format(tmp_path):
-    """render_item shows timeout detail for an item with no exchanges,
-    driven through the full pass-folder fixture."""
-    from refactory_dsh.items import missing_steps
-    from refactory_dsh.optim.evidence import render_item
-
-    pass_dir, _ = _make_pass_folder(tmp_path, "solve")
-    ms = missing_steps(pass_dir)
-
-    record: dict[str, Any] = {
-        "id": "item-1",
-        "passed": False,
-        "score": 0.0,
-        "prediction": None,
-        "label": "right",
-        "fail_reason": "no answer",
-        "error_text": None,
-        "metadata": {"question": "What?"},
-        "exchanges": [],
-        "missing_steps": ms,
-    }
-    output = render_item(
-        record, input_keys=["question"], outcome="fail",
-        expected="right", metadata="", choices=[],
-    )
-    assert "timeout_s=120" in output
-    assert "tool_5" in output  # last tool call from transcript
-
-
-def test_timeout_render_item_no_transcript(tmp_path):
-    """render_item shows the unavailability message when last_tool_calls is a
-    string ('last tool calls unavailable: ...'), not garbled characters.
-
-    Driven through the full pass-folder fixture with no transcript.
-    Fails if evidence.py treats string last_tool_calls as a list."""
-    from refactory_dsh.items import missing_steps
-    from refactory_dsh.optim.evidence import render_item
-
-    pass_dir, _ = _make_pass_folder(tmp_path, "solve", with_transcript=False)
-    ms = missing_steps(pass_dir)
-
-    # Verify the input is a string
-    assert isinstance(ms["solve"]["last_tool_calls"], str)
-
-    record: dict[str, Any] = {
-        "id": "item-1",
-        "passed": False,
-        "score": 0.0,
-        "prediction": None,
-        "label": "right",
-        "fail_reason": "no answer",
-        "error_text": None,
-        "metadata": {"question": "What?"},
-        "exchanges": [],
-        "missing_steps": ms,
-    }
-    output = render_item(
-        record, input_keys=["question"], outcome="fail",
-        expected="right", metadata="", choices=[],
-    )
-    # The unavailability message must appear verbatim, not garbled
-    assert "last tool calls unavailable:" in output
-    # Must NOT contain garbled single-character lines
-    assert "\n  - l\n" not in output
-    assert "\n  - f\n" not in output
-
-
-# ---------------------------------------------------------------------------
-# Fix 5a: fresh run shows no history despite siblings
-# ---------------------------------------------------------------------------
-
-
-def test_fresh_run_no_structural_history_despite_siblings(tmp_path):
-    """A fresh run shows no structural history even when sibling run folders
-    with structural candidates exist (prior_runs stays 0).
-
-    (Moved from test_proposal_audit.py, updated to new behaviour.)
-
-    Fails if prior_runs is changed from 0."""
-    from refactory_dsh import strategies
-    from refactory_dsh.loop import LoopConfig
-
-    # Create a sibling run folder with structural candidates
-    sibling = tmp_path / "sibling_run"
-    sibling.mkdir()
-    (sibling / "run.json").write_text(json.dumps({"version": 1}))
-    (sibling / "report.json").write_text(json.dumps({
-        "mode": "circle_packing/adaptive",
-        "leaderboard": [{"edits": [{"op": "insert", "after": "solve"}],
-                         "score": 0.5}],
-    }))
-
-    # Run our structure step in a sibling folder
-    run_dir = tmp_path / "my_run"
-    loop = strategies.create(
-        "structure_step", "circle_packing/adaptive",
-        LoopConfig(epochs=1, batch_size=1, optimizer="random", seed=1,
-                   runs_root=run_dir),
-        project=".")
-    # The structural memory should be empty despite sibling existing
+def test_fresh_run_shows_no_history_of_sibling_runs(tmp_path):
+    """A run beside real run folders holding structural candidates shows none of them:
+    its first request has no memory section and no request names their steps."""
+    sibling, _model = _structure_run(tmp_path / "sibling-a")
+    _fixture_run(tmp_path, "sibling-b")
+    model = StructureModel([[CODE_INSERT]])
+    loop = _combo_loop(tmp_path, variants=1, removals=0, model=model)
     assert loop.config.prior_runs == 0
+    assert len(loop.population) == 2 and model.requests
+    theirs = [c.id for c in sibling.population if c.parent and c.id not in
+              {own.id for own in loop.population}] + ["5c232cf5f13e", "sibling-"]
+    assert len(theirs) == 3
+    for request in model.requests:
+        assert SECTION not in request
+        assert not [name for name in theirs if name in request]
 
 
-# ---------------------------------------------------------------------------
-# Fix 5b: within-run second structure slot sees the first
-# ---------------------------------------------------------------------------
-
-
-def test_within_run_second_step_sees_first(tmp_path):
-    """Within one run, a second structure-step slot sees the first one's
-    candidates and per-item effects in the structural memory section.
-
-    Driven through the loop via _combo_loop + StructureModel, not by
-    calling the renderer.
-
-    Fails when _structural_memory returns empty entries or the
-    train-records data path is broken."""
-    import copy
-    from test_loop import _patch_mode
+def _memory_run(tmp_path: Path, memory_from: str) -> StructureModel:
     from combo_mode import Combo
     from refactory_dsh import strategies
     from refactory_dsh.loop import LoopConfig
+    from test_loop import _patch_mode
 
-    # --- Scripted model (copied from test_structure_check.py) ----------------
-    class StructureModel:
-        def __init__(self, edits_sequence):
-            self.edits_sequence = list(edits_sequence)
-            self._call = 0
-            self.requests: list[str] = []
-
-        def for_node(self, node_id, role=None):
-            view = object.__new__(StructureModel)
-            view.__dict__ = self.__dict__.copy()
-            view._root = getattr(self, "_root", self)
-            return view
-
-        def with_tool_policy(self, policy):
-            return self
-
-        def with_wall(self, wall):
-            return self
-
-        def with_budget(self, budget):
-            return self
-
-        def context(self):
-            return {}
-
-        def route(self):
-            return {"worker_backend": "dsh"}
-
-        def complete(self, prompt, *, system="", **_):
-            import re as _re
-            root = getattr(self, "_root", self)
-            if prompt.startswith("# Update request"):
-                root.requests.append(prompt)
-                idx = root._call
-                root._call += 1
-                if idx < len(root.edits_sequence):
-                    proposals = root.edits_sequence[idx]
-                else:
-                    proposals = []
-                return json.dumps({"diagnosis": "scripted", "proposals": proposals})
-            if prompt.startswith("# Reading trajectories"):
-                return json.dumps({"failure_patterns": [], "success_patterns": []})
-            item = _re.search(r"Item ([a-z])(\d+)", prompt)
-            if item:
-                return f"OK:{item.group(1)}{item.group(2)}"
-            return "NO"
-
-    AGENT_INSERT_1 = {
-        "edit": {"op": "insert_after", "target": "solve",
-                 "node": {"id": "extra_check", "kind": "agent",
-                          "writes": ["extra_check.txt"],
-                          "prompt_template": "Check {{question}}",
-                          "system_prompt_template": "You verify."}},
-        "rationale": "add agent step"}
-    CODE_INSERT = {
-        "edit": {"op": "insert_after", "target": "solve",
-                 "node": {"id": "digest", "kind": "op",
-                          "call": "refactory_dsh.snippet:run",
-                          "inputs": ["question"],
-                          "produces": ["digest_len"],
-                          "code": "def main(inp):\n    return {'facts': {'digest_len': len(str(inp))}}\n"}},
-        "rationale": "add code step"}
-
-    # Two slots: first proposes the agent insert, second proposes the code insert.
-    # The second slot's prompt should contain the first candidate's structural memory.
-    model = StructureModel([
-        [AGENT_INSERT_1],  # slot 1: agent insert
-        [CODE_INSERT],     # slot 2: code insert
-    ])
-
+    model = StructureModel([[CODE_INSERT]])
     with _patch_mode(Combo):
-        config = LoopConfig(
-            epochs=1, batch_size=4, optimizer="autoresearch", seed=1,
-            runs_root=tmp_path / "run", holdout=0.0, max_evaluations=20,
-            strategy="structure_step",
-        )
         loop = strategies.create(
-            "structure_step", "fake/combo", config,
-            strategy_options={"variants": 2, "removals": 0},
-            project=".", model=model,
-        )
+            "structure_step", "fake/combo",
+            LoopConfig(epochs=1, batch_size=4, optimizer="autoresearch", seed=1,
+                       runs_root=tmp_path / "run", holdout=0.0, max_evaluations=20,
+                       strategy="structure_step"),
+            strategy_options={"variants": 1, "removals": 0, "memory_from": memory_from},
+            project=".", model=model)
         loop.run()
-
-    # The model should have been called at least twice for proposals
-    assert len(model.requests) >= 2, \
-        f"Expected ≥2 proposal requests, got {len(model.requests)}"
-
-    # The second request must contain the first candidate's structural memory.
-    # The structural memory section header is "## Structural changes tried".
-    second_request = model.requests[1]
-    assert "Structural changes tried" in second_request, \
-        "Second slot's request is missing the structural memory section"
-
-    # The first candidate was an agent insert with id "extra_check" — its
-    # step name must appear in the structural memory.
-    assert "extra_check" in second_request, \
-        "Second request missing first candidate's added step id"
+    return model
 
 
-# ---------------------------------------------------------------------------
-# Fix 5b (moved test)
-# ---------------------------------------------------------------------------
+def test_memory_from_shows_the_real_cycle(tmp_path):
+    """With ``memory_from`` naming a real structure-step run, the first request shows
+    that run's candidate as it was: the step added (from the graphs), the real anchor,
+    the knob set, the trial, its val beside its parent's, and the items compared. The
+    journal predates pass flags, so the items are compared by score, and said so."""
+    cycle = _fixture_run(tmp_path)
+    model = _memory_run(tmp_path, str(cycle))
+    assert _section(model.requests[0], SECTION).strip().splitlines() == [
+        f"From the earlier run `{cycle}`:",
+        "- candidate `5c232cf5f13e`: insert `compare` (code) before `verify`; "
+        "set_knob `verify__task`. Steps added: `compare` (code). Status: passed the "
+        "trial on 2 item(s); kept by the loop; scored, val 0.3158 (its parent 0.3684). "
+        "Against its parent on the 38 items both were scored on (val 38): 38 with no "
+        "pass flag recorded, compared by score: score up sb2-cfb8758aaca1; score down "
+        "sb2-2341d098a5ce, sb2-2afa12b91d06, sb2-cd2dc3f70a86; same score 34."]
 
 
-def test_memory_from_option_accepted():
-    """The memory_from option is accepted by StructureStep.
+def test_fixture_is_real_journal_lines():
+    """The fixture holds only what the real run journaled: no rejection (it had none)."""
+    events = [json.loads(line)["event"] for line in FIXTURE.read_text().splitlines()]
+    assert events == ["candidate", "train_records", "smoke", "candidate", "strategy_state",
+                      "part_result", "part_result"]
 
-    (Moved from test_proposal_audit.py, updated to new behaviour.)"""
+
+@pytest.mark.parametrize("make", ["missing", "no_journal", "torn"])
+def test_memory_from_is_checked_when_the_strategy_is_configured(tmp_path, make):
+    """A ``memory_from`` folder that is missing, has no journal, or whose journal has a
+    torn line stops the run when the strategy is built, before any proposal: the error
+    names the path (and the line)."""
+    from combo_mode import Combo
     from refactory_dsh import strategies
+    from refactory_dsh.loop import LoopConfig
+    from test_loop import _patch_mode
 
-    assert "memory_from" in strategies.StructureStep.accepted_options
+    path = tmp_path / "cycle"
+    error: type[Exception] = FileNotFoundError
+    match = str(path)
+    if make == "no_journal":
+        path.mkdir()
+    elif make == "torn":
+        _fixture_run(tmp_path, "cycle")
+        with open(path / "journal.jsonl", "a") as journal:
+            journal.write('{"event": "part_result", "id": "5c2')
+        error, match = ValueError, r"journal\.jsonl: line 8 is not readable JSON"
+    with _patch_mode(Combo), pytest.raises(error, match=match):
+        strategies.create(
+            "structure_step", "fake/combo",
+            LoopConfig(epochs=1, batch_size=4, optimizer="autoresearch", seed=1,
+                       runs_root=tmp_path / "run", holdout=0.0, strategy="structure_step"),
+            strategy_options={"memory_from": str(path)}, project=".",
+            model=StructureModel([]))
 
 
-# ---------------------------------------------------------------------------
-# Fix 6: build_by_group always returns list
-# ---------------------------------------------------------------------------
+# ── the section's wording ──────────────────────────────────────────────────
+
+
+def test_lines_say_steps_anchor_knob_and_status():
+    """Each anchor under its own name, the knob a ``set_knob`` names, a removal's step
+    and kind, the refusal whole, and the status that is true of each entry."""
+    from refactory_dsh.optim.request.context import _structural_memory_lines
+
+    refusal = "E-smoke: " + "x" * 300
+    lines = _structural_memory_lines([
+        {"edits": [{"op": "remove", "step": "plan"}], "refused": True,
+         "refusal_text": refusal, "removed": [("plan", "agent")], "repaired": ""},
+        {"candidate": "c1", "refused": False, "kept": True,
+         "edits": [{"op": "insert", "before": "verify", "kind": "agent", "id": "restate"},
+                   {"op": "set_knob", "name": "verify__task"}],
+         "added": [("restate", "agent"), ("restate_inputs", "op")], "removed": [],
+         "trial": {"outcome": "inconclusive", "items": 2}, "val": None, "parent_val": None,
+         "per_item_effect": None},
+        {"candidate": "c2", "refused": False, "kept": True,
+         "edits": [{"op": "remove", "step": "plan"}], "added": [],
+         "removed": [("plan", "agent")], "trial": None, "val": 0.5, "parent_val": None,
+         "per_item_effect": {"compared": 3, "parts": {"val": 3}, "fixed": ["i7"],
+                             "broken": ["i3"], "unchanged": ["i1"]}},
+    ])
+    assert lines == [
+        "- refused proposal: remove step `plan`. Steps named for removal: `plan` (agent). "
+        f"Status: refused: {refusal}",
+        "- candidate `c1`: insert `restate` (agent) before `verify`; set_knob "
+        "`verify__task`. Steps added: `restate` (agent), `restate_inputs` (op). Status: "
+        "trial inconclusive on 2 item(s); kept by the loop; not scored (trial run only).",
+        "- candidate `c2`: remove step `plan`. Steps removed: `plan` (agent). Status: kept "
+        "by the loop; scored, val 0.5. Against its parent on the 3 items both were scored "
+        "on (val 3): fixed i7; broken i3; unchanged 1."]
+    assert _structural_memory_lines([]) == []
+
+
+def test_removed_step_and_refused_compound_proposal_from_the_run_records():
+    """A candidate's removed step and its kind come from the two graphs; a refused
+    compound proposal (``{"edits": [...]}``) is an entry, with the kind of the step it
+    would remove from the run's graphs."""
+    from refactory_dsh.optim.structure_memory import structural_entries
+    from refactory_dsh.optim.types import Candidate, Rejection
+
+    def state(*nodes: str) -> dict[str, Any]:
+        return {"graph": {"nodes": {n: {"id": n, "kind": "agent"} for n in nodes}}}
+
+    seed = Candidate(id="seed", parent=None, state=state("plan", "solve"), step_edits=0)
+    child = Candidate(id="c1", parent="seed", state=state("solve"),
+                      edits=[{"op": "remove", "step": "plan"}])
+    refused = Rejection(1, {"edits": [{"op": "remove", "step": "solve"},
+                                      {"op": "set_knob", "name": "k", "value": 1}]},
+                        ["E-structure: protected"])
+    first, second = structural_entries([seed, child], [refused], {}, {}, {})
+    assert first["refused"] and first["removed"] == [("solve", "agent")]
+    assert first["refusal_text"] == "E-structure: protected" and len(first["edits"]) == 2
+    assert (second["added"], second["removed"]) == ([], [("plan", "agent")])
+    assert second["trial"] is None and second["per_item_effect"] is None
+
+
+# ── a step that ran out of time ────────────────────────────────────────────
+
+
+def _timeout_errors() -> dict[str, BaseException]:
+    """One real error per cause `node_retry.missing_cause` records, as the code raises it."""
+    from refactory_dsh import model
+
+    return {
+        "declared_timeout": model.declared_timeout(120, 115),
+        "backstop": model.HarnessBackstop(f"model session {model.HARNESS_BACKSTOP_TEXT}"),
+        "timeout": model.CompletionTimeout("model completion timed out after 900s"),
+        "step_timeout": subprocess.TimeoutExpired(["tool"], 30),
+    }
+
+
+def _worker(pass_dir: Path, step: str, name: str, *, started: str, finished: str | None,
+            tools: list[str] | None) -> Path:
+    """A worker receipt and its plain transcript, laid out and shaped as a run's are
+    (``.refactory/workers/worker-<id>.json`` and ``.transcript.jsonl``)."""
+    workers = pass_dir / ".refactory" / "workers"
+    workers.mkdir(parents=True, exist_ok=True)
+    record = {"schema_version": 1, "worker_id": f"worker-{name}", "node_id": step,
+              "role": "solver", "started": started, "state": "failed",
+              **({"finished": finished} if finished else {})}
+    path = workers / f"worker-{name}.json"
+    path.write_text(json.dumps(record, indent=2))
+    if tools is not None:
+        events: list[dict[str, Any]] = [{"type": "system", "subtype": "init"}]
+        for tool in tools:
+            events += [
+                {"type": "assistant", "message": {"role": "assistant", "content": [
+                    {"type": "tool_use", "id": f"toolu_{tool}", "name": "Bash",
+                     "input": {"command": tool}}]}},
+                {"type": "user", "message": {"role": "user", "content": [
+                    {"type": "tool_result", "tool_use_id": f"toolu_{tool}", "content": "ok"}]}}]
+        (workers / f"worker-{name}.transcript.jsonl").write_text(
+            "".join(json.dumps(event) + "\n" for event in events))
+    return path
+
+
+def _missing(pass_dir: Path, step: str, error: BaseException) -> None:
+    """What a run leaves for a step with no answer: ``reviews/<step>-missing.txt``
+    (`agent_delivery`) and the spent record (`node_retry.record_spent`)."""
+    from refactory_dsh.node_retry import record_spent
+
+    (pass_dir / "reviews").mkdir(parents=True, exist_ok=True)
+    (pass_dir / "reviews" / f"{step}-missing.txt").write_text(
+        f"{type(error).__name__}: {error}\n")
+    record_spent(pass_dir, step, error)
+
+
+def _render(pass_dir: Path, exchanges: list[dict[str, Any]] | None = None) -> str:
+    from refactory_dsh.items import missing_steps
+    from refactory_dsh.optim.evidence import render_item
+
+    record = {"id": "item-1", "passed": False, "score": 0.0, "prediction": None,
+              "label": "right", "fail_reason": "no answer", "error_text": None,
+              "metadata": {"question": "What?"}, "exchanges": exchanges or [],
+              "missing_steps": missing_steps(pass_dir)}
+    return render_item(record, input_keys=["question"], outcome="fail", expected="right",
+                       metadata="", choices=[])
+
+
+T0, T1, T2, T3 = (f"2026-12-21T00:{minute}:00+00:00" for minute in ("10", "12", "20", "21"))
+
+
+def test_declared_timeout_detail_from_the_real_message_and_latest_session(tmp_path):
+    """The wall is read from the message `model.declared_timeout` writes (the one the
+    session raises); the run time and the tool calls are the step's latest session's,
+    never an earlier session's or another step's; shown beside the item's exchanges."""
+    from refactory_dsh.items import missing_steps
+
+    pass_dir = tmp_path / "pass"
+    _missing(pass_dir, "solve", _timeout_errors()["declared_timeout"])
+    _worker(pass_dir, "check", "aaa", started=T0, finished=T3, tools=["other-step"])
+    _worker(pass_dir, "solve", "zzz", started=T0, finished=T1, tools=["first-session"])
+    _worker(pass_dir, "solve", "bbb", started=T2, finished=T3,
+            tools=[f"call-{n}" for n in range(7)])
+    info = missing_steps(pass_dir)["solve"]
+    assert info["cause"] == "declared_timeout"
+    assert (info["timeout_s"], info["elapsed_s"]) == (120.0, 60.0)
+    assert [call["args"] for call in info["last_tool_calls"]] == [
+        json.dumps({"command": f"call-{n}"}) for n in range(2, 7)]
+    shown = _render(pass_dir, [{"node": "check", "prompt": "Do it", "response": "Done"}])
+    assert ("Step `solve` ran past its own declared timeout_s (cause `declared_timeout`): "
+            "declared timeout_s 120; last session ran 60.0s.") in shown
+    assert 'Its last 5 tool call(s):\n  - Bash({"command": "call-2"})' in shown
+    assert "first-session" not in shown and "other-step" not in shown
+
+
+@pytest.mark.parametrize("cause", ["backstop", "timeout", "step_timeout"])
+def test_every_timeout_cause_is_detailed(tmp_path, cause):
+    """Every cause a step can run out of time by is detailed; one with no declared
+    wall says so, and still has its run time and last tool calls."""
+    from refactory_dsh.items import missing_steps
+    from refactory_dsh.node_retry import MISSING_CAUSES
+
+    assert set(_timeout_errors()) == set(MISSING_CAUSES)
+    pass_dir = tmp_path / "pass"
+    _missing(pass_dir, "solve", _timeout_errors()[cause])
+    _worker(pass_dir, "solve", "bbb", started=T2, finished=T3, tools=["look"])
+    info = missing_steps(pass_dir)["solve"]
+    assert info["cause"] == cause and info["elapsed_s"] == 60.0
+    assert info["timeout_s"] == f"unavailable: a {cause} stop is not at a declared timeout_s"
+    shown = _render(pass_dir)
+    assert (f"(cause `{cause}`): declared timeout_s unavailable: a {cause} stop is not at "
+            "a declared timeout_s; last session ran 60.0s.") in shown
+    assert 'Its last 1 tool call(s):\n  - Bash({"command": "look"})' in shown
+
+
+def _unreadable_record(pass_dir: Path) -> str:
+    _worker(pass_dir, "solve", "bbb", started=T2, finished=T3, tools=["look"]).write_text("{")
+    return "unavailable: worker record unreadable (worker-bbb.json: "
+
+
+def _bad_timestamp(pass_dir: Path) -> str:
+    _worker(pass_dir, "solve", "bbb", started="yesterday", finished=T3, tools=["look"])
+    return "unavailable: worker record unreadable (worker-bbb.json: Invalid isoformat"
+
+
+def _other_step_only(pass_dir: Path) -> str:
+    _worker(pass_dir, "check", "aaa", started=T2, finished=T3, tools=["other-step"])
+    return "unavailable: no worker record names step solve in "
+
+
+@pytest.mark.parametrize("damage", [_unreadable_record, _bad_timestamp, _other_step_only])
+def test_unreadable_worker_record_is_said_not_guessed(tmp_path, damage):
+    """With no readable worker record of the step, the run time and the tool calls say
+    why they are unavailable; another step's transcript is never shown for it."""
+    from refactory_dsh.items import missing_steps
+
+    pass_dir = tmp_path / "pass"
+    _missing(pass_dir, "solve", _timeout_errors()["declared_timeout"])
+    why = damage(pass_dir)
+    info = missing_steps(pass_dir)["solve"]
+    assert info["timeout_s"] == 120.0
+    assert info["elapsed_s"].startswith(why) and info["last_tool_calls"].startswith(why)
+    shown = _render(pass_dir)
+    assert f"last session ran {why}" in shown and f"Its last tool calls: {why}" in shown
+    assert "other-step" not in shown and "Bash(" not in shown
+
+
+def test_each_unreadable_field_says_why(tmp_path):
+    """No number in the message, no finished time, no transcript, a transcript with no
+    tool call, and a torn transcript line: each is said, none silently left out."""
+    from refactory_dsh.items import missing_steps
+    from refactory_dsh.model import DeclaredTimeout
+
+    pass_dir = tmp_path / "pass"
+    for step in ("a", "b", "c"):
+        _missing(pass_dir, step, DeclaredTimeout("stopped at its wall"))
+    _worker(pass_dir, "a", "a", started=T2, finished=None, tools=None)
+    _worker(pass_dir, "b", "b", started=T2, finished=T3, tools=[])
+    record = _worker(pass_dir, "c", "c", started=T2, finished=T3, tools=["look"])
+    with open(record.with_name("worker-c.transcript.jsonl"), "a") as transcript:
+        transcript.write('{"type": "assistant", "mess')
+    found = missing_steps(pass_dir)
+    assert {info["timeout_s"] for info in found.values()} == {
+        "unavailable: no declared timeout_s in the recorded message"}
+    assert found["a"]["elapsed_s"].startswith(
+        "unavailable: no readable finished time in worker-a.json (KeyError")
+    assert found["a"]["last_tool_calls"] == (
+        "unavailable: no transcript worker-a.transcript.jsonl beside the worker record")
+    assert found["b"]["last_tool_calls"] == (
+        "unavailable: transcript worker-b.transcript.jsonl holds no tool call")
+    assert [call["name"] for call in found["c"]["last_tool_calls"]] == ["Bash"]
+    assert found["c"]["tool_calls_note"] == "1 transcript line(s) unreadable and left out"
+    shown = _render(pass_dir)
+    assert "(1 transcript line(s) unreadable and left out)" in shown
+    assert "declared timeout_s unavailable: no declared timeout_s in the recorded message" in shown
+
+
+def test_a_step_missing_for_another_reason_has_no_timeout_detail(tmp_path):
+    """Only a step that ran out of time is detailed: another cause adds no line beside
+    the item's exchanges, and without exchanges is named with its cause, as before."""
+    from refactory_dsh.model import CompletionFailed
+
+    pass_dir = tmp_path / "pass"
+    _missing(pass_dir, "solve", CompletionFailed("model completion failed (exit 1)"))
+    _worker(pass_dir, "solve", "bbb", started=T2, finished=T3, tools=["look"])
+    assert "Step `solve`" not in _render(
+        pass_dir, [{"node": "check", "prompt": "Do it", "response": "Done"}])
+    assert "Step `solve` missing (cause: failed)" in _render(pass_dir)
+
+
+# ── build_by_group ─────────────────────────────────────────────────────────
 
 
 def test_build_by_group_always_returns_list():
-    """build_by_group returns a list (not a dict) even when there is only one
-    categorical field.
-
-    Fails when the 'len(tables) == 1: return tables[0]' branch is restored."""
+    """One table per categorical field, in a list even when there is one field; the
+    grouping covers every field, not only the first."""
     from refactory_dsh.optim import request_summary
 
-    records = [
-        {"id": "t1", "passed": True, "score": 1.0,
-         "item_meta": {"topic": "math"}},
-        {"id": "t2", "passed": False, "score": 0.0,
-         "item_meta": {"topic": "science"}},
-    ]
-    result = request_summary.build_by_group(records, None)
-    assert result is not None
-    assert isinstance(result, list), \
-        f"build_by_group must return list, got {type(result).__name__}"
-    assert len(result) == 1
-    assert result[0]["field"] == "topic"
+    def record(item: str, passed: bool, **meta: str) -> dict[str, Any]:
+        return {"id": item, "passed": passed, "score": float(passed), "item_meta": meta}
 
-
-# ---------------------------------------------------------------------------
-# Fix 3 + fixture: journal-based history with per-item effects
-# ---------------------------------------------------------------------------
-
-
-def test_memory_from_journal_per_item_effect(tmp_path):
-    """When both parent and child have train_records in the journal, the
-    per-item effect is computed from the intersection of their items."""
-    from refactory_dsh.history import structural_history_from_paths
-
-    run_dir = tmp_path / "cycle"
-    run_dir.mkdir()
-    _make_journal(run_dir, [
-        {"event": "candidate", "id": "seed", "parent": None, "edits": []},
-        {"event": "train_records", "id": "seed", "records": [
-            {"id": "i1", "passed": False, "score": 0.0},
-            {"id": "i2", "passed": True, "score": 1.0},
-            {"id": "i3", "passed": True, "score": 1.0},
-        ]},
-        {"event": "candidate", "id": "c1", "parent": "seed", "edits": [
-            {"op": "insert", "after": "step1", "kind": "agent", "id": "new_step"},
-        ]},
-        {"event": "train_records", "id": "c1", "records": [
-            {"id": "i1", "passed": True, "score": 1.0},   # fixed
-            {"id": "i2", "passed": False, "score": 0.0},  # broken
-            {"id": "i3", "passed": True, "score": 1.0},   # unchanged
-        ]},
-        {"event": "score", "id": "c1", "score": 0.65},
-    ])
-
-    entries = structural_history_from_paths([str(run_dir)])
-    accepted = [e for e in entries if not e["refused"]]
-    assert len(accepted) >= 1
-    effect = accepted[0].get("per_item_effect")
-    assert effect is not None
-    assert "i1" in effect["fixed"]
-    assert "i2" in effect["broken"]
-    assert "i3" in effect["unchanged"]
-    assert effect["compared"] == 3
+    one = request_summary.build_by_group(
+        [record("t1", True, topic="math"), record("t2", False, topic="science")], None)
+    assert isinstance(one, list) and [table["field"] for table in one] == ["topic"]
+    two = request_summary.build_by_group(
+        [record("t1", True, topic="math", level="easy"),
+         record("t2", False, topic="science", level="hard")], None)
+    assert isinstance(two, list) and sorted(table["field"] for table in two) == ["level", "topic"]
