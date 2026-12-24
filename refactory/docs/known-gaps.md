@@ -19,10 +19,13 @@ do in the meantime.
   - *Temporary files.* A built mode's agents and a built package's code get a
     temporary folder of their own and cannot write the shared `/tmp`: package code
     a fresh one for each process, an agent the run's own, kept between its
-    commands. macOS's own `mktemp` ignores `TMPDIR` and makes what it makes without
-    a template in your account's temporary folder (`/var/folders/.../T`): there the
-    wall lets a command make and use such entries (`tmp.` and a random name), and so
-    write another program's entry of that name. The agents of create, design and
+    commands. On macOS they cannot write your account's temporary folder
+    (`/var/folders/.../T`) either, where other programs keep what they later read
+    or run. macOS's own `mktemp` makes what it is given no template for there,
+    whatever `TMPDIR` says, so the wall puts a `mktemp` of its own first on their
+    `PATH` that makes it in `TMPDIR`; a program that calls `/usr/bin/mktemp` by its
+    path without a template, or asks macOS for that folder itself, is refused with
+    "Operation not permitted". The agents of create, design and
     edit (hand-written modes) keep the shared `/tmp` and DSH's temporary folder
     writable, as DSH's own sandbox lets them, with their keys still covered; their
     `TMPDIR` names a folder of their own inside DSH's, kept between commands, where
@@ -35,7 +38,8 @@ do in the meantime.
   - *Other processes.* macOS has no process isolation like Linux's: a walled-off
     command still sees that other processes exist, but not their arguments or
     environment, and cannot signal them. What it leaves running in its process
-    group is stopped with it, and a stop of the command (DSH's) reaches the whole
+    group is stopped with it (asked to stop, then killed two seconds later if it
+    has not), and a stop of the command (DSH's, or refactory's) reaches the whole
     group; a process that starts a session of its own can outlive it, still inside
     the same wall.
   - *Inside another sandbox.* Seatbelt cannot be applied inside another sandbox

@@ -51,13 +51,18 @@
 # its temporary folder and what the profile names; unix sockets outside those are closed,
 # and so is the network but for NETWORK's outbound (never the host's loopback); other
 # processes' arguments and environment are hidden and cannot be signalled; and what it
-# leaves running in its process group is stopped with it (one that made a session of its
-# own is not, and stays inside the profile). Its temporary folder: package code gets one
-# of its own, made for this process and removed after it; a built mode's agent keeps the
-# run's (TMPDIR as DSH hands it), so what one command leaves there the next finds; and
-# the cover alone (``asis``) keeps what DSH's own profile lets it write -- its workspace,
-# the shared /tmp and DSH's temporary folder -- with TMPDIR a folder of its own inside
-# DSH's, where its own unix sockets go: every other unix socket is closed.
+# leaves running in its process group is stopped with it, TERM and then KILL after a
+# grace (one that made a session of its own is not, and stays inside the profile). Its
+# temporary folder: package code gets one of its own, made for this process and removed
+# after it; a built mode's agent keeps the run's (TMPDIR as DSH hands it), so what one
+# command leaves there the next finds; and the cover alone (``asis``) keeps what DSH's
+# own profile lets it write -- its workspace, the shared /tmp and DSH's temporary folder
+# -- with TMPDIR a folder of its own inside DSH's, where its own unix sockets go: every
+# other unix socket is closed. Neither package code nor a built mode's agent may write
+# the account's shared temporary folder (/private/var/folders/.../T), where macOS's own
+# mktemp makes what it is given no template for whatever TMPDIR says: a ``mktemp`` first
+# on their PATH, in a folder of this runner's own that they cannot write, makes it in
+# TMPDIR instead, as GNU mktemp does.
 #
 # Written for bash 3.2, macOS's /bin/bash: no associative arrays, and every array that may
 # be empty expanded as ${a[@]+"${a[@]}"} (under set -u, 3.2 calls an empty one unbound).
@@ -258,11 +263,45 @@ if [ "$kind" = seatbelt ]; then
     # Only package code's prefix (`run_confine.code_shield`) names what it may write.
     package_code=""; [ -n "${REFACTORY_SHIELD_WRITES+set}" ] && package_code=1
     for name in $(dropped "$granted") REFACTORY_SHIELD_READS REFACTORY_SHIELD_WRITES; do unset "$name"; done
+    if [ "$network" != asis ]; then
+        # Package code and a built mode's agent: a folder of this runner's own, short
+        # (under /private/tmp), mode 700, removed when the command ends. The profile does
+        # not let the command write it. Its ``bin`` holds the mktemp they find first on
+        # their PATH: the account's shared temporary folder, where macOS's own makes what
+        # it is given no template for, is not theirs to write.
+        held="$(/usr/bin/mktemp -d /private/tmp/rfs.XXXXXX)" || fail "cannot make the command's own folder"
+        trap '/bin/rm -rf "$held"' EXIT
+        /bin/mkdir "$held/bin" || fail "cannot make the command's own folder"
+        /bin/cat > "$held/bin/mktemp" <<'MKTEMP' || fail "cannot make the command's mktemp"
+#!/bin/sh
+# refactory's shield (run_shield.sh): macOS's mktemp makes what it is given no template
+# for in the account's shared temporary folder, whatever TMPDIR says, and the shield lets
+# no command write there. This makes it in TMPDIR, as GNU mktemp does. Given a template,
+# or an option it does not know, it is macOS's own mktemp.
+for a do case $a in --?*) exec /usr/bin/mktemp "$@" ;; esac; done
+templates() {
+    OPTIND=1
+    while getopts dqut:p: o; do
+        case $o in d) d=-d ;; q) q=-q ;; u) u=-u ;; t) t=$OPTARG ;; p) p=$OPTARG ;; *) return 1 ;; esac
+    done
+    shift $((OPTIND - 1))
+    [ $# -eq 0 ]
+}
+d= q= u= t= p=
+if templates "$@" 2>/dev/null; then
+    dir=${TMPDIR:-${p:-/tmp}}
+    exec /usr/bin/mktemp $d $q $u "${dir%/}/${t:-tmp}.XXXXXXXXXX"
+fi
+exec /usr/bin/mktemp "$@"
+MKTEMP
+        /bin/chmod 500 "$held/bin/mktemp" || fail "cannot make the command's mktemp"
+        export PATH="$held/bin:${PATH:-/usr/bin:/bin}"
+    fi
     if [ -n "$package_code" ]; then
         # Package code: a temporary folder of its own for this one process, short enough
-        # for a socket's path (macOS takes 104 bytes), removed when it ends.
-        own="$(/usr/bin/mktemp -d /private/tmp/rfs.XXXXXX)" || fail "cannot make the command's temporary folder"
-        trap '/bin/rm -rf "$own"' EXIT
+        # for a socket's path (macOS takes 104 bytes), removed with the runner's folder.
+        own="$held/t"
+        /bin/mkdir -m 700 "$own" || fail "cannot make the command's temporary folder"
         export TMPDIR="$own" TMP="$own" TEMP="$own"
         tmp="$own"; socks="$own"
     elif [ "$network" = asis ]; then
@@ -302,10 +341,14 @@ if [ "$kind" = seatbelt ]; then
     while kill -0 $pid 2>/dev/null; do wait $pid 2>/dev/null; rc=$?; done
     # What it left running in the group is stopped with it, where this runner leads the
     # group, as DSH and refactory start it (a process that made a session of its own
-    # is not reached, and stays inside the profile).
+    # is not reached, and stays inside the profile): TERM, and KILL after a grace of two
+    # seconds for one that ignores TERM. The KILL is sent by a process of the group that
+    # outlives this runner, holding none of the command's output, so the command's exit
+    # code is answered at once; it ends with the group it kills.
     if kill -0 -- "-$$" 2>/dev/null; then
         trap '' TERM
         kill -TERM -- "-$$" 2>/dev/null
+        ( /bin/sleep 2; kill -KILL -- "-$$" ) </dev/null >/dev/null 2>&1 &
     fi
     exit "$rc"
 fi

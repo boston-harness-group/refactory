@@ -1395,14 +1395,10 @@ def test_a_confined_agents_temporary_folder_is_one_it_can_write(tmp_path, monkey
         assert result["status"] == 0, result
         assert "Read-only" not in result["stderr"] and "denied" not in result["stderr"], result
     assert f"made {tmp}" in results[1]["stdout"]
-    if sys.platform.startswith("linux"):
-        assert f"made {tmp}" in results[0]["stdout"]
-    else:
-        # macOS's own mktemp makes it in the account's temporary folder whatever TMPDIR
-        # says (``_CS_DARWIN_USER_TEMP_DIR``), and there the shield lets it.
-        made = Path(results[0]["stdout"].split("made ", 1)[1].strip())
-        assert made.resolve().parent == Path(os.confstr(65537)).resolve() and (made / "x").is_file()
-        shutil.rmtree(made, ignore_errors=True)
+    # On macOS too: its own mktemp would make it in the account's shared temporary folder
+    # whatever TMPDIR says, which the shield does not let the agent write; the runner's
+    # mktemp, first on the command's PATH, makes it in TMPDIR.
+    assert f"made {tmp}" in results[0]["stdout"]
     if arm == "as-this-machine" and kind in ("bwrap", "seatbelt"):
         assert results[-1]["status"] != 0, "the run's .refactory stays read only to the agent"
 
@@ -2572,12 +2568,15 @@ def test_the_landlock_only_arm_lists_again_when_a_listed_path_is_gone(tmp_path):
     launcher.chmod(0o755)
     run = tmp_path / "run"
     run.mkdir()
-    covered = tmp_path / "covered"
-    covered.mkdir()
+    # The covered path and the home lie directly under /, so what is listed is /'s
+    # entries alone, not the shared temporary folder this test's own folder is in, whose
+    # size is the machine's (past `shield_grants.GRANT_BYTES` it is refused whole).
+    covered = Path("/") / f"refactory-absent-{uuid.uuid4().hex}"
+    home = Path("/") / f"refactory-absent-home-{uuid.uuid4().hex}"
     script = Path(run_confine.__file__).with_name("run_shield.sh")
     done = subprocess.run(
         ["/bin/bash", str(script), "refactory-shield", "landlock-restrict", str(launcher), str(os.getuid()),
-         str(os.getgid()), str(covered), f"{sys.executable}::{tmp_path / 'home'}", "none", "",
+         str(os.getgid()), str(covered), f"{sys.executable}::{home}", "none", "",
          "--bind", str(run), str(run), "--", "/bin/echo", "ran"],
         capture_output=True, text=True, timeout=120, env={"PATH": os.environ["PATH"]})
     assert done.returncode == 0 and done.stdout.strip() == "ran", done.stderr
@@ -2587,7 +2586,7 @@ def test_the_landlock_only_arm_lists_again_when_a_listed_path_is_gone(tmp_path):
     launcher.write_text("#!/bin/bash\necho 'landlock-run: cannot open rule path' >&2; exit 125\n")
     done = subprocess.run(
         ["/bin/bash", str(script), "refactory-shield", "landlock-restrict", str(launcher), str(os.getuid()),
-         str(os.getgid()), str(covered), f"{sys.executable}::{tmp_path / 'home'}", "none", "",
+         str(os.getgid()), str(covered), f"{sys.executable}::{home}", "none", "",
          "--bind", str(run), str(run), "--", "/bin/echo", "ran"],
         capture_output=True, text=True, timeout=120, env={"PATH": os.environ["PATH"]})
     assert done.returncode == 97 and "refactory-shield: the Landlock launcher will not take" in done.stderr

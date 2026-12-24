@@ -320,13 +320,18 @@ def _spawned(event: str, args: tuple[Any, ...]) -> tuple[list[Any], Any, dict[st
 
 def _less_shield_cover(argv: list[Any]) -> list[Any]:
     """``argv`` less the shield's list of paths to cover (`run_confine.shield`, the fifth
-    argument after ``refactory-shield``): naming the person's DSH home there is what keeps
-    the command out of it, not a use of it."""
+    argument after ``refactory-shield``) and, for the ``seatbelt`` runner, its Seatbelt
+    profile (the second, in the launcher's place), which denies the same paths: naming
+    the person's DSH home there is what keeps the command out of it, not a use of it.
+    Both are found by their place in `run_shield.sh`'s arguments, never by their text."""
     texts = [_as_text(part) for part in argv]
     if "refactory-shield" not in texts:
         return argv
-    cover = texts.index("refactory-shield") + 5
-    return [part for index, part in enumerate(argv) if index != cover]
+    at = texts.index("refactory-shield")
+    skipped = {at + 5}
+    if at + 1 < len(texts) and texts[at + 1] == "seatbelt":
+        skipped.add(at + 2)
+    return [part for index, part in enumerate(argv) if index not in skipped]
 
 
 def _runs_real_gh(argv: list[Any], env: dict[str, str] | None) -> bool:

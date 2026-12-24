@@ -444,6 +444,55 @@ def test_package_add_of_a_draft_loads_behind_the_shield(
         "the installed draft does not load behind the shield")
 
 
+# ── a shielded child that does not answer ends with all it started ────────────
+
+def test_a_shielded_package_child_that_times_out_is_ended_with_its_whole_group(tmp_path, monkeypatch):
+    """On macOS the shield's runner starts the package's process as its background job
+    (`run_shield.sh`'s ``seatbelt`` arm): killing the runner alone on a timeout left that
+    process running, and the runner's own clean-up never ran. `shielded_package.ask`
+    starts the runner leading a group of its own and ends the whole group, TERM and then
+    KILL: the stand-in runner here leaves its command running the same way, and is told
+    to clean up on TERM.
+
+    Mutation: run the runner with ``subprocess.run(timeout=)`` again (no session of its
+    own, only the runner killed) → the background command outlives the timeout."""
+    import select
+
+    from refactory_dsh import activity
+
+    # The command holds a pipe the test reads: it says it is up, and the pipe reaches its
+    # end only once it has ended.
+    held, pidfile, cleaned = tmp_path / "held", tmp_path / "command.pid", tmp_path / "cleaned"
+    os.mkfifo(held)
+    runner = ("/bin/sh", "-c",
+              f"trap 'echo yes > \"{cleaned}\"; exit 143' TERM; "
+              f"{{ echo up; exec sleep 300; }} > \"{held}\" & echo $! > \"{pidfile}\"; wait",
+              "refactory-shield", "stand-in")
+    monkeypatch.setattr(run_confine, "code_shield", lambda confinement, **kw: (runner, ""))
+    monkeypatch.setattr(activity, "GROUP_STOP_GRACE_S", 0.5)
+    (tmp_path / "pkg").mkdir()
+    reader = os.open(held, os.O_RDONLY | os.O_NONBLOCK)
+    try:
+        with pytest.raises(RuntimeError, match="did not answer behind the shield"):
+            shielded_package.ask("pkg", None, tmp_path / "pkg", {"kind": "probe"}, timeout_s=1)
+        said, ended = b"", False
+        while select.select([reader], [], [], 10)[0]:
+            chunk = os.read(reader, 64)
+            if not chunk:
+                ended = True
+                break
+            said += chunk
+        assert said == b"up\n", said
+        assert ended, "the shielded command kept running after the timeout"
+        assert cleaned.read_text().strip() == "yes", "the runner was not given TERM to clean up"
+    finally:
+        os.close(reader)
+        try:
+            os.kill(int(pidfile.read_text()), 9)
+        except (OSError, ValueError):
+            pass
+
+
 # ── CI guard: real-shield tests must run where bwrap is present ──────────────
 
 def test_real_shield_tests_do_not_skip_when_bwrap_is_on_path(_machine_shields):

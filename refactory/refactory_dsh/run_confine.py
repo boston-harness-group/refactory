@@ -1279,11 +1279,6 @@ def shield(kind: str, runtime_root: Path | None, confinement: Confinement,
             names), ""
 
 
-#: ``confstr``'s name for the account's temporary folder on macOS (``<unistd.h>``), which
-#: Python's table of names does not hold.
-_CS_DARWIN_USER_TEMP_DIR = 65537
-
-
 def _seatbelt_shield(confinement: Confinement, root: Path, *, known: list[str], names: str,
                      cover_only: bool, keep_record: bool, also_keep: tuple[str, ...],
                      network: bool, writes: tuple[str, ...]) -> tuple[tuple[str, ...] | None, str]:
@@ -1298,9 +1293,9 @@ def _seatbelt_shield(confinement: Confinement, root: Path, *, known: list[str], 
     script gives the profile, and the shared /tmp, named here -- and keeps the host's IP
     network. Otherwise the command writes the folder it works in, ``writes`` (package
     code's declared folders) and the run's own temporary folder (`agent_tmp`), which a
-    built mode's agent keeps between its commands, and what macOS's own ``mktemp`` makes in
-    the account's temporary folder, where it makes it whatever TMPDIR says; the run's
-    records are read only, and the network is closed but for NETWORK's outbound, never the
+    built mode's agent keeps between its commands -- never the account's shared temporary
+    folder, where macOS's own ``mktemp`` makes what it is given no template for (the
+    script steers that to TMPDIR); the run's records are read only, and the network is closed but for NETWORK's outbound, never the
     host's loopback. In every arm unix sockets are reachable only in the folder the command
     works in, the run and the folder the script gives the command's own (``SOCKETS``), and
     macOS's name service. None, and why, when a path cannot be named in a profile: no key
@@ -1313,17 +1308,11 @@ def _seatbelt_shield(confinement: Confinement, root: Path, *, known: list[str], 
     cover = [path for path in dict.fromkeys((*sockets, *known, *keychains))
              if os.path.lexists(path) and ":" not in path
              and not (Path(path) == root or Path(path) in root.parents)]
-    mktemp_in = ""
     if cover_only:
         kept: list[str] = []
         word = "asis"
         allowed: tuple[str, ...] = (os.path.realpath("/tmp"),)
     else:
-        if sys.platform == "darwin":
-            try:
-                mktemp_in = os.confstr(_CS_DARWIN_USER_TEMP_DIR) or ""
-            except (ValueError, OSError):
-                mktemp_in = ""
         own = confinement.run / ".refactory"
         kept = [str(own)] if keep_record and own.is_dir() and (own == root or root in own.parents) else []
         kept += [path for path in also_keep if ":" not in path]
@@ -1333,8 +1322,7 @@ def _seatbelt_shield(confinement: Confinement, root: Path, *, known: list[str], 
         allowed = (*(str(path) for path in writes), os.path.realpath(agent_tmp(confinement.run)))
     try:
         profile = seatbelt.shield_profile(cover=cover, kept=kept, writes=allowed, network=word,
-                                          sockets=(str(confinement.run.resolve()),),
-                                          mktemp_in=mktemp_in)
+                                          sockets=(str(confinement.run.resolve()),))
     except seatbelt.SeatbeltError as exc:
         return None, str(exc)
     script = Path(__file__).with_name("run_shield.sh")

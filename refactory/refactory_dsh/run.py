@@ -746,15 +746,29 @@ def _run_shielded(shielded: tuple[tuple[str, ...], dict[str, str]], arguments: l
     found = run_confine.find(directory)
     run_folder = found.run if found is not None else directory.resolve()
     before = run_confine.records_before(run_folder)
+    from refactory_dsh import activity
+
+    # The runner leads a process group of its own, as `op_child.start_shielded` starts it:
+    # on macOS the step is the runner's background job, and what it leaves running is
+    # stopped with that group (`run_shield.sh`). A signal that ends this process is passed
+    # to the whole group, and a watched run records the group too, so it can end it even
+    # when this process is killed outright (`activity.end_recorded`).
     proc = subprocess.Popen([*runner, sys.executable, "-m", "refactory_dsh.run", *arguments],
-                            env={**os.environ, **env})
+                            env={**os.environ, **env}, start_new_session=True)
+    record = activity.record_process(pid=proc.pid)
 
     def passed_on(signum: int, frame: Any) -> None:
-        proc.send_signal(signum)
+        try:
+            os.killpg(proc.pid, signum)
+        except OSError:
+            proc.send_signal(signum)
 
     for signum in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
         signal.signal(signum, passed_on)
-    code = proc.wait()
+    try:
+        code = proc.wait()
+    finally:
+        activity.forget_process(record)
     changed = run_confine.records_restored(run_folder, before)
     if changed:
         message = run_confine.tampered(arguments[-1] if "--node" in arguments else arguments[0], changed)

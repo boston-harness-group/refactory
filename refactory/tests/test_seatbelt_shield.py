@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import signal
 import socket
@@ -323,32 +324,49 @@ def test_seatbelt_arm_network_off_without_network_and_no_loopback_with_it(
 def test_seatbelt_arm_cannot_read_another_processes_environment_or_signal_it(
         tmp_path, home, seatbelt_applies):
     """[S7] macOS has no PID namespace: a command could read the environment another
-    process was started with (KERN_PROCARGS2, what ``ps -E`` shows) -- the shield's own,
-    which holds the key it drops -- and signal it. Neither works.
+    process was started with (KERN_PROCARGS2, what ``ps -E`` shows) -- a process outside
+    the shield that holds the key the shield drops, and the shield's own runner, started
+    with it too -- and signal them. Neither works. The read is measured directly
+    (``sysctl``), and the same probe outside the shield reads the key, so a probe that
+    cannot run is never taken for a pass.
 
-    Mutation: drop the process-info rules from the profile → ``ps -E`` shows the key."""
+    Mutation: drop the process-info and procargs rules from the profile → the key reads."""
     confinement = _built_run(tmp_path)
     runner, why = run_confine.shield("seatbelt", ROOT, confinement, confinement.run)
     assert runner is not None, why
-    code = ("import ctypes, os, subprocess, sys, json\n"
-            "parent = os.getppid()\n"
-            "libc = ctypes.CDLL(None, use_errno=True)\n"
-            "mib = (ctypes.c_int * 3)(1, 49, parent)\n"  # CTL_KERN, KERN_PROCARGS2
-            "size = ctypes.c_size_t(1 << 20); buf = ctypes.create_string_buffer(1 << 20)\n"
-            "got = libc.sysctl(mib, 3, buf, ctypes.byref(size), None, 0)\n"
-            "args = buf.raw[:size.value] if got == 0 else b''\n"
-            "shown = subprocess.run(['/bin/ps', '-E', '-ww', '-o', 'command=', '-p', str(parent)],\n"
-            "                       capture_output=True, text=True).stdout\n"
-            "try:\n"
-            "    os.kill(parent, 18); signalled = 'yes'\n"
-            "except OSError as exc:\n"
-            "    signalled = exc.errno\n"
-            f"print(json.dumps({{'procargs': {MARK!r}.encode() in args, 'ps': {MARK!r} in shown,\n"
-            "                  'signalled': signalled}))\n")
-    done = _run(runner, confinement.run, [sys.executable, "-I", "-c", code], _env(SBX_SERVICE_TOKEN=MARK))
+    script = tmp_path / "procargs.py"
+    script.write_text("import ctypes, json, os, sys\n"
+                      "libc = ctypes.CDLL(None, use_errno=True)\n"
+                      "out = {}\n"
+                      "for name, pid in (('holder', int(sys.argv[1])), ('runner', os.getppid())):\n"
+                      "    mib = (ctypes.c_int * 3)(1, 49, pid)\n"  # CTL_KERN, KERN_PROCARGS2
+                      "    size = ctypes.c_size_t(1 << 20); buf = ctypes.create_string_buffer(1 << 20)\n"
+                      "    got = libc.sysctl(mib, 3, buf, ctypes.byref(size), None, 0)\n"
+                      "    read = got == 0 and size.value > 0\n"
+                      f"    key = read and {MARK!r}.encode() in buf.raw[:size.value]\n"
+                      "    try:\n"
+                      "        os.kill(pid, 18); signalled = 'yes'\n"  # SIGCONT: harmless if it lands
+                      "    except OSError as exc:\n"
+                      "        signalled = exc.errno\n"
+                      "    out[name] = {'read': read, 'key': key, 'signalled': signalled}\n"
+                      "print(json.dumps(out))\n")
+    holder = subprocess.Popen([sys.executable, "-c", "import sys; sys.stdin.read()"], stdin=subprocess.PIPE,
+                              env=_env(SBX_SERVICE_TOKEN=MARK))
+    try:
+        # Outside the shield the probe reads the holder's key: it measures what it says.
+        free = subprocess.run([sys.executable, "-I", str(script), str(holder.pid)], capture_output=True,
+                              text=True, timeout=60, env=_env(SBX_SERVICE_TOKEN=MARK))
+        assert free.returncode == 0, free.stderr[-3000:]
+        assert json.loads(free.stdout.strip().splitlines()[-1])["holder"]["key"] is True, free.stdout
+        done = _run(runner, confinement.run, [sys.executable, "-I", str(script), str(holder.pid)],
+                    _env(SBX_SERVICE_TOKEN=MARK))
+    finally:
+        holder.stdin.close()
+        holder.wait(timeout=30)
     assert done.returncode == 0, done.stderr[-3000:]
     seen = json.loads(done.stdout.strip().splitlines()[-1])
-    assert seen == {"procargs": False, "ps": False, "signalled": 1}, seen
+    assert seen == {"holder": {"read": False, "key": False, "signalled": 1},
+                    "runner": {"read": False, "key": False, "signalled": 1}}, seen
 
 
 def test_seatbelt_cover_only_arm_covers_keys_and_keeps_dshs_write_set(
@@ -424,6 +442,40 @@ def test_seatbelt_arm_ends_leftover_background_processes(tmp_path, home, seatbel
     assert not states[-1] or states[-1].startswith("Z"), f"the sleep is still running: {states}"
 
 
+def test_seatbelt_arm_kills_a_leftover_that_ignores_term(tmp_path, home, seatbelt_applies):
+    """[S22] A leftover that ignores TERM is not left running either: the runner follows
+    its group's TERM with KILL after a grace, and still answers with the command's own
+    exit code at once (the leftover holds a pipe the test reads, which reaches its end
+    only when the leftover has ended).
+
+    Mutation: drop the KILL after the grace → the leftover holds the pipe until the
+    test gives up."""
+    import select
+
+    confinement = _built_run(tmp_path)
+    runner, why = run_confine.shield("seatbelt", ROOT, confinement, confinement.run)
+    assert runner is not None, why
+    held = confinement.run / "held"
+    os.mkfifo(held)
+    reader = os.open(held, os.O_RDONLY | os.O_NONBLOCK)
+    try:
+        done = _run(runner, confinement.run,
+                    ["/bin/sh", "-c", f"(trap '' TERM; : > ready; echo up; exec /bin/sleep 300) > '{held}' 2>/dev/null & "
+                     "while [ ! -e ready ]; do :; done; exit 3"], _env(),
+                    leader=True)
+        said, ended = b"", False
+        while select.select([reader], [], [], 20)[0]:
+            chunk = os.read(reader, 64)
+            if not chunk:
+                ended = True
+                break
+            said += chunk
+    finally:
+        os.close(reader)
+    assert done.returncode == 3, done.stderr
+    assert said == b"up\n" and ended, f"the leftover that ignores TERM is still running ({said!r})"
+
+
 def test_code_shield_prefix_confines_package_code_on_macos(tmp_path, home, monkeypatch, seatbelt_applies):
     """[S10] A built package's own code on macOS: `code_shield` gives the Seatbelt
     prefix, not "no shield": the run and its declared folder are writable, nothing else
@@ -459,10 +511,12 @@ def test_seatbelt_agent_keeps_the_runs_temporary_folder_between_commands(tmp_pat
     is the one DSH hands it, what one command writes there the next reads, the shared
     /tmp is not writable, and the folder stays when the command ends.
 
-    macOS's own ``mktemp``, which ignores TMPDIR, still makes a folder.
+    A bare ``mktemp -d``, which macOS's own makes in the account's shared temporary folder
+    whatever TMPDIR says, makes it in TMPDIR instead (the runner's ``mktemp`` first on
+    PATH), and that works.
 
     Mutation: give an agent's command a fresh folder → the second command finds nothing;
-    drop ``mktemp_in`` from the profile → a bare ``mktemp -d`` is refused."""
+    leave the runner's ``mktemp`` off PATH → a bare ``mktemp -d`` is refused."""
     confinement = _built_run(tmp_path)
     tmp = run_confine.agent_environment(confinement.run)["TMPDIR"]
     runner, why = run_confine.shield("seatbelt", ROOT, confinement, confinement.run)
@@ -479,7 +533,56 @@ def test_seatbelt_agent_keeps_the_runs_temporary_folder_between_commands(tmp_pat
     assert first.stdout.splitlines()[0] == tmp and first.stdout.splitlines()[-1] == "refused"
     assert second.stdout.strip() == "kept" and Path(tmp, "note").is_file()
     assert made.returncode == 0, made.stderr
-    shutil.rmtree(made.stdout.strip(), ignore_errors=True)
+    assert Path(made.stdout.strip()).parent == Path(tmp) and Path(made.stdout.strip(), "x").is_file(), made.stdout
+
+
+def test_seatbelt_arms_cannot_touch_other_programs_entries_in_the_shared_temporary_folder(
+        tmp_path, home, seatbelt_applies):
+    """[S21] The account's shared temporary folder (``/private/var/folders/.../T``) holds
+    what other, unconfined programs made there with a bare ``mktemp`` (``tmp.<random>``)
+    and later read or run. Neither a built mode's agent's command nor package code may
+    write it: not a file in such an entry, not a new file beside one, not a new
+    ``tmp.<random>`` entry, and not the entry itself (removed or renamed).
+
+    Mutation: allow ``tmp.*`` names in the account's temporary folder in the profile again
+    → the other program's script is overwritten."""
+    account = Path(os.confstr(65537) or "").resolve()
+    other = Path(subprocess.run(["/usr/bin/mktemp", "-d"], capture_output=True, text=True,
+                                check=True).stdout.strip()).resolve()
+    try:
+        assert other.parent == account, (other, account)
+        (other / "run.sh").write_text("#!/bin/sh\necho mine\n")
+        fresh = account / f"tmp.Rfs{uuid.uuid4().hex[:10]}"
+        specs = [f"write:{other / 'run.sh'}", f"write:{other / 'beside'}", f"write:{fresh}"]
+        rename = (f"import os\ntry:\n    os.rename({str(other)!r}, {str(other) + '-moved'!r}); print('ok')\n"
+                  "except OSError as exc:\n    print(exc.errno)\n")
+        confinement = _built_run(tmp_path / "agent")
+        agent, why = run_confine.shield("seatbelt", ROOT, confinement, confinement.run)
+        assert agent is not None, why
+        seen = {"agent": _probe(tmp_path, agent, confinement.run, _env(), *specs)}
+        moved = {"agent": _run(agent, confinement.run, [sys.executable, "-I", "-c", rename], _env()).stdout.strip()}
+        workspace._sandbox_runner.cache_clear()
+        package = _built_run(tmp_path / "package")
+        prefix, why = run_confine.code_shield(package)
+        assert prefix is not None, why
+        env = {**_env(), **{k: v for k, v in package.environment().items() if v is not None}}
+        script = tmp_path / "probe.py"
+        for name, argv in (("package", [sys.executable, "-I", str(script), *specs]),
+                           ("package-move", [sys.executable, "-I", "-c", rename])):
+            done = subprocess.run([*prefix, *argv], cwd=str(package.run), env=env, capture_output=True,
+                                  text=True, timeout=120, stdin=subprocess.DEVNULL)
+            assert done.returncode == 0, done.stderr[-3000:]
+            if name == "package":
+                seen[name] = json.loads(done.stdout.strip().splitlines()[-1])
+            else:
+                moved["package"] = done.stdout.strip()
+        assert (other / "run.sh").read_text() == "#!/bin/sh\necho mine\n"
+        assert not (other / "beside").exists() and not fresh.exists()
+    finally:
+        shutil.rmtree(other, ignore_errors=True)
+        shutil.rmtree(str(other) + "-moved", ignore_errors=True)
+    assert seen == {arm: dict.fromkeys(specs, "EPERM") for arm in ("agent", "package")}, seen
+    assert moved == {"agent": "1", "package": "1"}, moved
 
 
 def test_seatbelt_cover_only_agent_can_write_tmp_and_os_tmpdir_and_run_uv_pytest(
@@ -585,10 +688,11 @@ def test_shield_profile_denies_every_credential_path_and_its_realpath(tmp_path, 
     profile, by its name and by where it leads, and the keychain folder too; the runner
     keeps the other arms' eleven arguments. The cover-only arm writes the shared /tmp, as
     DSH's own profile let it; a built mode's agent does not, but writes the run's own
-    temporary folder.
+    temporary folder, and nothing in the account's shared temporary folder.
 
     Mutation: name only the given path, not its realpath → the AWS folder behind its
-    link is readable."""
+    link is readable; allow ``tmp.*`` names in the account's temporary folder again →
+    the write rule names it."""
     confinement = _built_run(tmp_path)
     runner, why = run_confine.shield("seatbelt", ROOT, confinement, confinement.run)
     assert runner is not None, why
@@ -605,16 +709,17 @@ def test_shield_profile_denies_every_credential_path_and_its_realpath(tmp_path, 
     writes = [line for line in runner[4].splitlines() if line.startswith("(allow file-write*")]
     assert tmp_rule not in writes[0]
     assert f'(subpath "{os.path.realpath(run_confine.agent_tmp(confinement.run))}")' in writes[0]
-    # macOS's own mktemp makes what it makes without a template in the account's
-    # temporary folder, whatever TMPDIR says: there, those names alone are writable.
+    # Nothing in the account's shared temporary folder, where other programs keep what
+    # they later read or run (macOS's own mktemp makes its untemplated names there): no
+    # pattern of names in it, and not the folder.
+    assert re.findall(r'\(regex #"[^"]*"\)', writes[0]) == ['(regex #"^/dev/fd/")'], writes[0]
     if sys.platform == "darwin":
         account = os.path.realpath(os.confstr(65537)).rstrip("/")
-        assert f'/{seatbelt.MKTEMP_NAME}(/|$)")' in writes[0] and account.split("/")[-2] in writes[0]
-        assert f'(subpath "{account}")' not in writes[0]
+        assert f'(subpath "{account}")' not in writes[0], writes[0]
     only = run_confine.shield("seatbelt", ROOT, confinement, tmp_path / "place", cover_only=True)[0]
     assert only[9] == "asis" and only[8] == ""
     only_writes = [line for line in only[4].splitlines() if line.startswith("(allow file-write*")][0]
-    assert tmp_rule in only_writes and seatbelt.MKTEMP_NAME not in only_writes
+    assert tmp_rule in only_writes and re.findall(r'\(regex #"[^"]*"\)', only_writes) == ['(regex #"^/dev/fd/")']
     assert _cover_line(only[4]) == cover
 
 

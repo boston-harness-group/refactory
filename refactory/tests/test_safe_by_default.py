@@ -922,6 +922,40 @@ def test_the_spines_node_runner_runs_the_op_again_behind_the_shield(project, tmp
     assert run_module.FAILURE_MARKER in capfd.readouterr().err
 
 
+def test_the_spines_shield_runner_leads_a_group_of_its_own_that_a_watched_run_records(
+        project, tmp_path, monkeypatch, capfd):
+    """`run._run_shielded` starts the shield's runner leading a process group of its own,
+    as `op_child.start_shielded` does: on macOS the step is the runner's background job,
+    and the runner stops what the step leaves running only in a group it leads. A watched
+    run records that group, so it can end it even when the node command is killed
+    outright (`activity.end_recorded`).
+
+    Mutation: start the runner in the node command's own group → the stand-in reports it
+    joined that group."""
+    from refactory_dsh import activity
+
+    run = _declared(tmp_path / "run")
+    watch = tmp_path / "watch"
+    monkeypatch.setenv(run_module.WORKDIR_ENV, str(run))
+    monkeypatch.setenv(activity.WATCH_ENV, str(watch))
+    monkeypatch.chdir(run)
+    stand_in = (sys.executable, "-c",
+                "import json, os, sys, time\n"
+                "watched = os.path.join(os.environ['REFACTORY_RUN_WATCH'], 'processes', f'{os.getpid()}.json')\n"
+                "for _ in range(500):\n"  # written just after it starts
+                "    if os.path.exists(watched):\n"
+                "        break\n"
+                "    time.sleep(0.01)\n"
+                "print(json.dumps({'leads': os.getpgrp() == os.getpid(),\n"
+                "                  'recorded': os.path.exists(watched) and json.load(open(watched))['group']}))\n",
+                "--")
+    assert run_module._run_shielded((stand_in, {}), ["refactory_packages.x.mode:look", "--node", "look"]) == 0
+    seen = json.loads(capfd.readouterr().out.strip().splitlines()[-1])
+    assert seen["leads"] is True, seen
+    assert seen["recorded"] not in (False, None), seen
+    assert not list((watch / activity.PROCESSES).glob("*.json")), "the record outlived the runner"
+
+
 # ── the real shield, on a machine that has one ────────────────────────────────
 
 @pytest.fixture

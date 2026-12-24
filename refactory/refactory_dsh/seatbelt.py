@@ -28,6 +28,10 @@ SANDBOX_EXEC = "/usr/bin/sandbox-exec"
 #: reads another process's arguments and environment (KERN_PROCARGS2, the DSH worker's
 #: model key among them) and lists every process.
 PROCESS_INFO_SELF = "(deny process-info*)\n(allow process-info* (target self))\n"
+#: Another process's arguments and environment by ``sysctl`` (KERN_PROCARGS, KERN_PROCARGS2)
+#: are closed by name as well, whatever the process-info rules cover: a key a command's
+#: runner drops is still in the environment that runner was started with.
+PROCARGS_HIDDEN = '(deny sysctl-read (sysctl-name-prefix "kern.procargs"))\n'
 #: A command may signal what it started, and nothing else.
 SIGNAL_SAME_SANDBOX = "(allow signal (target same-sandbox))\n"
 
@@ -36,9 +40,6 @@ SIGNAL_SAME_SANDBOX = "(allow signal (target same-sandbox))\n"
 NETWORKS = ("none", "outbound", "asis")
 #: macOS's name service socket: names resolve for a command with the network.
 NAME_SERVICE = "/private/var/run/mDNSResponder"
-#: The name macOS's own ``mktemp`` gives what it makes without a template: in the
-#: account's temporary folder (``_CS_DARWIN_USER_TEMP_DIR``), whatever TMPDIR says.
-MKTEMP_NAME = "tmp[.][A-Za-z0-9]+"
 
 
 class SeatbeltError(RuntimeError):
@@ -84,24 +85,16 @@ def _folders(paths: Iterable[str]) -> list[str]:
     return list(dict.fromkeys(f"(subpath {sbpl(os.path.realpath(path))})" for path in paths if path))
 
 
-def _regex_path(path: str) -> str:
-    """``path`` as the start of a Seatbelt regex: each character a regex treats as special
-    in a bracket of its own; a path a regex cannot hold plainly is refused."""
-    sbpl(path)
-    if any(ch in path for ch in "[]^"):
-        raise SeatbeltError(f"the sandbox cannot name the path {path!r}")
-    return "".join(ch if ch.isalnum() or ch in "/_-" else f"[{ch}]" for ch in path)
-
-
 def shield_profile(*, cover: Iterable[str], kept: Iterable[str], writes: Iterable[str],
-                   network: str, sockets: Iterable[str], mktemp_in: str = "") -> str:
+                   network: str, sockets: Iterable[str]) -> str:
     """The shield's profile (`run_shield.sh`'s ``seatbelt`` arm): allow by default, then,
     each later rule winning over an earlier one:
 
     - writes only to ``/dev/null``, the terminal, the command's own descriptors, the folder
-      it works in (``WORK``), its temporary folder (``TMP``) and ``writes``; and, in
-      ``mktemp_in`` (the account's temporary folder), what macOS's ``mktemp`` makes there
-      without a template (`MKTEMP_NAME`), which it makes nowhere else;
+      it works in (``WORK``), its temporary folder (``TMP``) and ``writes``: never the
+      account's shared temporary folder (``/private/var/folders/.../T``), where other
+      programs keep what they later read or run (macOS's own ``mktemp`` makes what it is
+      given no template for there; `run_shield.sh` steers it to TMPDIR instead);
     - none to ``kept`` (the run's records);
     - unix sockets only in ``WORK``, the folder the command keeps its own in (``SOCKETS``)
       and ``sockets``, by ``network``: ``none``, and no other network; ``outbound``, the
@@ -110,15 +103,14 @@ def shield_profile(*, cover: Iterable[str], kept: Iterable[str], writes: Iterabl
       DSH leaves it;
     - no read, write or socket connection of anything in ``cover`` (the person's
       credentials and the socket files), by the name given and by where it leads;
-    - no other process's information and no signal but to what the command started.
+    - no other process's information (nor any process's arguments by ``sysctl``) and no
+      signal but to what the command started.
 
     Raises `SeatbeltError` for a path a profile cannot name: the shield is refused rather
     than one of them left open."""
     if network not in NETWORKS:
         raise SeatbeltError(f"unknown network {network!r}")
     writable = " ".join(['(subpath (param "WORK")) (subpath (param "TMP"))', *_folders(writes)])
-    if mktemp_in:
-        writable += f' (regex #"^{_regex_path(os.path.realpath(mktemp_in).rstrip("/"))}/{MKTEMP_NAME}(/|$)")'
     reachable = " ".join(['(subpath (param "WORK")) (subpath (param "SOCKETS"))', *_folders(sockets)])
     lines = ["(version 1)", "(allow default)",
              "(deny file-write*)",
@@ -143,7 +135,7 @@ def shield_profile(*, cover: Iterable[str], kept: Iterable[str], writes: Iterabl
     covered = _forms(cover)
     if covered:
         lines.append(f"(deny file-read* file-write* network-outbound {' '.join(covered)})")
-    return ("\n".join(lines) + "\n" + PROCESS_INFO_SELF
+    return ("\n".join(lines) + "\n" + PROCARGS_HIDDEN + PROCESS_INFO_SELF
             # What the command itself started: a build tool that watches its own children.
             + "(allow process-info* (target same-sandbox))\n"
             + "(deny signal)\n" + SIGNAL_SAME_SANDBOX)
