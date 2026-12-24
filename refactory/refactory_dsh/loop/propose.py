@@ -869,6 +869,10 @@ class _ProposeMixin:
             # Another response is useful only if a validation round remains.
             if len(accepted) >= wanted or len(self.rejections) == before or _attempt >= cap:
                 break
+            if not getattr(self.optimizer, "asks_again", True):
+                # A proposer whose every ask is a whole session (`optim.agentic`) is asked
+                # once per round: a refused proposal is recorded, and the round has none.
+                break
             proposals = self.propose(run, parents, wanted - len(accepted))
             if not proposals:
                 break

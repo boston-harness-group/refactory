@@ -1,0 +1,775 @@
+"""The workspace of one agentic proposal, and the commands it holds.
+
+The agentic proposer (`optim.agentic`) runs one agent session per proposal in a fresh,
+sealed scratch workspace (`refactory_dsh.workspace`, `refactory_dsh.seal`). This module fills that folder, answers the
+commands the agent runs in it, and reads the change it submits:
+
+    README.md            the commands and the operators this run permits
+    pipeline/            the pipeline as it is now: view.txt, mode.py (its build() and
+                         declare(), rendered as adopt renders a winner), state.json
+    edits.json           the edits applied to the parent so far
+    items.json           the training items, with the parent's score on each
+    parent/<item>/       the parent's result on each training item: record.json (the
+                         loop's own train record: score, the task's feedback, every
+                         step's exchange) and files/ (what the item's steps read and
+                         wrote, the item's input among them)
+    facts.json           what this run already tried (`loop.workbench.Workbench.facts`)
+    tries/<n>/           each try: summary.json, and per item record.json and files/
+    submission.json      written by the agent: the change it proposes
+    bin/                 refactory-graph-op, refactory-try, refactory-reset,
+                         refactory-submit
+
+**The commands run nothing in the workspace.** A sealed command reaches no model, no
+network and no file of the run, so each command is a few lines of shell that leave a
+request in ``.commands/`` and wait for the answer; the proposer, in the run's own process,
+answers it (`Session.serve`). So a structural or knob edit is checked by the loop's own
+checks (`Workbench.check`: the refusals every proposal of this run gets), a try is the
+loop's own train evaluation on the loop's evaluator (`Workbench.try_items`), and no code
+or file of the workspace is ever loaded by the run: the pipeline the commands change is
+the parent's state plus the edits applied, held here, never the files under
+``pipeline/`` (which are written for reading).
+
+**The agent owns the folder while the session runs, and the run is not sealed.** So the
+run reaches every file of the workspace one name at a time from its root, never
+following a link (`_Beneath`): a link the agent left where the run writes is replaced by
+the real folder or file, and one where the run reads (a request, the submission) is
+refused. What the run keeps of a session comes from its own memory, except the submission.
+
+**What the workspace never holds**: an item of another part than train, a result or
+record of one, the task, the grader, or anything of the run directory but the copies
+above. A try names train items only; any other id is refused without saying what it is.
+"""
+
+from __future__ import annotations
+
+import argparse
+import contextlib
+import difflib
+import hashlib
+import io
+import json
+import os
+import re
+import shutil
+import stat
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Sequence
+
+from refactory_dsh.nn import pipeline_view
+from refactory_dsh.items import sanitize_item_id
+
+from .types import Candidate, Proposal
+
+#: The commands, in the workspace's ``bin/`` (a sealed command's PATH is the system's).
+#: The first has the name and the call of the command a package builder's workspace has
+#: (``refactory graph-op``, a product module the outer loop does not import): one
+#: operator applied to a mode, with the checks of where it runs.
+GRAPH_OP = "refactory-graph-op"
+TRY = "refactory-try"
+RESET = "refactory-reset"
+SUBMIT = "refactory-submit"
+
+#: The file the agent writes its change to, and the edits applied so far.
+SUBMISSION = "submission.json"
+EDITS = "edits.json"
+
+#: Where a command leaves its request and finds its answer.
+BOX = ".commands"
+
+#: Exit codes of a command: applied or ran; refused (the reasons are printed, nothing
+#: changed); nothing to apply it to or a wrong call; a budget of the session is spent;
+#: the run failed to answer.
+OK, REFUSED, USAGE, BUDGET, FAILED = 0, 1, 2, 3, 70
+
+#: Files of an item's pass folder that are the harness's, not a step's: never copied.
+_HARNESS_FILES = (".refactory", ".done", ".item_record.json", "subset.json", "manifest.json")
+#: The most one copied file, and one item's files together, may hold; a larger one is
+#: named in the item's ``omitted.json`` with its size, never cut.
+MAX_FILE_BYTES = 2 * 1024 * 1024
+MAX_ITEM_BYTES = 20 * 1024 * 1024
+#: The most a request or a submission may hold: both are written by the agent.
+MAX_REQUEST_BYTES = 1024 * 1024
+MAX_ARGUMENTS = 64
+
+_STUB = """#!/bin/sh
+# Written by refactory (optim/agentic_workspace.py). It runs nothing here: it asks the
+# run that started this session to do `{name}` and prints its answer.
+box="$(cd "$(dirname "$0")/.." && pwd)/{box}"
+# A name of its own for this call: a sealed shell's process ids repeat.
+tmp="$(mktemp -d "$box/new-XXXXXXXXXX")" || exit {failed}
+id="${{tmp##*/new-}}"
+printf '%s' '{name}' > "$tmp/command"
+n=0
+for argument in "$@"; do
+  printf '%s' "$argument" > "$tmp/arg-$n"
+  n=$((n + 1))
+done
+mv "$tmp" "$box/request-$id" || exit {failed}
+# It waits for the answer {wait} seconds at most: the session is over by then.
+ticks=0
+while [ ! -e "$box/answer-$id/code" ]; do
+  if [ "$ticks" -ge {ticks} ]; then
+    echo "{name}: the run did not answer within {wait} seconds" >&2
+    exit {failed}
+  fi
+  sleep 0.2
+  ticks=$((ticks + 1))
+done
+cat "$box/answer-$id/stdout"
+cat "$box/answer-$id/stderr" >&2
+code="$(cat "$box/answer-$id/code")"
+rm -rf "$box/answer-$id"
+exit "$code"
+"""
+
+
+class SubmissionError(ValueError):
+    """The session's submission is missing or cannot be read; the message says which."""
+
+
+@dataclass
+class Session:
+    """One proposal's workspace at ``path``: its files, its commands and its submission."""
+
+    path: Path
+    #: The loop's checks, train evaluation and records (`loop.workbench.Workbench`).
+    bench: Any
+    parent: Candidate
+    mode_id: str
+    #: The operators this run permits (`ProposalContext.catalogue`), for the README.
+    catalogue: Sequence[dict[str, Any]] = ()
+    protected: Sequence[str] = ()
+    graders: Sequence[str] = ()
+    frozen: Sequence[str] = ()
+    #: The session's budgets: how many tries, and how many items one may name.
+    max_tries: int = 8
+    try_items: int = 4
+    #: The edits applied to the parent so far, and the candidate they make.
+    edits: list[dict[str, Any]] = field(default_factory=list)
+    candidate: Candidate | None = None
+    #: Each try that ran, in order (its ``summary.json``), and its item records by try.
+    tries: list[dict[str, Any]] = field(default_factory=list)
+    records: dict[int, dict[str, dict[str, Any]]] = field(default_factory=dict)
+    #: The budgets a command was refused for (``max_tries``, ``session_s``), and what the
+    #: run could not answer or handle, each with its reason.
+    budget_hits: list[str] = field(default_factory=list)
+    failures: list[str] = field(default_factory=list)
+    #: When the session's wall clock ends (``time.monotonic()``): a try that would run
+    #: past it does not start. ``None`` sets no end.
+    ends_at: float | None = None
+    #: How long a command waits for its answer before it gives up, in seconds.
+    wait_s: int = 3600
+    #: The parent's recorded seconds on each train item, for what a try needs at least.
+    durations: dict[str, float] = field(default_factory=dict)
+    #: How many times the agent had its submission checked, and the last check's refusal.
+    checks: int = 0
+    #: Requests that could not be handled, by name: said once, then left alone.
+    unhandled: set[str] = field(default_factory=set)
+    #: Why the session takes no more commands, once it does not: each command that still
+    #: arrives is answered with it.
+    closed: str = ""
+
+    # ── filling the folder ─────────────────────────────────────────────────
+    def build(self) -> None:
+        """Write the workspace: the commands, the parent pipeline, the train items' results
+        under the parent, this run's facts and the README."""
+        for name in ("bin", BOX, "parent", "tries", "pipeline"):
+            (self.path / name).mkdir(parents=True, exist_ok=True)
+        for name in (GRAPH_OP, TRY, RESET, SUBMIT):
+            self.files.write(f"bin/{name}", _STUB.format(
+                name=name, box=BOX, failed=FAILED, wait=int(self.wait_s),
+                ticks=int(self.wait_s) * 5), mode=0o755)
+        self._write_pipeline()
+        records, folders = self.bench.results(self.parent)
+        index = []
+        for record in sorted(records, key=lambda r: (str(r.get("id")), int(r.get("repeat") or 1))):
+            item = str(record.get("id"))
+            if any(entry["id"] == item for entry in index):
+                continue  # a repeat of the item: its first record stands for it here
+            folder = f"parent/{_folder_name(item)}"
+            _write_item(self.files, folder, record, folders.get(item))
+            if isinstance(record.get("duration_s"), (int, float)):
+                self.durations[item] = float(record["duration_s"])
+            index.append({"id": item, "folder": folder,
+                          "parent_score": record.get("score"),
+                          "parent_passed": record.get("passed")})
+        known = {entry["id"] for entry in index}
+        index += [{"id": item, "folder": None, "parent_score": None, "parent_passed": None}
+                  for item in self.bench.train_ids() if item not in known]
+        self.files.write("items.json", _json(index))
+        self.files.write("facts.json", _json(self.bench.facts()))
+        self.files.write("README.md", self._readme())
+
+    @property
+    def files(self) -> "_Beneath":
+        return _Beneath(self.path)
+
+    def _state(self) -> dict[str, Any]:
+        return (self.candidate or self.parent).state
+
+    def _write_pipeline(self) -> None:
+        """``pipeline/`` and ``edits.json`` as the pipeline is now. The code is a rendering
+        for reading (as adopt renders a winner's ``build()`` and ``declare()``); when the
+        state cannot be rendered the file says so, and the view and the data still hold."""
+        from refactory_dsh.render_mode import render_build, render_declare
+
+        state = self._state()
+        self.files.write("pipeline/state.json",
+                         _json({"graph": state.get("graph"), "knobs": state.get("knobs")}))
+        self.files.write("pipeline/view.txt", self._view() + "\n")
+        try:
+            code = f"{render_declare(state)}\n\n{render_build(state)}\n"
+        except Exception as exc:  # noqa: BLE001 - said in the file, never left out silently
+            code = (f"# This pipeline's code could not be rendered ({type(exc).__name__}: "
+                    f"{exc}); view.txt and state.json hold it.\n")
+        self.files.write("pipeline/mode.py", code)
+        self.files.write(EDITS, _json(self.edits))
+
+    def _view(self) -> str:
+        return pipeline_view.render(self._state(), self.protected, self.graders)
+
+    def _readme(self) -> str:
+        operators = self._operators()
+        held = "; ".join(part for part in (
+            f"steps no edit may remove, rewire or replace: {', '.join(self.protected)}"
+            if self.protected else "",
+            f"knobs held fixed: {', '.join(self.frozen)}" if self.frozen else "") if part)
+        held = f"\n{held[0].upper()}{held[1:]}.\n" if held else ""
+        return f"""# This workspace
+
+It holds one pipeline (`{self.mode_id}`, "the parent"), the parent's results on the
+training items, and four commands in `bin/`. Run them from this folder. Your shell
+reads and writes this folder only, and has no network.
+
+## Files
+
+- `pipeline/view.txt`, `pipeline/mode.py`, `pipeline/state.json`: the pipeline as it is
+  now, as an outline, as code and as data. They are written for reading: editing them
+  changes nothing. Only the commands below change the pipeline.
+- `edits.json`: the edits applied to the parent so far, in order.
+- `items.json`: the training items, with the parent's score on each.
+- `parent/<item>/record.json`: the parent's result on that item (score, the task's
+  feedback, each step's exchange); `parent/<item>/files/`: what the item's steps read and
+  wrote, the item's input among them.
+- `facts.json`: what this run already tried: its candidates with their edits and train
+  scores, and the proposals it refused, with why. Empty lists when nothing was tried yet.
+- `tries/<n>/`: each try you ran: `summary.json`, and per item `record.json` and `files/`.
+
+## Commands
+
+- `bin/{GRAPH_OP} {self.mode_id} <operator> --args '<json>'` applies one edit to the pipeline:
+  a structural operator, or `set_knob` for a knob. It is checked as the run checks every
+  proposal; when refused, the reasons are printed, and nothing changes. Setting a knob
+  you already set in this session replaces your earlier edit of it. `--dry-run` checks
+  without applying. `-h` lists every operator.
+- `bin/{TRY} <item> [<item> ...]` runs the pipeline as it is now on the training items
+  you name, at most {self.try_items} per call and {self.max_tries} calls in this session, and
+  writes `tries/<n>/`. With no edit applied it runs the parent: every try of this
+  session runs under the same conditions (one seed), so a try of the parent is the baseline to
+  compare a change with (`parent/` holds an earlier run of it). It takes as long as the
+  pipeline takes on those items, and does not start when the session would end before
+  it could finish. If your shell stops waiting first, the try still runs to its end:
+  `tries/<n>/summary.json` appears when it is done.
+- `bin/{RESET}` returns the pipeline to the parent (no edits applied).
+- `bin/{SUBMIT}` checks `{SUBMISSION}` as the run will check it when the session ends.
+  A refused submission says why: fix it and run the command again.
+
+## Operators this run permits
+
+{operators or "(none)"}
+{held}
+## Submitting
+
+Write `{SUBMISSION}`, one JSON object:
+
+    {{"edits": [...], "rationale": "...", "prediction": "...",
+     "addresses": "...", "flow_change": "..."}}
+
+`edits` is the change you propose, as `edits.json` lists it (each edit an object naming
+its `op`). `rationale`: why it should help. `prediction`: what it will change, in a way
+that can be checked. For a structural change also `addresses` (the failure it targets,
+naming the steps and items that show it) and `flow_change` (how it changes what flows
+between steps or how the work is done). Then run `bin/{SUBMIT}`. The file as it stands
+when the session ends is your answer; without it, or with one the check refuses, you
+propose nothing.
+"""
+
+    # ── answering the commands ─────────────────────────────────────────────
+    def serve(self) -> int:
+        """Answer every request waiting in ``.commands/``; how many were answered. A
+        request the agent's shell did not make as a command does (a link, a name of its
+        own) is removed unanswered."""
+        files = self.files
+        waiting = sorted((name for name in files.names(BOX) if name.startswith("request-")),
+                         key=lambda name: files.mtime(f"{BOX}/{name}"))
+        answered = 0
+        for request in waiting:
+            if request in self.unhandled:
+                continue
+            try:
+                answered += self._handle(request)
+            except OSError as exc:
+                # Something the agent left where a request or its answer goes (a folder
+                # the run cannot remove, say): said once, and the other requests are served.
+                self.unhandled.add(request)
+                self.failures.append(f"the request {request} could not be handled: "
+                                     f"{type(exc).__name__}: {exc}")
+        return answered
+
+    def _handle(self, request: str) -> int:
+        """Answer one request and remove it; 1 when answered, 0 for a name no command made."""
+        files = self.files
+        name = request.removeprefix("request-")
+        if not re.fullmatch(r"[A-Za-z0-9]{1,40}", name):
+            files.remove(f"{BOX}/{request}")
+            return 0
+        code, out, err = self._answer(f"{BOX}/{request}")
+        files.remove(f"{BOX}/{request}")
+        files.remove(f"{BOX}/answering-{name}")
+        for part, text in (("stdout", out), ("stderr", err), ("code", str(code))):
+            files.write(f"{BOX}/answering-{name}/{part}", text)
+        files.rename(f"{BOX}/answering-{name}", f"{BOX}/answer-{name}")
+        return 1
+
+    def _answer(self, request: str) -> tuple[int, str, str]:
+        try:
+            command = self.files.read(f"{request}/command")
+            names = sorted((name for name in self.files.names(request)
+                            if re.fullmatch(r"arg-\d+", name)),
+                           key=lambda name: int(name.removeprefix("arg-")))
+            if len(names) > MAX_ARGUMENTS:
+                raise ValueError(f"more than {MAX_ARGUMENTS} arguments")
+            argv = [self.files.read(f"{request}/{name}") for name in names]
+        except (OSError, ValueError) as exc:
+            return USAGE, "", f"refactory: the request cannot be read: {exc}\n"
+        handler = {GRAPH_OP: self._graph_op, TRY: self._try, RESET: self._reset,
+                   SUBMIT: self._submit}.get(command)
+        if handler is None:
+            return USAGE, "", f"refactory: no command {command!r} here\n"
+        if self.closed:
+            return BUDGET, "", f"{command}: {self.closed}\n"
+        from refactory_dsh.budgets import BudgetExhausted
+
+        try:
+            return handler(argv)
+        except BudgetExhausted:
+            raise  # the run's own budget: the loop's to handle, not a command's failure
+        except Exception as exc:  # noqa: BLE001 - said to the agent and kept for the record
+            detail = f"{command} could not be answered: {type(exc).__name__}: {exc}"
+            self.failures.append(detail)
+            return FAILED, "", f"refactory: {detail}\n"
+
+    def _operators(self) -> str:
+        """The operators this run permits, each with its fields, as the catalogue has them."""
+        return "\n".join(
+            f"- `{entry['op']}` ({', '.join(entry.get('fields') or ())}): "
+            f"{entry.get('description', '')}" for entry in self.catalogue)
+
+    def _parser(self) -> argparse.ArgumentParser:
+        parser = argparse.ArgumentParser(
+            prog=f"bin/{GRAPH_OP}", formatter_class=argparse.RawDescriptionHelpFormatter,
+            description=("Apply one edit to the pipeline of this workspace: a structural "
+                         "operator, or set_knob.\nIt is checked as the run checks every "
+                         "proposal; when it is refused, the reasons are\nprinted and "
+                         "nothing changes."),
+            epilog="operators this run permits (fields for --args):\n" + self._operators())
+        parser.add_argument("mode", help=f"the mode of this workspace: {self.mode_id}")
+        parser.add_argument("operator", help="the operator to apply (listed below)")
+        parser.add_argument("--args", default="{}", dest="op_args", metavar="JSON",
+                            help="the operator's fields, as one JSON object")
+        parser.add_argument("--dry-run", action="store_true",
+                            help="check the edit and show the change, and apply nothing")
+        return parser
+
+    def _graph_op(self, argv: list[str]) -> tuple[int, str, str]:
+        out, err = io.StringIO(), io.StringIO()
+        try:
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                args = self._parser().parse_args(argv)
+        except SystemExit as exc:  # --help, or a call the parser refuses: its own words
+            return (OK if exc.code in (0, None) else USAGE), out.getvalue(), err.getvalue()
+        if args.mode != self.mode_id:
+            return USAGE, "", (f"{GRAPH_OP}: this workspace holds {self.mode_id}, "
+                               f"not {args.mode}\n")
+        try:
+            fields = json.loads(args.op_args)
+        except json.JSONDecodeError as exc:
+            return USAGE, "", f"{GRAPH_OP}: --args is not JSON: {exc}\n"
+        if not isinstance(fields, dict):
+            return USAGE, "", (f"{GRAPH_OP}: --args must be one JSON object, got "
+                               f"{type(fields).__name__}\n")
+        if "op" in fields and fields["op"] != args.operator:
+            return USAGE, "", (f"{GRAPH_OP}: --args names op {fields['op']!r}, but the "
+                               f"operator is {args.operator!r}\n")
+        edit = {"op": args.operator, **{k: v for k, v in fields.items() if k != "op"}}
+        # A knob this session already set: the new edit takes the earlier one's place (two
+        # edits of one knob would be refused as one undoing the other).
+        earlier = next((index for index, held in enumerate(self.edits)
+                        if edit["op"] == "set_knob" and held.get("op") == "set_knob"
+                        and held.get("name") == edit.get("name")), None)
+        proposed = ([*self.edits, edit] if earlier is None else
+                    [*self.edits[:earlier], edit, *self.edits[earlier + 1:]])
+        outcome = self.bench.check(proposed, self.parent)
+        if isinstance(outcome, list):
+            return REFUSED, "", (
+                f"{GRAPH_OP}: {args.operator} on {args.mode} was refused; nothing was "
+                "changed:\n" + "".join(f"- {reason}\n" for reason in outcome))
+        before = self._view().splitlines(keepends=True)
+        kept = (self.edits, self.candidate)
+        self.edits, self.candidate = proposed, outcome
+        after = self._view().splitlines(keepends=True)
+        change = "".join(difflib.unified_diff(before, after, "a/pipeline/view.txt",
+                                              "b/pipeline/view.txt"))
+        notes = "".join(f"note: {note}\n" for note in (*outcome.repairs, *outcome.notes))
+        if earlier is not None:
+            notes = (f"note: this replaces edit {earlier + 1}, your earlier set_knob of "
+                     f"{edit.get('name')}\n") + notes
+        if args.dry_run:
+            self.edits, self.candidate = kept
+            return OK, (f"{GRAPH_OP}: {args.operator} on {args.mode} passes every check; "
+                        f"dry run, so the pipeline is unchanged. The change:\n{notes}{change}"), ""
+        self._write_pipeline()
+        return OK, (f"{GRAPH_OP}: applied {args.operator} to {args.mode} (edit "
+                    f"{len(self.edits) if earlier is None else earlier + 1} of {EDITS}); pipeline/ shows it.\n{notes}{change}"), ""
+
+    def _reset(self, argv: list[str]) -> tuple[int, str, str]:
+        if argv:
+            return USAGE, "", f"{RESET} takes no arguments\n"
+        self.edits, self.candidate = [], None
+        self._write_pipeline()
+        return OK, f"{RESET}: the pipeline is the parent's again; {EDITS} is empty.\n", ""
+
+    def _try(self, argv: list[str]) -> tuple[int, str, str]:
+        items = list(dict.fromkeys(argv))
+        if not items or any(item.startswith("-") for item in items):
+            return USAGE, "", f"usage: {TRY} <item> [<item> ...] (ids from items.json)\n"
+        if len(self.tries) >= self.max_tries:
+            self.budget_hits.append("max_tries")
+            return BUDGET, "", (f"{TRY}: this session's {self.max_tries} tries are spent; "
+                                f"write {SUBMISSION} with the change you propose\n")
+        if len(items) > self.try_items:
+            return USAGE, "", (f"{TRY}: at most {self.try_items} items per try, got "
+                               f"{len(items)}; nothing ran\n")
+        if self.ends_at is not None:
+            # At least as long as the parent took on the slowest item named.
+            needs = max((self.durations.get(item, 0.0) for item in items), default=0.0)
+            left = self.ends_at - time.monotonic()
+            if left <= needs:
+                self.budget_hits.append("session_s")
+                return BUDGET, "", (
+                    f"{TRY}: not started: the session ends in {max(0.0, left):.0f} seconds, and "
+                    f"this try needs at least {needs:.0f} (the parent's time on its slowest "
+                    f"item named); write {SUBMISSION} with the change you propose\n")
+        from refactory_dsh.loop.workbench import TryRefused
+
+        # With no edit applied the parent itself runs: the baseline of this session.
+        candidate = self.candidate or self.parent
+        try:
+            ran = self.bench.try_items(candidate, self.parent, items)
+        except TryRefused as exc:
+            return USAGE, "", f"{TRY}: {exc}; nothing ran\n"
+        number = len(self.tries) + 1
+        by_id = {str(record.get("id")): record for record in ran["records"]}
+        rows = []
+        for item in items:
+            record = by_id.get(item)
+            folder = f"tries/{number}/{_folder_name(item)}"
+            if record is not None:
+                _write_item(self.files, folder, record, ran["folders"].get(item))
+            rows.append({"id": item, "folder": folder, **_outcome(record)})
+        scores = [row["score"] for row in rows if isinstance(row.get("score"), (int, float))]
+        summary = {"try": number, "edits": list(self.edits), "candidate": candidate.id,
+                   "seed": ran.get("seed"),
+                   "items": rows, "score": sum(scores) / len(scores) if scores else None,
+                   "exit_ok": ran["exit_ok"], "error": ran["error"],
+                   **({"budget_stopped": True} if ran.get("budget_stopped") else {}),
+                   "run_folder": self.bench.relative(ran["workdir"])}
+        self.files.write(f"tries/{number}/summary.json", _json(summary))
+        self.tries.append(summary)
+        self.records[number] = by_id
+        what = (f"the pipeline ({len(self.edits)} edit(s) applied)" if self.edits
+                else "the parent (no edit applied)")
+        lines = [f"{TRY}: try {number} ran {what} "
+                 f"on {len(items)} training item(s); results in tries/{number}/"]
+        lines += [f"  {row['id']}: " + (
+            "no result" if row.get("score") is None else
+            f"score {row['score']}, {'passed' if row.get('passed') else 'failed'}")
+            + (f" ({row['feedback']})" if row.get("feedback") else "") for row in rows]
+        if ran["error"]:
+            lines.append(f"  the run ended with an error: {ran['error']}")
+        lines.append(f"tries left: {self.max_tries - len(self.tries)}")
+        return OK, "\n".join(lines) + "\n", ""
+
+    def _submit(self, argv: list[str]) -> tuple[int, str, str]:
+        if argv:
+            return USAGE, "", f"{SUBMIT} takes no arguments\n"
+        self.checks += 1
+        try:
+            proposal = self.submission()
+        except SubmissionError as exc:
+            return REFUSED, "", f"{SUBMIT}: nothing to submit: {exc}\n"
+        refused = self.refusal(proposal)
+        if refused:
+            return REFUSED, "", (f"{SUBMIT}: {SUBMISSION} was refused; fix it and run this "
+                                 "again:\n" + "".join(f"- {reason}\n" for reason in refused))
+        tried = self.tried(proposal.steps)
+        return OK, (f"{SUBMIT}: {SUBMISSION} passes the run's checks ({len(proposal.steps)} "
+                    "edit(s)); it is your answer as it stands when the session ends.\n"
+                    + ("" if tried else "note: no try of this session ran exactly these edits\n")
+                    + ("" if self.is_applied(proposal.steps) else
+                       f"note: these are not the edits applied now ({EDITS})\n")), ""
+
+    # ── what the session ends in ───────────────────────────────────────────
+    def refusal(self, proposal: Proposal) -> list[str]:
+        """Why the run's checks refuse ``proposal`` (`Workbench.check`); empty when they do not."""
+        outcome = self.bench.check(proposal.steps, self.parent)
+        return [str(reason) for reason in outcome] if isinstance(outcome, list) else []
+
+    def is_applied(self, edits: Sequence[Any]) -> bool:
+        """Whether ``edits`` are exactly the edits applied now (``edits.json``)."""
+        return (json.dumps(list(edits), sort_keys=True, default=str)
+                == json.dumps(self.edits, sort_keys=True, default=str))
+
+    def submission(self) -> Proposal:
+        """The change the agent wrote to `SUBMISSION`, as a proposal for the parent; raises
+        `SubmissionError` when the file is missing or does not hold one."""
+        from .random_optimizer import _confidence, _proposal_edits
+
+        try:
+            text = self.files.read(SUBMISSION)
+        except FileNotFoundError:
+            raise SubmissionError(f"it wrote no {SUBMISSION}") from None
+        except (OSError, ValueError) as exc:
+            raise SubmissionError(f"its {SUBMISSION} cannot be read: {exc}") from None
+        try:
+            raw = json.loads(text)
+        except json.JSONDecodeError as exc:
+            raise SubmissionError(f"its {SUBMISSION} is not JSON: {exc}") from None
+        steps, why = _proposal_edits(raw)
+        if not steps:
+            raise SubmissionError(f"its {SUBMISSION} holds no change: {why}")
+        return Proposal(
+            edits=tuple(steps), parent=self.parent.id,
+            rationale=str(raw.get("rationale", "") or ""),
+            prediction=str(raw.get("prediction", "") or ""),
+            confidence=_confidence(raw.get("confidence")),
+            addresses=str(raw.get("addresses", "") or ""),
+            flow_change=str(raw.get("flow_change", "") or ""))
+
+    def tried(self, edits: Sequence[Any]) -> dict[str, Any] | None:
+        """The last try that ran exactly ``edits``, or ``None`` when none did."""
+        wanted = json.dumps(list(edits), sort_keys=True, default=str)
+        for summary in reversed(self.tries):
+            if json.dumps(summary["edits"], sort_keys=True, default=str) == wanted:
+                return {"try": summary["try"], "score": summary["score"],
+                        "items": [row["id"] for row in summary["items"]]}
+        return None
+
+    def keep(self, folder: Path) -> list[str]:
+        """Write what the run keeps of the session into ``folder`` (under the run): the
+        submission as the agent left it, the edits applied, and each try's summary and
+        item records as the run made them (the files its steps wrote stay in the try's own
+        run folder, which the summary names). Returns the names kept."""
+        kept = []
+        try:
+            (folder / SUBMISSION).write_text(self.files.read(SUBMISSION))
+            kept.append(SUBMISSION)
+        except (OSError, ValueError):
+            pass  # none, or not a file: `submission` says which
+        (folder / EDITS).write_text(_json(self.edits))
+        kept.append(EDITS)
+        for summary in self.tries:
+            target = folder / "tries" / str(summary["try"])
+            target.mkdir(parents=True, exist_ok=True)
+            (target / "summary.json").write_text(_json(summary))
+            for item, record in self.records.get(summary["try"], {}).items():
+                (target / f"{_folder_name(item)}.json").write_text(_json(record))
+            kept.append(f"tries/{summary['try']}")
+        return kept
+
+
+# ── helpers ────────────────────────────────────────────────────────────────
+
+
+def _folder_name(item: Any) -> str:
+    """One folder name for an item id: as its pass folder is named
+    (`items.sanitize_item_id`), with the names a file system reserves made safe."""
+    safe = sanitize_item_id(str(item))
+    if safe in ("", ".", ".."):
+        safe = f"_{hashlib.sha256(str(item).encode()).hexdigest()[:6]}"
+    return safe
+
+
+def _json(value: Any) -> str:
+    return json.dumps(value, indent=2, default=str) + "\n"
+
+
+#: Opens a folder, or a file to read, without following a link (nor blocking on a FIFO).
+_FOLDER = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+_FILE = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+
+
+class _Beneath:
+    """The files of a workspace, each reached one name at a time from its root and never
+    through a link (module docstring). Paths are relative to the root, ``/``-separated."""
+
+    def __init__(self, root: Path) -> None:
+        self.root = Path(root)
+
+    def _folder(self, parts: Sequence[str], *, make: bool = False) -> int:
+        """A descriptor for the folder ``parts`` under the root. With ``make``, a missing
+        folder is made, and a link or a file in its place is replaced by a folder."""
+        fd = os.open(self.root, _FOLDER)
+        try:
+            for part in parts:
+                try:
+                    inner = os.open(part, _FOLDER, dir_fd=fd)
+                except OSError:
+                    if not make:
+                        raise
+                    with contextlib.suppress(FileNotFoundError):
+                        os.unlink(part, dir_fd=fd)
+                    os.mkdir(part, dir_fd=fd)
+                    inner = os.open(part, _FOLDER, dir_fd=fd)
+                os.close(fd)
+                fd = inner
+            return fd
+        except BaseException:
+            os.close(fd)
+            raise
+
+    def write(self, relative: str, data: str | bytes, *, mode: int = 0o644) -> None:
+        """Write a file as a new one: what was at its name (a link included) is removed
+        first, so nothing is ever written through it."""
+        *folders, name = Path(relative).parts
+        fd = self._folder(folders, make=True)
+        try:
+            self._drop(name, fd)
+            out = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, mode,
+                          dir_fd=fd)
+            with os.fdopen(out, "wb") as handle:
+                handle.write(data.encode() if isinstance(data, str) else data)
+        finally:
+            os.close(fd)
+
+    def read(self, relative: str) -> str:
+        """A file the agent wrote, as text, up to `MAX_REQUEST_BYTES`; raises ``OSError``
+        for a link in its path and ``ValueError`` for anything but a file of that size."""
+        *folders, name = Path(relative).parts
+        fd = self._folder(folders)
+        try:
+            handle = os.open(name, _FILE, dir_fd=fd)
+        finally:
+            os.close(fd)
+        try:
+            if not stat.S_ISREG(os.fstat(handle).st_mode):
+                raise ValueError("it is not a file")
+            data = os.read(handle, MAX_REQUEST_BYTES + 1)
+        finally:
+            os.close(handle)
+        if len(data) > MAX_REQUEST_BYTES:
+            raise ValueError(f"it is larger than {MAX_REQUEST_BYTES} bytes")
+        try:
+            return data.decode()
+        except UnicodeDecodeError as exc:
+            raise ValueError(f"it is not text: {exc}") from None
+
+    def names(self, relative: str) -> list[str]:
+        """The names in a folder; none when it is missing or a link."""
+        try:
+            fd = self._folder(Path(relative).parts)
+        except OSError:
+            return []
+        try:
+            return sorted(os.listdir(fd))
+        finally:
+            os.close(fd)
+
+    def mtime(self, relative: str) -> float:
+        *folders, name = Path(relative).parts
+        try:
+            fd = self._folder(folders)
+        except OSError:
+            return 0.0
+        try:
+            return os.stat(name, dir_fd=fd, follow_symlinks=False).st_mtime
+        except OSError:
+            return 0.0
+        finally:
+            os.close(fd)
+
+    def remove(self, relative: str) -> None:
+        """Remove a file, a link or a whole folder at ``relative``, if it is there."""
+        *folders, name = Path(relative).parts
+        try:
+            fd = self._folder(folders)
+        except OSError:
+            return
+        try:
+            self._drop(name, fd)
+        finally:
+            os.close(fd)
+
+    def rename(self, old: str, new: str) -> None:
+        """Rename within one folder."""
+        *folders, name = Path(old).parts
+        fd = self._folder(folders)
+        try:
+            os.rename(name, Path(new).name, src_dir_fd=fd, dst_dir_fd=fd)
+        finally:
+            os.close(fd)
+
+    @staticmethod
+    def _drop(name: str, fd: int) -> None:
+        try:
+            os.unlink(name, dir_fd=fd)
+        except FileNotFoundError:
+            return
+        except OSError:  # a folder: removed whole, its links unlinked, never followed
+            shutil.rmtree(name, dir_fd=fd)
+
+
+def _outcome(record: dict[str, Any] | None) -> dict[str, Any]:
+    """An item's score, whether it passed, and the task's feedback or the error."""
+    if record is None:
+        return {"score": None, "passed": None, "feedback": "the run recorded no result"}
+    feedback = record.get("fail_reason") or record.get("error_text")
+    return {"score": record.get("score"), "passed": record.get("passed"),
+            **({"feedback": str(feedback).splitlines()[0][:300]} if feedback else {})}
+
+
+def _write_item(files: _Beneath, folder: str, record: dict[str, Any],
+                source: Path | None) -> None:
+    """One item's result under ``folder`` of the workspace: ``record.json`` (the loop's
+    record of it) and ``files/`` (what its steps read and wrote in ``source``, its pass
+    folder in the run): regular files only, never a link, never the harness's own; one
+    over the size limits is named in ``omitted.json``, never cut."""
+    files.remove(folder)
+    files.write(f"{folder}/record.json", _json(record))
+    if source is None or not Path(source).is_dir():
+        return
+    omitted: list[dict[str, Any]] = []
+    total = 0
+    for root, dirs, names in os.walk(source, followlinks=False):
+        relative = Path(root).relative_to(source)
+        if relative == Path("."):
+            dirs[:] = [name for name in dirs if name not in _HARNESS_FILES]
+            names = [name for name in names if name not in _HARNESS_FILES]
+        dirs[:] = sorted(name for name in dirs if not (Path(root) / name).is_symlink())
+        for name in sorted(names):
+            path = Path(root) / name
+            try:
+                info = path.lstat()
+            except OSError:
+                continue
+            if not stat.S_ISREG(info.st_mode):
+                continue
+            if info.st_size > MAX_FILE_BYTES or total + info.st_size > MAX_ITEM_BYTES:
+                omitted.append({"file": str(relative / name), "bytes": info.st_size})
+                continue
+            files.write(str(Path(folder) / "files" / relative / name), path.read_bytes())
+            total += info.st_size
+    if omitted:
+        files.write(f"{folder}/omitted.json", _json(omitted))

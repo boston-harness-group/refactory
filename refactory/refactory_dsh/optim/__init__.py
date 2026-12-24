@@ -23,6 +23,7 @@ from .base import (
 from .types import Draft, DraftSet
 from .ranking import DraftRanker, SelfRanker, RANKER_REGISTRY, resolve_ranker, ranker_names
 from .random_optimizer import AutoresearchOptimizer, RandomOptimizer, extract_json
+from .agentic import AgenticOptimizer
 from .policies import (
     ArchiveSelector,
     EvolutionarySelector,
@@ -59,7 +60,8 @@ def register(cls: type[Optimizer], name: str = "") -> type[Optimizer]:
     return cls
 
 
-for _cls in (RandomOptimizer, AutoresearchOptimizer, ArchiveSelector, EvolutionarySelector,
+for _cls in (RandomOptimizer, AutoresearchOptimizer, AgenticOptimizer, ArchiveSelector,
+             EvolutionarySelector,
              IslandsSelector, HillClimbSelector, MapElitesSelector, ParetoSelector):
     register(_cls)
 del _cls
@@ -100,6 +102,25 @@ def resolve(name: str, project: Path | None = None) -> type[Optimizer]:
             f"optimizer {name!r} is not available: {refused[refused_names[name]]}")
     known = sorted(set(REGISTRY) | set(found))
     raise ValueError(f"unknown optimizer {name!r}; known: {known}")
+
+
+def check_options(name: str, options: dict | None, project: Path | None = None) -> dict:
+    """The options a run sets for the optimizer ``name``, checked against what it reads.
+
+    ``options`` is ``LoopConfig.optimizer_options``, returned as the optimizer's
+    constructor takes it; one the optimizer does not list in ``accepted_options`` is
+    refused, so a misspelt budget is said, never dropped."""
+    options = dict(options or {})
+    if not options:
+        return options
+    accepted = tuple(getattr(resolve(name, project), "accepted_options", ()) or ())
+    unknown = sorted(set(options) - set(accepted))
+    if unknown:
+        raise ValueError(
+            f"the {name} optimizer has no option {', '.join(unknown)}; "
+            + (f"it reads {', '.join(sorted(accepted))}" if accepted
+               else "it takes no optimizer options"))
+    return options
 
 
 def is_picker(name: str, project: Path | None = None) -> bool:
@@ -157,6 +178,7 @@ __all__ = [
     "resolve",
     "resolve_ranker",
     "ranker_names",
+    "AgenticOptimizer",
     "AutoresearchOptimizer",
     "Candidate",
     "DraftRanker",
@@ -169,6 +191,7 @@ __all__ = [
     "Rejection",
     "SelfRanker",
     "candidate_id",
+    "check_options",
     "create",
     "extract_json",
     "names",

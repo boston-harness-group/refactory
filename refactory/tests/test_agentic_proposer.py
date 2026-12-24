@@ -1,0 +1,1039 @@
+"""The agentic proposer (`optim.agentic`): one sandboxed agent session per proposal.
+
+Each test drives a real loop on the combo fixture (`combo_mode`) with a scripted agent:
+a model client whose session completion runs commands as DSH runs a sealed step's (under
+the seal's own runner, `seal.runner_command`), so the seal, the workspace's commands (the
+shell stubs in ``bin/``), the loop's checks and the loop's train evaluation are the real
+ones. No model is called.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import subprocess
+import time
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any, Callable
+
+import pytest
+
+from refactory_dsh import optim, profiles, strategies
+from refactory_dsh.loop import Loop, LoopConfig, LoopError
+from refactory_dsh.loop.workbench import TryRefused, Workbench
+from refactory_dsh.optim import AgenticOptimizer, AutoresearchOptimizer, Candidate
+from refactory_dsh.optim import agentic
+from refactory_dsh.optim.agentic_workspace import (
+    BUDGET, EDITS, FAILED, GRAPH_OP, OK, REFUSED, RESET, SUBMISSION, SUBMIT, TRY, USAGE, Session)
+
+from combo_mode import TEST, TRAIN, VAL, Combo
+from test_loop import _patch_mode
+from test_sealed_tools import _sealable
+from test_search_combo import ComboModel
+
+MODE = "fake/combo"
+FIX = {"name": "solve__system_prompt", "patch": [{"kind": "append", "content": " fix:c2"}]}
+NEW_STEP = {"target": "solve",
+            "node": {"id": "extra_check", "kind": "agent", "writes": ["extra_check.txt"],
+                     "prompt_template": "Check {{question}}",
+                     "system_prompt_template": "You verify."}}
+
+
+class Shell:
+    """What a scripted agent has: its workspace, and a shell whose every command runs
+    under the session's seal, as DSH runs a sealed step's command (the runner, its
+    bwrap-style profile arguments, ``--``, then the command)."""
+
+    def __init__(self, cwd: Path, seal: dict[str, Any]) -> None:
+        self.cwd = Path(cwd)
+        self.seal = seal
+
+    def sealed(self, *argv: str) -> subprocess.CompletedProcess:
+        runner = [*self.seal["runner"], "--ro-bind", "/", "/", "--bind", str(self.cwd),
+                  str(self.cwd), "--"]
+        return subprocess.run([*runner, *argv], cwd=self.cwd, text=True, capture_output=True,
+                              timeout=120)
+
+    def run(self, command: str, *args: str) -> subprocess.CompletedProcess:
+        """Run one of the workspace's commands, from the workspace, sealed."""
+        return self.sealed(f"bin/{command}", *args)
+
+    def script(self, text: str) -> subprocess.CompletedProcess:
+        return self.sealed("bash", "-c", text)
+
+    def json(self, name: str) -> Any:
+        return json.loads((self.cwd / name).read_text())
+
+    def submit(self, **fields: Any) -> None:
+        (self.cwd / SUBMISSION).write_text(json.dumps(
+            {"edits": self.json(EDITS), "rationale": "scripted", **fields}))
+
+
+Script = Callable[[Shell], str]
+
+
+class AgentModel(ComboModel):
+    """`ComboModel` (the pipeline's steps answer by their system prompt) whose session
+    completion runs ``script`` in the session's workspace. Each session's prompt, shell
+    and what the script returned or raised is kept."""
+
+    def __init__(self, script: Script) -> None:
+        super().__init__()
+        self.agent = script
+        self.sessions: list[dict[str, Any]] = []
+
+    def for_node(self, node_id: str, role: str | None = None) -> "AgentModel":
+        view = object.__new__(AgentModel)
+        view.__dict__ = self.__dict__.copy()
+        view.node = node_id
+        view._root = getattr(self, "_root", self)
+        return view
+
+    def complete(self, prompt: str, *, system: str = "", **kwargs: Any) -> str:
+        root = getattr(self, "_root", self)
+        if not prompt.startswith("# Improve a pipeline"):
+            return super().complete(prompt, system=system)
+        shell = Shell(kwargs["cwd"], kwargs["seal"])
+        shell.workdir = Path(kwargs["workdir"])  # the session's folder under the run
+        seen = {"prompt": prompt, "shell": shell, "confine": kwargs.get("confine"),
+                "tools": kwargs["seal"]["tools"]}
+        root.sessions.append(seen)
+        try:
+            seen["reply"] = root.agent(shell)
+        except BaseException as exc:
+            seen["raised"] = exc
+            raise
+        return seen["reply"]
+
+
+def _parts(root: Path) -> str:
+    path = root / "parts.json"
+    path.write_text(json.dumps({"train": TRAIN, "val": VAL, "test": TEST}))
+    return str(path)
+
+
+def _loop(tmp_path: Path, script: Script, *, strategy: str = "default", run: bool = True,
+          options: dict[str, Any] | None = None, strategy_options: dict[str, Any] | None = None,
+          model_class: type[AgentModel] = AgentModel, **overrides: Any) -> tuple[Loop, AgentModel]:
+    """A loop on the combo fixture with the agentic proposer and a scripted agent."""
+    if run:
+        _sealable()
+    model = model_class(script)
+    settings: dict[str, Any] = dict(
+        epochs=1, batch_size=1, optimizer="agentic", seed=3, runs_root=tmp_path / "run",
+        holdout=0.0, max_evaluations=20, strategy=strategy, integrity_judge="off",
+        optimizer_options=dict(options or {}))
+    settings.update(overrides)
+    with _patch_mode(Combo):
+        loop = strategies.create(strategy, MODE, LoopConfig(**settings),
+                                 strategy_options=strategy_options, project=Path("."),
+                                 model=model)
+        if run:
+            loop.run()
+    return loop, model
+
+
+def _journal(loop: Loop, event: str) -> list[dict[str, Any]]:
+    lines = (loop.root / "journal.jsonl").read_text().splitlines()
+    return [entry for entry in map(json.loads, lines) if entry.get("event") == event]
+
+
+def _session_ok(model: AgentModel) -> None:
+    """Every scripted session ran to its end (an assertion inside a script fails here)."""
+    for seen in model.sessions:
+        if "raised" in seen:
+            raise seen["raised"]
+
+
+def _fix_try_submit(shell: Shell) -> str:
+    """Apply a knob edit with graph-op, try it on two train items, submit it."""
+    applied = shell.run(GRAPH_OP, MODE, "set_knob", "--args", json.dumps(FIX))
+    assert applied.returncode == OK, applied.stderr
+    assert shell.json(EDITS) == [{"op": "set_knob", **FIX}]
+    tried = shell.run(TRY, "t2", "t1")
+    assert tried.returncode == OK, tried.stderr
+    summary = shell.json("tries/1/summary.json")
+    assert [(row["id"], row["passed"]) for row in summary["items"]] == [("t2", True), ("t1", False)]
+    assert shell.json("tries/1/t2/record.json")["exchanges"][0]["response"] == "OK:t2"
+    assert (shell.cwd / "tries/1/t2/files/answer.txt").read_text() == "OK:t2"
+    shell.submit(prediction="t2 passes", rationale="teach the class of t2")
+    return "submitted"
+
+
+# ── registration and selection ─────────────────────────────────────────────
+
+
+def test_agentic_is_registered_and_chosen_by_the_optimizer_setting(tmp_path):
+    """``optimizer: agentic`` builds the agentic proposer with the run's model and the
+    loop's workbench; the default stays ``autoresearch``."""
+    assert optim.resolve("agentic") is AgenticOptimizer
+    assert "agentic" in optim.names() and "agentic" in optim.available()
+    assert profiles.normalize({"optimizer": "agentic"})["optimizer"] == "agentic"
+    assert LoopConfig().optimizer == "autoresearch"
+
+    loop, model = _loop(tmp_path, lambda shell: "", run=False)
+    assert isinstance(loop.optimizer, AgenticOptimizer)
+    assert isinstance(loop.optimizer.workbench, Workbench)
+    assert loop.optimizer.uses_model and loop.optimizer.uses_tools
+    assert (loop.optimizer.session_s, loop.optimizer.max_tries, loop.optimizer.try_items) == (
+        agentic.SESSION_S, agentic.MAX_TRIES, agentic.TRY_ITEMS)
+
+    default, _ = _loop(tmp_path / "default", lambda shell: "", run=False, optimizer="autoresearch")
+    assert isinstance(default.optimizer, AutoresearchOptimizer)
+
+
+def test_the_budgets_are_optimizer_options_and_an_unknown_one_is_refused(tmp_path):
+    loop, _ = _loop(tmp_path, lambda shell: "", run=False,
+                    options={"session_s": 90, "max_tries": 2, "try_items": 3})
+    assert (loop.optimizer.session_s, loop.optimizer.max_tries, loop.optimizer.try_items) == (
+        90.0, 2, 3)
+    with pytest.raises(LoopError, match="agentic optimizer has no option max_trys"):
+        _loop(tmp_path / "typo", lambda shell: "", run=False, options={"max_trys": 2})
+    with pytest.raises(LoopError, match="max_tries must be a positive integer"):
+        _loop(tmp_path / "zero", lambda shell: "", run=False, options={"max_tries": 0})
+    with pytest.raises(LoopError, match="autoresearch optimizer has no option session_s"):
+        _loop(tmp_path / "other", lambda shell: "", run=False, optimizer="autoresearch",
+              options={"session_s": 5})
+    with pytest.raises(profiles.ProfileError, match="has no option max_trys"):
+        profiles.normalize({"optimizer": "agentic", "optimizer_options": {"max_trys": 2}})
+    with pytest.raises(profiles.ProfileError, match="autoresearch optimizer has no option"):
+        profiles.normalize({"optimizer_options": {"session_s": 5}})
+
+
+def test_a_run_is_refused_before_it_starts_where_the_session_cannot_be_sealed(tmp_path, monkeypatch):
+    """Never run with less: no seal on the machine, or a route that cannot run a sealed
+    session, refuses the run at its start, with nothing evaluated."""
+    from refactory_dsh import seal, workspace
+
+    loop, model = _loop(tmp_path, lambda shell: "", run=False)
+    monkeypatch.setattr(seal, "available", lambda: (False, "no user namespaces here"))
+    with _patch_mode(Combo), pytest.raises(LoopError, match="agentic optimizer runs its agent "
+                                           "in a sealed workspace, and the seal cannot run here: "
+                                           "no user namespaces here"):
+        loop.run()
+    assert model.sessions == [] and loop.evaluations == 0
+
+    monkeypatch.setattr(seal, "available", lambda: (True, ""))
+    other, model = _loop(tmp_path / "route", lambda shell: "", run=False)
+
+    def unsealable(self):
+        raise ValueError("no DSH provider is chosen for it")
+
+    monkeypatch.setattr(AgentModel, "for_sealed", unsealable, raising=False)
+    with _patch_mode(Combo), pytest.raises(LoopError, match="runs its tools sealed: no DSH "
+                                           "provider is chosen for it"):
+        other.run()
+    assert model.sessions == [] and other.evaluations == 0
+
+
+class CodexRouted(AgentModel):
+    """A run whose optimizer route is a backend that cannot run a call without tools; its
+    sealed session is moved to the dsh backend, as `DshModelClient.for_sealed` moves one."""
+
+    def route(self) -> dict[str, Any]:
+        return {"worker_backend": "dsh" if self.__dict__.get("moved") else "codex"}
+
+    def for_node(self, node_id: str, role: str | None = None) -> "CodexRouted":
+        view = object.__new__(CodexRouted)
+        view.__dict__ = self.__dict__.copy()
+        view.node = node_id
+        view._root = getattr(self, "_root", self)
+        return view
+
+    def for_sealed(self) -> "CodexRouted":
+        view = self.for_node(self.node)
+        view.moved = True
+        return view
+
+
+def test_the_session_takes_the_sealed_route_not_the_no_tools_rule(tmp_path):
+    """``autoresearch`` on a route that cannot run a call without tools is refused; the
+    agentic proposer's session works with tools, sealed, so the same route runs it, moved
+    to the sealed route."""
+    def submit(shell: Shell) -> str:
+        assert shell.run(GRAPH_OP, MODE, "set_knob", "--args", json.dumps(FIX)).returncode == OK
+        shell.submit()
+        return ""
+
+    with pytest.raises(LoopError, match="autoresearch optimizer's calls run without tools"):
+        _loop(tmp_path / "one-call", submit, model_class=CodexRouted, optimizer="autoresearch")
+    loop, model = _loop(tmp_path, submit, model_class=CodexRouted)
+    _session_ok(model)
+    assert len(model.sessions) == 1 and len(loop.population) == 2
+    assert model.sessions[0]["tools"] == ["bash"]
+
+
+# ── a session: edit, try, submit ───────────────────────────────────────────
+
+
+def test_a_session_edits_tries_two_items_and_its_submission_becomes_a_candidate(tmp_path):
+    """The scripted agent applies an edit with graph-op, tries it on two train items
+    through the loop's own evaluator, and submits; the loop validates the proposal and
+    evaluates the candidate as any other, and the journal names the session's folder."""
+    _sealable()
+    loop, model = _loop(tmp_path, _fix_try_submit, run=False)
+    ran: list[Path] = []
+    evaluate = loop.evaluator.evaluate
+    loop.evaluator.evaluate = lambda mode, state, workdir, **kw: (
+        ran.append(Path(workdir)), evaluate(mode, state, workdir, **kw))[1]
+    with _patch_mode(Combo):
+        loop.run()
+    _session_ok(model)
+    assert len(model.sessions) == 1
+
+    # The proposal's edits applied: the candidate holds the fix and was evaluated on train.
+    seed, child = loop.population
+    assert child.parent == seed.id and child.evaluated
+    assert "fix:c2" in child.state["knobs"]["solve__system_prompt"]["value"]
+    assert "fix:c2" not in seed.state["knobs"]["solve__system_prompt"]["value"]
+    assert child.own_edits() == [{"op": "set_knob", **FIX}]
+    assert loop.proposals[child.id]["rationale"] == "teach the class of t2"
+    assert loop.proposals[child.id]["prediction"] == "t2 passes"
+
+    # The try ran through the loop's evaluator, in the candidate's own occasion folder,
+    # on the two items named, and counted as rollouts, not as an evaluation.
+    (tried,) = _journal(loop, "try")
+    assert tried["items"] == ["t2", "t1"] and tried["id"] == child.id
+    assert tried["workdir"] == f"runs/{child.id}/occasions/try_1"
+    assert loop.root / tried["workdir"] in ran
+    assert tried["rollouts"] == 2 and tried["exit_ok"]
+    assert loop.evaluations == 2  # the seed and the child
+
+    # The session's record: journaled, and its folder under the run keeps what it made.
+    (session,) = _journal(loop, "agentic_session")
+    assert session["outcome"] == "proposal" and session["ended"] == "done"
+    assert session["parent"] == seed.id and session["tries"] == 1
+    assert session["submitted"] == [{"op": "set_knob", **FIX}]
+    assert session["tried"] == {"try": 1, "score": 0.5, "items": ["t2", "t1"]}
+    assert session["budget_hit"] == []
+    folder = loop.root / session["session"]
+    assert folder.is_relative_to(loop.root)
+    kept = json.loads((folder / SUBMISSION).read_text())
+    assert kept["edits"] == session["submitted"]
+    assert json.loads((folder / EDITS).read_text()) == session["submitted"]
+    assert json.loads((folder / "tries/1/summary.json").read_text())["score"] == 0.5
+    assert json.loads((folder / "tries/1/t2.json").read_text())["passed"] is True
+    assert (folder / "prompt.md").read_text() == model.sessions[0]["prompt"]
+    assert (folder / "reply.md").read_text() == "submitted"
+    assert json.loads((folder / "session.json").read_text())["outcome"] == "proposal"
+    # The workspace itself is gone once the session is kept.
+    assert not model.sessions[0]["shell"].cwd.exists()
+
+
+def test_the_session_is_sealed_in_its_workspace_and_told_generically(tmp_path):
+    """The agent's shell is sealed: its HOME and working directory are the workspace, it
+    writes nowhere else and reads nothing of the run (the journal, the candidates' run
+    folders, the session's own folder). The instructions carry the budgets and the
+    default task and name no item, step or task of the fixture."""
+    run = tmp_path / "run"
+    seen: dict[str, Any] = {}
+
+    def look(shell: Shell) -> str:
+        seen["cwd"] = str(shell.cwd)
+        seen["where"] = shell.script("echo $HOME; pwd").stdout.split()
+        seen["journal"] = shell.script(f"cat {run}/journal.jsonl")
+        seen["runs"] = shell.script(f"ls {run}/runs")
+        seen["run"] = shell.script(f"ls -A {run}").stdout.split()
+        seen["outside"] = shell.script(f"echo x > {run}/written-by-the-agent; echo x > /tmp/w")
+        seen["inside"] = shell.script("echo x > note.txt && cat note.txt")
+        seen["readme"] = (shell.cwd / "README.md").read_text()
+        return ""
+
+    loop, model = _loop(tmp_path, look, options={"session_s": 600, "max_tries": 5, "try_items": 2})
+    _session_ok(model)
+    prompt = model.sessions[0]["prompt"]
+    assert model.sessions[0]["tools"] == ["bash"] and model.sessions[0]["confine"] is True
+    assert Path(seen["cwd"]).is_relative_to(run)
+    assert seen["where"] == [seen["cwd"], seen["cwd"]]
+    assert (run / "journal.jsonl").exists() and (run / "runs").is_dir()
+    assert seen["journal"].returncode != 0 and seen["journal"].stdout == ""
+    assert seen["runs"].returncode != 0 and seen["runs"].stdout == ""
+    # Of the run folder its shell sees only the path down to its own workspace.
+    assert seen["run"] == ["proposer"] and len(list(run.iterdir())) > 3
+    assert not (run / "written-by-the-agent").exists()
+    assert seen["inside"].stdout == "x\n"
+    (session,) = _journal(loop, "agentic_session")
+    assert session["sandbox"] == "sealed: its files only, no network"
+    assert agentic.DEFAULT_TASK in prompt
+    assert "after 10 minutes" in prompt and "5 tries, each on at most\n2 items" in prompt
+    # Generic: no item id, step id, knob or task of the fixture is in the instructions.
+    for word in (*TRAIN, "solve", "prep", "finish", "search_combo_task", "fix:"):
+        assert not re.search(rf"\b{re.escape(word)}\b", prompt), word
+    assert "`set_knob`" in seen["readme"] and f"bin/{GRAPH_OP} {MODE}" in seen["readme"]
+
+
+def test_graph_op_refuses_as_the_loop_does_and_reset_returns_to_the_parent(tmp_path):
+    """An edit the run's checks refuse is refused by the command with the loop's reason
+    and changes nothing; a dry run changes nothing; reset drops the applied edits."""
+    def explore(shell: Shell) -> str:
+        frozen = shell.run(GRAPH_OP, MODE, "set_knob", "--args",
+                           json.dumps({"name": "no_such_knob", "value": "x"}))
+        assert frozen.returncode == REFUSED and "nothing was changed" in frozen.stderr
+        assert "no_such_knob" in frozen.stderr and shell.json(EDITS) == []
+        other = shell.run(GRAPH_OP, "other/mode", "set_knob", "--args", json.dumps(FIX))
+        assert other.returncode == USAGE and f"holds {MODE}" in other.stderr
+        dry = shell.run(GRAPH_OP, MODE, "set_knob", "--args", json.dumps(FIX), "--dry-run")
+        assert dry.returncode == OK and "dry run" in dry.stdout and shell.json(EDITS) == []
+        before = (shell.cwd / "pipeline/mode.py").read_text()
+        applied = shell.run(GRAPH_OP, MODE, "insert_after", "--args", json.dumps(NEW_STEP))
+        assert applied.returncode == OK, applied.stderr
+        assert "extra_check" in applied.stdout  # the change to the pipeline's outline
+        assert "extra_check" in (shell.cwd / "pipeline/mode.py").read_text()
+        assert "extra_check" in shell.json("pipeline/state.json")["graph"]["nodes"]
+        again = shell.run(GRAPH_OP, MODE, "insert_after", "--args", json.dumps(NEW_STEP))
+        assert again.returncode == REFUSED and shell.json(EDITS) == [{"op": "insert_after", **NEW_STEP}]
+        assert shell.run(RESET).returncode == OK
+        assert shell.json(EDITS) == [] and (shell.cwd / "pipeline/mode.py").read_text() == before
+        helped = shell.run(GRAPH_OP, "-h")
+        assert helped.returncode == OK and "insert_after" in helped.stdout
+        # Two commands at once each get their own answer (a sealed shell's process ids
+        # repeat, so a call is not named by its process).
+        from concurrent.futures import ThreadPoolExecutor
+
+        with ThreadPoolExecutor(4) as pool:
+            calls = [pool.submit(shell.run, *argv) for argv in (
+                (RESET,), (GRAPH_OP, "-h"), (RESET,), (GRAPH_OP, "other/mode", "set_knob"))]
+            done = [call.result() for call in calls]
+        assert [d.returncode for d in done] == [OK, OK, OK, USAGE], [d.stderr for d in done]
+        assert "the parent's again" in done[0].stdout and "insert_after" in done[1].stdout
+        assert "the parent's again" in done[2].stdout and f"holds {MODE}" in done[3].stderr
+        return ""
+
+    loop, model = _loop(tmp_path, explore)
+    _session_ok(model)
+    assert _journal(loop, "try") == []
+    assert len(loop.population) == 1
+
+
+# ── budgets and failures: recorded with their reason ───────────────────────
+
+
+def _no_proposal(loop: Loop) -> dict[str, Any]:
+    (session,) = _journal(loop, "agentic_session")
+    assert session["outcome"] == "none" and "submitted" not in session
+    assert len(loop.population) == 1
+    assert loop.optimizer.proposal_failures == [f"SessionFailed: {session['reason']}"]
+    return session
+
+
+def test_the_try_budget_ends_trying_and_a_session_that_submits_nothing_proposes_nothing(tmp_path):
+    def greedy(shell: Shell) -> str:
+        assert shell.run(GRAPH_OP, MODE, "set_knob", "--args", json.dumps(FIX)).returncode == OK
+        many = shell.run(TRY, "t1", "t2", "t3")
+        assert many.returncode == USAGE and "at most 2 items per try" in many.stderr
+        assert shell.run(TRY, "t1").returncode == OK
+        assert shell.run(TRY, "t2").returncode == OK
+        spent = shell.run(TRY, "t3")
+        assert spent.returncode == BUDGET and "2 tries are spent" in spent.stderr
+        assert not (shell.cwd / "tries/3").exists()
+        return "gave up"
+
+    loop, model = _loop(tmp_path, greedy, options={"max_tries": 2, "try_items": 2})
+    _session_ok(model)
+    session = _no_proposal(loop)
+    assert session["ended"] == "done" and session["tries"] == 2
+    assert session["budget_hit"] == ["max_tries"]
+    assert session["reason"] == (f"the session ended and it wrote no {SUBMISSION} "
+                                 "(its 2 tries were spent)")
+    assert [entry["items"] for entry in _journal(loop, "try")] == [["t1"], ["t2"]]
+    assert loop.rollouts == len(TRAIN + VAL + TEST) + 2  # the seed's train run, and two tries
+
+
+def test_the_wall_clock_ends_a_session_that_does_not_submit(tmp_path, monkeypatch):
+    monkeypatch.setattr(agentic, "GRACE_S", 20.0)
+    late: dict[str, Any] = {}
+
+    def slow(shell: Shell) -> str:
+        assert shell.run(GRAPH_OP, MODE, "set_knob", "--args", json.dumps(FIX)).returncode == OK
+        time.sleep(1.5)
+        late["command"] = shell.run(TRY, "t2")  # after its time: answered, not run
+        return "too late"
+
+    loop, model = _loop(tmp_path, slow, options={"session_s": 0.5})
+    _session_ok(model)
+    session = _no_proposal(loop)
+    assert session["ended"] == "wall" and session["budget_hit"] == ["session_s"]
+    assert session["reason"] == f"its wall clock ended and it wrote no {SUBMISSION}"
+    assert session["edits_applied"] == [{"op": "set_knob", **FIX}]
+    assert late["command"].returncode == BUDGET and "seconds are over" in late["command"].stderr
+    assert _journal(loop, "try") == []
+
+
+def test_the_wall_clock_takes_the_submission_as_it_stands(tmp_path, monkeypatch):
+    monkeypatch.setattr(agentic, "GRACE_S", 20.0)
+
+    def submits_then_lingers(shell: Shell) -> str:
+        assert shell.run(GRAPH_OP, MODE, "set_knob", "--args", json.dumps(FIX)).returncode == OK
+        shell.submit()
+        time.sleep(1.5)
+        return "still exploring"
+
+    loop, model = _loop(tmp_path, submits_then_lingers, options={"session_s": 0.5})
+    _session_ok(model)
+    (session,) = _journal(loop, "agentic_session")
+    assert session["outcome"] == "proposal" and session["ended"] == "wall"
+    assert session["budget_hit"] == ["session_s"] and session["tried"] is None
+    assert session["reason"] == "its wall clock ended; the submission as it stood was taken"
+    assert len(loop.population) == 2
+
+
+@pytest.mark.parametrize("written, reason", [
+    ("{not json", f"its {SUBMISSION} is not JSON"),
+    (json.dumps({"rationale": "no edits"}), f"its {SUBMISSION} holds no change"),
+    (json.dumps({"edits": ["set the knob"]}), "is not an edit object naming its op"),
+])
+def test_an_unreadable_submission_proposes_nothing_and_says_why(tmp_path, written, reason):
+    def writes(shell: Shell) -> str:
+        (shell.cwd / SUBMISSION).write_text(written)
+        return ""
+
+    loop, model = _loop(tmp_path, writes)
+    _session_ok(model)
+    assert reason in _no_proposal(loop)["reason"]
+
+
+def test_a_failed_session_proposes_nothing_and_says_why(tmp_path):
+    """A session whose completion fails yields no proposal, even with a submission."""
+    def crashes(shell: Shell) -> str:
+        assert shell.run(GRAPH_OP, MODE, "set_knob", "--args", json.dumps(FIX)).returncode == OK
+        shell.submit()
+        raise RuntimeError("the worker died")
+
+    loop, model = _loop(tmp_path, crashes)
+    session = _no_proposal(loop)
+    assert session["ended"] == "failed"
+    assert session["reason"] == "the session failed: RuntimeError: the worker died"
+
+
+# ── what the workspace holds: train items only ─────────────────────────────
+
+
+def test_the_workspace_holds_train_items_only_and_a_try_takes_no_other(tmp_path):
+    """A run with val and test items, in its second epoch (the first epoch's child was
+    scored on val by then): the session's workspace names no val or test item anywhere,
+    holds no val or test score, copies none of the harness's own files from an item's
+    folder, and a try on a val or test item is refused without running."""
+    held_out = re.compile(r"\b(?:" + "|".join(VAL + TEST) + r")\b")
+    looked: list[dict[str, Any]] = []
+
+    def audit(shell: Shell) -> str:
+        files = sorted(path for path in shell.cwd.rglob("*") if path.is_file())
+        names = [str(path.relative_to(shell.cwd)) for path in files]
+        leaks = [name for name, path in zip(names, files)
+                 if held_out.search(name) or held_out.search(path.read_text(errors="replace"))]
+        refused = [shell.run(GRAPH_OP, MODE, "set_knob", "--args", json.dumps(
+            {"name": "solve__system_prompt",
+             "patch": [{"kind": "append", "content": f" fix:c{len(looked) + 2}"}]}))]
+        refused += [shell.run(TRY, item) for item in ("v1", "x1", "t1")]
+        looked.append({
+            "names": names, "leaks": leaks, "facts": shell.json("facts.json"),
+            "items": [entry["id"] for entry in shell.json("items.json")],
+            "codes": [done.returncode for done in refused],
+            "said": [done.stderr for done in refused[1:3]]})
+        shell.submit()
+        return ""
+
+    loop, model = _loop(tmp_path, audit, epochs=2, val_gate=True, selection="single",
+                        parts_manifest=_parts(tmp_path))
+    _session_ok(model)
+    assert len(looked) == 2, "one session per epoch"
+    assert _journal(loop, "part_result"), "the run scored val before the second session"
+    for seen in looked:
+        assert seen["leaks"] == []
+        assert seen["items"] == TRAIN
+        assert seen["codes"] == [OK, USAGE, USAGE, OK]
+        assert seen["said"] == [f"{TRY}: not a training item of this run: {item}; nothing ran\n"
+                                for item in ("v1", "x1")]
+        folders = [name for name in seen["names"] if name.startswith("parent/")]
+        assert sorted({name.split("/")[1] for name in folders}) == TRAIN
+        assert not [name for name in seen["names"] if any(
+            part in (".refactory", ".item_record.json", ".done", "subset.json", "manifest.json")
+            for part in Path(name).parts)]
+        assert "parent/t1/files/answer.txt" in seen["names"]
+        assert "parent/t1/files/current_item.json" in seen["names"]
+    # Empty at the start of the run; then the run's own candidates, with train scores only.
+    assert looked[0]["facts"] == {"candidates": [], "refusals": []}
+    (first,) = looked[1]["facts"]["candidates"]
+    assert first["id"] == loop.population[1].id and first["train_score"] == loop.population[1].score
+    assert set(first) == {"id", "parent", "edits", "train_score", "evaluated", "rationale"}
+    # Only train items were ever tried.
+    assert {item for entry in _journal(loop, "try") for item in entry["items"]} == {"t1"}
+
+
+def test_the_workbench_returns_only_train_records_and_folders(tmp_path):
+    """`Workbench.results` filters by the train part itself: a record or a pass folder of
+    another part in the candidate's run folder is never returned."""
+    run = tmp_path / "runs" / "cand"
+    for item in ("t1", "v1"):
+        marker = run / "passes" / "data" / f"{item}_0" / ".refactory" / "pass.json"
+        marker.parent.mkdir(parents=True)
+        marker.write_text(json.dumps({"node": "data", "item": item}))
+    loop = SimpleNamespace(
+        root=tmp_path, _train_ids=lambda: ["t1", "t2"],
+        _train_item_records={"cand": [{"id": "t1", "score": 1.0}, {"id": "v1", "score": 0.0}]})
+    records, folders = Workbench(loop).results(SimpleNamespace(id="cand"))
+    assert [record["id"] for record in records] == ["t1"]
+    assert folders == {"t1": run / "passes" / "data" / "t1_0"}
+    with pytest.raises(TryRefused, match="not a training item of this run: v1"):
+        Workbench(loop).try_items(SimpleNamespace(id="cand"), SimpleNamespace(id="seed"), ["t1", "v1"])
+
+
+def test_an_items_harness_files_and_links_are_never_copied(tmp_path):
+    """Of an item's pass folder the workspace gets the files its steps read and wrote:
+    not the harness's own, not a link, and a file over the size limit only by name."""
+    from refactory_dsh.optim import agentic_workspace as ws
+
+    source = tmp_path / "pass"
+    (source / ".refactory").mkdir(parents=True)
+    (source / ".refactory" / "gold_feedback.json").write_text("{}")
+    (source / ".item_record.json").write_text("{}")
+    (source / "answer.txt").write_text("OK")
+    (source / "sub").mkdir()
+    (source / "sub" / "notes.txt").write_text("n")
+    (source / "big.bin").write_bytes(b"0" * (ws.MAX_FILE_BYTES + 1))
+    secret = tmp_path / "grader-only.txt"
+    secret.write_text("gold")
+    (source / "linked.txt").symlink_to(secret)
+    (source / "linked-dir").symlink_to(tmp_path)
+    (tmp_path / "out").mkdir()
+    ws._write_item(ws._Beneath(tmp_path / "out"), "t1", {"id": "t1"}, source)
+    copied = sorted(str(path.relative_to(tmp_path / "out" / "t1"))
+                    for path in (tmp_path / "out").rglob("*") if path.is_file())
+    assert copied == ["files/answer.txt", "files/sub/notes.txt", "omitted.json", "record.json"]
+    assert json.loads((tmp_path / "out" / "t1" / "omitted.json").read_text()) == [
+        {"file": "big.bin", "bytes": ws.MAX_FILE_BYTES + 1}]
+
+
+def test_a_link_the_agent_plants_is_never_followed_by_the_run(tmp_path):
+    """The agent owns its workspace and the run is not sealed: where the agent replaces a
+    folder or file the run writes (``pipeline/``, ``tries/``, ``edits.json``, a command's
+    answer) with a link to a folder outside, the run writes nothing through it, and a
+    request or a submission that is a link is not read."""
+    victim = tmp_path / "victim"
+    victim.mkdir()
+    (victim / "mode.py").write_text("ORIGINAL")
+    (victim / "edits-target.json").write_text("ORIGINAL")
+    (victim / "submission.json").write_text(json.dumps({"edits": [{"op": "set_knob", **FIX}]}))
+    (victim / "command").write_text(RESET)
+
+    def plants(shell: Shell) -> str:
+        planted = shell.script(
+            f"rm -rf pipeline tries edits.json && ln -s {victim} pipeline && ln -s {victim} tries"
+            f" && ln -s {victim}/edits-target.json edits.json"
+            f" && ln -s {victim} .commands/request-planted"
+            f" && ln -s {victim}/submission.json submission.json")
+        assert planted.returncode == 0, planted.stderr
+        applied = shell.run(GRAPH_OP, MODE, "set_knob", "--args", json.dumps(FIX))
+        assert applied.returncode == OK, applied.stderr
+        assert shell.run(TRY, "t2").returncode == OK
+        for name in ("pipeline", "tries", EDITS):
+            assert not (shell.cwd / name).is_symlink(), name
+        assert shell.json(EDITS) == [{"op": "set_knob", **FIX}]
+        assert shell.json("tries/1/summary.json")["items"][0]["passed"] is True
+        assert not (shell.cwd / ".commands/request-planted").exists()
+        return ""
+
+    loop, model = _loop(tmp_path, plants)
+    _session_ok(model)
+    assert sorted(path.name for path in victim.iterdir()) == [
+        "command", "edits-target.json", "mode.py", "submission.json"]
+    assert (victim / "mode.py").read_text() == "ORIGINAL"
+    assert (victim / "edits-target.json").read_text() == "ORIGINAL"
+    (session,) = _journal(loop, "agentic_session")
+    assert session["outcome"] == "none" and "cannot be read" in session["reason"]
+    assert len(loop.population) == 1
+
+
+def test_a_submission_that_is_a_link_is_not_followed(tmp_path):
+    outside = tmp_path / "outside.json"
+    outside.write_text(json.dumps({"edits": [{"op": "set_knob", **FIX}]}))
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    (workspace / SUBMISSION).symlink_to(outside)
+    session = Session(workspace, bench=None, parent=Candidate.from_state({"graph": {}, "knobs": {}}),
+                      mode_id=MODE)
+    with pytest.raises(Exception, match=f"its {SUBMISSION} cannot be read"):
+        session.submission()
+
+
+# ── under the structure step ───────────────────────────────────────────────
+
+
+def test_structure_step_keeps_one_addition_from_an_agentic_session(tmp_path):
+    """The structure step with ``optimizer: agentic``: one session, told the step's own
+    purpose, adds one step with graph-op, tries it on two items and submits; the step
+    keeps it as its one addition, through the same checks as any proposal."""
+    def add_a_step(shell: Shell) -> str:
+        knob_only = shell.run(GRAPH_OP, MODE, "set_knob", "--args", json.dumps(FIX))
+        assert knob_only.returncode == REFUSED and "E-structure" in knob_only.stderr
+        applied = shell.run(GRAPH_OP, MODE, "insert_after", "--args", json.dumps(NEW_STEP))
+        assert applied.returncode == OK, applied.stderr
+        tried = shell.run(TRY, "t1", "t2")
+        assert tried.returncode == OK, tried.stderr
+        assert (shell.cwd / "tries/1/t1/files/extra_check.txt").exists()
+        shell.submit(addresses="scripted", flow_change="a check after solve",
+                     prediction="no item breaks")
+        return "one addition"
+
+    loop, model = _loop(tmp_path, add_a_step, strategy="structure_step", batch_size=4,
+                        strategy_options={"variants": 1, "removals": 0})
+    _session_ok(model)
+    assert len(model.sessions) == 1
+    assert "Propose exactly one structural addition" in model.sessions[0]["prompt"]
+    state = loop.strategy_state_dict()
+    assert (state["additions_kept"], state["removals_kept"]) == (1, 0), state
+    (kept,) = state["kept"]
+    assert kept["kind"] == "agent"
+    child = next(c for c in loop.population if c.id == kept["candidate"])
+    assert "extra_check" in child.state["graph"]["nodes"]
+    assert loop._proposal_notes[child.id]["flow_change"] == "a check after solve"
+    (session,) = _journal(loop, "agentic_session")
+    assert session["outcome"] == "proposal" and session["tried"]["items"] == ["t1", "t2"]
+    assert [entry["id"] for entry in _journal(loop, "try")] == [child.id]
+    assert {entry["id"] for entry in _journal(loop, "smoke")} == {child.id}
+
+
+# ── review fixes: one session per round, in-session checks, baseline, budgets ──
+
+UNKNOWN = {"edits": [{"op": "no_such_operator", "step": "solve"}], "rationale": "scripted"}
+
+
+def test_a_refused_submission_is_fixed_inside_the_session(tmp_path):
+    """The agent has its submission checked by the run's own checks, is told why it is
+    refused, fixes it and checks again, all in one session; the record says how often it
+    checked and that the submitted edits are the applied ones."""
+    def fixes(shell: Shell) -> str:
+        nothing = shell.run(SUBMIT)
+        assert nothing.returncode == REFUSED and f"it wrote no {SUBMISSION}" in nothing.stderr
+        (shell.cwd / SUBMISSION).write_text(json.dumps(UNKNOWN))
+        refused = shell.run(SUBMIT)
+        assert refused.returncode == REFUSED and "no_such_operator" in refused.stderr
+        assert shell.run(GRAPH_OP, MODE, "set_knob", "--args", json.dumps(FIX)).returncode == OK
+        shell.submit()
+        passed = shell.run(SUBMIT)
+        assert passed.returncode == OK and "passes the run's checks" in passed.stdout
+        assert "no try of this session ran exactly these edits" in passed.stdout
+        return ""
+
+    loop, model = _loop(tmp_path, fixes)
+    _session_ok(model)
+    assert len(model.sessions) == 1 and len(loop.population) == 2
+    (session,) = _journal(loop, "agentic_session")
+    assert session["outcome"] == "proposal" and session["submission_checks"] == 3
+    assert session["submitted_is_applied"] is True and "refused" not in session
+    assert "bin/refactory-submit" in model.sessions[0]["prompt"]
+
+
+def test_a_submission_that_ends_refused_is_one_session_and_no_proposal(tmp_path):
+    """A submission the run's checks refuse ends the round with that reason: one session
+    (the loop would have asked three more times), no candidate, and the record says the
+    submitted edits were not the applied ones."""
+    def leaves_it(shell: Shell) -> str:
+        assert shell.run(GRAPH_OP, MODE, "set_knob", "--args", json.dumps(FIX)).returncode == OK
+        (shell.cwd / SUBMISSION).write_text(json.dumps(UNKNOWN))
+        return ""
+
+    loop, model = _loop(tmp_path, leaves_it, attempts=3)
+    _session_ok(model)
+    assert len(model.sessions) == 1 and len(loop.population) == 1
+    (session,) = _journal(loop, "agentic_session")
+    assert session["outcome"] == "none" and session["submitted_is_applied"] is False
+    assert session["reason"].startswith("the session ended and its submission was refused: E-op")
+    assert session["refused"] and "no_such_operator" in session["refused"][0]
+    assert loop.optimizer.proposal_failures == [f"SessionFailed: {session['reason']}"]
+
+
+def test_a_submission_refused_at_the_sessions_end_is_in_the_next_sessions_facts(tmp_path):
+    """The refusal is one of the run's rejections (journaled and counted with the round's),
+    so the next session's ``facts.json`` lists the refused edit with why."""
+    facts: list[dict[str, Any]] = []
+
+    def leaves_it(shell: Shell) -> str:
+        facts.append(shell.json("facts.json"))
+        (shell.cwd / SUBMISSION).write_text(json.dumps(UNKNOWN))
+        return ""
+
+    loop, model = _loop(tmp_path, leaves_it, epochs=2)
+    _session_ok(model)
+    assert len(model.sessions) == 2
+    assert facts[0] == {"candidates": [], "refusals": []}
+    (listed,) = facts[1]["refusals"]
+    assert listed["edit"] == UNKNOWN["edits"][0]
+    assert listed["reasons"][0].startswith("E-op") and "no_such_operator" in listed["reasons"][0]
+    assert [r.edit for r in loop.rejections] == [UNKNOWN["edits"][0]] * 2
+    assert [r.rationale for r in loop.rejections] == ["scripted"] * 2
+    assert len(_journal(loop, "rejection")) == 2
+
+
+def test_a_proposal_the_loop_refuses_later_does_not_start_another_session(tmp_path, monkeypatch):
+    """A check only the loop makes after the session (here the smoke check) refuses the
+    proposal: it is recorded as refused, and the round has no second session."""
+    _sealable()
+    loop, model = _loop(tmp_path, _fix_try_submit, run=False, attempts=3)
+    assert loop.optimizer.asks_again is False and loop.optimizer.k == 1
+    monkeypatch.setattr(type(loop), "_smoke_check",
+                        lambda self, parent, candidate, **_: ["E-smoke: scripted refusal"])
+    with _patch_mode(Combo):
+        loop.run()
+    _session_ok(model)
+    assert len(model.sessions) == 1 and len(loop.population) == 1
+    assert [r.reasons for r in loop.rejections] == [["E-smoke: scripted refusal"]]
+
+
+def test_setting_a_knob_again_replaces_the_sessions_earlier_edit_of_it(tmp_path):
+    def twice(shell: Shell) -> str:
+        assert shell.run(GRAPH_OP, MODE, "set_knob", "--args", json.dumps(FIX)).returncode == OK
+        again = {"name": FIX["name"], "patch": [{"kind": "append", "content": " fix:c3"}]}
+        second = shell.run(GRAPH_OP, MODE, "set_knob", "--args", json.dumps(again))
+        assert second.returncode == OK, second.stderr
+        assert "replaces edit 1, your earlier set_knob of solve__system_prompt" in second.stdout
+        assert shell.json(EDITS) == [{"op": "set_knob", **again}]
+        value = shell.json("pipeline/state.json")["knobs"][FIX["name"]]["value"]
+        assert "fix:c3" in value and "fix:c2" not in value
+        shell.submit()
+        return ""
+
+    loop, model = _loop(tmp_path, twice)
+    _session_ok(model)
+    child = loop.population[1]
+    assert len(child.own_edits()) == 1
+    assert "fix:c3" in child.state["knobs"][FIX["name"]]["value"]
+
+
+def test_a_try_with_no_edit_runs_the_parent_and_every_try_has_the_sessions_seed(tmp_path):
+    """The baseline: a try before any edit runs the parent, counts as a try, and runs
+    with the same seed as the tries of the change, so the two compare like with like."""
+    def compares(shell: Shell) -> str:
+        base = shell.run(TRY, "t2")
+        assert base.returncode == OK and "ran the parent (no edit applied)" in base.stdout
+        assert shell.json("tries/1/summary.json")["edits"] == []
+        assert shell.json("tries/1/summary.json")["items"][0]["passed"] is False
+        assert shell.run(GRAPH_OP, MODE, "set_knob", "--args", json.dumps(FIX)).returncode == OK
+        assert shell.run(TRY, "t2").returncode == OK
+        assert shell.json("tries/2/summary.json")["items"][0]["passed"] is True
+        assert shell.run(TRY, "t2").returncode == BUDGET  # the baseline counted
+        shell.submit()
+        return ""
+
+    loop, model = _loop(tmp_path, compares, options={"max_tries": 2}, val_gate=True,
+                        selection="single", parts_manifest=_parts(tmp_path))
+    _session_ok(model)
+    seed, child = loop.population[:2]
+    base, changed = _journal(loop, "try")
+    assert (base["id"], changed["id"]) == (seed.id, child.id)
+    assert base["seed"] == changed["seed"] and base["seed"] is not None
+    (session,) = _journal(loop, "agentic_session")
+    assert session["tries"] == 2 and session["tried"]["try"] == 2
+
+
+def test_a_request_the_run_cannot_handle_is_recorded_and_the_rest_are_served(tmp_path, monkeypatch):
+    """The reviewer's probe: a request folder the run can neither read nor remove. It is
+    recorded once as a failure of the session, the commands after it are answered, also
+    after the session's time is over, and the session ends in its proposal."""
+    monkeypatch.setattr(agentic, "GRACE_S", 20.0)
+
+    def blocks(shell: Shell) -> str:
+        made = shell.script("mkdir -p .commands/request-abc/sub && chmod 000 .commands/request-abc")
+        assert made.returncode == 0, made.stderr
+        time.sleep(0.5)
+        try:
+            applied = shell.run(GRAPH_OP, MODE, "set_knob", "--args", json.dumps(FIX))
+            assert applied.returncode == OK, applied.stderr
+            shell.submit()
+            time.sleep(1.6)  # past the session's time
+            late = shell.run(RESET)
+            assert late.returncode == BUDGET and "seconds are over" in late.stderr
+        finally:
+            shell.script("chmod 700 .commands/request-abc")
+        return ""
+
+    loop, model = _loop(tmp_path, blocks, options={"session_s": 1.5})
+    _session_ok(model)
+    (session,) = _journal(loop, "agentic_session")
+    assert session["outcome"] == "proposal" and session["ended"] == "wall"
+    (failure,) = session["command_failures"]
+    assert failure.startswith("the request request-abc could not be handled: PermissionError")
+    assert len(loop.population) == 2
+
+
+class _NoBench:
+    """A bench whose try must not be reached."""
+
+    def try_items(self, *args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("the try started")
+
+
+def _bare_session(tmp_path: Path, **fields: Any) -> Session:
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    return Session(workspace, bench=_NoBench(), mode_id=MODE,
+                   parent=Candidate.from_state({"graph": {}, "knobs": {}}), **fields)
+
+
+def test_a_try_that_would_overrun_the_session_does_not_start(tmp_path):
+    session = _bare_session(tmp_path, ends_at=time.monotonic() + 2.0, durations={"t1": 30.0})
+    code, out, err = session._try(["t1"])
+    assert code == BUDGET and session.tries == [] and session.budget_hits == ["session_s"]
+    assert "not started: the session ends in" in err and "needs at least 30" in err
+    # With time for it, it starts (and here reaches the bench).
+    session.ends_at = time.monotonic() + 60.0
+    with pytest.raises(AssertionError, match="the try started"):
+        session._try(["t1"])
+
+
+def test_a_command_gives_up_waiting_when_the_run_does_not_answer(tmp_path):
+    """The stub's wait has an end: with nobody answering it exits, saying so."""
+    from refactory_dsh.optim import agentic_workspace as ws
+
+    session = _bare_session(tmp_path, wait_s=1)
+    (session.path / ws.BOX).mkdir()
+    session.files.write(f"bin/{RESET}", ws._STUB.format(
+        name=RESET, box=ws.BOX, failed=FAILED, wait=1, ticks=5), mode=0o755)
+    started = time.monotonic()
+    done = subprocess.run([f"bin/{RESET}"], cwd=session.path, text=True, capture_output=True,
+                          timeout=30)
+    assert done.returncode == FAILED and time.monotonic() - started < 10
+    assert done.stderr == f"{RESET}: the run did not answer within 1 seconds\n"
+
+
+def test_the_sessions_tokens_count_toward_the_runs_budget_and_end_it(tmp_path, monkeypatch):
+    """A scripted usage report: the session's worker receipt says it used more tokens
+    than the run's ``max_tokens``. The session is stopped while it is still working, its
+    commands are answered that the budget is spent, and the run ends on the token budget."""
+    monkeypatch.setattr(agentic, "ACCOUNT_S", 0.1)
+    monkeypatch.setattr(agentic, "GRACE_S", 20.0)
+    seen: dict[str, Any] = {}
+
+    def spends(shell: Shell) -> str:
+        receipts = shell.workdir / ".refactory" / "workers"
+        receipts.mkdir(parents=True, exist_ok=True)
+        (receipts / "session.json").write_text(json.dumps({
+            "worker_id": "agentic-session-1", "node_id": "proposer",
+            "usage": {"status": "measured", "tokens": 5000}}))
+        until = time.monotonic() + 15
+        while time.monotonic() < until:
+            seen["last"] = shell.run(RESET)
+            if seen["last"].returncode != OK:
+                break
+            time.sleep(0.2)
+        seen["took"] = 15 - (until - time.monotonic())
+        shell.submit()
+        return ""
+
+    loop, model = _loop(tmp_path, spends, max_tokens=1000)
+    _session_ok(model)
+    assert seen["took"] < 10
+    assert seen["last"].returncode == BUDGET and "the run's budget is spent" in seen["last"].stderr
+    (session,) = _journal(loop, "agentic_session")
+    assert session["ended"] == "budget" and session["budget_hit"] == ["run budget"]
+    assert session["outcome"] == "none" and "token budget exhausted" in session["reason"]
+    assert "token budget exhausted" in loop.bound and len(loop.population) == 1
+    assert loop.budget.snapshot()["known_tokens"] >= 5000
+    assert (session["tokens"], session["token_status"]) == (5000, "measured")
+    assert session["tokens_counted"] == "during the session"
+
+
+#: A real worker receipt of a session on the ``claude_code`` backend (a lab run), with its
+#: keys and its usage as written, and its paths and ids replaced. The backend reports an
+#: estimate, once, when the session ends; there is no top-level ``tokens``.
+REAL_RECEIPT = {
+    "schema_version": 1,
+    "worker_id": "worker-8a1e4122171240a690841fca86ccd57d",
+    "run_id": "/runs/example/proposer/sessions/1",
+    "node_id": "optimizer",
+    "role": "optimizer",
+    "cwd": "/runs/example/proposer/sessions/1",
+    "started": "2026-12-24T10:05:40.030646+00:00",
+    "state": "completed",
+    "requested_route": {"worker_backend": "claude_code", "provider": "", "model": "model-x",
+                        "effort": "medium", "permission_mode": "skip",
+                        "claude_executable": "/opt/cc/node_modules/.bin/claude"},
+    "actual_route": {"worker_backend": "claude_code", "provider": None, "model": "model-x",
+                     "effort": "medium", "setting_sources": [],
+                     "claude_executable": "/opt/cc/node_modules/.bin/claude",
+                     "source": "native-sdk-init"},
+    "capabilities": {"model_selection": True, "provider_selection": False,
+                     "reasoning_effort": True, "usage": False, "cancel": True, "resume": False,
+                     "inflight_steering": False, "images": False, "user_questions": False,
+                     "system_prompt": True, "steering": "next-node-boundary",
+                     "permissions": ["skip", "default", "dontAsk", "acceptEdits", "auto", "plan",
+                                     "bypassPermissions"], "progress": "lifecycle"},
+    "usage": {"status": "estimated", "tokens": 1377276, "scope": "sdk-query-pipeline",
+              "includes_nested_workers": True,
+              "excludes": "permission classifier, token-count probes and other helpers "
+                          "outside the SDK query pipeline"},
+    "runtime": {"backend": "claude_code", "requested_backend": "claude_code",
+                "adapter": "@deepseek-ai/dsh-subagent", "adapter_version": "0.2.2-rc.5",
+                "version": "0.3.281", "installed_product_version": "0.3.281",
+                "version_kind": "agent-sdk", "source": "started-pinned-provider"},
+    "backend_session_id": "47993400-23e5-4511-b648-ba4f32df4b43",
+    "product_session_id": "687ce397-a632-4b76-8a12-0ab721a8ac7d",
+    "resumable": False,
+    "enforced_tool_policy": "sealed",
+    "tools_offered": ["Bash", "Read"],
+    "tool_observation_available": True,
+    "tool_policy_source": "refactory-seal-hook",
+    "sealed_tools": ["Read", "Bash"],
+    "working_directory": "/runs/example/proposer/sessions/1/.refactory/workspaces/proposer/scratch-1",
+    "auto_compact": {"enabled": True, "source": "claude-agent-sdk-flag-settings",
+                     "env_dropped": []},
+    "observed_models": ["model-x"],
+    "session_usage": {"status": "estimated", "tokens": 1377276, "scope": "sdk-query-pipeline",
+                      "includes_nested_workers": True,
+                      "excludes": "permission classifier, token-count probes and other helpers "
+                                  "outside the SDK query pipeline"},
+    "stop_reason": "completed",
+    "finished": "2026-12-24T10:15:11.669188+00:00",
+}
+
+
+def _reports_at_its_end(shell: Shell) -> str:
+    """A session whose worker writes its receipt as it ends, as the native backend does."""
+    assert shell.run(GRAPH_OP, MODE, "set_knob", "--args", json.dumps(FIX)).returncode == OK
+    shell.submit()
+    receipts = shell.workdir / ".refactory" / "workers"
+    receipts.mkdir(parents=True, exist_ok=True)
+    (receipts / f"{REAL_RECEIPT['worker_id']}.json").write_text(json.dumps(REAL_RECEIPT))
+    return ""
+
+
+def test_a_real_receipts_estimated_tokens_are_counted_when_the_session_ends(tmp_path):
+    """The real receipt shape: ``usage.tokens`` with status ``estimated``, written once at
+    the session's end. They are counted toward the run's budget at the check after the
+    session ends, and the session's record says how many and that they came only then."""
+    loop, model = _loop(tmp_path, _reports_at_its_end, max_tokens=10_000_000)
+    _session_ok(model)
+    (session,) = _journal(loop, "agentic_session")
+    assert session["outcome"] == "proposal"
+    assert (session["tokens"], session["token_status"]) == (1377276, "estimated")
+    assert session["tokens_counted"] == "at its end only"
+    assert loop.budget.snapshot()["known_tokens"] >= 1377276
+    assert len(loop.population) == 2
+
+
+def test_a_real_receipt_that_passes_the_budget_ends_the_run_at_the_sessions_end(tmp_path):
+    loop, model = _loop(tmp_path, _reports_at_its_end, max_tokens=1_000_000)
+    _session_ok(model)
+    (session,) = _journal(loop, "agentic_session")
+    assert session["ended"] == "budget" and session["outcome"] == "none"
+    assert session["budget_hit"] == ["run budget"] and session["tokens"] == 1377276
+    assert "token budget exhausted" in session["reason"] and "token budget exhausted" in loop.bound
+    assert len(loop.population) == 1
+
+
+def test_a_session_whose_worker_reports_no_tokens_says_so(tmp_path):
+    loop, model = _loop(tmp_path, _fix_try_submit)
+    (session,) = _journal(loop, "agentic_session")
+    assert (session["tokens"], session["token_status"]) == (None, "unavailable")
+    assert session["tokens_counted"] == "never: its worker reported none"
+
+
+def test_drafts_are_refused_with_the_agentic_optimizer(tmp_path):
+    with pytest.raises(LoopError, match="proposal_drafts above 1 .* agentic optimizer makes "
+                                        "each proposal in one agent session"):
+        _loop(tmp_path, lambda shell: "", run=False, proposal_drafts=2)
+    with pytest.raises(profiles.ProfileError, match="set proposal_drafts to 1"):
+        profiles.normalize({"optimizer": "agentic", "proposal_drafts": 2})
+    assert profiles.normalize({"optimizer": "agentic", "proposal_drafts": 1})["optimizer"] == "agentic"
+    assert profiles.normalize({"proposal_drafts": 2})["proposal_drafts"] == 2

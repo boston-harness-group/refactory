@@ -1,0 +1,387 @@
+"""The agentic proposer: one sandboxed agent session per proposal.
+
+``optimizer: agentic`` sits beside ``autoresearch``. Where that one writes a change in
+one model call without running anything, this one gives an agent a workspace
+(`optim.agentic_workspace`) holding the parent pipeline, the parent's results on the
+train items, this run's history, and commands to edit the pipeline and try it on train
+items it names. The agent inspects, changes, tries, and writes the change it proposes
+to a file; `propose` reads that file into a typed `Proposal`. Everything after that is
+the loop's, as for any proposer: validation, refusals, the wiring review, the smoke
+check, the trial, the val gate, the journal.
+
+The session is the existing worker machinery: a sealed ``scratch`` workspace
+(`workspace.dispatched` with tools: a fresh folder that is the agent's HOME, where each
+of its commands runs under `refactory_dsh.seal`: it reads and writes its workspace and
+the operating system's programs, and nothing else: no run directory, no project, no home
+directory, no network) and one completion in it (`workspace.ask`) on the run's optimizer
+route, moved to the sealed route as a sealed step's is (`workspace.for_sealed_step`).
+Where the seal cannot run, the run is refused before it starts (`session_refusal`). The
+loop lends its checks and its train evaluation through `loop.workbench.Workbench`; this
+module never evaluates anything itself.
+
+Budgets, each a constructor option with a default (``LoopConfig.optimizer_options``):
+``session_s`` (wall clock per session), ``max_tries`` (tries per session) and
+``try_items`` (items per try). When the wall clock ends, the submission file as it
+stands is the answer.
+
+Nothing falls back silently. A session that fails, submits nothing, or submits a file
+that cannot be read yields no proposal and raises `SessionFailed` with the reason (the
+loop records a failed proposal round); a budget that ended a session is named in the
+session's record. Every session is journaled (``agentic_session``) with the folder under
+the run that keeps its prompt, reply, submission, applied edits and tries.
+"""
+
+from __future__ import annotations
+
+import json
+import shutil
+import threading
+import time
+from pathlib import Path
+from typing import Any, Sequence
+
+from refactory_dsh.budgets import BudgetExhausted
+
+from .agentic_workspace import (
+    GRAPH_OP, RESET, SUBMISSION, SUBMIT, TRY, Session, SubmissionError)
+from .base import Optimizer
+from .request.context import ProposalContext
+from .types import Candidate, Proposal
+
+#: The budgets' defaults: seconds per session, tries per session, items per try.
+SESSION_S = 1800
+MAX_TRIES = 8
+TRY_ITEMS = 4
+
+#: The node id the session's workspace and receipts are kept under.
+NODE = "proposer"
+#: The journal event (and optimizer-trace kind) of one session.
+SESSION_EVENT = "agentic_session"
+
+#: How often a running session's commands are answered, and how long a session whose
+#: wall clock ended is given to stop before it is left behind (and said so).
+POLL_S = 0.1
+GRACE_S = 30.0
+#: How often a running session's token use is counted toward the run's budget.
+ACCOUNT_S = 2.0
+
+#: Why a run with drafts and this proposer is refused: a draft is a whole session.
+DRAFTS_REFUSAL = ("proposal_drafts above 1 asks a one-call proposer for several drafts of one "
+                  "proposal; the agentic optimizer makes each proposal in one agent session "
+                  "and writes no drafts, so set proposal_drafts to 1 (or use optimizer "
+                  "autoresearch)")
+
+#: What the session is asked when the strategy names no purpose of its own.
+DEFAULT_TASK = ("Improve this pipeline's score on its task with one change: structural "
+                "edits, knob edits, or both.")
+
+#: The session's instructions. Generic: nothing here is about a task, a benchmark or a
+#: kind of failure; the strategy's purpose for the round is passed through as the task.
+INSTRUCTIONS = """# Improve a pipeline
+
+## Your task
+
+{task}
+
+## Where you are
+
+Your working directory is a workspace made for this session. It holds one pipeline
+(`{mode}`, "the parent"), the parent's results on the training items, what this run
+already tried, and commands to change the pipeline and to try it. `README.md` there
+describes every file, command and operator: read it first. Everything you need is in
+the workspace; work only there.
+
+## How to work
+
+1. Look at the training items the parent fails, and at what each step did on them.
+2. Form a hypothesis about why they fail.
+3. Change the pipeline with `bin/{graph_op}` (a refused edit says why and changes
+   nothing; `bin/{reset}` returns to the parent).
+4. Try it with `bin/{try_}` on training items you choose: ones the parent fails, to see
+   whether the change helps, and ones it passes, to see whether it breaks them. A try
+   with no edit applied runs the parent: the baseline to compare with.
+5. Keep what works. Drop what does not, and try something else.
+
+## Budgets
+
+This session ends after {minutes} minutes. You have {max_tries} tries, each on at most
+{try_items} items. When a budget ends, stop exploring and submit.
+
+## Submitting
+
+Write `{submission}` (its form is in `README.md`): one change, with its rationale, and
+run `bin/{submit}` to have it checked; a refused submission says why, so fix it and check
+it again. Write it as soon as you have a change worth judging, and rewrite it when you
+find a better one: the file as it stands when the session ends is your answer. Without
+it, or with one the check refuses, you propose nothing; nobody asks again. Then stop,
+with one short line saying what you submitted.
+"""
+
+
+class SessionFailed(RuntimeError):
+    """A session that ended in no proposal; the message says why."""
+
+
+class AgenticOptimizer(Optimizer):
+    """Run one agent session in a sealed workspace and propose the change it submits.
+
+    The agent edits the parent pipeline, tries the change on train items it names, and
+    writes one change to a file (module docstring)."""
+
+    name = "agentic"
+    uses_model = True
+    uses_tools = True
+    #: One session per proposal round: a refused submission is fixed inside the session,
+    #: and one that ends refused yields no proposal (``Loop.install`` does not ask again).
+    asks_again = False
+    accepted_options = ("session_s", "max_tries", "try_items")
+
+    def __init__(self, client: Any, *, k: int = 3, session_s: float = SESSION_S,
+                 max_tries: int = MAX_TRIES, try_items: int = TRY_ITEMS) -> None:
+        super().__init__(k=1)  # `propose_valid` asks once too: a session is not retried
+        if client is None:
+            raise ValueError("the agentic optimizer needs a model client")
+        for label, value, kinds in (("session_s", session_s, (int, float)),
+                                    ("max_tries", max_tries, (int,)),
+                                    ("try_items", try_items, (int,))):
+            if isinstance(value, bool) or not isinstance(value, kinds) or value <= 0:
+                raise ValueError(f"the agentic optimizer's {label} must be a positive "
+                                 f"{'number' if float in kinds else 'integer'}, not {value!r}")
+        self._client = client
+        #: Seconds one session may run, tries it may make, items one try may name.
+        self.session_s = float(session_s)
+        self.max_tries = int(max_tries)
+        self.try_items = int(try_items)
+        #: The last session's record (`SESSION_EVENT`), for a caller that reads it.
+        self.last_session: dict[str, Any] = {}
+
+    def bind_model(self, model: Any, *, workdir: Any = None) -> None:
+        """The run's optimizer route, with tools: the session is an agent's."""
+        self._client = model
+
+    @staticmethod
+    def _sealed(client: Any) -> tuple[Any, tuple[str, ...]]:
+        """``client`` on the route its sealed session takes, and the session's tools: the
+        shell on the dsh backend, Claude Code's own Read and Bash on ``claude_code``
+        (`workspace.for_sealed_step`). Raises `workspace.WorkspaceError` when the route
+        cannot run a sealed session."""
+        from refactory_dsh import workspace as workspaces
+
+        route = client.route() if callable(getattr(client, "route", None)) else {}
+        tools = (workspaces.CLAUDE_CODE_TOOLS if route.get("worker_backend") == "claude_code"
+                 else workspaces.SEALED_TOOLS)
+        return workspaces.for_sealed_step(client, NODE, True, tools), tuple(tools)
+
+    def session_refusal(self, client: Any) -> str:
+        """Why a session cannot run sealed on ``client``'s route on this machine, or ""
+        (``Loop._check_optimizer_route`` refuses the run with it): never run with less."""
+        from refactory_dsh import seal
+        from refactory_dsh import workspace as workspaces
+
+        ok, why = seal.available()
+        if not ok:
+            return (f"the {self.name} optimizer runs its agent in a sealed workspace, and "
+                    f"the seal cannot run here: {why}")
+        try:
+            self._sealed(client)
+        except workspaces.WorkspaceError as exc:
+            return f"the {self.name} optimizer runs its agent in a sealed workspace: {exc}"
+        return ""
+
+    # ── one proposal ───────────────────────────────────────────────────────
+    def propose(self, ctx: ProposalContext, n: int,
+                parents: Sequence[Candidate]) -> list[Proposal]:
+        """One session against the parent the request names, and the change it submits.
+        Raises `SessionFailed` when it submits none (module docstring)."""
+        bench = self.workbench
+        if bench is None:
+            raise SessionFailed("the agentic optimizer works inside an outer loop, which "
+                                "lends it the run's checks and train evaluation; it has none")
+        if not parents:
+            return []
+        parent = next((p for p in parents if p.id == ctx.parent), parents[0])
+        folder = bench.session_dir()
+        record: dict[str, Any] = {
+            "session": bench.relative(folder), "parent": parent.id, "outcome": "none",
+            "budgets": {"session_s": self.session_s, "max_tries": self.max_tries,
+                        "try_items": self.try_items}}
+        proposal: Proposal | None = None
+        try:
+            proposal = self._session(ctx, parent, folder, record)
+        except SessionFailed as exc:
+            record["reason"] = str(exc)
+            raise
+        except BaseException as exc:
+            record.setdefault("ended", "failed")
+            record["reason"] = f"{type(exc).__name__}: {exc}"
+            raise
+        finally:
+            self.last_session = record
+            (folder / "session.json").write_text(json.dumps(record, indent=2, default=str))
+            bench.journal(SESSION_EVENT, **record)
+            self.record_call(kind=SESSION_EVENT, epoch=ctx.epoch, generation=ctx.generation,
+                             **record)
+        return [proposal]
+
+    def _session(self, ctx: ProposalContext, parent: Candidate, folder: Path,
+                 record: dict[str, Any]) -> Proposal:
+        from refactory_dsh import workspace as workspaces
+
+        try:
+            client, tools = self._sealed(self._client)
+        except workspaces.WorkspaceError as exc:
+            record["ended"] = "failed"
+            raise SessionFailed(f"its session cannot run sealed: {exc}") from exc
+        route = client.route() if callable(getattr(client, "route", None)) else {}
+        context = client.context() if callable(getattr(client, "context", None)) else {}
+        runtime_root = (context or {}).get("runtime_root")
+        if callable(getattr(client, "with_wall", None)):
+            client = client.with_wall(max(1, int(self.session_s)))
+        cancel = threading.Event()
+        if callable(getattr(client, "with_cancellation", None)):
+            client = client.with_cancellation(cancel)
+        prompt = INSTRUCTIONS.format(
+            task=str((ctx.strategy or {}).get("purpose") or DEFAULT_TASK),
+            mode=ctx.mode_name, graph_op=GRAPH_OP, try_=TRY, reset=RESET,
+            submission=SUBMISSION, submit=SUBMIT, minutes=max(1, round(self.session_s / 60)),
+            max_tries=self.max_tries, try_items=self.try_items)
+        (folder / "prompt.md").write_text(prompt)
+        try:
+            with workspaces.dispatched(
+                    folder, NODE, "scratch", route=route, tools=tools,
+                    runtime_root=Path(runtime_root) if runtime_root else None) as place:
+                try:
+                    return self._work(ctx, parent, folder, record, place, client, cancel, prompt)
+                finally:
+                    if not record.get("left_running"):
+                        # What the run keeps is in ``folder``; the workspace itself goes.
+                        shutil.rmtree(place.path, ignore_errors=True)
+        except workspaces.WorkspaceError as exc:
+            record["ended"] = "failed"
+            raise SessionFailed(f"its workspace could not be prepared: {exc}") from exc
+
+    def _work(self, ctx: ProposalContext, parent: Candidate, folder: Path,
+              record: dict[str, Any], place: Any, client: Any, cancel: threading.Event,
+              prompt: str) -> Proposal:
+        """The session in its prepared workspace ``place``: fill it, run the agent while
+        answering its commands, keep what the run keeps, and read the submission."""
+        from refactory_dsh import workspace as workspaces
+
+        session = Session(
+            place.path, bench=self.workbench, parent=parent, mode_id=ctx.mode_name,
+            catalogue=list(ctx.catalogue), protected=tuple(ctx.protected),
+            graders=tuple(ctx.graders), frozen=tuple(ctx.frozen),
+            max_tries=self.max_tries, try_items=self.try_items,
+            wait_s=int(self.session_s + GRACE_S) + 1)
+        session.build()
+        record["sandbox"] = place.describe()["sandbox"]
+        answer: dict[str, Any] = {}
+
+        def run() -> None:
+            try:
+                answer["reply"] = workspaces.ask(place, client, prompt, workdir=folder)
+            except BaseException as exc:  # noqa: BLE001 - judged by the caller below
+                answer["error"] = exc
+
+        started = time.monotonic()
+        session.ends_at = started + self.session_s
+        worker = threading.Thread(target=run, name="agentic-session", daemon=True)
+        worker.start()
+        ended = "done"
+        counted = started
+        spent: BaseException | None = None
+        used: dict[str, Any] = {"tokens": None, "status": "unavailable"}
+        seen = "never: its worker reported none"
+        try:
+            while worker.is_alive():
+                if time.monotonic() - started >= self.session_s:
+                    ended = "wall"
+                    break
+                if time.monotonic() - counted >= ACCOUNT_S:
+                    # The session's own tokens count toward the run's budget as it goes.
+                    counted = time.monotonic()
+                    used = self.workbench.account(folder, check=False)
+                    if used["tokens"] is not None:
+                        seen = "during the session"
+                    self.workbench.account(folder)
+                session.serve()
+                worker.join(POLL_S)
+        except BudgetExhausted as exc:
+            ended, spent = "budget", exc
+        finally:
+            if worker.is_alive():
+                # Its time is over, the run's budget is spent, or the run is stopping: no
+                # more commands, and the completion is told to stop.
+                cancel.set()
+                session.closed = (f"the run's budget is spent ({spent})" if spent is not None
+                                  else f"this session's {self.session_s:g} seconds are over")
+                until = time.monotonic() + GRACE_S
+                while worker.is_alive() and time.monotonic() < until:
+                    session.serve()  # each is answered that its time is over
+                    worker.join(POLL_S)
+        if spent is None and not worker.is_alive():
+            # Once more now that it has ended: a worker that reports its tokens only at
+            # its end (a native backend's estimate) is counted here, and a budget it
+            # passed ends the run at this check.
+            last = self.workbench.account(folder, check=False)
+            if last["tokens"] is not None and used["tokens"] is None:
+                seen = "at its end only"
+            used = last
+            try:
+                self.workbench.account(folder)
+            except BudgetExhausted as exc:
+                ended, spent = "budget", exc
+        error = answer.get("error")
+        if ended == "done" and error is not None:
+            ended = "wall" if _timed_out(error) else "failed"
+        record.update(
+            ended=ended, seconds=round(time.monotonic() - started, 1),
+            tries=len(session.tries), edits_applied=list(session.edits),
+            # The session's own tokens as its worker reported them, and when the run
+            # could first count them toward its budget.
+            tokens=used["tokens"], token_status=used["status"], tokens_counted=seen,
+            budget_hit=sorted({*(["session_s"] if ended == "wall" else []),
+                               *(["run budget"] if ended == "budget" else []),
+                               *session.budget_hits}),
+            **({"command_failures": list(session.failures)} if session.failures else {}),
+            **({"left_running": True} if worker.is_alive() else {}))
+        (folder / "reply.md").write_text(str(answer.get("reply") or ""))
+        record["kept"] = session.keep(folder)
+        if spent is not None:
+            raise spent  # the run's own budget: the loop ends the run on it
+        if ended == "failed":
+            if isinstance(error, BudgetExhausted) or not isinstance(error, Exception):
+                raise error  # the run's own budget, or a person's stop: the loop's to handle
+            raise SessionFailed(f"the session failed: {type(error).__name__}: {error}")
+        how = "its wall clock ended" if ended == "wall" else "the session ended"
+        used = (f" (its {self.max_tries} tries were spent)"
+                if "max_tries" in session.budget_hits else "")
+        try:
+            proposal = session.submission()
+        except SubmissionError as exc:
+            raise SessionFailed(f"{how} and {exc}{used}") from None
+        # The run's own checks, here, where a refusal ends this round with its reason
+        # instead of starting another session.
+        refused = session.refusal(proposal)
+        record.update(submitted=proposal.steps, tried=session.tried(proposal.steps),
+                      submitted_is_applied=session.is_applied(proposal.steps),
+                      submission_checks=session.checks)
+        if refused:
+            record["refused"] = refused
+            # Among the run's rejections too, so the next session's facts show it.
+            self.workbench.refuse(proposal, refused)
+            raise SessionFailed(f"{how} and its submission was refused: " + "; ".join(refused))
+        record["outcome"] = "proposal"
+        if ended == "wall":
+            record["reason"] = "its wall clock ended; the submission as it stood was taken"
+        return proposal
+
+
+def _timed_out(error: BaseException) -> bool:
+    """Whether a session's error is its wall clock ending, as the model client says it."""
+    import subprocess
+
+    from refactory_dsh import model
+
+    return isinstance(error, (model.CompletionTimeout, model.DeclaredTimeout,
+                              subprocess.TimeoutExpired))

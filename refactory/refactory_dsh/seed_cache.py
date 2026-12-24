@@ -84,7 +84,8 @@ SEARCH_ONLY_FIELDS = {
          "validation_reserve_tokens", "max_rollouts"),
         "a search budget or batch shape: how much is searched, not what an item scores"),
     **dict.fromkeys(
-        ("optimizer", "strategy", "strategy_options", "parent_picker", "portfolio",
+        ("optimizer", "optimizer_options", "strategy", "strategy_options", "parent_picker",
+         "portfolio",
          "edit_preset", "allowed_ops", "frozen", "allow_code_nodes", "new_step_tools",
          "early_stop_patience",
          "early_stop_at_full_val", "selection", "pool_size", "paired_alpha",
