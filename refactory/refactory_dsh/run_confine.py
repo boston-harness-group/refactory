@@ -442,8 +442,9 @@ def _read_dotenv_key(dotenv_path: Path, key: str) -> str | None:
     return None
 
 
-def _read_credential_store_key(store: Path, env_name: str) -> str | None:
-    """Read one key from a ``.credentials.yaml`` (version-1 ``refs`` section)."""
+def _load_credential_store(store: Path) -> dict[str, Any]:
+    """A ``.credentials.yaml`` parsed; a malformed one raises with its name, as DSH itself
+    refuses to start on it."""
     import yaml
     try:
         data = yaml.safe_load(store.read_text()) or {}
@@ -451,7 +452,12 @@ def _read_credential_store_key(store: Path, env_name: str) -> str | None:
         raise RuntimeError(
             f"refactory: cannot parse credential store {store}: {exc}"
         ) from exc
-    refs = data.get("refs") or {}
+    return data if isinstance(data, dict) else {}
+
+
+def _read_credential_store_key(store: Path, env_name: str) -> str | None:
+    """Read one key from a ``.credentials.yaml`` (version-1 ``refs`` section)."""
+    refs = _load_credential_store(store).get("refs") or {}
     value = refs.get(env_name)
     if isinstance(value, str) and value.strip():
         return value.strip()
@@ -514,18 +520,44 @@ PROVIDER_SETTINGS: dict[str, tuple[str, ...]] = {
 }
 #: Where gcloud keeps Application Default Credentials, under the person's own HOME.
 _ADC_FILE = Path(".config") / "gcloud" / "application_default_credentials.json"
+#: The scope of the credential records DSH's pi-ai adapter keeps a provider's sign-in under
+#: (``records: llm-pi-ai/<provider>`` in ``.credentials.yaml``).
+_SIGN_IN_SCOPE = "llm-pi-ai"
+
+
+def _signed_in_settings(provider: str, homes: list[str]) -> dict[str, str]:
+    """The settings a sign-in through DSH stored for ``provider``: the ``env`` of its
+    ``llm-pi-ai/<provider>`` record, in the first home whose credential store has one.
+    pi-ai's Vertex sign-in keeps the project, location and credentials file there."""
+    for home_str in homes:
+        store = Path(home_str) / ".credentials.yaml"
+        if not store.is_file():
+            continue
+        records = _load_credential_store(store).get("records") or {}
+        record = records.get(f"{_SIGN_IN_SCOPE}/{provider}") if isinstance(records, dict) else None
+        env = record.get("env") if isinstance(record, dict) else None
+        if isinstance(env, dict):
+            return {str(name): value.strip() for name, value in env.items()
+                    if isinstance(value, str) and value.strip()}
+    return {}
 
 
 def provider_settings(provider: str, *, dsh_home: Path | None = None) -> dict[str, str]:
-    """The settings ``provider`` authenticates with instead of a key (`PROVIDER_SETTINGS`),
-    found where its key would be (`_find_setting`); ``{}`` for a provider that has none.
+    """The settings ``provider`` authenticates with instead of a key (`PROVIDER_SETTINGS`);
+    ``{}`` for a provider that has none. A sign-in through DSH's provider login keeps them
+    in its credential record (`_signed_in_settings`), which pi-ai reads first; otherwise
+    they are found where a key would be (`_find_setting`).
 
     A worker whose HOME is its own folder cannot find gcloud's default credentials file,
     so, when no ``GOOGLE_APPLICATION_CREDENTIALS`` is set, the file under the person's own
     home (the account's, `_homes`) is named in its place."""
     names = PROVIDER_SETTINGS.get(provider, ())
+    if not names:
+        return {}
     homes = _dsh_homes(dsh_home)
-    found = {name: value for name in names if (value := _find_setting(name, homes))}
+    signed_in = _signed_in_settings(provider, homes)
+    found = {name: value for name in names
+             if (value := signed_in.get(name) or _find_setting(name, homes))}
     if "GOOGLE_APPLICATION_CREDENTIALS" in names and "GOOGLE_APPLICATION_CREDENTIALS" not in found:
         default = _homes()[0] / _ADC_FILE
         if default.is_file():
@@ -1708,8 +1740,13 @@ def apply(confinement: Confinement, *, route: dict[str, Any], runtime_root: Path
         from refactory_dsh.secrets import add_masked
         add_masked(key_name, key_value)
     # A provider that needs no key gets the settings it reads instead, kept out of the
-    # agent's commands as its key would be.
+    # agent's commands as its key would be. A credentials file one of them names is
+    # covered too: found in a file, not in this process's environment, it is not
+    # otherwise known to the shield (`_named_by_environment`).
+    from refactory_dsh.sandbox import names_a_credential_file
+
     settings = provider_settings(str(route.get("provider") or ""), dsh_home=dsh_home)
+    setting_files = tuple(value for name, value in settings.items() if names_a_credential_file(name))
     merged.update(settings)
     api_grant = (*api_grant, *settings)
     existing_granted.extend(name for name in settings if name not in existing_granted)
@@ -1729,7 +1766,8 @@ def apply(confinement: Confinement, *, route: dict[str, Any], runtime_root: Path
         shielded, why = shield(kind, runtime_root, confinement, where,
                                granted=(*confinement.granted_secrets, *_DSH_GRANT, GRANTED_ENV),
                                drop=api_grant,
-                               also_cover=(dsh_profile.dsh_home(dsh_home), dsh_profile.model_home(dsh_home)))
+                               also_cover=(dsh_profile.dsh_home(dsh_home), dsh_profile.model_home(dsh_home),
+                                           *setting_files))
         confine = shielded is not None
         shield_method = shielded[3] if shielded is not None and len(shielded) > 3 else ""
     if not confine:

@@ -3543,13 +3543,35 @@ def test_a_keyless_providers_settings_are_found_where_its_key_would_be(tmp_path,
     assert run_confine.provider_settings("anthropic") == {}
 
 
+def test_a_sign_in_through_dsh_gives_a_keyless_provider_its_settings(tmp_path, monkeypatch):
+    """DSH's provider login runs pi-ai's Vertex sign-in, which keeps the project, location
+    and credentials file in the provider's credential record, not in ``.env``. pi-ai reads
+    the record first, so the settings handed to a worker come from it too.
+
+    Mutation: read only the environment, ``.env`` and ``refs`` → a person who signed in
+    through DSH gets workers with no project ("Provider is not configured")."""
+    _no_vertex_settings(monkeypatch, tmp_path / "account")
+    home = Path(os.environ["DSH_HOME"])
+    monkeypatch.setenv("GOOGLE_CLOUD_LOCATION", "global")
+    (home / ".credentials.yaml").write_text(
+        "version: 1\nrecords:\n  llm-pi-ai/google-vertex:\n    kind: api-key\n    env:\n"
+        "      GOOGLE_CLOUD_PROJECT: signed-in-project\n      GOOGLE_CLOUD_LOCATION: us\n"
+        f"      GOOGLE_APPLICATION_CREDENTIALS: {tmp_path / 'sa.json'}\n")
+    assert run_confine.provider_settings("google-vertex") == {
+        "GOOGLE_CLOUD_PROJECT": "signed-in-project", "GOOGLE_CLOUD_LOCATION": "us",
+        "GOOGLE_APPLICATION_CREDENTIALS": str(tmp_path / "sa.json")}
+
+
 def test_a_confined_call_gives_a_keyless_provider_its_settings_but_not_its_commands(tmp_path, monkeypatch):
     """A confined run's model worker has a sanitized DSH home with no ``.env``: the
     ``google-vertex`` route's settings are granted to it as a key is, and dropped from the
-    agent's commands by the shield as a key is.
+    agent's commands by the shield as a key is. The credentials file they name, found in
+    a file rather than this process's environment, is covered from the commands.
 
     Mutation: drop the settings from ``api_grant`` in ``apply`` → the agent's commands are
-    handed the path of the person's Google credentials."""
+    handed the path of the person's Google credentials; drop ``setting_files`` from
+    ``also_cover`` → the commands can read a service-account key kept outside the home's
+    usual credential folders."""
     _no_vertex_settings(monkeypatch, tmp_path / "account")
     (Path(os.environ["DSH_HOME"]) / ".env").write_text(
         "GOOGLE_CLOUD_PROJECT=placeholder-project\nGOOGLE_CLOUD_LOCATION=global\n"
@@ -3558,9 +3580,11 @@ def test_a_confined_call_gives_a_keyless_provider_its_settings_but_not_its_comma
     monkeypatch.delenv(OPT_OUT[0], raising=False)
     monkeypatch.setattr(workspace, "_sandbox_runner", lambda root: ("landlock", ""))
     dropped: list[tuple[str, ...]] = []
+    covered: list[tuple[str, ...]] = []
 
     def fake_shield(kind, root, conf, where, **kw):
         dropped.append(kw["drop"])
+        covered.append(tuple(str(path) for path in kw["also_cover"]))
         return ("/bin/bash", "shield"), ""
 
     monkeypatch.setattr(run_confine, "shield", fake_shield)
@@ -3573,6 +3597,7 @@ def test_a_confined_call_gives_a_keyless_provider_its_settings_but_not_its_comma
     from refactory_dsh.secrets import GRANTED_ENV
     assert set(settings) <= set(str(call.env[GRANTED_ENV]).split(":"))
     assert dropped and set(settings) <= set(dropped[0])
+    assert covered and str(tmp_path / "adc.json") in covered[0]
 
 
 # ── credential store parse error (review item 3) ────────────────────────────
