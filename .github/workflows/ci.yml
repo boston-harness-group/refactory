@@ -419,6 +419,8 @@ jobs:
       # in front of built modes' agents' commands, hand-written modes' agents' commands and
       # a built package's own code: keys unreadable, credential variables dropped, sockets
       # outside the run unreachable, writes confined, network off, under real sandbox-exec.
+      # And the two paths where a built package's code runs behind it: a data node's Task
+      # (`items.main`) and a smoke's listing of a package's own Task, and its card.
       # Required as the code steps are, so a shield that stopped loading fails the job
       # instead of skipping these tests.
       - name: Python shield under Seatbelt
@@ -433,3 +435,7 @@ jobs:
           refactory/tests/test_shield_grants.py
           refactory/tests/test_sandbox.py
           refactory/tests/test_ops_credentials.py
+          refactory/tests/test_task_shield.py
+          refactory/tests/test_smoke_own_task.py
+          refactory/tests/test_create_own_task.py
+          refactory/tests/test_package_contract.py

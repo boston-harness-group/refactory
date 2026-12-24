@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from shield_support import REQUIRED, need
 
 from refactory_dsh import items, lowering, nn, registry, run_confine
 from test_safe_by_default import CONFINED, OPT_OUT, project  # noqa: F401
@@ -192,6 +193,15 @@ class _Planted:
         return sorted((entry["id"], entry["score"]) for entry in facts["item_scores"])
 
 
+def _shield_required(machine_shields: bool) -> None:
+    """Where the shield must work on this Mac (CI's macOS job, `shield_support.REQUIRED`),
+    a Seatbelt that does not load fails the test instead of taking the refusal branch.
+    Elsewhere the test takes whichever branch this machine has: behind the real shield
+    (bubblewrap or Landlock on Linux, Seatbelt on macOS), or refused."""
+    if sys.platform == "darwin" and REQUIRED:
+        need(machine_shields, "Seatbelt must shield a built package's Task on this Mac")
+
+
 def test_a_model_written_packages_task_runs_behind_the_shield_or_not_at_all(
         project, tmp_path, _machine_shields):
     """``python -m refactory_dsh.items`` for a data node whose Task is in a package a
@@ -203,8 +213,7 @@ def test_a_model_written_packages_task_runs_behind_the_shield_or_not_at_all(
     Mutation: drop the `_task_shield` call in `items.main` → the Task is refused by the
     import guard (list fails); drop the guard there as well → it runs unshielded and its
     records land outside the run."""
-    if not sys.platform.startswith("linux"):
-        pytest.skip("the shield is Linux's")
+    _shield_required(_machine_shields)
     name = _package(project, CONFINED)
     planted = _Planted(tmp_path, project, name, confined=True)
     done = planted.passes()
@@ -232,8 +241,7 @@ def test_a_model_written_packages_task_is_shielded_in_a_run_nobody_marked(
         project, tmp_path, _machine_shields):
     """The Task's package decides, not the run's record: in a run folder that carries no
     confinement record the Task still runs behind the shield, or is refused."""
-    if not sys.platform.startswith("linux"):
-        pytest.skip("the shield is Linux's")
+    _shield_required(_machine_shields)
     name = _package(project, {"draft": True, "commit": "abc"})
     planted = _Planted(tmp_path, project, name, confined=False)
     listed = planted.command("list", "--node", "data")
@@ -304,8 +312,6 @@ def test_a_task_reference_imports_no_model_written_package_in_a_process_that_nev
 
     Mutation: drop `install_guard` from `task.load_task` → the module is imported and its
     record is written."""
-    if not sys.platform.startswith("linux"):
-        pytest.skip("the shield is Linux's")
     name = _package(project, CONFINED)
     planted = _Planted(tmp_path, project, name, confined=False)
     code = ("import sys\n"
@@ -393,8 +399,6 @@ def test_a_task_card_in_a_model_written_package_is_not_loaded_outside_the_shield
 
     Mutation: drop the `_model_written` check from `load_task`'s card branch → the
     scorer runs here and leaves its record."""
-    if not sys.platform.startswith("linux"):
-        pytest.skip("the shield is Linux's")
     name, own = _package(project, CONFINED), _package(project, None)
     planted = _Planted(tmp_path, project, name, confined=False)
     load = ("from refactory_dsh.task import TaskError, load_task\n"
@@ -425,8 +429,6 @@ def test_what_a_model_written_task_declares_is_unknown_here_and_its_module_is_ne
 
     Mutation: drop the `_model_written` checks and `_guard()` from those helpers → the
     module is imported here and leaves its record."""
-    if not sys.platform.startswith("linux"):
-        pytest.skip("the shield is Linux's")
     name, own = _package(project, CONFINED), _package(project, None)
     planted = _Planted(tmp_path, project, name, confined=False)
     read = ("from refactory_dsh import task\n"
@@ -463,8 +465,6 @@ def test_a_sealed_step_takes_no_tool_environment_from_a_model_written_task(proje
     in the step's own process). A Task of a package a model wrote is not imported there to
     find out: the step runs with none declared, rather than failing every item or running
     the Task's module unshielded."""
-    if not sys.platform.startswith("linux"):
-        pytest.skip("the shield is Linux's")
     name = _package(project, CONFINED)
     planted = _Planted(tmp_path, project, name, confined=True)
     pass_dir = items.prepare_pass_dir(planted.run, "data", "i0", 0,

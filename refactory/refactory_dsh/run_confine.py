@@ -1035,7 +1035,7 @@ def _named_by_environment(granted: tuple[str, ...] = ()) -> list[Path]:
     return [path for path in found if path.exists() or path.is_symlink()]
 
 
-def _credential_paths(granted: tuple[str, ...] = ()) -> list[str]:
+def _credential_paths(granted: tuple[str, ...] = (), *, colons: bool = False) -> list[str]:
     """Every credential path that exists here, the one list each shield covers:
 
     - `CREDENTIALS` under the person's home;
@@ -1050,6 +1050,10 @@ def _credential_paths(granted: tuple[str, ...] = ()) -> list[str]:
       a CI runner's own command files (``GITHUB_OUTPUT``, `sandbox.RUNNER_FILE_VARIABLES`);
     - where originals of inputs are kept, and what the process that started this one
       found in its environment (`COVERED_ENV`, `_named_by_environment`).
+
+    A path with ``:`` in its name (``~/.a:token``) cannot travel in `run_shield.sh`'s
+    colon-separated cover, so it is left out unless ``colons``: Seatbelt names each path
+    in its profile, where a ``:`` is no obstacle (`_seatbelt_shield`), and asks for them.
     """
     import fnmatch
 
@@ -1078,7 +1082,7 @@ def _credential_paths(granted: tuple[str, ...] = ()) -> list[str]:
     # One order whatever found them and whenever (a walker and a spine cover the same
     # paths in the same order), and nothing listed that a covered folder already hides.
     seen: list[str] = []
-    for text in sorted(text for text in texts if ":" not in text):
+    for text in sorted(text for text in texts if colons or ":" not in text):
         if not any(text.startswith(f"{kept}/") and os.path.isdir(kept)
                    and not os.path.islink(kept) for kept in seen):
             seen.append(text)
@@ -1196,9 +1200,12 @@ def shield(kind: str, runtime_root: Path | None, confinement: Confinement,
 
     named = (set(drop) | declared_key_variables(dict(os.environ))) - set(granted)
     names = ":".join([*granted, *(f"!{name}" for name in sorted(named) if ":" not in name)])
-    known = _credential_paths(granted)
+    # Seatbelt names each covered path in its profile, so one with ``:`` in its name is
+    # covered there too; the other arms hand the cover over colon-separated.
+    by_name = kind == "seatbelt"
+    known = _credential_paths(granted, colons=by_name)
     known += [text for text in dict.fromkeys(str(path).rstrip("/") for path in also_cover)
-              if text and ":" not in text and text not in known and os.path.exists(text)]
+              if text and (by_name or ":" not in text) and text not in known and os.path.exists(text)]
     from refactory_dsh.secrets import DUMMY_ENV
     dummy = os.environ.get(DUMMY_ENV) == "1"
     network = (confinement.network or os.environ.get(NETWORK_ENV) == "1") and not dummy
@@ -1297,16 +1304,24 @@ def _seatbelt_shield(confinement: Confinement, root: Path, *, known: list[str], 
     folder, where macOS's own ``mktemp`` makes what it is given no template for (the
     script steers that to TMPDIR); the run's records are read only, and the network is closed but for NETWORK's outbound, never the
     host's loopback. In every arm unix sockets are reachable only in the folder the command
-    works in, the run and the folder the script gives the command's own (``SOCKETS``), and
-    macOS's name service. None, and why, when a path cannot be named in a profile: no key
-    is left out."""
+    works in, the run and the folder the script gives the command's own (``SOCKETS``); the
+    cover alone and NETWORK's outbound also reach macOS's name service, which the closed
+    network (``none``) does not.
+
+    The cover is built from the full list (``known``, which `shield` asks of
+    `_credential_paths` with ``colons``): a key path with ``:`` in its name (``~/.a:token``)
+    is named in the profile like any other. The colon-separated cover the script is handed
+    (the eighth argument) leaves such a path out, as it cannot carry it; the ``seatbelt``
+    arm does not read that argument, the profile alone covers. None, and why, when a path
+    cannot be named in a profile at all (a ``"``, a backslash or an unprintable character
+    in it, `seatbelt.sbpl`): the shield is refused rather than that key left readable."""
     from refactory_dsh import seatbelt
 
     root = Path(root).resolve()
     keychains = [str(home / "Library" / "Keychains") for home in _homes()]
     sockets = [path for path in _socket_files() if os.path.lexists(path)]
     cover = [path for path in dict.fromkeys((*sockets, *known, *keychains))
-             if os.path.lexists(path) and ":" not in path
+             if os.path.lexists(path)
              and not (Path(path) == root or Path(path) in root.parents)]
     if cover_only:
         kept: list[str] = []
@@ -1327,7 +1342,8 @@ def _seatbelt_shield(confinement: Confinement, root: Path, *, known: list[str], 
         return None, str(exc)
     script = Path(__file__).with_name("run_shield.sh")
     return ("/bin/bash", str(script), "refactory-shield", "seatbelt", profile, str(os.getuid()),
-            str(os.getgid()), ":".join(cover), ":".join(kept), word, names), ""
+            str(os.getgid()), ":".join(path for path in cover if ":" not in path),
+            ":".join(kept), word, names), ""
 
 
 def private_tmp(runner: tuple[str, ...]) -> bool:
@@ -1975,11 +1991,12 @@ def fence_config(run: Path) -> dict[str, Any]:
 def secret_paths(root: Path, *, dsh_home: Path | None = None) -> list[str]:
     """The credential paths an agent that works in ``root`` is kept from, by its shell's
     cover and by its file tools' guard alike: `_credential_paths` and the DSH homes in
-    use, less any that is ``root`` or holds it."""
+    use, less any that is ``root`` or holds it. The guard is given a list, so a path with
+    ``:`` in its name is in it too."""
     from refactory_dsh import dsh_profile
 
     root = Path(root).resolve()
-    known = _credential_paths()
+    known = _credential_paths(colons=True)
     for home in (dsh_profile.dsh_home(dsh_home), dsh_profile.model_home(dsh_home)):
         text = str(home).rstrip("/")
         if text and text not in known and os.path.exists(text):

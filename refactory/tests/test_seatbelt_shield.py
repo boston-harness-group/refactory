@@ -652,6 +652,34 @@ def test_seatbelt_arm_cannot_read_a_dsh_home(tmp_path, home, monkeypatch, seatbe
         assert set(seen.values()) == {"EPERM"}, seen
 
 
+def test_seatbelt_arms_cannot_read_a_key_file_with_a_colon_in_its_name(
+        tmp_path, home, monkeypatch, seatbelt_applies):
+    """[S22] A key file whose name has a ``:`` in it (``~/.a:token``, named like a key by
+    `CREDENTIAL_PATTERNS`) cannot travel in the runner's colon-separated cover, but the
+    Seatbelt profile names it: neither a built mode's agent's command (`shield`) nor a
+    built package's code (`code_shield`) reads it.
+
+    Mutation: build the Seatbelt cover from the colon-free list again (no ``colons`` in
+    `shield`'s `_credential_paths` call) → both read the key."""
+    key = home / ".a:token"
+    key.write_text(MARK + "\n")
+    confinement = _built_run(tmp_path / "agent")
+    agent, why = run_confine.shield("seatbelt", ROOT, confinement, confinement.run)
+    assert agent is not None, why
+    seen = {"agent": _probe(tmp_path, agent, confinement.run, _env(), f"read:{key}")}
+    workspace._sandbox_runner.cache_clear()
+    package = _built_run(tmp_path / "package")
+    prefix, why = run_confine.code_shield(package)
+    assert prefix is not None, why
+    script = tmp_path / "probe.py"
+    env = {**_env(), **{k: v for k, v in package.environment().items() if v is not None}}
+    done = subprocess.run([*prefix, sys.executable, "-I", str(script), f"read:{key}"], cwd=str(package.run),
+                          env=env, capture_output=True, text=True, timeout=120, stdin=subprocess.DEVNULL)
+    assert done.returncode == 0, done.stderr[-3000:]
+    seen["package"] = json.loads(done.stdout.strip().splitlines()[-1])
+    assert seen == {"agent": {f"read:{key}": "EPERM"}, "package": {f"read:{key}": "EPERM"}}, seen
+
+
 def test_seatbelt_arm_is_stopped_with_the_group_dsh_stops(tmp_path, home, seatbelt_applies):
     """[S20] DSH ends a command by signalling the runner's process group (TERM, then KILL
     after its grace): the command, which ignores TERM here, is in that group and ends with
@@ -721,6 +749,34 @@ def test_shield_profile_denies_every_credential_path_and_its_realpath(tmp_path, 
     only_writes = [line for line in only[4].splitlines() if line.startswith("(allow file-write*")][0]
     assert tmp_rule in only_writes and re.findall(r'\(regex #"[^"]*"\)', only_writes) == ['(regex #"^/dev/fd/")']
     assert _cover_line(only[4]) == cover
+
+
+def test_shield_profile_covers_a_key_path_with_a_colon_in_its_name(tmp_path, home):
+    """[S23] A key file named with a ``:`` (``~/.a:token``) is in every Seatbelt arm's
+    profile -- a built mode's agent, package code (its code shield's arguments) and the
+    cover alone -- and in the agent's file tools' guard (`secret_paths`), though the
+    colon-separated cover the script is handed cannot carry it and leaves it out. The
+    other arms, which hand the cover over colon-separated, still leave it out of their
+    list rather than split it into paths that are not there.
+
+    Mutation: drop ``colons`` from `shield`'s `_credential_paths` call (or the ``:``
+    filter back into `_seatbelt_shield`'s cover) → the profile does not name the key."""
+    key = home / ".a:token"
+    key.write_text(MARK + "\n")
+    confinement = _built_run(tmp_path)
+    place = tmp_path / "place"
+    place.mkdir()
+    arms = {"agent": run_confine.shield("seatbelt", ROOT, confinement, confinement.run),
+            "package": run_confine.shield("seatbelt", None, confinement, confinement.run,
+                                          keep_record=False, writes=(str(tmp_path / "declared"),)),
+            "cover-only": run_confine.shield("seatbelt", ROOT, confinement, place, cover_only=True)}
+    for arm, (runner, why) in arms.items():
+        assert runner is not None, (arm, why)
+        assert f'(literal "{key}")' in _cover_line(runner[4]), arm
+        assert str(home / ".a") not in runner[7].split(":"), arm
+    assert str(key) in run_confine.secret_paths(confinement.run)
+    assert str(key) not in run_confine._credential_paths()
+    assert str(key) in run_confine._credential_paths(colons=True)
 
 
 def test_shield_profile_refuses_a_path_it_cannot_quote(tmp_path, home, monkeypatch):

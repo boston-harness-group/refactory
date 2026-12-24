@@ -110,8 +110,6 @@ def test_import_guard_refuses_model_written_task_in_process(
 
     Evidence: test_task_shield.py covers the same invariant end-to-end; this
     test is a focused pin for the create scenario's regression."""
-    if not sys.platform.startswith("linux"):
-        pytest.skip("the shield is Linux's")
     monkeypatch.delenv(run_confine.SHIELDED_ENV, raising=False)
     monkeypatch.setattr(run_confine, "_shielded_platform", lambda: True)
 

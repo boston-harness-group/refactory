@@ -194,8 +194,10 @@ def project(tmp_path, monkeypatch) -> Path:
 
 @pytest.fixture
 def shield_env(monkeypatch):
-    """Set up environment for shield testing: Linux, not already shielded, stand-in
-    code_shield that does nothing but marks the child as shielded."""
+    """Set up environment for shield testing: a shielded platform (Linux or macOS), not
+    already shielded, stand-in code_shield that does nothing but marks the child as
+    shielded. No real bubblewrap, Landlock or Seatbelt is needed, so these tests run on
+    both platforms."""
     monkeypatch.delenv(run_confine.SHIELDED_ENV, raising=False)
     monkeypatch.setattr(run_confine, "_shielded_platform", lambda: True)
     monkeypatch.setattr(run_confine, "code_shield", lambda confinement, **kw: (_STAND_IN, ""))
@@ -214,8 +216,6 @@ def test_model_smoke_with_own_task(tmp_path, project, shield_env):
     Behavioural mutation check: make `smoke_sample` load the Task in-process again
     (`_smoke_item_keys` returning None unconditionally) and this test fails with the
     guard's TaskError."""
-    if not sys.platform.startswith("linux"):
-        pytest.skip("the shield is Linux's")
     name = _make_package(tmp_path, project)
     workdir = tmp_path / "smoke"
     workdir.mkdir()
@@ -231,8 +231,6 @@ def test_a_task_that_prints_does_not_break_the_listing(tmp_path, project, shield
 
     This is the behavioural mutation target for the file answer: parse the child's
     stdout again and this test fails on the Task's own text."""
-    if not sys.platform.startswith("linux"):
-        pytest.skip("the shield is Linux's")
     name = _make_package(
         tmp_path, project,
         items=('        print("loading dataset...")\n'
@@ -246,8 +244,6 @@ def test_a_task_that_prints_does_not_break_the_listing(tmp_path, project, shield
 
 def test_a_task_cannot_forge_the_answer_on_stdout(tmp_path, project, shield_env):
     """A Task that writes a plausible answer to stdout is ignored, not believed."""
-    if not sys.platform.startswith("linux"):
-        pytest.skip("the shield is Linux's")
     name = _make_package(
         tmp_path, project,
         items=('        import os\n'
@@ -284,8 +280,6 @@ def test_item_keys_match_an_unshielded_reference_load(tmp_path, project, shield_
     Task yields: ints, strings, None, tuples, ``Path`` values, nested lists and dicts,
     and a dict with int keys all name their item the same way. The reference is a plain,
     NON-model-written copy of the same Task, loaded by ``full_items`` in this process."""
-    if not sys.platform.startswith("linux"):
-        pytest.skip("the shield is Linux's")
     name = _make_package(tmp_path, project, items=_RICH_ITEMS)
     plain = _make_plain_package(project, name, name=f"{name}_plain")
     workdir = tmp_path / "fidelity"
@@ -312,8 +306,6 @@ def test_item_keys_match_an_unshielded_reference_load(tmp_path, project, shield_
 def test_the_tasks_own_limit_applies_behind_the_shield(tmp_path, project, shield_env):
     """The child runs ``full_items``, so a dataset API's ``node.limit`` cuts the items
     exactly as the run's own loader does: a sample cannot name an id the run never yields."""
-    if not sys.platform.startswith("linux"):
-        pytest.skip("the shield is Linux's")
     items = '        return [TaskInstance(id=f"i{n}") for n in range(5)]'
     name = _make_package(tmp_path, project, items=items, declares="    _dataset_api = True")
     workdir = tmp_path / "limits"
@@ -328,8 +320,6 @@ def test_the_tasks_own_limit_applies_behind_the_shield(tmp_path, project, shield
 def test_in_process_load_still_refuses(tmp_path, project, shield_env):
     """The in-process refusal of a model-written Task stays: load_task raises TaskError
     when called directly (not through the shielded child)."""
-    if not sys.platform.startswith("linux"):
-        pytest.skip("the shield is Linux's")
     from refactory_dsh.task import load_task
 
     name = _make_package(tmp_path, project)
@@ -365,8 +355,6 @@ def test_the_answer_must_be_a_list_of_item_keys(tmp_path, project, shield_env, m
                                                 answer):
     """A child that answers anything but a list of key strings is refused with a
     TaskError naming the Task, never left to fail later on the answer's shape."""
-    if not sys.platform.startswith("linux"):
-        pytest.skip("the shield is Linux's")
     name = _make_package(tmp_path, project)
     workdir = tmp_path / "shape"
     workdir.mkdir()
@@ -384,8 +372,6 @@ def test_zero_item_task_does_not_fall_through_to_full_items(tmp_path, project, s
     fall through to ``full_items`` → ``load_task`` → TaskError from the guard.
     With zero items the smoke correctly returns an empty result.
     """
-    if not sys.platform.startswith("linux"):
-        pytest.skip("the shield is Linux's")
     name = _make_package(tmp_path, project, items='        return []')
     workdir = tmp_path / "zero"
     workdir.mkdir()
@@ -397,8 +383,6 @@ def test_zero_item_task_does_not_fall_through_to_full_items(tmp_path, project, s
 def test_the_tasks_failure_is_reported_in_its_own_words(tmp_path, project, shield_env):
     """A Task that raises while listing its items is a TaskError with the Task's own
     message, not a bare exit code."""
-    if not sys.platform.startswith("linux"):
-        pytest.skip("the shield is Linux's")
     name = _make_package(tmp_path, project,
                          items='        raise RuntimeError("deliberate test failure")')
     workdir = tmp_path / "fail"
@@ -413,8 +397,6 @@ def test_the_tasks_failure_is_reported_in_its_own_words(tmp_path, project, shiel
 
 def test_the_listing_is_bounded_by_the_smokes_timeout(tmp_path, project, shield_env):
     """The listing child gets the smoke's own limit, not a fixed 300 s."""
-    if not sys.platform.startswith("linux"):
-        pytest.skip("the shield is Linux's")
     name = _make_package(
         tmp_path, project,
         items=('        import time\n'
@@ -429,8 +411,6 @@ def test_the_listing_is_bounded_by_the_smokes_timeout(tmp_path, project, shield_
 
 def test_the_listing_is_capped(tmp_path, project, shield_env, monkeypatch):
     """The size cap is enforced: a Task whose keys exceed it is refused, on both sides."""
-    if not sys.platform.startswith("linux"):
-        pytest.skip("the shield is Linux's")
     monkeypatch.setattr(sandbox, "_SMOKE_TASK_ITEMS_CAP", 20)
     name = _make_package(
         tmp_path, project,
@@ -449,8 +429,6 @@ def test_listing_timeout_capped_by_budget(project, monkeypatch, shield_env, tmp_
 
     Mutation: use ``kwargs['timeout_s']`` before the budget cap in
     ``sandbox.smoke`` → the listing sees the uncapped timeout."""
-    if not sys.platform.startswith("linux"):
-        pytest.skip("the shield is Linux's")
     from refactory_dsh.budgets import RunBudget
 
     name = _make_network_package(tmp_path, project)
@@ -487,8 +465,6 @@ def test_package_error_in_listing_reported_as_task_error(tmp_path, project, shie
 
     Mutation: remove the ``PackageError`` except clause in ``_smoke_item_keys`` →
     the exception propagates as a bare ValueError."""
-    if not sys.platform.startswith("linux"):
-        pytest.skip("the shield is Linux's")
     from refactory_dsh.nn.package import PackageError
 
     name = _make_package(tmp_path, project)
@@ -516,8 +492,6 @@ def test_model_smoke_runs_a_model_written_package_through_the_sandboxed_path(
 
     Behavioural mutation check: drop the sandboxed branch and the walker runs (the
     `Mode.evaluate` guard raises), or the run fails on the guard's TaskError."""
-    if not sys.platform.startswith("linux"):
-        pytest.skip("the shield is Linux's")
     name = _make_package(tmp_path, project, origin={"created_by": "create"})
     calls: dict[str, Any] = {}
 
@@ -563,8 +537,6 @@ def test_registry_smoke_passes_network_approval_to_sandbox(
 
     Mutation: remove the ``env=net_env`` argument in registry.smoke → the env var is
     absent from sandbox.smoke's kwargs."""
-    if not sys.platform.startswith("linux"):
-        pytest.skip("the shield is Linux's")
     monkeypatch.setenv(run_confine.NETWORK_ENV, "1")
     name = _make_package(tmp_path, project, origin={"created_by": "create"})
     calls: dict[str, Any] = {}
@@ -617,8 +589,6 @@ def test_network_approval_reaches_shielded_smoke(tmp_path, project, shield_env, 
     Behavioural mutation check: remove the forwarding of REFACTORY_RUN_NETWORK in
     sandbox.smoke and the sandboxed smoke of a NETWORK package refuses with
     PackageError."""
-    if not sys.platform.startswith("linux"):
-        pytest.skip("the shield is Linux's")
     monkeypatch.setenv(run_confine.NETWORK_ENV, "1")
     name = _make_network_package(tmp_path, project)
     workdir = tmp_path / "smoke"
@@ -633,8 +603,6 @@ def test_network_approval_missing_refuses_shielded_smoke(tmp_path, project, shie
                                                          monkeypatch):
     """A package with NETWORK=True, smoked WITHOUT REFACTORY_RUN_NETWORK=1, is refused
     with the approval message as a TaskError."""
-    if not sys.platform.startswith("linux"):
-        pytest.skip("the shield is Linux's")
     monkeypatch.delenv(run_confine.NETWORK_ENV, raising=False)
     from refactory_dsh.secrets import DUMMY_ENV
     monkeypatch.delenv(DUMMY_ENV, raising=False)
@@ -648,8 +616,6 @@ def test_network_approval_missing_refuses_shielded_smoke(tmp_path, project, shie
 
 def test_no_network_declaration_unaffected(tmp_path, project, shield_env, monkeypatch):
     """A package without NETWORK=True is unaffected by the network approval path."""
-    if not sys.platform.startswith("linux"):
-        pytest.skip("the shield is Linux's")
     monkeypatch.delenv(run_confine.NETWORK_ENV, raising=False)
     name = _make_package(tmp_path, project, origin={"confined": True})
     workdir = tmp_path / "smoke"
@@ -668,8 +634,6 @@ def test_smoke_does_not_forward_network_on_its_own(project, monkeypatch, shield_
 
     Mutation: add unconditional forwarding in sandbox.smoke → the env var appears even
     when the caller did not pass it."""
-    if not sys.platform.startswith("linux"):
-        pytest.skip("the shield is Linux's")
     monkeypatch.setenv(run_confine.NETWORK_ENV, "1")
     name = _make_network_package(tmp_path, project)
 
@@ -693,8 +657,6 @@ def test_smoke_forwards_network_when_caller_passes_env(project, monkeypatch, shi
 
     Mutation: drop ``forwarded.update(env or {})`` in sandbox.smoke → the env var is
     absent from forwarded."""
-    if not sys.platform.startswith("linux"):
-        pytest.skip("the shield is Linux's")
     monkeypatch.delenv(run_confine.NETWORK_ENV, raising=False)
     name = _make_network_package(tmp_path, project)
 
