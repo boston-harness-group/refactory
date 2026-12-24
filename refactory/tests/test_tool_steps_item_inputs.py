@@ -96,24 +96,28 @@ def test_a_step_whose_sees_leaves_the_input_out_is_accepted_without_it():
             f"{ifo.INPUT}" in out.notes, out.notes
 
 
-def _add_node(**node) -> dict:
-    return {"op": "add_node", "position": {"before": "solve"},
-            "node": {"id": "look", "kind": "agent", "prompt_template": "Look at the item.",
-                     "writes": ["look.txt"], "tools": ["bash"], "tool_policy": None,
-                     "workspace": {"kind": "scratch"}, **node}}
+def _add_node(**node) -> list[dict]:
+    return [
+        {"op": "add_node", "position": {"before": "solve"},
+         "node": {"id": "look", "kind": "agent", "prompt_template": "Look at the item.",
+                  "writes": ["look.txt"], "tools": ["bash"], "tool_policy": None,
+                  "workspace": {"kind": "scratch"}, **node}},
+        {"op": "rewire", "step": "solve", "sees": ["look"]},
+    ]
 
 
 def test_a_written_out_tool_node_takes_the_same_default():
     """[edit layer] add_node with tools in the pass and no 'reads' gets the item's input,
     recorded in the edit the candidate keeps (so it replays); 'reads' given stays."""
     mode = ifo.AgentPass()
-    out = _attempt(mode, [_add_node()])
+    out = _attempt(mode, _add_node())
     nodes = _nodes(out)
     assert nodes["look"]["reads"] == [ifo.INPUT]
-    assert out.edits[-1]["node"]["reads"] == [ifo.INPUT]
+    add_edit = next(e for e in out.edits if e.get("op") == "add_node")
+    assert add_edit["node"]["reads"] == [ifo.INPUT]
     assert nn_edits.apply_many(out.edits, mode.state_dict())["graph"]["nodes"]["look"][
         "reads"] == [ifo.INPUT]
-    kept = _attempt(mode, [_add_node(reads=[])])
+    kept = _attempt(mode, _add_node(reads=[]))
     assert _nodes(kept)["look"].get("reads", []) == []
     assert any("look (tools, in the per-item part) does not see" in note
                for note in kept.notes), kept.notes

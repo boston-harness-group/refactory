@@ -261,15 +261,11 @@ def _wire_files(build: _Steps, files: list[str], *, after: str,
             target_id = owners[0]
     if target_id is None and readers:
         target_id = readers[0]
-    if target_id is None:
-        if to is not None:
-            raise _Refused(
-                f"no step reads the files {', '.join(repr(f) for f in files)} written by the "
-                f"new step; the 'to' target {to!r} was not found")
-        return  # no downstream reader at a terminal position; not an error
-    node = graph.nodes.get(target_id)
-    if node is None:
-        return
+    if target_id is None or graph.nodes.get(target_id) is None:
+        raise _Refused(
+            f"no step reads the files {', '.join(repr(f) for f in files)} written by the "
+            f"new step; add a 'to' target or 'sees' on the reader")
+    node = graph.nodes[target_id]
     current_reads = list(node.reads)
     new_reads = [f for f in files if f not in current_reads]
     if not new_reads:

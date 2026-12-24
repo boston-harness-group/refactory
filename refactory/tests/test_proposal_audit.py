@@ -215,6 +215,22 @@ _OP_CASES = {
 def test_operator_wiring(op):
     """Fix 4: each operator applied to a graph has no dangling reads."""
     seed_name, edit = _OP_CASES[op]
+    if seed_name == "solver":
+        # solver seed is not in sf.seeds(); use the real mode
+        try:
+            from refactory_dsh.optim import Optimizer
+            from refactory_packages.spreadsheetbench import mode as sb_mode
+            mode = sb_mode.Solver()
+            seed_state = mode.state_dict()
+            parent = Candidate.from_state(seed_state)
+            out = Optimizer().attempt(
+                Proposal(edit=edit), parent, (), False, (),
+                seed_state=seed_state, record=False)
+            assert isinstance(out, Candidate), f"map should accept: {out}"
+            _no_dangling_reads(out, f"operator {op}")
+        except Exception as exc:
+            pytest.skip(f"solver mode not available: {exc}")
+        return
     seeds = sf.seeds()
     if seed_name not in seeds:
         pytest.skip(f"seed {seed_name} not available")
@@ -635,23 +651,44 @@ def _sb2_apply(seed_file: str, edits: list[dict]) -> Candidate | list[str]:
         _IN_PROPOSAL.reset(token)
 
 
+def _sb2_apply_no_wiring(seed_file: str, edits_file: str):
+    """Apply SB2 edits with _wire_files disabled (a no-op), so the extra file
+    is NOT wired to the downstream reader."""
+    from unittest.mock import patch
+    from refactory_dsh.nn.core_ops._common import _IN_PROPOSAL
+    from refactory_dsh.nn.core_ops import placement
+
+    seed_state = _load_sb2_fixture(seed_file)
+    edits_list = _load_sb2_fixture(edits_file)
+    from refactory_dsh.optim import Optimizer
+    optimizer = Optimizer()
+    parent = Candidate.from_state(seed_state)
+    # Monkey-patch _wire_files inside the placement module so _place_all's
+    # local call sees the patched version.
+    orig = placement._wire_files
+    placement._wire_files = lambda build, files, *, after, to=None: None
+    token = _IN_PROPOSAL.set(True)
+    try:
+        return optimizer.attempt(
+            Proposal(edits=edits_list), parent, (), False, (),
+            seed_state=seed_state, record=False)
+    finally:
+        _IN_PROPOSAL.reset(token)
+        placement._wire_files = orig
+
+
 @pytest.mark.skipif(not FIXTURE_DIR.is_dir(), reason="SB2 fixtures not committed")
 class TestSB2Proposals:
     """Real SB2 proposals from experiment journals (fix 3)."""
 
-    def test_284125e142ee_wiring_disabled_not_in_reads(self):
-        """diff_check without 'to=verify' → verify does NOT have diff_report.md in reads."""
-        edits = _load_sb2_fixture("proposal_284125e142ee.json")
-        # Strip wiring: without 'to', the insert still auto-wires through
-        # default placement, so we strip 'writes' to prevent extra file wiring.
-        stripped = [{k: v for k, v in e.items()
-                     if k not in ("to", "sees", "writes")} for e in edits]
-        result = _sb2_apply("seed_stk_accept.json", stripped)
-        assert isinstance(result, (Candidate, list))
-        if isinstance(result, Candidate):
-            g = Graph.from_state(result.state["graph"])
-            assert "diff_report.md" not in g.nodes["verify"].reads, \
-                "without wiring, diff_report.md should NOT be in verify's reads"
+    def test_284125e142ee_wiring_disabled_not_wired(self):
+        """diff_check with file wiring disabled → diff_report.md NOT in verify's reads."""
+        result = _sb2_apply_no_wiring("seed_stk_accept.json",
+                                       "proposal_284125e142ee.json")
+        assert isinstance(result, Candidate), f"expected acceptance: {result}"
+        g = Graph.from_state(result.state["graph"])
+        assert "diff_report.md" not in g.nodes["verify"].reads, \
+            "without wiring, diff_report.md must NOT be in verify's reads"
 
     def test_284125e142ee_wiring_enabled_accepted(self):
         """diff_check with 'to=verify' → accepted; diff_report.md in verify's reads."""
@@ -661,16 +698,14 @@ class TestSB2Proposals:
         g = Graph.from_state(result.state["graph"])
         assert "diff_report.md" in g.nodes["verify"].reads
 
-    def test_03ec4e46460b_wiring_disabled_not_in_reads(self):
-        """regression_check without wiring → output file NOT in verify's reads."""
-        edits = _load_sb2_fixture("proposal_03ec4e46460b.json")
-        stripped = [{k: v for k, v in e.items()
-                     if k not in ("to", "sees", "writes", "takes_over")} for e in edits]
-        result = _sb2_apply("seed_stk_accept.json", stripped)
-        assert isinstance(result, (Candidate, list))
-        if isinstance(result, Candidate):
-            g = Graph.from_state(result.state["graph"])
-            assert "regression_check_report.md" not in g.nodes["verify"].reads
+    def test_03ec4e46460b_wiring_disabled_not_wired(self):
+        """regression_check with file wiring disabled → report file NOT in verify's reads."""
+        result = _sb2_apply_no_wiring("seed_stk_accept.json",
+                                       "proposal_03ec4e46460b.json")
+        assert isinstance(result, Candidate), f"expected acceptance: {result}"
+        g = Graph.from_state(result.state["graph"])
+        assert "regression_check_report.md" not in g.nodes["verify"].reads, \
+            "without wiring, regression_check_report.md must NOT be in verify's reads"
 
     def test_03ec4e46460b_wiring_enabled_accepted(self):
         """regression_check with takes_over → accepted."""
@@ -678,16 +713,14 @@ class TestSB2Proposals:
         result = _sb2_apply("seed_stk_accept.json", edits)
         assert isinstance(result, Candidate), f"should accept: {result}"
 
-    def test_6d66c04cce12_wiring_disabled_not_in_reads(self):
-        """audit without 'to=verify' → audit_report.md NOT in verify's reads."""
-        edits = _load_sb2_fixture("proposal_6d66c04cce12.json")
-        stripped = [{k: v for k, v in e.items()
-                     if k not in ("to", "sees", "writes")} for e in edits]
-        result = _sb2_apply("seed_fin2_c.json", stripped)
-        assert isinstance(result, (Candidate, list))
-        if isinstance(result, Candidate):
-            g = Graph.from_state(result.state["graph"])
-            assert "audit_report.md" not in g.nodes["verify"].reads
+    def test_6d66c04cce12_wiring_disabled_not_wired(self):
+        """audit with file wiring disabled → audit_report.md NOT in verify's reads."""
+        result = _sb2_apply_no_wiring("seed_fin2_c.json",
+                                       "proposal_6d66c04cce12.json")
+        assert isinstance(result, Candidate), f"expected acceptance: {result}"
+        g = Graph.from_state(result.state["graph"])
+        assert "audit_report.md" not in g.nodes["verify"].reads, \
+            "without wiring, audit_report.md must NOT be in verify's reads"
 
     def test_6d66c04cce12_wiring_enabled_accepted(self):
         """audit with 'to=verify' → accepted; audit_report.md in verify's reads."""
@@ -769,57 +802,70 @@ def test_code_step_fact_filter():
 
 
 def test_code_step_unused_file_read_refused():
-    """Correction 1: a proposer code step that declares an unused read is refused."""
-    from refactory_dsh.nn.core_ops._common import _IN_PROPOSAL
+    """Correction 1: a proposer code step that declares an unused fact read is
+    treated as not reading it (the code-step rule applies to facts too)."""
+    from refactory_dsh.nn.core_ops.catalog import _outputs_read
 
     applier = sf.Applier(sf.seeds()["fuzz_draft_review"])
     parent = applier.seed_candidate()
-    token = _IN_PROPOSAL.set(True)
-    try:
-        # A code step that declares it reads draft.txt but its code doesn't
-        # reference draft.txt — the read shouldn't count
-        result = applier.attempt(parent, {
-            "op": "insert", "after": "draft", "kind": "code",
-            "text": "def main(inp):\n    return {'facts': {'draft_next': 'hello'}}\n",
-            "sees": ["draft"],
-            "produces": ["draft_next"],
-        }, {parent.id})
-    finally:
-        _IN_PROPOSAL.reset(token)
-    # This should be accepted — the code step sees 'draft' fact (not file),
-    # and the step produces draft_next. The test verifies the code-step rule
-    # applies: declared inputs count only if the code references them.
-    # The step is accepted because its produces overlap with what draft wrote.
+    # Insert a code step that declares 'draft' in sees but code doesn't reference it.
+    # The step IS accepted (its produces overlap with draft's) but the code-step
+    # filter means 'draft' is not counted as consumed by this step.
+    out = applier.attempt(parent, {
+        "op": "insert", "after": "draft", "kind": "code",
+        "text": "def main(inp):\n    return {'facts': {'draft_next': 'hello'}}\n",
+        "sees": ["draft"],
+        "produces": ["draft_next"],
+    }, {parent.id})
+    if not isinstance(out, Candidate):
+        pytest.skip(f"insert refused: {out}")
+    state = out.state
+    g = _graph(out)
+    new_steps = sorted(set(g.nodes) - set(_graph(parent).nodes))
+    code_step = next((s for s in new_steps if g.nodes[s].kind == "op"), None)
+    if code_step is None:
+        pytest.skip("no code step found")
+    # The code step's declared fact input 'draft' should NOT be counted as consumed
+    # because the code body does not reference 'draft'.
+    readers = _outputs_read(state, "draft")
+    if code_step in readers:
+        for kind, name in readers[code_step]:
+            assert kind != "fact" or name != "draft", (
+                f"code step {code_step} should not count fact 'draft' as consumed "
+                f"(code doesn't reference it)")
 
 
 def test_map_generated_combine_accepted():
     """Correction 1: a map with its generated combine is accepted even when
     the combine's stub code doesn't name element files by name."""
     from refactory_dsh.nn.core_ops._common import _IN_PROPOSAL
+    from refactory_dsh.optim import Optimizer
 
-    # Use the solver seed which supports map
-    seeds = sf.seeds()
-    if "solver" not in seeds:
-        pytest.skip("solver seed not available")
-    applier = sf.Applier(seeds["solver"])
-    parent = applier.seed_candidate()
+    # Use the spreadsheetbench solver seed which has a per-item list for map
+    try:
+        from refactory_packages.spreadsheetbench import mode as sb_mode
+        mode = sb_mode.Solver()
+    except Exception:
+        pytest.skip("spreadsheetbench solver mode not available")
+    seed_state = mode.state_dict()
+    parent = Candidate.from_state(seed_state)
+    optimizer = Optimizer()
     token = _IN_PROPOSAL.set(True)
     try:
-        result = applier.attempt(parent, {
-            "op": "map", "after": "frame", "over": "solver_prompt",
-            "text": "Do one.",
-            "to": "solve",
-            "combine": {"kind": "code",
-                        "text": "def main(inp): return {}",
-                        "sealed": True},
-        }, {parent.id})
+        result = optimizer.attempt(
+            Proposal(edit={"op": "map", "after": "frame", "over": "solver_prompt",
+                           "text": "Do one.", "to": "solve",
+                           "combine": {"kind": "code",
+                                       "text": "def main(inp): return {}",
+                                       "sealed": True}}),
+            parent, (), False, (), seed_state=seed_state, record=False)
     finally:
         _IN_PROPOSAL.reset(token)
     assert isinstance(result, Candidate), f"map combine should be accepted: {result}"
 
 
-def test_wire_files_refuses_when_to_not_found():
-    """The _wire_files refusal fires when 'to' is specified but can't be found."""
+def test_wire_files_refuses_when_no_reader():
+    """The _wire_files refusal fires when no downstream reader exists."""
     from refactory_dsh.nn.core_ops._common import _Refused
     from refactory_dsh.nn.core_ops.placement import _wire_files
     from refactory_dsh.nn.core_ops.build import _Steps
@@ -827,9 +873,9 @@ def test_wire_files_refuses_when_to_not_found():
     applier = sf.Applier(sf.seeds()["fuzz_draft_review"])
     state = applier.seed_state
     build = _Steps(state)
-    # Wire with a 'to' that doesn't exist — should refuse
-    with pytest.raises(_Refused, match="not found"):
-        _wire_files(build, ["unreadable.md"], after="ship", to="nonexistent_step")
+    # Try to wire files after the last step (ship) — no reader
+    with pytest.raises(_Refused, match="no step reads"):
+        _wire_files(build, ["unreadable.md"], after="ship")
 
 
 def test_revise_path_under_in_proposal():

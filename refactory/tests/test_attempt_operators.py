@@ -222,13 +222,16 @@ def _collect_all_operator_cases() -> list[tuple[str, dict, dict, str, str, str, 
         # ── hand-written non-core ops ──
 
         # add_node: circle_packing, insert after generate
+        # The added step writes generate's existing output so the unread rule is satisfied.
         cp = states["circle_packing"]
         _cp_call = "refactory_packages.circle_packing.ops:evaluate_candidate"
+        _cp_graph = cp["graph"]["nodes"]
+        _cp_gen_writes = list(_cp_graph["generate"].get("writes") or ())
         cases.append(("add_node/circle_packing",
                        {"op": "add_node",
                         "node": {"id": "verify", "kind": "op",
                                  "call": _cp_call,
-                                 "reads": [], "writes": ["verify.json"]},
+                                 "reads": [], "writes": _cp_gen_writes or ["verify.json"]},
                         "position": {"after": "generate"}},
                        cp, "circle_packing", "CirclePacking", "mode.py", "accept"))
         covered.add("add_node")
@@ -395,7 +398,9 @@ def _collect_all_operator_cases() -> list[tuple[str, dict, dict, str, str, str, 
         covered.add("remove_edge")
 
         # add_knob: add a knob and a node that consumes it
+        # The added step writes start's existing outputs so the unread rule is satisfied.
         _rw_call = "refactory_packages.counting_pack.ops:start"
+        _rw_start_writes = list(rw2["graph"]["nodes"]["start"].get("writes") or ())
         cases.append(("add_knob/counting_pack",
                        {"edits": [
                            {"op": "add_knob", "name": "extra",
@@ -404,7 +409,7 @@ def _collect_all_operator_cases() -> list[tuple[str, dict, dict, str, str, str, 
                            {"op": "add_node",
                             "node": {"id": "helper", "kind": "op",
                                      "call": _rw_call,
-                                     "reads": [], "writes": ["helper.json"],
+                                     "reads": [], "writes": _rw_start_writes,
                                      "knobs": ["extra"]},
                             "position": {"after": "start"}},
                        ]},
