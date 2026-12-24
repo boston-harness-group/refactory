@@ -738,7 +738,7 @@ def _timeout_detail(record: Mapping[str, Any]) -> list[str]:
             continue
         declared = info.get("timeout_s")
         elapsed = info.get("elapsed_s")
-        last_calls = info.get("last_tool_calls") or []
+        last_calls = info.get("last_tool_calls")
         parts = [f"Step `{step_name}` stopped at its declared timeout"]
         if declared is not None:
             if elapsed is not None:
@@ -748,7 +748,10 @@ def _timeout_detail(record: Mapping[str, Any]) -> list[str]:
         elif elapsed is not None:
             parts.append(f"(ran {elapsed:.1f}s)")
         lines.append(" ".join(parts))
-        if last_calls:
+        if isinstance(last_calls, str):
+            # Unavailability message (e.g. "last tool calls unavailable: ...").
+            lines.append(last_calls)
+        elif isinstance(last_calls, list) and last_calls:
             lines.append(f"Last {len(last_calls)} tool call(s):")
             for call in last_calls[-5:]:
                 if isinstance(call, dict):

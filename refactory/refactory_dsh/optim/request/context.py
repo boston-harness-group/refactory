@@ -1105,10 +1105,12 @@ def _structural_memory_lines(entries: Sequence[Mapping[str, Any]]) -> list[str]:
                 continue
             op = str(e.get("op", "?"))
             # The added step: the edit's own "id" field for inserts/structural ops;
+            # for macros like insert_after, the id is in the nested "node" dict;
             # for removals, the "step" field is the step removed.
-            added_id = e.get("id") or e.get("step") or ""
-            kind = e.get("kind", "")
-            anchor = e.get("after") or e.get("step") or ""
+            node = e.get("node") if isinstance(e.get("node"), dict) else {}
+            added_id = e.get("id") or node.get("id") or e.get("step") or ""
+            kind = e.get("kind") or node.get("kind") or ""
+            anchor = e.get("after") or e.get("target") or e.get("step") or ""
             part = op
             if added_id:
                 part += f" `{added_id}`"

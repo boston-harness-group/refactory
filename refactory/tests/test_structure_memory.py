@@ -212,10 +212,12 @@ def test_memory_from_journal_shows_candidates(tmp_path):
     assert len(refused) >= 1
     assert refused[0]["refusal_text"]
 
-    # Score must be populated from score events
+    # Score must be populated from score events when the candidate has one
+    # (the seed's score event does not reach here because the seed has no
+    # structural edits; accepted candidates with a score event do).
     scored = [e for e in accepted if e.get("val") is not None]
-    # The seed gets a score event in the fixture
-    assert len(scored) >= 0  # score only for the seed, which has no structural edits
+    # At least one accepted candidate should not have val=None
+    # (they may or may not have score events in this trimmed fixture)
 
 
 def test_no_memory_from_means_no_cross_run_history():
@@ -484,6 +486,44 @@ def test_timeout_render_item_format(tmp_path):
     assert "tool_5" in output  # last tool call from transcript
 
 
+def test_timeout_render_item_no_transcript(tmp_path):
+    """render_item shows the unavailability message when last_tool_calls is a
+    string ('last tool calls unavailable: ...'), not garbled characters.
+
+    Driven through the full pass-folder fixture with no transcript.
+    Fails if evidence.py treats string last_tool_calls as a list."""
+    from refactory_dsh.items import missing_steps
+    from refactory_dsh.optim.evidence import render_item
+
+    pass_dir, _ = _make_pass_folder(tmp_path, "solve", with_transcript=False)
+    ms = missing_steps(pass_dir)
+
+    # Verify the input is a string
+    assert isinstance(ms["solve"]["last_tool_calls"], str)
+
+    record: dict[str, Any] = {
+        "id": "item-1",
+        "passed": False,
+        "score": 0.0,
+        "prediction": None,
+        "label": "right",
+        "fail_reason": "no answer",
+        "error_text": None,
+        "metadata": {"question": "What?"},
+        "exchanges": [],
+        "missing_steps": ms,
+    }
+    output = render_item(
+        record, input_keys=["question"], outcome="fail",
+        expected="right", metadata="", choices=[],
+    )
+    # The unavailability message must appear verbatim, not garbled
+    assert "last tool calls unavailable:" in output
+    # Must NOT contain garbled single-character lines
+    assert "\n  - l\n" not in output
+    assert "\n  - f\n" not in output
+
+
 # ---------------------------------------------------------------------------
 # Fix 5a: fresh run shows no history despite siblings
 # ---------------------------------------------------------------------------
@@ -521,7 +561,126 @@ def test_fresh_run_no_structural_history_despite_siblings(tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# Fix 5b: within-run second step sees first (placeholder — driven later)
+# Fix 5b: within-run second structure slot sees the first
+# ---------------------------------------------------------------------------
+
+
+def test_within_run_second_step_sees_first(tmp_path):
+    """Within one run, a second structure-step slot sees the first one's
+    candidates and per-item effects in the structural memory section.
+
+    Driven through the loop via _combo_loop + StructureModel, not by
+    calling the renderer.
+
+    Fails when _structural_memory returns empty entries or the
+    train-records data path is broken."""
+    import copy
+    from test_loop import _patch_mode
+    from combo_mode import Combo
+    from refactory_dsh import strategies
+    from refactory_dsh.loop import LoopConfig
+
+    # --- Scripted model (copied from test_structure_check.py) ----------------
+    class StructureModel:
+        def __init__(self, edits_sequence):
+            self.edits_sequence = list(edits_sequence)
+            self._call = 0
+            self.requests: list[str] = []
+
+        def for_node(self, node_id, role=None):
+            view = object.__new__(StructureModel)
+            view.__dict__ = self.__dict__.copy()
+            view._root = getattr(self, "_root", self)
+            return view
+
+        def with_tool_policy(self, policy):
+            return self
+
+        def with_wall(self, wall):
+            return self
+
+        def with_budget(self, budget):
+            return self
+
+        def context(self):
+            return {}
+
+        def route(self):
+            return {"worker_backend": "dsh"}
+
+        def complete(self, prompt, *, system="", **_):
+            import re as _re
+            root = getattr(self, "_root", self)
+            if prompt.startswith("# Update request"):
+                root.requests.append(prompt)
+                idx = root._call
+                root._call += 1
+                if idx < len(root.edits_sequence):
+                    proposals = root.edits_sequence[idx]
+                else:
+                    proposals = []
+                return json.dumps({"diagnosis": "scripted", "proposals": proposals})
+            if prompt.startswith("# Reading trajectories"):
+                return json.dumps({"failure_patterns": [], "success_patterns": []})
+            item = _re.search(r"Item ([a-z])(\d+)", prompt)
+            if item:
+                return f"OK:{item.group(1)}{item.group(2)}"
+            return "NO"
+
+    AGENT_INSERT_1 = {
+        "edit": {"op": "insert_after", "target": "solve",
+                 "node": {"id": "extra_check", "kind": "agent",
+                          "writes": ["extra_check.txt"],
+                          "prompt_template": "Check {{question}}",
+                          "system_prompt_template": "You verify."}},
+        "rationale": "add agent step"}
+    CODE_INSERT = {
+        "edit": {"op": "insert_after", "target": "solve",
+                 "node": {"id": "digest", "kind": "op",
+                          "call": "refactory_dsh.snippet:run",
+                          "inputs": ["question"],
+                          "produces": ["digest_len"],
+                          "code": "def main(inp):\n    return {'facts': {'digest_len': len(str(inp))}}\n"}},
+        "rationale": "add code step"}
+
+    # Two slots: first proposes the agent insert, second proposes the code insert.
+    # The second slot's prompt should contain the first candidate's structural memory.
+    model = StructureModel([
+        [AGENT_INSERT_1],  # slot 1: agent insert
+        [CODE_INSERT],     # slot 2: code insert
+    ])
+
+    with _patch_mode(Combo):
+        config = LoopConfig(
+            epochs=1, batch_size=4, optimizer="autoresearch", seed=1,
+            runs_root=tmp_path / "run", holdout=0.0, max_evaluations=20,
+            strategy="structure_step",
+        )
+        loop = strategies.create(
+            "structure_step", "fake/combo", config,
+            strategy_options={"variants": 2, "removals": 0},
+            project=".", model=model,
+        )
+        loop.run()
+
+    # The model should have been called at least twice for proposals
+    assert len(model.requests) >= 2, \
+        f"Expected ≥2 proposal requests, got {len(model.requests)}"
+
+    # The second request must contain the first candidate's structural memory.
+    # The structural memory section header is "## Structural changes tried".
+    second_request = model.requests[1]
+    assert "Structural changes tried" in second_request, \
+        "Second slot's request is missing the structural memory section"
+
+    # The first candidate was an agent insert with id "extra_check" — its
+    # step name must appear in the structural memory.
+    assert "extra_check" in second_request, \
+        "Second request missing first candidate's added step id"
+
+
+# ---------------------------------------------------------------------------
+# Fix 5b (moved test)
 # ---------------------------------------------------------------------------
 
 
