@@ -269,23 +269,98 @@ def prior_summaries(root: Path, *, limit: int = 3, exclude: Path | None = None) 
 def structural_history_from_paths(paths: Sequence[str | Path]) -> list[dict[str, Any]]:
     """Load structural history from explicit campaign cycle folders (memory_from).
 
-    Each path should be a run directory with a report.json.  Returns structural
-    candidate entries in the same format as the within-run memory."""
+    Each path should be a run directory with a ``journal.jsonl``.  Returns
+    structural candidate entries in the same format as the within-run memory.
+    Raises ``FileNotFoundError`` when a path does not exist or has no readable
+    journal — missing paths are errors, not silently skipped."""
     entries: list[dict[str, Any]] = []
     for raw_path in paths:
         path = Path(raw_path)
-        report_path = path / REPORT
-        if not report_path.exists():
+        if not path.is_dir():
+            raise FileNotFoundError(
+                f"memory_from path does not exist or is not a directory: {path}")
+        journal_path = path / "journal.jsonl"
+        if not journal_path.exists():
+            raise FileNotFoundError(
+                f"memory_from path has no journal.jsonl: {path}")
+        entries += _structural_entries_from_journal(journal_path)
+    return entries
+
+
+def _structural_entries_from_journal(journal_path: Path) -> list[dict[str, Any]]:
+    """Parse a journal file and extract structural candidate entries.
+
+    Reads ``candidate``, ``rejection``, ``score`` and ``train_records`` events
+    to build the same entry format as the within-run ``_structural_memory``."""
+    candidates: dict[str, dict[str, Any]] = {}  # id → candidate event data
+    scores: dict[str, float] = {}  # id → score
+    train_records: dict[str, list[dict[str, Any]]] = {}  # id → item records
+    rejections: list[dict[str, Any]] = []
+
+    with open(journal_path) as f:
+        for line in f:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                ev = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(ev, dict):
+                continue
+            event_type = ev.get("event")
+            if event_type == "candidate":
+                cid = ev.get("id")
+                if cid:
+                    candidates[cid] = ev
+            elif event_type == "rejection":
+                rejections.append(ev)
+            elif event_type == "score":
+                cid = ev.get("id")
+                if cid and ev.get("score") is not None:
+                    scores[cid] = ev["score"]
+            elif event_type == "train_records":
+                cid = ev.get("id")
+                if cid:
+                    train_records[cid] = ev.get("records") or []
+
+    entries: list[dict[str, Any]] = []
+
+    # 1. Refused structural proposals from rejection events.
+    for rej in rejections:
+        edit = rej.get("edit")
+        edits = edit if isinstance(edit, list) else [edit] if isinstance(edit, dict) else []
+        structural = [e for e in edits if isinstance(e, dict) and e.get("op") in _STRUCTURAL_OPS]
+        if not structural:
             continue
-        try:
-            report = json.loads(report_path.read_text())
-        except (json.JSONDecodeError, OSError):
+        entries.append({
+            "edits": [e for e in edits if isinstance(e, dict)],
+            "refused": True,
+            "refusal_text": "; ".join(rej.get("reasons") or [rej.get("reason", "")]),
+        })
+
+    # 2. Accepted structural candidates.
+    from refactory_dsh.loop.context import _per_item_effect
+    from refactory_dsh.optim.edit_effect import _by_item
+
+    for cid, cev in candidates.items():
+        edits = cev.get("edits") or []
+        structural = [e for e in edits if isinstance(e, dict) and e.get("op") in _STRUCTURAL_OPS]
+        if not structural:
             continue
-        if not isinstance(report, dict):
-            continue
-        archive = _from_report(path, report, limit=DEFAULT_LIMIT)
-        for entry in archive._structural_history():
-            entries.append(entry)
+        parent_id = cev.get("parent")
+        entry: dict[str, Any] = {
+            "edits": [e for e in edits if isinstance(e, dict)],
+            "refused": False,
+            "refusal_text": "",
+            "val": scores.get(cid),
+        }
+        # Per-item effect from train records (compare only shared items).
+        if parent_id and parent_id in train_records and cid in train_records:
+            parent_items = dict(_by_item(train_records[parent_id]))
+            child_items = dict(_by_item(train_records[cid]))
+            entry["per_item_effect"] = _per_item_effect(parent_items, child_items)
+        entries.append(entry)
     return entries
 
 

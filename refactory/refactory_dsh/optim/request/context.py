@@ -1084,26 +1084,64 @@ def levels_instructions(levels: Sequence[str], *, code_nodes: bool = False) -> l
 
 
 def _structural_memory_lines(entries: Sequence[Mapping[str, Any]]) -> list[str]:
-    """Render the structural changes this run tried. Facts and evidence only."""
+    """Render the structural changes this run tried. Facts and evidence only.
+
+    For each edit, shows the step the edit ADDED (the edit's own ``"id"`` field,
+    else inferred from parent/child graph diff) and its kind.  The anchor
+    (``e.get("after") or e.get("step")``) may follow in parentheses.
+    Shows full refusal text (no truncation), item IDs for fixed/broken, and the
+    count of items compared."""
     lines: list[str] = []
     for entry in entries:
         edits = entry.get("edits") or []
-        ops = ", ".join(str(e.get("op", "?")) for e in edits if isinstance(e, dict))
         refused = entry.get("refused", False)
         status = "refused" if refused else "accepted"
         val = entry.get("val")
-        desc = f"- {ops or '?'} ({status})"
+
+        # Show each edit compactly: op, the ADDED step (id+kind), anchor in parens.
+        edit_parts = []
+        for e in edits:
+            if not isinstance(e, dict):
+                continue
+            op = str(e.get("op", "?"))
+            # The added step: the edit's own "id" field for inserts/structural ops;
+            # for removals, the "step" field is the step removed.
+            added_id = e.get("id") or e.get("step") or ""
+            kind = e.get("kind", "")
+            anchor = e.get("after") or e.get("step") or ""
+            part = op
+            if added_id:
+                part += f" `{added_id}`"
+                if kind:
+                    part += f" ({kind})"
+            if anchor and anchor != added_id:
+                part += f" after `{anchor}`"
+            edit_parts.append(part)
+
+        desc = f"- {', '.join(edit_parts) or '?'} ({status})"
         if val is not None:
             desc += f", val={val}"
         refusal_text = entry.get("refusal_text", "")
         if refused and refusal_text:
-            desc += f": {refusal_text[:200]}"
+            desc += f": {refusal_text}"
         effect = entry.get("per_item_effect")
         if effect:
-            fixed = len(effect.get("fixed") or [])
-            broken = len(effect.get("broken") or [])
-            unchanged = len(effect.get("unchanged") or [])
-            desc += f" [fixed {fixed}, broken {broken}, unchanged {unchanged}]"
+            fixed_ids = effect.get("fixed") or []
+            broken_ids = effect.get("broken") or []
+            unchanged_count = len(effect.get("unchanged") or [])
+            compared = effect.get("compared", 0)
+            parts = []
+            if fixed_ids:
+                parts.append(f"fixed {','.join(fixed_ids)}")
+            else:
+                parts.append("fixed 0")
+            if broken_ids:
+                parts.append(f"broken {','.join(broken_ids)}")
+            else:
+                parts.append("broken 0")
+            parts.append(f"unchanged {unchanged_count}")
+            parts.append(f"compared {compared}")
+            desc += f" [{'; '.join(parts)}]"
         lines.append(desc)
     return lines
 

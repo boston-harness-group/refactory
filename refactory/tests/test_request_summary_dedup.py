@@ -97,9 +97,10 @@ def test_build_by_group_discovers_categorical_field():
     ]
     result = request_summary.build_by_group(records, None)
     assert result is not None
-    assert result["field"] == "topic"
-    assert len(result["groups"]) == 2
-    names = {g["group"] for g in result["groups"]}
+    assert isinstance(result, list)
+    assert result[0]["field"] == "topic"
+    assert len(result[0]["groups"]) == 2
+    names = {g["group"] for g in result[0]["groups"]}
     assert names == {"math", "science"}
 
 
@@ -119,7 +120,8 @@ def test_build_by_group_with_best_candidate():
     ]
     result = request_summary.build_by_group(edited, best)
     assert result is not None
-    for g in result["groups"]:
+    assert isinstance(result, list)
+    for g in result[0]["groups"]:
         assert g["edited"] == 0.0
         assert g["best"] == 1.0
 

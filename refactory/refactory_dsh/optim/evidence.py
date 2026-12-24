@@ -875,13 +875,13 @@ def render_item(record: Mapping[str, Any], *, input_keys: Sequence[str],
                         None if reply == whole else _complete(whole, reply)),
                  (f"{node}'s prompt (step {number})", exchange.get("prompt"), ranges, visible)
                  if shown else None)
-    if not exchanges:
-        # Show timeout detail from worker data when available.
-        timeout_detail = _timeout_detail(record)
-        if timeout_detail:
-            lines += timeout_detail
-        else:
-            lines.append("(no step recorded a model call for this item)")
+    # Show timeout detail from worker data for any timed-out step, whether or
+    # not the item has other model exchanges (correction 3).
+    timeout_detail = _timeout_detail(record)
+    if timeout_detail:
+        lines += timeout_detail
+    if not exchanges and not timeout_detail:
+        lines.append("(no step recorded a model call for this item)")
     return "\n".join(lines)
 
 

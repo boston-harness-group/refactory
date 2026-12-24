@@ -58,10 +58,15 @@ from refactory_dsh.loop.evaluate import _new_wiring_warnings, _wiring_warnings
 
 
 def _per_item_effect(parent_items: Mapping[str, Any],
-                     child_items: Mapping[str, Any]) -> dict[str, list[str]]:
-    """Per-item effect of a candidate against its parent: fixed/broken/unchanged."""
+                     child_items: Mapping[str, Any]) -> dict[str, Any]:
+    """Per-item effect of a candidate against its parent: fixed/broken/unchanged.
+
+    Compares only items both sides were scored on (the intersection) so that
+    different train minibatch items do not pollute the comparison.  Includes a
+    ``compared`` count so the reader knows how many items the comparison covers."""
     fixed, broken, unchanged = [], [], []
-    for item_id in sorted(set(parent_items) | set(child_items)):
+    shared = sorted(set(parent_items) & set(child_items))
+    for item_id in shared:
         parent_ok = bool((parent_items.get(item_id) or {}).get("passed"))
         child_ok = bool((child_items.get(item_id) or {}).get("passed"))
         if child_ok and not parent_ok:
@@ -70,7 +75,8 @@ def _per_item_effect(parent_items: Mapping[str, Any],
             broken.append(item_id)
         else:
             unchanged.append(item_id)
-    return {"fixed": fixed, "broken": broken, "unchanged": unchanged}
+    return {"fixed": fixed, "broken": broken, "unchanged": unchanged,
+            "compared": len(shared)}
 
 
 class _ContextMixin:
@@ -1233,41 +1239,57 @@ class _ContextMixin:
         from refactory_dsh.nn.core_ops._common import CORE_OPS
 
         entries: list[dict[str, Any]] = []
-        try:
-            by_id = {c.id: c for c in self.population}
-            # 1. Refused structural proposals (from this run's rejections).
-            for rejection in self.rejections:
-                edit = rejection.edit
-                steps = edit if isinstance(edit, list) else [edit] if isinstance(edit, dict) else []
-                if not any(isinstance(s, dict) and s.get("op") in CORE_OPS
-                           for s in steps):
-                    continue
-                entries.append({
-                    "edits": [s for s in steps if isinstance(s, dict)],
-                    "refused": True,
-                    "refusal_text": "; ".join(rejection.reasons),
-                })
-            # 2. Accepted structural candidates (from this run's population).
-            for candidate in self.population:
-                if not candidate.is_structural():
-                    continue
-                parent = by_id.get(candidate.parent or "")
-                entry: dict[str, Any] = {
-                    "edits": candidate.own_edits(),
-                    "refused": False,
-                    "refusal_text": "",
-                    "val": candidate.score,
-                }
-                if parent is not None and candidate.evaluated and parent.evaluated:
-                    entry["per_item_effect"] = _per_item_effect(
-                        getattr(parent, "item_results", None) or {},
-                        getattr(candidate, "item_results", None) or {})
-                entries.append(entry)
-            # 3. Memory from explicit campaign paths (memory_from option).
-            entries += self._memory_from_entries()
-        except Exception:  # noqa: BLE001 - memory is best-effort
-            pass
+        by_id = {c.id: c for c in self.population}
+        # 1. Refused structural proposals (from this run's rejections).
+        for rejection in self.rejections:
+            edit = rejection.edit
+            steps = edit if isinstance(edit, list) else [edit] if isinstance(edit, dict) else []
+            if not any(isinstance(s, dict) and s.get("op") in CORE_OPS
+                       for s in steps):
+                continue
+            entries.append({
+                "edits": [s for s in steps if isinstance(s, dict)],
+                "refused": True,
+                "refusal_text": "; ".join(rejection.reasons),
+            })
+        # 2. Accepted structural candidates (from this run's population).
+        for candidate in self.population:
+            if not candidate.is_structural():
+                continue
+            parent = by_id.get(candidate.parent or "")
+            entry: dict[str, Any] = {
+                "edits": candidate.own_edits(),
+                "refused": False,
+                "refusal_text": "",
+                "val": candidate.score,
+            }
+            if parent is not None and candidate.evaluated and parent.evaluated:
+                parent_items = self._scored_items(parent.id)
+                child_items = self._scored_items(candidate.id)
+                entry["per_item_effect"] = _per_item_effect(parent_items, child_items)
+            entries.append(entry)
+        # 3. Memory from explicit campaign paths (memory_from option).
+        entries += self._memory_from_entries()
         return entries
+
+    def _scored_items(self, cid: str) -> dict[str, dict[str, Any]]:
+        """Item-level passed/failed for a candidate from train records AND val
+        part results.  Used for per-item effect computation in structural memory."""
+        from refactory_dsh.optim.edit_effect import _by_item
+
+        items: dict[str, dict[str, Any]] = dict(_by_item(
+            self._train_item_records.get(cid) or ()))
+        # Add items from val part results (item_scores: [[id, score, repeat]])
+        for result in (self._part_results.get(cid) or {}).get("val") or ():
+            for entry in result.get("item_scores") or ():
+                if not isinstance(entry, (list, tuple)) or len(entry) < 2:
+                    continue
+                item_id = str(entry[0])
+                score = entry[1]
+                if item_id not in items:
+                    items[item_id] = {"passed": isinstance(score, (int, float)) and score > 0,
+                                      "score": score}
+        return items
 
     def _memory_from_entries(self) -> list[dict[str, Any]]:
         """Structural memory from explicit campaign cycle folders (memory_from option)."""
