@@ -310,7 +310,7 @@ def test_seatbelt_arm_network_off_without_network_and_no_loopback_with_it(
     run passes --network) outbound IP is, but never the host's own loopback, over IPv4
     (127.0.0.1) or IPv6 (``::1``).
 
-    Mutation: drop the ``localhost`` deny → the loopback listeners answer with NETWORK."""
+    Mutation: drop the ``ip4 "localhost"`` deny → the IPv4 listener answers with NETWORK."""
     listener = socket.socket()
     listener.bind(("127.0.0.1", 0))
     listener.listen(8)
@@ -703,11 +703,13 @@ def test_seatbelt_arm_reads_no_key_by_another_name_or_through_a_launcher(tmp_pat
     (the data volume is case-insensitive), its path through the data volume's own name
     (``/System/Volumes/Data``, a firmlink) or a hard link the command makes to it. Nor
     through a program macOS starts outside the profile on the command's behalf: a launchd
-    job (``launchctl submit``) or LaunchServices (``open``) is refused.
+    job (``launchctl submit``) or LaunchServices (``open``: revealing a folder in Finder,
+    or opening a ``.command`` file, which Terminal would run with your access) is refused.
 
     Mutation: drop `_any_name` from the cover → the key reads in another case or through
     the data volume; drop ``file-link`` → the hard link is made and reads; drop
-    `seatbelt.LAUNCHERS_CLOSED` → ``launchctl submit`` is taken."""
+    `seatbelt.LAUNCHERS_CLOSED` → ``launchctl submit`` is taken; drop its mach-lookup rule
+    → ``open -R`` is taken."""
     key = home / ".netrc"
     real = os.path.realpath(key)
     confinement = _built_run(tmp_path)
@@ -736,10 +738,16 @@ def test_seatbelt_arm_reads_no_key_by_another_name_or_through_a_launcher(tmp_pat
         submitted = _run(runner, confinement.run, ["/bin/launchctl", "submit", "-l", label, "--",
                                                    "/bin/sh", "-c", f"cat '{key}' > '{leak}'"], _env())
         opened = _run(runner, confinement.run, ["/usr/bin/open", "-g", "-j", "-R", str(confinement.run)], _env())
+        # Harmless were it run: it only says so in the run.
+        script = confinement.run / "s25.command"
+        script.write_text(f"#!/bin/sh\necho ran > '{confinement.run / 'ran'}'\n")
+        script.chmod(0o755)
+        commanded = _run(runner, confinement.run, ["/usr/bin/open", "-g", "-j", str(script)], _env())
     finally:
         subprocess.run(["/bin/launchctl", "remove", label], capture_output=True)
     assert submitted.returncode != 0, (submitted.stdout, submitted.stderr)
     assert opened.returncode != 0, (opened.stdout, opened.stderr)
+    assert commanded.returncode != 0, (commanded.stdout, commanded.stderr)
     assert not leak.exists()
 
 
@@ -845,8 +853,8 @@ def test_shield_profile_covers_a_key_path_with_a_colon_in_its_name(tmp_path, hom
 def test_shield_profile_names_each_key_every_way_and_closes_the_launchers(tmp_path, home):
     """[S26] In every Seatbelt arm the cover also denies a hard link to a key, names each
     key in any case of its letters and through the data volume's own name, and launchd
-    jobs, LaunchServices and Apple events are closed; with NETWORK the IPv6 loopback is
-    closed by its own rule too. sandbox-exec takes the profile (on macOS: a profile it
+    jobs, LaunchServices (by its mach service too) and Apple events are closed; with
+    NETWORK the IPv4 and IPv6 loopbacks are closed by their own rules too. sandbox-exec takes the profile (on macOS: a profile it
     cannot compile fails before it is applied, wherever that is).
 
     Mutation: drop the any-case forms or `seatbelt.LAUNCHERS_CLOSED` from
@@ -855,18 +863,23 @@ def test_shield_profile_names_each_key_every_way_and_closes_the_launchers(tmp_pa
     place = tmp_path / "place"
     place.mkdir()
     netrc = os.path.realpath(home / ".netrc")
-    spelled = "".join(f"[{ch.lower()}{ch.upper()}]" if ch.isascii() and ch.isalpha()
-                      else "\\" + ch if ch in ".+()" else ch for ch in netrc)
+    def spell(text: str) -> str:
+        return "".join(f"[{ch.lower()}{ch.upper()}]" if ch.isascii() and ch.isalpha()
+                       else "\\" + ch if ch in ".+()" else ch for ch in text)
+
+    spelled = spell(netrc)
     for cover_only in (False, True):
         runner, why = run_confine.shield("seatbelt", ROOT, confinement, place if cover_only else confinement.run,
                                          cover_only=cover_only)
         assert runner is not None, why
         line = _cover_line(runner[4])
         assert line.startswith("(deny file-read* file-write* file-link network-outbound "), line
-        assert f'(regex #"^(/System/Volumes/Data)?{spelled}$")' in line, line
+        assert f'(regex #"^({spell("/System/Volumes/Data")})?{spelled}$")' in line, line
         assert seatbelt.LAUNCHERS_CLOSED in runner[4] + "\n"
         if not cover_only:
             assert '(deny network-outbound (remote ip6 "localhost:*"))' in runner[4]
+            assert '(deny network-outbound (remote ip4 "localhost:*"))' in runner[4]
+        assert '(global-name "com.apple.coreservices.launchservicesd")' in runner[4]
         if sys.platform == "darwin" and os.access(seatbelt.SANDBOX_EXEC, os.X_OK):
             done = subprocess.run([seatbelt.SANDBOX_EXEC, "-D", f"WORK={tmp_path}", "-D", f"TMP={tmp_path}",
                                    "-D", f"SOCKETS={tmp_path}", "-p", runner[4], "/usr/bin/true"],
@@ -929,6 +942,10 @@ def test_a_denial_under_seatbelt_is_read_as_the_sandboxs(tmp_path, home):
     as the sandbox's (``[sandbox: file access denied ...]``) and the run's fence records it.
     The rows of the Linux arms are as they were.
 
+    The provider is the one DSH loads (resolved from its base, not the first copy in the
+    virtual store), and one that drops the row's denial words -- the patch not applied -- is
+    said aloud. On macOS the real Seatbelt refusal of ``touch /etc/x`` is matched too.
+
     Mutation: drop ``runnerDenialSignatures`` from the row in `workers.write_patch` → DSH
     does not read the denial."""
     node = shutil.which("node")
@@ -958,6 +975,20 @@ def test_a_denial_under_seatbelt_is_read_as_the_sandboxs(tmp_path, home):
     # DSH's own words for its runners stay, and the runner's failure is still its own.
     assert {"read-only file system", "permission denied"} <= set(read["denialSignatures"]), read
     assert not any(signature.lower() in said for signature in read["failureSignatures"]), read
+    # And what Seatbelt really says, where it applies: the same command run through DSH's
+    # provider under the real runner fails with words the row names.
+    if sys.platform != "darwin":
+        return
+    need(*seatbelt_here())
+    request.write_text(json.dumps({"run": str(confinement.run), "commands": ["touch /etc/x"],
+                                   "config": rows["seatbelt"], "env": {"HOME": str(home)}}))
+    done = subprocess.run([node, str(HERE / "run_fence_test.mjs"), str(ROOT), str(request), "provider"],
+                          capture_output=True, text=True, timeout=120)
+    assert done.returncode == 0, done.stderr[-3000:]
+    [ran] = json.loads(done.stdout.strip().splitlines()[-1])["results"]
+    assert ran["status"] != 0, ran
+    assert any(signature.lower() in ran["stderr"].lower() for signature in read["denialSignatures"]), ran
+    assert not any(signature.lower() in ran["stderr"].lower() for signature in read["failureSignatures"]), ran
 
 
 def test_linux_arms_get_the_same_arguments_after_the_bash32_rewrite(tmp_path):

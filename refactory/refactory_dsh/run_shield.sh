@@ -121,7 +121,7 @@ dropped() {
     fi
     while IFS= read -r name; do
         [ -n "$name" ] || continue
-        case "$_named" in *":$name:"*) echo "$name"; continue ;; esac
+        case "$_named" in *":$name:"*) printf '%s\n' "$name"; continue ;; esac
         case "$_kept" in *":$name:"*) continue ;; esac
         case "$name" in
             SSH_*|*_ASKPASS|*ASKPASS*|GIT_SSH*|GIT_ASKPASS|GIT_CONFIG_PARAMETERS|*TOKEN*|*SECRET*|\
@@ -129,14 +129,14 @@ dropped() {
             GOOGLE_APPLICATION_CREDENTIALS|CLOUDSDK_*|KUBECONFIG|DOCKER_*|CONTAINER_HOST|TMUX*|\
             DBUS_*|XDG_RUNTIME_DIR|GPG_*|DISPLAY|WAYLAND_*|DSH_HOME|REFACTORY_MODEL_DSH_HOME|\
             GH_*|GITHUB_*|HF_TOKEN|HUGGING_FACE_*|ANTHROPIC_*|OPENAI_*|NETRC|KRB5*)
-                echo "$name" ;;
+                printf '%s\n' "$name" ;;
             *)
                 case "$name" in
                     *[!A-Za-z0-9_]*|[0-9]*) value="$(printenv -- "$name" 2>/dev/null)" || value="" ;;
                     *) value="${!name-}" ;;
                 esac
                 if [[ "$value" =~ ://[^/:@]+:[^/@]+@ ]]; then
-                    echo "$name"
+                    printf '%s\n' "$name"
                 fi ;;
         esac
     done < <(compgen -e)

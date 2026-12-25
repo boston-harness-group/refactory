@@ -323,8 +323,18 @@ def _less_shield_cover(argv: list[Any]) -> list[Any]:
     argument after ``refactory-shield``) and, for the ``seatbelt`` runner, its Seatbelt
     profile (the second, in the launcher's place), which denies the same paths: naming
     the person's DSH home there is what keeps the command out of it, not a use of it.
-    Both are found by their place in `run_shield.sh`'s arguments, never by their text."""
+    Both are found by their place in `run_shield.sh`'s arguments, never by their text.
+    The same profile handed to the system's ``sandbox-exec`` directly (``-p <profile>``,
+    before the command) is left out by its place too."""
     texts = [_as_text(part) for part in argv]
+    if texts and texts[0] == "/usr/bin/sandbox-exec":
+        skipped: set[int] = set()
+        index = 1
+        while index < len(texts) and (texts[index] or "").startswith("-"):
+            if texts[index] == "-p":
+                skipped.add(index + 1)
+            index += 1 if texts[index] not in ("-p", "-f", "-n", "-D") else 2
+        return [part for index, part in enumerate(argv) if index not in skipped]
     if "refactory-shield" not in texts:
         return argv
     at = texts.index("refactory-shield")

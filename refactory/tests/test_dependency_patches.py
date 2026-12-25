@@ -102,6 +102,11 @@ def _installed(package: str) -> Path | None:
     candidates = [path / "node_modules" / scope / bare if scope else path / "node_modules" / bare
                   for path in (REPO / "node_modules/.pnpm").glob(pattern + "*")]
     existing = sorted(path for path in candidates if path.is_dir())
+    # A stale copy from before the patch may sit beside the one pnpm made for it, which is
+    # the copy the lockfile, and so the build, resolves: the one whose name says so.
+    patched = [path for path in existing if "_patch_hash=" in path.parents[len(Path(name).parts)].name]
+    if len(existing) > 1 and len(patched) == 1:
+        return patched[0]
     return existing[0] if len(existing) == 1 else None
 
 

@@ -79,6 +79,16 @@ def test_the_shields_own_cover_and_seatbelt_profile_do_not_break_the_seal(tmp_pa
         subprocess.run(runner("seatbelt", profile, kept=str(stand_in)))
     with pytest.raises(conftest.SealBroken):
         subprocess.run(runner("bwrap", str(stand_in)))
+    # The same profile handed to the system's sandbox-exec directly, by its place after
+    # ``-p``: not a use of the home (sandbox-exec is not there off macOS, and here it may
+    # refuse to apply it; only the seal is asked). The home in the command still is.
+    direct = ["/usr/bin/sandbox-exec", "-D", f"WORK={tmp_path}", "-p", profile, "/usr/bin/true"]
+    try:
+        subprocess.run(direct, capture_output=True)
+    except OSError:
+        pass
+    with pytest.raises(conftest.SealBroken):
+        subprocess.run([*direct[:-1], "/bin/ls", str(stand_in)], capture_output=True)
     # Refused as intended: this test is not the one that broke the seal.
     conftest._SEAL["touched"].clear()
 

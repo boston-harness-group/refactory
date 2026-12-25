@@ -34,7 +34,14 @@ PROCESS_INFO_SELF = "(deny process-info*)\n(allow process-info* (target self))\n
 PROCARGS_HIDDEN = '(deny sysctl-read (sysctl-name-prefix "kern.procargs"))\n'
 #: What would start a program outside the profile on a command's behalf: a launchd job
 #: (``launchctl submit``), LaunchServices (``open``) and Apple events (``osascript``).
-LAUNCHERS_CLOSED = "(deny job-creation)\n(deny lsopen)\n(deny appleevent-send)\n"
+#: ``open`` reaches LaunchServices, and an Apple event its target app, over mach services
+#: that ``lsopen`` and ``appleevent-send`` do not hold (``open -R`` is taken under them
+#: alone): those services are closed by name.
+LAUNCH_SERVICES = ("com.apple.coreservices.launchservicesd", "com.apple.coreservices.appleevents",
+                   "com.apple.lsd.open")
+LAUNCHERS_CLOSED = ("(deny job-creation)\n(deny lsopen)\n(deny appleevent-send)\n"
+                    "(deny mach-lookup " + " ".join(f'(global-name "{name}")' for name in LAUNCH_SERVICES)
+                    + ")\n")
 #: A command may signal what it started, and nothing else.
 SIGNAL_SAME_SANDBOX = "(allow signal (target same-sandbox))\n"
 
@@ -93,11 +100,15 @@ _REGEX_SPECIAL = set(".^$*+?()[]{}|")
 def _any_name(path: str, folder: bool) -> str:
     """A rule matching ``path`` however a command spells it: in any case of its letters
     (the data volume is case-insensitive: ``~/.SSH`` is ``~/.ssh``), and through the data
-    volume's own name (`DATA_VOLUME`). A folder matches with everything under it."""
+    volume's own name (`DATA_VOLUME`, in any case too). A folder matches with everything
+    under it."""
     sbpl(path)
-    spelled = "".join(f"[{ch.lower()}{ch.upper()}]" if ch.isascii() and ch.isalpha()
-                      else f"\\{ch}" if ch in _REGEX_SPECIAL else ch for ch in path)
-    return f'(regex #"^({DATA_VOLUME})?{spelled}{"(/.*)?" if folder else ""}$")'
+
+    def spell(text: str) -> str:
+        return "".join(f"[{ch.lower()}{ch.upper()}]" if ch.isascii() and ch.isalpha()
+                       else f"\\{ch}" if ch in _REGEX_SPECIAL else ch for ch in text)
+
+    return f'(regex #"^({spell(DATA_VOLUME)})?{spell(path)}{"(/.*)?" if folder else ""}$")'
 
 
 def _covered(paths: Iterable[str]) -> list[str]:
@@ -171,7 +182,13 @@ def shield_profile(*, cover: Iterable[str], kept: Iterable[str], writes: Iterabl
                   f"(allow network-bind network-outbound {reachable})"]
         if network == "outbound":
             lines += ["(allow network-outbound (remote ip))",
+                      # Each family named: ``ip "localhost"`` alone lets a connection to
+                      # 127.0.0.1 through (measured on macOS 27), so ``ip4`` (and TCP and
+                      # UDP over it) and ``ip6`` are denied each by name too.
                       '(deny network-outbound (remote ip "localhost:*"))',
+                      '(deny network-outbound (remote ip4 "localhost:*"))',
+                      '(deny network-outbound (remote tcp4 "localhost:*"))',
+                      '(deny network-outbound (remote udp4 "localhost:*"))',
                       '(deny network-outbound (remote ip6 "localhost:*"))',
                       f"(allow network-outbound (literal {sbpl(NAME_SERVICE)}))"]
     cover = list(cover)
