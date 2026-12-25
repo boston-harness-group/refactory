@@ -262,6 +262,18 @@ def list_elements(raw: Any) -> list[str]:
 NOT_NEEDED_DIR = ".refactory/not-needed"
 
 
+#: What a map's elements step says in its fact (`elements`): how many of its runs ran.
+MAP_RAN = re.compile(r"ran (\d+) of \d+ elements \(max \d+\)")
+
+
+def elements_written(node: Any, facts: Mapping[str, Any]) -> list[str]:
+    """The files a map's elements step ``node`` wrote on a run that left ``facts``: one
+    per element its list had, the first as many of its declared writes as its fact says
+    ran (`elements`); every declared write when the fact does not say."""
+    said = MAP_RAN.fullmatch(str(facts.get(node.produces[0]) or "").strip()) if node.produces else None
+    return list(node.writes[:int(said.group(1))] if said else node.writes)
+
+
 def elements(ctx: Any) -> dict[str, Any]:
     """`MAP_CALL`: the list (its first declared read, else its first declared input fact:
     its declaration's ``inputs``, `lowering.snippet_spec`) split into elements

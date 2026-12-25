@@ -82,14 +82,17 @@ def _sent(dsh: Scripted, key: str) -> list[str]:
     return [prompt for prompt in dsh.prompts(key) if f"{key}t1" in prompt]
 
 
-def _trial(tmp_path: Path, monkeypatch: Any, runtime: str, model: TrialModel) -> Any:
-    """One structure step on the toy mode on ``runtime``, as ``test_trial_audit`` runs it."""
+def _trial(tmp_path: Path, monkeypatch: Any, runtime: str, model: TrialModel,
+           answers: dict[str, list[str]] | None = None) -> Any:
+    """One structure step on the toy mode on ``runtime``, as ``test_trial_audit`` runs it
+    (``answers``: more of the spine's scripted replies, by a piece of the prompt)."""
     if runtime == "walker":
         return _loop(tmp_path, model)
     import trial_audit_mode
     from refactory_dsh import dsh_runtime
 
-    plan = {"Check ": ["OK:t1 checked"], "Item ": ["OK:t1"], "Polish ": ["OK:t1 polished"]}
+    plan = {**(answers or {}), "Check ": ["OK:t1 checked"], "Item ": ["OK:t1"],
+            "Polish ": ["OK:t1 polished"]}
     drain, _runs = _drain(tmp_path / "spine", Scripted(tmp_path / "dsh", plan))
     monkeypatch.setattr(dsh_runtime, "run_on_dsh", drain)
     dotted = f"tests.{trial_audit_mode.__name__}"
