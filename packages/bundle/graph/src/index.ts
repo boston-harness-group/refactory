@@ -30,6 +30,9 @@ export const name = 'graph-runner'
 /** The file under the run's `.refactory/` that keeps the CEO's whole final report. */
 export const FINAL_REPORT = 'final-report.md'
 
+/** The file under the run's `.refactory/` that keeps the runner's JSON report (`refactory_dsh.workers.RUN_SUMMARY`). */
+export const RUN_SUMMARY = 'run-summary.json'
+
 /** Core services required before the CEO turn can start. */
 export const inject = ['agents', 'sessions', GRAPH_STARTUP_SERVICE, CONFIGURED_RUN_SERVICE]
 
@@ -346,6 +349,27 @@ export interface Io {
   exit(code: number): void
 }
 
+/**
+ * Hand over the runner's JSON report. A headless run's stdout is its reader: the
+ * launcher sends that stream to `.refactory/run-summary.json`. A live run's stdout is
+ * the person's terminal -- the CEO's messages, a `user` gate's card and its `> ` prompt,
+ * the chat prompt -- so the launcher leaves it alone and the report goes to the same
+ * file from here: the terminal does not end in a JSON blob, and nothing the person
+ * must see goes to a file. A report that cannot be written is printed instead.
+ */
+export function reportResult(startup: GraphStartupValues, result: Record<string, unknown>, io: Pick<Io, 'stdout'>): void {
+  const text = JSON.stringify(result, null, 2) + '\n'
+  if (startup.chat) {
+    try {
+      const dir = join(startup.workdir, '.refactory')
+      mkdirSync(dir, { recursive: true })
+      writeFileSync(join(dir, RUN_SUMMARY), text)
+      return
+    } catch { /* print it below rather than lose it */ }
+  }
+  io.stdout.write(text)
+}
+
 /** One line the person typed, or `undefined` at end of input. */
 function readLine(stdin: Io['stdin'], out: Io['stdout']): Promise<string | undefined> {
   // End of input is remembered by the stream itself: a second read after the first
@@ -436,7 +460,7 @@ async function run(ctx: Context, io: Io): Promise<void> {
         ? 'the graph did not start: no readable workflow status was recorded'
         : `the graph did not finish (${status.status})${status.error === undefined ? '' : ` — ${status.error}`}`
     }
-    io.stdout.write(JSON.stringify({
+    reportResult(startup, {
       ok: failure === undefined,
       status: status?.status ?? 'not-started',
       ...(failure === undefined ? {} : { error: failure }),
@@ -447,7 +471,7 @@ async function run(ctx: Context, io: Io): Promise<void> {
       workdir: startup.workdir,
       driver: 'automatic',
       driver_model_calls: 0,
-    }, null, 2) + '\n')
+    }, io)
     if (failure !== undefined) io.stderr.write(`dsh: ${failure}\n`)
     io.exit(failure === undefined ? 0 : 1)
     return
@@ -536,7 +560,7 @@ async function run(ctx: Context, io: Io): Promise<void> {
     final: shortReport(final, finalFile),
     ...(finalFile === undefined ? {} : { final_file: finalFile }),
   }
-  io.stdout.write(JSON.stringify(result, null, 2) + '\n')
+  reportResult(startup, result, io)
 
   // A failed final turn (even beside an old done file), absent status, or an
   // unfinished cursor cannot certify completion. Live chat may retry before here.

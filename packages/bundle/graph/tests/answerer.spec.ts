@@ -276,4 +276,30 @@ describe('graph terminal answerer', () => {
       terminal.restore()
     }
   })
+
+  it('closes its prompt when the question is withdrawn, so it takes no later line', async () => {
+    // The spine races this prompt against `refactory steer --verdict` and the panel, and
+    // aborts the request when either answers first. Left open, the prompt took the next
+    // line the person typed -- the chat's, or the next gate's -- as this gate's answer.
+    const terminal = fakeTerminal()
+    try {
+      const { ctx, dispose } = await bench()
+      const withdrawn = new AbortController()
+      const settled = ctx.userQuestions.ask({ questions: [QUESTION], signal: withdrawn.signal })
+        .then(() => 'answered', () => 'withdrawn')
+      await new Promise(resolve => setTimeout(resolve, 20))
+      expect(terminal.written.join('')).toContain('[gate approve]')
+      withdrawn.abort()
+      expect(await settled).toBe('withdrawn')
+      expect(terminal.written.join('')).toContain('[gate approve] answered elsewhere or withdrawn; this prompt is closed.')
+      const shown = terminal.written.length
+      terminal.stdin.write('1\n')
+      await new Promise(resolve => setTimeout(resolve, 20))
+      // An open prompt would take `1` as `proceed` and ask for its note.
+      expect(terminal.written.slice(shown).join('')).toBe('')
+      await dispose()
+    } finally {
+      terminal.restore()
+    }
+  })
 })
