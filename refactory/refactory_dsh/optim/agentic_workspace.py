@@ -20,9 +20,11 @@ commands the agent runs in it, and reads the change it submits:
                          wrote, the item's input among them)
     facts.json           what this run already tried (`loop.workbench.Workbench.facts`)
     tries/<n>/           each try: summary.json, and per item record.json and files/
+    step_runs/<n>/       each run of one added step alone: summary.json, and per item
+                         what went in, what the step returned and wrote, or its error
     submission.json      written by the agent: the change it proposes
-    bin/                 refactory-graph-op, refactory-try, refactory-reset,
-                         refactory-submit
+    bin/                 refactory-graph-op, refactory-try, refactory-run-step,
+                         refactory-reset, refactory-submit
 
 **The commands run nothing in the workspace.** A sealed command reaches no model, no
 network and no file of the run, so each command is a few lines of shell that leave a
@@ -65,6 +67,7 @@ from typing import Any, Sequence
 from refactory_dsh.nn import pipeline_view
 from refactory_dsh.items import sanitize_item_id
 
+from . import step_run
 from .types import Candidate, Proposal
 
 #: The commands, in the workspace's ``bin/`` (a sealed command's PATH is the system's).
@@ -73,6 +76,9 @@ from .types import Candidate, Proposal
 #: operator applied to a mode, with the checks of where it runs.
 GRAPH_OP = "refactory-graph-op"
 TRY = "refactory-try"
+#: Runs one code step the session added, alone, on what reached its place in the
+#: parent's run (`optim.step_run`): information only, never a try and never a refusal.
+RUN_STEP = "refactory-run-step"
 RESET = "refactory-reset"
 SUBMIT = "refactory-submit"
 
@@ -162,6 +168,10 @@ class Session:
     #: Each try that ran, in order (its ``summary.json``), and its item records by try.
     tries: list[dict[str, Any]] = field(default_factory=list)
     records: dict[int, dict[str, dict[str, Any]]] = field(default_factory=dict)
+    #: Each train item's folder in the parent's own train run, and each run of one added
+    #: step alone (`_run_step`), in order (its ``summary.json``).
+    folders: dict[str, Path] = field(default_factory=dict)
+    step_runs: list[dict[str, Any]] = field(default_factory=list)
     #: The budgets a command was refused for (``max_tries``, ``session_s``), and what the
     #: run could not answer or handle, each with its reason.
     budget_hits: list[str] = field(default_factory=list)
@@ -185,14 +195,15 @@ class Session:
     def build(self) -> None:
         """Write the workspace: the commands, the parent pipeline, the train items' results
         under the parent, this run's facts and the README."""
-        for name in ("bin", BOX, "parent", "tries", "pipeline"):
+        for name in ("bin", BOX, "parent", "tries", "step_runs", "pipeline"):
             (self.path / name).mkdir(parents=True, exist_ok=True)
-        for name in (GRAPH_OP, TRY, RESET, SUBMIT):
+        for name in (GRAPH_OP, TRY, RUN_STEP, RESET, SUBMIT):
             self.files.write(f"bin/{name}", _STUB.format(
                 name=name, box=BOX, failed=FAILED, wait=int(self.wait_s),
                 ticks=int(self.wait_s) * 5), mode=0o755)
         self._write_pipeline()
         records, folders = self.bench.results(self.parent)
+        self.folders = {str(item): Path(folder) for item, folder in folders.items()}
         index = []
         for record in sorted(records, key=lambda r: (str(r.get("id")), int(r.get("repeat") or 1))):
             item = str(record.get("id"))
@@ -259,7 +270,7 @@ class Session:
         return f"""# This workspace
 
 It holds one pipeline (`{self.mode_id}`, "the parent"), the parent's results on the
-training items, and four commands in `bin/`. Run them from this folder. Your shell
+training items, and five commands in `bin/`. Run them from this folder. Your shell
 reads and writes this folder only, and has no network.
 
 ## Files
@@ -275,6 +286,9 @@ reads and writes this folder only, and has no network.
 - `facts.json`: what this run already tried: its candidates with their edits and train
   scores, and the proposals it refused, with why. Empty lists when nothing was tried yet.
 - `tries/<n>/`: each try you ran: `summary.json`, and per item `record.json` and `files/`.
+- `step_runs/<n>/`: each run of one step alone (`bin/{RUN_STEP}`): `summary.json`, and
+  per item `<item>.json`: what went in and where it was taken from, and what the step
+  returned and wrote, or its error.
 
 ## Commands
 
@@ -291,6 +305,14 @@ reads and writes this folder only, and has no network.
   pipeline takes on those items, and does not start when the session would end before
   it could finish. If your shell stops waiting first, the try still runs to its end:
   `tries/<n>/summary.json` appears when it is done.
+- `bin/{RUN_STEP} <step> [<item> ...]` runs one code step or code gate your edits added,
+  alone, on training items (at most {step_run.MAX_ITEMS}; with none named, the first
+  {step_run.MAX_ITEMS}): on the files and facts that reached the step's place in the
+  parent's run of each item, in the sandbox and under the rules of a real run. It
+  takes seconds, runs nothing else of the pipeline, scores nothing, and is not a try.
+  For each item it shows what went in, and what the step returned and wrote or the
+  error it raised, and writes `step_runs/<n>/`. Where what reached the step's place is
+  not known for an item, it says so and why, and does not run the step on it.
 - `bin/{RESET}` returns the pipeline to the parent (no edits applied).
 - `bin/{SUBMIT}` checks `{SUBMISSION}` as the run will check it when the session ends.
   A refused submission says why: fix it and run the command again.
@@ -363,8 +385,8 @@ propose nothing.
             argv = [self.files.read(f"{request}/{name}") for name in names]
         except (OSError, ValueError) as exc:
             return USAGE, "", f"refactory: the request cannot be read: {exc}\n"
-        handler = {GRAPH_OP: self._graph_op, TRY: self._try, RESET: self._reset,
-                   SUBMIT: self._submit}.get(command)
+        handler = {GRAPH_OP: self._graph_op, TRY: self._try, RUN_STEP: self._run_step,
+                   RESET: self._reset, SUBMIT: self._submit}.get(command)
         if handler is None:
             return USAGE, "", f"refactory: no command {command!r} here\n"
         if self.closed:
@@ -521,6 +543,55 @@ propose nothing.
         lines.append(f"tries left: {self.max_tries - len(self.tries)}")
         return OK, "\n".join(lines) + "\n", ""
 
+    def _run_step(self, argv: list[str]) -> tuple[int, str, str]:
+        """Run one added code step alone on training items (`optim.step_run`): what went
+        in, what it returned and wrote, or its error, per item. Information only: no
+        try is spent, nothing is scored, and no proposal is refused for it."""
+        if not argv or any(argument.startswith("-") for argument in argv):
+            return USAGE, "", (f"usage: {RUN_STEP} <step> [<item> ...] (a step your edits "
+                               "added; ids from items.json)\n")
+        step, items = argv[0], list(dict.fromkeys(argv[1:]))
+        train = [str(item) for item in self.bench.train_ids()]
+        outside = [item for item in items if item not in train]
+        if outside:
+            return USAGE, "", (f"{RUN_STEP}: not a training item of this run: "
+                               f"{', '.join(outside)}; nothing ran\n")
+        if len(items) > step_run.MAX_ITEMS:
+            return USAGE, "", (f"{RUN_STEP}: at most {step_run.MAX_ITEMS} items per call, got "
+                               f"{len(items)}; nothing ran\n")
+        items = items or [item for item in train if item in self.folders][:step_run.MAX_ITEMS]
+        try:
+            rows = step_run.run_step(self.parent.state, self._state(), step, self.folders, items)
+        except step_run.StepRunRefused as exc:
+            return USAGE, "", f"{RUN_STEP}: {exc}; nothing ran\n"
+        number = len(self.step_runs) + 1
+        lines = [f"{RUN_STEP}: run {number} of {step!r} alone on {len(rows)} training item(s) "
+                 f"(nothing else ran, nothing was scored); details in step_runs/{number}/"]
+        outcomes = []
+        for row in rows:
+            self.files.write(f"step_runs/{number}/{_folder_name(row['item'])}.json", _json(row))
+            outcome = ("unknown" if "unknown" in row else "error" if "error" in row else "ran")
+            outcomes.append({"id": row["item"], "outcome": outcome})
+            if outcome == "unknown":
+                lines.append(f"  {row['item']}: not run: what reached this place is not known: "
+                             + "; ".join(row["unknown"]))
+                continue
+            went = [f"{name} {where}" for name, where in sorted(row["sources"].items())
+                    if name not in row["absent"]]
+            lines.append(f"  {row['item']}: went in: {'; '.join(went) or 'nothing'}"
+                         + (f"; not there: {', '.join(row['absent'])}" if row["absent"] else ""))
+            if outcome == "error":
+                lines.append(f"    error: {_short(row['error'])}")
+                continue
+            for key, value in row["returned"].items():
+                for name, text in (value.items() if isinstance(value, dict) else [("", value)]):
+                    shown = text if isinstance(text, str) else json.dumps(text, default=str)
+                    lines.append(f"    {key}{' ' + name if name else ''}: {_short(shown)}")
+        summary = {"run": number, "step": step, "edits": list(self.edits), "items": outcomes}
+        self.files.write(f"step_runs/{number}/summary.json", _json(summary))
+        self.step_runs.append(summary)
+        return OK, "\n".join(lines) + "\n", ""
+
     def _submit(self, argv: list[str]) -> tuple[int, str, str]:
         if argv:
             return USAGE, "", f"{SUBMIT} takes no arguments\n"
@@ -606,6 +677,9 @@ propose nothing.
             for item, record in self.records.get(summary["try"], {}).items():
                 (target / f"{_folder_name(item)}.json").write_text(_json(record))
             kept.append(f"tries/{summary['try']}")
+        if self.step_runs:
+            (folder / "step_runs.json").write_text(_json(self.step_runs))
+            kept.append("step_runs.json")
         return kept
 
 
@@ -619,6 +693,12 @@ def _folder_name(item: Any) -> str:
     if safe in ("", ".", ".."):
         safe = f"_{hashlib.sha256(str(item).encode()).hexdigest()[:6]}"
     return safe
+
+
+def _short(text: str, limit: int = 400) -> str:
+    """One line of ``text`` for a command's reply, cut at ``limit`` with the cut said."""
+    text = " ".join(str(text).split())
+    return text if len(text) <= limit else f"{text[:limit]}… [cut: {len(text) - limit} more characters]"
 
 
 def _json(value: Any) -> str:

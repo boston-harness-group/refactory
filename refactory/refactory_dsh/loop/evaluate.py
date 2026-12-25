@@ -163,11 +163,19 @@ class _EvaluateMixin:
                 workdir.mkdir(parents=True, exist_ok=True)
                 task_module.make_manifest(workdir, train_ids=items)
 
-        result, measurements = self._settled_measure(
-            candidate, workdir, task_module.TRAIN, prepare, keep=("occasions",),
-            seed=seed, items=items, item_gate=item_gate, item_slots=item_slots,
-            stop_event=stop_event, gold_feedback=gold_feedback,
-        )
+        # A proposer that works in a workspace runs a step it adds on what reached the
+        # step's place in this run (`optim.step_run`): so this run keeps what every step
+        # read and wrote as it ran (`items.STEP_SNAPSHOTS`; the walker keeps them).
+        from refactory_dsh.items import watching_steps
+
+        watched = (tuple((candidate.state.get("graph") or {}).get("nodes") or ())
+                   if getattr(self.optimizer, "uses_tools", False) else ())
+        with watching_steps(workdir, watched):
+            result, measurements = self._settled_measure(
+                candidate, workdir, task_module.TRAIN, prepare, keep=("occasions",),
+                seed=seed, items=items, item_gate=item_gate, item_slots=item_slots,
+                stop_event=stop_event, gold_feedback=gold_feedback,
+            )
         if measurements.get("budget_stopped"):
             self._budget_stopped(candidate, task_module.TRAIN, result, measurements)
         nodes = node_count(candidate.state)

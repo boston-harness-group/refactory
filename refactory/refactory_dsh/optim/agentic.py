@@ -43,7 +43,7 @@ from typing import Any, Sequence
 from refactory_dsh.budgets import BudgetExhausted
 
 from .agentic_workspace import (
-    GRAPH_OP, REFERENCE, RESET, SUBMISSION, SUBMIT, TRY, Session, SubmissionError)
+    GRAPH_OP, REFERENCE, RESET, RUN_STEP, SUBMISSION, SUBMIT, TRY, Session, SubmissionError)
 from .base import Optimizer
 from .request.context import ProposalContext
 from .types import Candidate, Proposal
@@ -104,7 +104,9 @@ the workspace; work only there.
 5. Check that each step you add does what it claims: on every item of your tries, read
    what it wrote and check its claims against the files themselves, and check that the
    step after it uses it. A step whose output is false, or that nothing uses, is broken
-   even when the score holds: fix it or drop it.
+   even when the score holds: fix it or drop it. `bin/{run_step}` runs one code step you
+   added alone on training items, in seconds and without spending a try, and shows
+   what went into it and what it returned and wrote.
 6. Keep what works. Drop what does not, and try something else.
 
 ## Budgets
@@ -247,7 +249,8 @@ class AgenticOptimizer(Optimizer):
             client = client.with_cancellation(cancel)
         prompt = INSTRUCTIONS.format(
             task=str((ctx.strategy or {}).get("purpose") or DEFAULT_TASK),
-            mode=ctx.mode_name, reference=REFERENCE, graph_op=GRAPH_OP, try_=TRY, reset=RESET,
+            mode=ctx.mode_name, reference=REFERENCE, graph_op=GRAPH_OP, try_=TRY,
+            run_step=RUN_STEP, reset=RESET,
             submission=SUBMISSION, submit=SUBMIT, minutes=max(1, round(self.session_s / 60)),
             max_tries=self.max_tries, try_items=self.try_items)
         (folder / "prompt.md").write_text(prompt)
@@ -342,7 +345,8 @@ class AgenticOptimizer(Optimizer):
             ended = "wall" if _timed_out(error) else "failed"
         record.update(
             ended=ended, seconds=round(time.monotonic() - started, 1),
-            tries=len(session.tries), edits_applied=list(session.edits),
+            tries=len(session.tries), step_runs=len(session.step_runs),
+            edits_applied=list(session.edits),
             # The session's own tokens as its worker reported them, and when the run
             # could first count them toward its budget.
             tokens=used["tokens"], token_status=used["status"], tokens_counted=seen,

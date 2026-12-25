@@ -1,0 +1,276 @@
+"""Run one code step a change adds, alone, on what reached its place in the parent's run.
+
+The agentic proposer's workspace has a command for it (`agentic_workspace.RUN_STEP`): a
+step the session added is run on each named training item's files and facts as they
+were at the step's place in the parent's own train run, in the sandbox a real run uses
+(`snippet.execute`), with a real run's result rules (`snippet.checked_result`,
+`snippet.checked_verdict`). The rest of the pipeline does not run, and nothing is scored.
+
+**Where the inputs come from.** A train run under a proposer that works in a workspace
+keeps what every step read and wrote on each item as it ran (`items.STEP_SNAPSHOTS`,
+kept by the walker; `Loop._evaluate` asks for them): ``before/`` the step's declared
+reads and the facts it reads, ``after/`` its declared writes and the facts it produced.
+The item's folder itself holds each file only as the run left it, which a later step
+may have rewritten, and keeps no facts of the item. So each file or fact the added step
+reads is taken, in this order (`state_at`):
+
+1. from the nearest step before it, along the one way into its place: what that step
+   left (it writes the name) or what it found (it reads the name and does not write it);
+2. from the item's folder as the run left it, when no later step of the pass writes the
+   file; for a fact, from the one earlier step that produces it;
+3. from what the one step right after its place found, when that step reads the name
+   and everything it gets comes through this place.
+
+Anything else is **unknown** for that item, and said so with the reason: a name made by
+another step the session added (the parent's run has none), a file a later step
+rewrites with no copy kept from this place, a fact no snapshot holds, an item whose run
+never reached the place or kept no snapshots (a run on the spine, a run made before
+they were kept). A later file is never used in its place.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+from typing import Any, Mapping, Sequence
+
+#: The most items one call runs the step on.
+MAX_ITEMS = 8
+
+
+class StepRunRefused(ValueError):
+    """The step cannot be run here at all; the message says why."""
+
+
+class Unknown(Exception):
+    """What reached the step's place cannot be known for an item; the message says why."""
+
+
+def _sources(graph: Any, node_id: str, body: set[str]) -> list[str]:
+    """The steps of the pass that hand on to ``node_id``: its in-edges, and a fork that
+    names it."""
+    found = {edge.source for edge in graph.in_edges(node_id)}
+    found |= {other.id for other in graph.nodes.values()
+              if other.kind == "fork" and node_id in other.targets}
+    return sorted(found & body)
+
+
+def _targets(graph: Any, node_id: str, body: set[str]) -> list[str]:
+    node = graph.nodes[node_id]
+    found = {edge.target for edge in graph.out_edges(node_id)}
+    found |= set(node.targets if node.kind == "fork" else ())
+    return sorted(found & body)
+
+
+def _all(graph: Any, node_id: str, body: set[str], step: Any) -> set[str]:
+    """Every step reached from ``node_id`` by ``step`` (`_sources` or `_targets`)."""
+    seen: set[str] = set()
+    stack = list(step(graph, node_id, body))
+    while stack:
+        current = stack.pop()
+        if current not in seen:
+            seen.add(current)
+            stack.extend(step(graph, current, body))
+    return seen
+
+
+def _snapshot(folder: Path, node_id: str) -> Path | None:
+    from .trial_audit import _snapshot as whole
+
+    return whole(node_id, folder)
+
+
+def _held(snapshot: Path, side: str, name: str, fact: bool) -> tuple[bool, Any]:
+    """Whether a snapshot's ``side`` holds ``name``, and the fact's value or the file's path."""
+    if not fact:
+        return (snapshot / side / name).exists(), snapshot / side / name
+    try:
+        facts = json.loads((snapshot / f"{side}_facts.json").read_text())
+    except (OSError, ValueError):
+        facts = {}
+    facts = facts if isinstance(facts, dict) else {}
+    return name in facts, facts.get(name)
+
+
+def reached(graph: Any, parent_ids: set[str], body: set[str], step: str, folder: Path) -> bool:
+    """Whether the parent's run of the item in ``folder`` got to ``step``'s place and
+    kept what its steps did: the pass starts there, or a parent step right before it
+    (other added steps looked through) left a snapshot."""
+    seen, stack = {step}, [step]
+    while stack:
+        sources = _sources(graph, stack.pop(), body)
+        if not sources:
+            return True
+        for source in sources:
+            if source in seen:
+                continue
+            seen.add(source)
+            if source not in parent_ids:
+                stack.append(source)
+            elif _snapshot(folder, source) is not None:
+                return True
+    return False
+
+
+def state_at(graph: Any, parent_ids: set[str], body: set[str], step: str, folder: Path,
+             name: str, *, fact: bool = False) -> tuple[bool, Any, str]:
+    """The file or fact ``name`` as it was at ``step``'s place in the parent's run of
+    the item in ``folder``: ``(present, the fact's value or the file's path, where it
+    was taken from)``. Raises `Unknown` when the run does not say (module docstring)."""
+    nodes = graph.nodes
+    what = "fact" if fact else "file"
+
+    def makes(node_id: str) -> bool:
+        return name in (nodes[node_id].produces if fact else nodes[node_id].writes)
+
+    def takes(node_id: str) -> bool:
+        return name in (nodes[node_id].inputs if fact else nodes[node_id].reads)
+
+    before = _all(graph, step, body, _sources) - {step}
+    new = sorted(n for n in before if n not in parent_ids and makes(n))
+    if new:
+        raise Unknown(f"the {what} {name!r} is made by {new[0]!r}, a step this session "
+                      "added, and the parent's run has no such step")
+    # Back along the one way in: each step there ran right before this place.
+    at, seen = step, {step}
+    while True:
+        sources = _sources(graph, at, body)
+        if len(sources) != 1 or sources[0] in seen:
+            break
+        at = sources[0]
+        seen.add(at)
+        if at not in parent_ids:
+            continue  # an added step that does not make it: what reached it reaches here
+        snapshot = _snapshot(folder, at)
+        if snapshot is None:
+            break
+        if makes(at):
+            return (*_held(snapshot, "after", name, fact), f"as {at!r} left it")
+        if takes(at):
+            return (*_held(snapshot, "before", name, fact), f"as {at!r} found it")
+    later = sorted(n for n in _all(graph, step, body, _targets) - {step}
+                   if n in parent_ids and makes(n))
+    if not later and not fact:
+        return (folder / name).exists(), folder / name, "as the parent's run left it"
+    if not later:
+        makers = sorted(n for n in before if n in parent_ids and makes(n))
+        snapshot = _snapshot(folder, makers[0]) if len(makers) == 1 else None
+        if snapshot is not None:
+            return (*_held(snapshot, "after", name, fact), f"as {makers[0]!r} left it")
+        raise Unknown(f"the fact {name!r}: the parent's run kept no record of it for this "
+                      "item at this place")
+    after = _targets(graph, step, body)
+    if (len(after) == 1 and after[0] in parent_ids and takes(after[0])
+            and _sources(graph, after[0], body) == [step]):
+        snapshot = _snapshot(folder, after[0])
+        if snapshot is not None:
+            return (*_held(snapshot, "before", name, fact),
+                    f"as {after[0]!r}, the step after this place, found it")
+    raise Unknown(f"the {what} {name!r} is written later in the pass by "
+                  f"{', '.join(repr(n) for n in later)}, and the parent's run kept no copy "
+                  "of it from this place")
+
+
+def inputs_at(graph: Any, parent_ids: set[str], body: set[str], step: str, folder: Path
+              ) -> dict[str, Any]:
+    """What ``step``'s code would get on the item in ``folder`` (``inp``: ``files`` and
+    ``facts``, as `snippet._input` builds them), with where each was taken from
+    (``sources``) and the names that were not there (``absent``); or ``unknown``, the
+    reasons its place's state cannot be known for the item."""
+    node = graph.nodes[step]
+    if not reached(graph, parent_ids, body, step, folder):
+        return {"unknown": ["the parent's run of this item did not get to this place, or "
+                            "kept no record of what its steps read and wrote"]}
+    inp: dict[str, dict[str, Any]] = {"files": {}, "facts": {}}
+    sources: dict[str, str] = {}
+    absent: list[str] = []
+    unknown: list[str] = []
+    for name, fact in [*((n, False) for n in node.reads), *((n, True) for n in node.inputs)]:
+        try:
+            present, value, where = state_at(graph, parent_ids, body, step, folder, name,
+                                             fact=fact)
+        except Unknown as exc:
+            unknown.append(str(exc))
+            continue
+        sources[name] = where
+        if not present:
+            absent.append(name)
+        elif fact:
+            inp["facts"][name] = value
+        else:
+            try:  # a file that is not text is not handed to code, as in a run
+                inp["files"][name] = Path(value).read_text()
+            except (UnicodeDecodeError, IsADirectoryError):
+                sources[name] = f"{where} (not text: not handed to the code, as in a run)"
+            except OSError:
+                absent.append(name)
+    if unknown:
+        return {"unknown": unknown}
+    return {"inp": inp, "sources": sources, "absent": absent}
+
+
+def run_step(parent_state: Mapping[str, Any], state: Mapping[str, Any], step: str,
+             folders: Mapping[str, Path], items: Sequence[str],
+             sandbox: tuple[bool, str] | None = None) -> list[dict[str, Any]]:
+    """Run the added code step ``step`` of ``state`` on each of ``items`` (``folders``:
+    item id to its folder in the parent's train run): per item ``{"item", "inputs",
+    "sources", "absent"}`` and ``returned`` (an op's ``facts`` and ``files``, a gate's
+    ``verdict`` and ``reason``) or ``error``; or ``{"item", "unknown": [reasons]}``.
+    Raises `StepRunRefused` when the step is not one this runs (module docstring)."""
+    from refactory_dsh import snippet
+    from refactory_dsh.nn.graph import Graph
+
+    graph = Graph.from_state(dict(state.get("graph") or {}))
+    parent_ids = set(((parent_state.get("graph") or {}).get("nodes") or {}))
+    added = sorted(n for n in graph.nodes if n not in parent_ids)
+    node = graph.nodes.get(step)
+    if node is None or step in parent_ids:
+        raise StepRunRefused(
+            f"{step!r} is not a step your edits added"
+            + (f"; they added: {', '.join(added)}" if added else "; they added none"))
+    if not snippet.is_code_node(node):
+        raise StepRunRefused(f"{step!r} is {'an agent step' if node.kind == 'agent' else f'a {node.kind} step'}, "
+                             "and this command runs code steps and code gates only; a try "
+                             "runs the others")
+    if node.sealed_script:
+        raise StepRunRefused(f"{step!r} is a sealed script step, which this command does not "
+                             "run; a try runs it")
+    body = next((graph.data_body(data.id) for data in graph.nodes.values()
+                 if data.kind == "data" and step in graph.data_body(data.id)), None)
+    if body is None:
+        raise StepRunRefused(f"{step!r} does not run once per item (it is outside the "
+                             "pipeline's per-item pass), and this command runs a step on "
+                             "items")
+    ok, why = sandbox if sandbox is not None else snippet.available()
+    if not ok:
+        raise StepRunRefused(f"this machine has no sandbox for code steps ({why})")
+    values = {name: (entry or {}).get("value") for name, entry in (state.get("knobs") or {}).items()}
+    spec = snippet.spec(node, [e.condition for e in graph.out_edges(step)], values)
+    results = []
+    for item in items:
+        folder = folders.get(item)
+        if folder is None or not Path(folder).is_dir():
+            results.append({"item": item, "unknown": ["the parent's run kept no folder of "
+                                                      "this item"]})
+            continue
+        found = inputs_at(graph, parent_ids, body, step, Path(folder))
+        if "unknown" in found:
+            results.append({"item": item, **found})
+            continue
+        row = {"item": item, "inputs": found["inp"], "sources": found["sources"],
+               "absent": found["absent"]}
+        try:
+            result = snippet.execute(spec["code"], found["inp"],
+                                     hide=(str(folder), os.getcwd()))
+            if node.kind == "gate":
+                verdict, reason = snippet.checked_verdict(step, result, spec)
+                row["returned"] = {"verdict": verdict, "reason": reason}
+            else:
+                result = snippet._renamed_result(result, spec.get("renames") or {})  # noqa: SLF001
+                facts, files = snippet.checked_result(step, result, node.writes, node.produces)
+                row["returned"] = {"facts": facts, "files": files}
+        except Exception as exc:  # noqa: BLE001 - what the step did on this item, as it is
+            row["error"] = f"{type(exc).__name__}: {exc}"[:3000]
+        results.append(row)
+    return results
