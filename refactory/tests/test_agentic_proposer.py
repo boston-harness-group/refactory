@@ -24,6 +24,7 @@ from refactory_dsh.loop import Loop, LoopConfig, LoopError
 from refactory_dsh.loop.workbench import TryRefused, Workbench
 from refactory_dsh.optim import AgenticOptimizer, AutoresearchOptimizer, Candidate
 from refactory_dsh.optim import agentic
+from refactory_dsh.optim.repair import REPAIR_CALLS_PER_EPOCH, REPAIR_CALLS_PER_PROPOSAL
 from refactory_dsh.optim.agentic_workspace import (
     BUDGET, EDITS, FAILED, GRAPH_OP, OK, REFUSED, RESET, SUBMISSION, SUBMIT, TRY, USAGE, Session)
 
@@ -737,10 +738,10 @@ def test_a_refused_submission_is_fixed_inside_the_session(tmp_path):
     assert "bin/refactory-submit" in model.sessions[0]["prompt"]
 
 
-def test_a_submission_that_ends_refused_is_one_session_and_no_proposal(tmp_path):
-    """A submission the run's checks refuse ends the round with that reason: one session
-    (the loop would have asked three more times), no candidate, and the record says the
-    submitted edits were not the applied ones."""
+def test_a_submission_the_last_check_refuses_goes_to_the_loop_and_back_to_the_proposer(tmp_path):
+    """A submission the session's own last check refuses is handed to the loop as it is:
+    the loop refuses it and records it as any proposal, and, the refusal being one a
+    repair may fix, sends it back to the proposer: a reopened session, at most twice."""
     def leaves_it(shell: Shell) -> str:
         assert shell.run(GRAPH_OP, MODE, "set_knob", "--args", json.dumps(FIX)).returncode == OK
         (shell.cwd / SUBMISSION).write_text(json.dumps(UNKNOWN))
@@ -748,12 +749,17 @@ def test_a_submission_that_ends_refused_is_one_session_and_no_proposal(tmp_path)
 
     loop, model = _loop(tmp_path, leaves_it, attempts=3)
     _session_ok(model)
-    assert len(model.sessions) == 1 and len(loop.population) == 1
-    (session,) = _journal(loop, "agentic_session")
-    assert session["outcome"] == "none" and session["submitted_is_applied"] is False
-    assert session["reason"].startswith("the session ended and its submission was refused: E-op")
-    assert session["refused"] and "no_such_operator" in session["refused"][0]
-    assert loop.optimizer.proposal_failures == [f"SessionFailed: {session['reason']}"]
+    assert len(model.sessions) == 1 + REPAIR_CALLS_PER_PROPOSAL and len(loop.population) == 1
+    first, again, _last = _journal(loop, "agentic_session")
+    assert first["outcome"] == "proposal" and first["submitted_is_applied"] is False
+    assert first["refused"] and "no_such_operator" in first["refused"][0]
+    assert first["reason"] == ("the session ended and the session's last check refused its "
+                               "submission; it goes to the loop as it is")
+    assert again["reopened"]["edits"] == UNKNOWN["edits"] and again["reopened"]["applied"] is False
+    assert again["reopened"]["reasons"][0].startswith("E-op")
+    assert loop.optimizer.proposal_failures == []
+    (rejection,) = loop.rejections
+    assert rejection.edit == UNKNOWN["edits"][0] and rejection.reasons[0].startswith("E-op")
 
 
 def test_a_submission_refused_at_the_sessions_end_is_in_the_next_sessions_facts(tmp_path):
@@ -768,29 +774,112 @@ def test_a_submission_refused_at_the_sessions_end_is_in_the_next_sessions_facts(
 
     loop, model = _loop(tmp_path, leaves_it, epochs=2)
     _session_ok(model)
-    assert len(model.sessions) == 2
     assert facts[0] == {"candidates": [], "refusals": []}
-    (listed,) = facts[1]["refusals"]
+    (listed,) = facts[1]["refusals"]  # the next session is the one reopened on it
     assert listed["edit"] == UNKNOWN["edits"][0]
     assert listed["reasons"][0].startswith("E-op") and "no_such_operator" in listed["reasons"][0]
     assert [r.edit for r in loop.rejections] == [UNKNOWN["edits"][0]] * 2
-    assert [r.rationale for r in loop.rejections] == ["scripted"] * 2
     assert len(_journal(loop, "rejection")) == 2
 
 
-def test_a_proposal_the_loop_refuses_later_does_not_start_another_session(tmp_path, monkeypatch):
-    """A check only the loop makes after the session (here the smoke check) refuses the
-    proposal: it is recorded as refused, and the round has no second session."""
+FIX3 = {"name": "solve__system_prompt", "patch": [{"kind": "append", "content": " fix:c3"}]}
+
+
+def _submits(fix: dict[str, Any]) -> Script:
+    """A scripted agent that submits one knob edit, written straight to the file."""
+    def run(shell: Shell) -> str:
+        (shell.cwd / SUBMISSION).write_text(json.dumps(
+            {"edits": [{"op": "set_knob", **fix}], "rationale": "scripted"}))
+        return "submitted"
+    return run
+
+
+def _smoke_refuses(monkeypatch, loop: Loop, reason: str, when: str = "fix:c2") -> None:
+    """The loop's smoke check, a check only the loop makes and only after a session,
+    refuses every candidate whose solve prompt holds ``when``."""
+    monkeypatch.setattr(type(loop), "_smoke_check", lambda self, parent, candidate, **_: (
+        [reason] if when in candidate.state["knobs"]["solve__system_prompt"]["value"]
+        else candidate))
+
+
+def test_a_change_refused_after_its_session_goes_back_to_the_proposer(tmp_path, monkeypatch):
+    """The loop refuses the session's change after the session ended, for a reason a
+    repair may fix: the proposer gets a reopened session, shorter than the first, in a
+    fresh workspace with its own edits applied and the exact reasons; the change it
+    submits there is checked as any proposal and becomes the candidate."""
+    seen: dict[str, Any] = {}
+
+    def fixes(shell: Shell) -> str:
+        seen["edits"], seen["refused"] = shell.json(EDITS), shell.json("refused.json")
+        seen["view"] = (shell.cwd / "pipeline/state.json").read_text()
+        assert shell.run(RESET).returncode == OK
+        assert shell.run(GRAPH_OP, MODE, "set_knob", "--args", json.dumps(FIX3)).returncode == OK
+        shell.submit()
+        return "fixed"
+
     _sealable()
-    loop, model = _loop(tmp_path, _fix_try_submit, run=False, attempts=3)
+    loop, model = _loop(tmp_path, _turns(_submits(FIX), fixes), run=False, attempts=3,
+                        options={"session_s": 600, "max_tries": 6})
+    _smoke_refuses(monkeypatch, loop, "E-smoke: scripted refusal")
+    with _patch_mode(Combo):
+        loop.run()
+    _session_ok(model)
+    assert len(model.sessions) == 2 and len(loop.population) == 2
+    assert seen["edits"] == [{"op": "set_knob", **FIX}] and "fix:c2" in seen["view"]
+    assert seen["refused"]["edits"] == seen["edits"] and seen["refused"]["rationale"] == "scripted"
+    assert seen["refused"]["reasons"] == ["E-smoke: scripted refusal"]
+    asked = model.sessions[1]["prompt"]
+    assert "## Where this session starts" in asked and "- E-smoke: scripted refusal\n" in asked
+    assert f"Its edits are applied here (`{EDITS}`)" in asked
+    assert "has 5 minutes of working time" in asked and "You have 3 tries" in asked
+    assert "## Where this session starts" not in model.sessions[0]["prompt"]
+    first, again = _journal(loop, "agentic_session")
+    assert "reopened" not in first and first["budgets"]["session_s"] == 600
+    assert again["reopened"] == {"edits": seen["edits"], "applied": True,
+                                 "reasons": ["E-smoke: scripted refusal"]}
+    assert again["budgets"]["session_s"] == 300 and again["budgets"]["max_tries"] == 3
+    assert again["outcome"] == "proposal" and again["session"] != first["session"]
+    (rejection,) = loop.rejections
+    assert rejection.reasons == ["E-smoke: scripted refusal"]
+    assert rejection.repaired == loop.population[1].id
+    assert "fix:c3" in loop.population[1].state["knobs"]["solve__system_prompt"]["value"]
+    assert _journal(loop, "repair_calls")[-1]["calls"] == 1
+
+
+def test_a_reopened_session_is_bounded_per_proposal_and_per_epoch(tmp_path, monkeypatch):
+    """A proposer that hands the same refused change back is reopened twice for it, and
+    three times in an epoch over all its proposals: the existing repair limits."""
+    _sealable()
+    loop, model = _loop(tmp_path, _submits(FIX), run=False, attempts=3)
+    _smoke_refuses(monkeypatch, loop, "E-smoke: scripted refusal")
+    with _patch_mode(Combo):
+        loop.run()
+    _session_ok(model)
+    assert len(model.sessions) == 1 + REPAIR_CALLS_PER_PROPOSAL and len(loop.population) == 1
+    assert [bool(s.get("reopened")) for s in _journal(loop, "agentic_session")] == [False, True, True]
+    assert loop.optimizer.repairs_used(loop.epoch) == REPAIR_CALLS_PER_PROPOSAL
+    # The epoch's bound: with its calls spent, a refused change is not sent back.
+    loop.optimizer.__dict__["_repair_calls"][loop.epoch] = REPAIR_CALLS_PER_EPOCH
+    before = len(model.sessions)
+    refused = optim.Proposal(edits=({"op": "set_knob", **FIX},), parent=loop.population[0].id)
+    assert loop.optimizer.repair_refused(
+        loop._repair_context(), refused, ["E-smoke: scripted refusal"], loop.population[0],
+        lambda fixed: ["E-smoke: scripted refusal"]) is None
+    assert len(model.sessions) == before
+
+
+def test_a_refusal_no_repair_may_fix_does_not_reopen_the_session(tmp_path, monkeypatch):
+    """Only a refusal about mechanics goes back (`repair.repairable`): one about the
+    idea is recorded, and the round has no second session."""
+    _sealable()
+    loop, model = _loop(tmp_path, _submits(FIX), run=False, attempts=3)
     assert loop.optimizer.asks_again is False and loop.optimizer.k == 1
-    monkeypatch.setattr(type(loop), "_smoke_check",
-                        lambda self, parent, candidate, **_: ["E-smoke: scripted refusal"])
+    _smoke_refuses(monkeypatch, loop, "E-integrity: scripted refusal")
     with _patch_mode(Combo):
         loop.run()
     _session_ok(model)
     assert len(model.sessions) == 1 and len(loop.population) == 1
-    assert [r.reasons for r in loop.rejections] == [["E-smoke: scripted refusal"]]
+    assert [r.reasons for r in loop.rejections] == [["E-integrity: scripted refusal"]]
 
 
 def test_setting_a_knob_again_replaces_the_sessions_earlier_edit_of_it(tmp_path):
@@ -1093,9 +1182,12 @@ def test_an_unread_step_is_refused_in_the_session_as_autoresearch_is_refused(tmp
 
     loop, model = _loop(tmp_path / "agentic", submits_it)
     _session_ok(model)
-    assert len(model.sessions) == 1 and len(loop.population) == 1
+    assert len(loop.population) == 1
+    # Handed to the loop as submitted and refused there with the same reasons; they are
+    # not ones a repair may fix, so the session is not reopened.
     (session,) = _journal(loop, "agentic_session")
-    assert session["outcome"] == "none" and session["refused"] == expected
+    assert session["outcome"] == "proposal" and session["refused"] == expected
+    assert len(model.sessions) == 1
     assert [r.reasons for r in loop.rejections] == [expected]
     assert [r.edit for r in loop.rejections] == [UNREAD_EDIT]
 

@@ -23,6 +23,8 @@ commands the agent runs in it, and reads the change it submits:
     step_runs/<n>/       each run of one added step alone: summary.json, and per item
                          what went in, what the step returned and wrote, or its error
     submission.json      written by the agent: the change it proposes
+    refused.json         in a reopened session only: the refused change it starts from
+                         (its edits, what its proposer said) and the run's reasons
     bin/                 refactory-graph-op, refactory-try, refactory-run-step,
                          refactory-reset, refactory-submit
 
@@ -85,6 +87,8 @@ SUBMIT = "refactory-submit"
 #: The file the agent writes its change to, and the edits applied so far.
 SUBMISSION = "submission.json"
 EDITS = "edits.json"
+#: In a reopened session: the refused change it starts from, and why it was refused.
+REFUSED_CHANGE = "refused.json"
 #: The file that holds the edit language, in the one-call request's own lines.
 REFERENCE = "reference.md"
 
@@ -246,6 +250,22 @@ class Session:
     @property
     def files(self) -> "_Beneath":
         return _Beneath(self.path)
+
+    def reopen(self, refused: Proposal, reasons: Sequence[str]) -> bool:
+        """Start from a change the run refused: write it and its reasons to `REFUSED_CHANGE`,
+        and apply its edits when the run's own checks let them be applied (else the
+        pipeline stays the parent's). Whether they were applied."""
+        edits = [dict(edit) for edit in refused.steps]
+        self.files.write(REFUSED_CHANGE, _json({
+            "edits": edits, "reasons": [str(reason) for reason in reasons],
+            "rationale": refused.rationale, "prediction": refused.prediction,
+            "addresses": refused.addresses, "flow_change": refused.flow_change}))
+        outcome = self.bench.check(edits, self.parent)
+        if isinstance(outcome, list):
+            return False
+        self.edits, self.candidate = edits, outcome
+        self._write_pipeline()
+        return True
 
     # ── the session's clocks ───────────────────────────────────────────────
     def overall_s(self) -> float:

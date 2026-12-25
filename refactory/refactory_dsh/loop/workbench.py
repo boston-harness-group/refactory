@@ -204,16 +204,6 @@ class Workbench:
         return json.loads(json.dumps({"candidates": candidates, "refusals": refusals},
                                      default=str))
 
-    def refuse(self, proposal: Proposal, reasons: Sequence[str]) -> None:
-        """Record a proposal the run's checks refused when its session ended, among the
-        run's rejections, as a refusal `Loop.install` makes is: the round's journal and
-        counts take it from there, and later sessions' facts show it."""
-        from refactory_dsh.optim import Rejection
-
-        self._loop.rejections.append(Rejection(
-            attempt=1, edit=proposal.edit, reasons=[str(reason) for reason in reasons],
-            rationale=proposal.rationale))
-
     # ── where a session is kept, and the run's record of it ────────────────
     def session_dir(self) -> Path:
         """A new folder under the run for one session: ``proposer/sessions/<n>``."""

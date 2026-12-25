@@ -31,6 +31,14 @@ A session that ends with edits applied and no submission that can be read gets o
 last turn (`LAST_TURN`, `LAST_TURN_S`) to submit or to withdraw. No try runs in it, and
 nothing is ever submitted for it.
 
+A change the run refuses after its session goes back to the same proposer (`repair`):
+a refusal a repair may fix (`repair.repairable`) reopens a shorter session in a fresh
+workspace with the refused edits applied and the exact reasons, within the repair
+limits every proposer has (`Optimizer.repair_refused`: `repair.REPAIR_CALLS_PER_PROPOSAL`
+per proposal, `repair.REPAIR_CALLS_PER_EPOCH` per epoch). A submission the session's own
+last check refuses is handed to the loop as it is, so it is refused, recorded and sent
+back the same way. A fresh proposal is still asked once per round (``asks_again``).
+
 Nothing falls back silently. A session that fails, submits nothing, or submits a file
 that cannot be read yields no proposal and raises `SessionFailed` with the reason (the
 loop records a failed proposal round); a budget that ended a session is named in the
@@ -50,7 +58,7 @@ from typing import Any, Sequence
 from refactory_dsh.budgets import BudgetExhausted
 
 from .agentic_workspace import (
-    EDITS, GRAPH_OP, REFERENCE, RESET, RUN_STEP, SUBMISSION, SUBMIT, TRY, Session,
+    EDITS, GRAPH_OP, REFERENCE, REFUSED_CHANGE, RESET, RUN_STEP, SUBMISSION, SUBMIT, TRY, Session,
     SubmissionError)
 from .base import Optimizer
 from .request.context import ProposalContext
@@ -90,7 +98,7 @@ INSTRUCTIONS = """# Improve a pipeline
 ## Your task
 
 {task}
-
+{start}
 ## Where you are
 
 Your working directory is a workspace made for this session. It holds one pipeline
@@ -134,6 +142,23 @@ with one short line saying what you submitted.
 """
 
 
+#: A reopened session's share of a session's working time and tries (`repair`).
+REOPENED_SHARE = 0.5
+
+#: Where a reopened session starts, in its instructions after its task.
+REOPENED = """
+## Where this session starts
+
+A change to this pipeline was refused after the session that proposed it had ended.
+{applied} `{refused}` holds its edits, what its proposer said of it, and the reasons.
+The reasons, exactly as the run gave them:
+
+{reasons}
+
+Fix the change so that these reasons no longer hold, keeping what it is for, and submit
+the fixed change. If it cannot be fixed, submit nothing and say so in one line.
+"""
+
 #: The most working time of a session's last turn, in seconds (never more than its own).
 LAST_TURN_S = 300.0
 
@@ -167,8 +192,8 @@ class AgenticOptimizer(Optimizer):
     name = "agentic"
     uses_model = True
     uses_tools = True
-    #: One session per proposal round: a refused submission is fixed inside the session,
-    #: and one that ends refused yields no proposal (``Loop.install`` does not ask again).
+    #: One session per proposal round: ``Loop.install`` does not ask for another proposal.
+    #: A refused one goes back to a reopened session through `repair`.
     asks_again = False
     accepted_options = ("session_s", "max_tries", "try_items")
 
@@ -190,6 +215,8 @@ class AgenticOptimizer(Optimizer):
         self.try_items = int(try_items)
         #: The last session's record (`SESSION_EVENT`), for a caller that reads it.
         self.last_session: dict[str, Any] = {}
+        #: The request context of the last session on each parent, for a reopened one.
+        self._contexts: dict[str, ProposalContext] = {}
 
     def bind_model(self, model: Any, *, workdir: Any = None) -> None:
         """The run's optimizer route, with tools: the session is an agent's."""
@@ -236,14 +263,41 @@ class AgenticOptimizer(Optimizer):
         if not parents:
             return []
         parent = next((p for p in parents if p.id == ctx.parent), parents[0])
+        self._contexts[parent.id] = ctx
+        return [self._run(ctx, parent)]
+
+    def repair(self, ctx: ProposalContext, proposal: Proposal, reasons: Sequence[str],
+               parent: Candidate) -> Proposal | None:
+        """A refused change goes back to the proposer: a reopened session, shorter than a
+        first one (`REOPENED_SHARE` of its working time and tries), in a fresh workspace
+        with the refused edits applied and the exact ``reasons``; the change it submits,
+        or ``None`` when it submits none (recorded in its session record). The caller
+        bounds how often (`Optimizer.repair_refused`) and validates the fix as a proposal."""
+        if self.workbench is None:
+            return None
+        try:
+            return self._run(self._contexts.get(parent.id, ctx), parent,
+                             reopened=(proposal, [str(reason) for reason in reasons]))
+        except SessionFailed:
+            return None
+
+    def _run(self, ctx: ProposalContext, parent: Candidate,
+             reopened: tuple[Proposal, list[str]] | None = None) -> Proposal:
+        """One session against ``parent`` (reopened on a refused change, or a first one),
+        journaled and recorded however it ends; the change it submits."""
+        bench = self.workbench
         folder = bench.session_dir()
+        share = REOPENED_SHARE if reopened is not None else 1.0
+        budgets = {"session_s": self.session_s * share,
+                   "max_tries": max(1, int(self.max_tries * share)),
+                   "try_items": self.try_items}
         record: dict[str, Any] = {
             "session": bench.relative(folder), "parent": parent.id, "outcome": "none",
-            "budgets": {"session_s": self.session_s, "max_tries": self.max_tries,
-                        "try_items": self.try_items}}
-        proposal: Proposal | None = None
+            "budgets": budgets,
+            **({"reopened": {"edits": reopened[0].steps, "reasons": reopened[1]}}
+               if reopened is not None else {})}
         try:
-            proposal = self._session(ctx, parent, folder, record)
+            return self._session(ctx, parent, folder, record, reopened)
         except SessionFailed as exc:
             record["reason"] = str(exc)
             raise
@@ -257,10 +311,10 @@ class AgenticOptimizer(Optimizer):
             bench.journal(SESSION_EVENT, **record)
             self.record_call(kind=SESSION_EVENT, epoch=ctx.epoch, generation=ctx.generation,
                              **record)
-        return [proposal]
 
     def _session(self, ctx: ProposalContext, parent: Candidate, folder: Path,
-                 record: dict[str, Any]) -> Proposal:
+                 record: dict[str, Any],
+                 reopened: tuple[Proposal, list[str]] | None = None) -> Proposal:
         from refactory_dsh import workspace as workspaces
 
         try:
@@ -271,19 +325,12 @@ class AgenticOptimizer(Optimizer):
         route = client.route() if callable(getattr(client, "route", None)) else {}
         context = client.context() if callable(getattr(client, "context", None)) else {}
         runtime_root = (context or {}).get("runtime_root")
-        prompt = INSTRUCTIONS.format(
-            task=str((ctx.strategy or {}).get("purpose") or DEFAULT_TASK),
-            mode=ctx.mode_name, reference=REFERENCE, graph_op=GRAPH_OP, try_=TRY,
-            run_step=RUN_STEP, reset=RESET,
-            submission=SUBMISSION, submit=SUBMIT, minutes=max(1, round(self.session_s / 60)),
-            max_tries=self.max_tries, try_items=self.try_items)
-        (folder / "prompt.md").write_text(prompt)
         try:
             with workspaces.dispatched(
                     folder, NODE, "scratch", route=route, tools=tools,
                     runtime_root=Path(runtime_root) if runtime_root else None) as place:
                 try:
-                    return self._work(ctx, parent, folder, record, place, client, prompt)
+                    return self._work(ctx, parent, folder, record, place, client, reopened)
                 finally:
                     if not record.get("left_running"):
                         # What the run keeps is in ``folder``; the workspace itself goes.
@@ -373,23 +420,46 @@ class AgenticOptimizer(Optimizer):
                 "spent": spent, "alive": worker.is_alive()}
 
     def _work(self, ctx: ProposalContext, parent: Candidate, folder: Path,
-              record: dict[str, Any], place: Any, client: Any, prompt: str) -> Proposal:
-        """The session in its prepared workspace ``place``: fill it, run the agent while
-        answering its commands, keep what the run keeps, and read the submission."""
+              record: dict[str, Any], place: Any, client: Any,
+              reopened: tuple[Proposal, list[str]] | None = None) -> Proposal:
+        """The session in its prepared workspace ``place``: fill it (with the refused
+        change applied, for a reopened one), run the agent while answering its commands,
+        keep what the run keeps, and read the submission."""
+        think_s, max_tries = record["budgets"]["session_s"], record["budgets"]["max_tries"]
         session = Session(
             place.path, bench=self.workbench, parent=parent, mode_id=ctx.mode_name,
             catalogue=list(ctx.catalogue), reference=ctx.workspace_reference(),
             protected=tuple(ctx.protected),
             graders=tuple(ctx.graders), frozen=tuple(ctx.frozen),
-            max_tries=self.max_tries, try_items=self.try_items,
-            think_s=self.session_s, grace_s=GRACE_S)
+            max_tries=max_tries, try_items=self.try_items,
+            think_s=think_s, grace_s=GRACE_S)
         session.build()
+        start = ""
+        if reopened is not None:
+            # The refused change, applied when the run's own checks let it be: the
+            # pipeline the session starts from; the reasons, as the run gave them.
+            refused_change, reasons = reopened
+            applied = session.reopen(refused_change, reasons)
+            record["reopened"]["applied"] = applied
+            start = REOPENED.format(
+                applied=(f"Its edits are applied here (`{EDITS}`), so `pipeline/` shows the "
+                         "changed pipeline." if applied else
+                         "Its edits could not be applied here, so `pipeline/` shows the "
+                         "parent."),
+                refused=REFUSED_CHANGE, reasons="\n".join(f"- {reason}" for reason in reasons))
+        prompt = INSTRUCTIONS.format(
+            task=str((ctx.strategy or {}).get("purpose") or DEFAULT_TASK), start=start,
+            mode=ctx.mode_name, reference=REFERENCE, graph_op=GRAPH_OP, try_=TRY,
+            run_step=RUN_STEP, reset=RESET,
+            submission=SUBMISSION, submit=SUBMIT, minutes=max(1, round(think_s / 60)),
+            max_tries=max_tries, try_items=self.try_items)
+        (folder / "prompt.md").write_text(prompt)
         record["sandbox"] = place.describe()["sandbox"]
         record["budgets"]["wall_s"] = round(session.overall_s(), 1)
         tokens: dict[str, Any] = {"used": {"tokens": None, "status": "unavailable"},
                                   "seen": "never: its worker reported none"}
         started = time.monotonic()
-        turn = self._turn(session, place, client, prompt, folder, self.session_s, tokens)
+        turn = self._turn(session, place, client, prompt, folder, think_s, tokens)
         ended, error, spent = turn["ended"], turn["error"], turn["spent"]
         waited = session.waited
         last: dict[str, Any] | None = None
@@ -403,11 +473,11 @@ class AgenticOptimizer(Optimizer):
                 asked = LAST_TURN.format(
                     mode=ctx.mode_name, count=len(session.edits), edits=EDITS, why=exc,
                     how="its working time ended" if ended == "wall" else "it ended",
-                    minutes=max(1, round(min(self.session_s, LAST_TURN_S) / 60)),
+                    minutes=max(1, round(min(think_s, LAST_TURN_S) / 60)),
                     submission=SUBMISSION, submit=SUBMIT)
                 (folder / "last_turn_prompt.md").write_text(asked)
                 last = self._turn(session, place, client, asked, folder,
-                                  min(self.session_s, LAST_TURN_S), tokens)
+                                  min(think_s, LAST_TURN_S), tokens)
                 waited += session.waited
                 spent = last["spent"]
                 (folder / "last_turn_reply.md").write_text(str(last["reply"] or ""))
@@ -443,7 +513,7 @@ class AgenticOptimizer(Optimizer):
                                     or not isinstance(stopped, Exception)):
             raise stopped  # the same, in its last turn
         how = "its wall clock ended" if ended == "wall" else "the session ended"
-        used = (f" (its {self.max_tries} tries were spent)"
+        used = (f" (its {max_tries} tries were spent)"
                 if "max_tries" in session.budget_hits else "")
         try:
             proposal = session.submission()
@@ -452,19 +522,18 @@ class AgenticOptimizer(Optimizer):
                 f"{how} and {exc}{used}"
                 + ("; given a last turn to submit or withdraw, it submitted nothing"
                    if last is not None else "")) from None
-        # The run's own checks, here, where a refusal ends this round with its reason
-        # instead of starting another session.
+        # The run's own checks, once more: what they refuse is handed to the loop as it
+        # is, which refuses it, records it and sends it back as any refused change.
         refused = session.refusal(proposal)
         record.update(submitted=proposal.steps, tried=session.tried(proposal.steps),
                       submitted_is_applied=session.is_applied(proposal.steps),
                       submission_checks=session.checks)
+        record["outcome"] = "proposal"
         if refused:
             record["refused"] = refused
-            # Among the run's rejections too, so the next session's facts show it.
-            self.workbench.refuse(proposal, refused)
-            raise SessionFailed(f"{how} and its submission was refused: " + "; ".join(refused))
-        record["outcome"] = "proposal"
-        if ended == "wall":
+            record["reason"] = (f"{how} and the session's last check refused its submission; "
+                                "it goes to the loop as it is")
+        elif ended == "wall":
             record["reason"] = "its wall clock ended; the submission as it stood was taken"
         return proposal
 
