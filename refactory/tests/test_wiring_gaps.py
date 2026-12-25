@@ -38,3 +38,53 @@ def test_a_map_over_fewer_elements_than_its_most_passes_its_trial(tmp_path, monk
     assert not [r.reasons for r in loop.rejections if "E-trial-audit" in r.reasons[0]]
     [smoke] = _events(loop, "smoke")
     assert smoke["outcome"] == "passed" and smoke["id"] in _kept(loop)
+
+
+# ── a loop's reason, after a step is put in front of the step it judges ──
+
+LOOP = {"op": "loop", "step": "polish", "judge": "agent", "text": "Is it ok?"}
+BEFORE = {"op": "insert", "before": "polish", "kind": "agent", "text": "Label check.",
+          "to": "polish"}
+
+
+def _edited(*edits: dict[str, Any]) -> dict[str, Any]:
+    import structure_fuzz as sf
+    from trial_audit_mode import Polished
+
+    applier = sf.Applier(sf.Seed("polished", Polished))
+    current = applier.seed_candidate()
+    for edit in edits:
+        current = applier.attempt(current, edit, set())
+        assert not isinstance(current, list), current
+    return current.state
+
+
+@pytest.mark.parametrize("runtime", RUNTIMES)
+@pytest.mark.parametrize("edits", [(LOOP, BEFORE), (LOOP,)], ids=["step-in-front", "loop-alone"])
+def test_a_loops_reason_reaches_the_step_it_judged(tmp_path, runtime, edits):
+    """[walker] / [spine] A loop judges ``polish`` and sends it back with a reason. With a
+    step put in front of ``polish`` afterwards the loop goes back to that step (its
+    collect step); the reason still reaches ``polish`` on its second visit, as it does
+    with the loop alone."""
+    from test_strict_wiring import _run, _sent
+
+    state = _edited(*edits)
+    plan = {"Is it ok?": ["reloop\nMARK-REASON", "proceed\nfine"],
+            "Label check": ["a label", "a label again"], "Item ": ["OK:t1"],
+            "Polish ": ["OK:t1 polished", "OK:t1 polished again"]}
+    dsh, item, error = _run(runtime, state, tmp_path, plan)
+    assert error is None, error
+    first, second = _sent(dsh, "Polish ")
+    assert "MARK-REASON" not in first
+    assert "## Feedback for this visit\n\nMARK-REASON" in second, second
+    assert (item / "answer.txt").read_text().strip() == "OK:t1 polished again"
+
+
+def test_the_step_a_gate_judged_is_found_behind_its_judge():
+    from refactory_dsh.nn import edits as nn_edits
+    from refactory_dsh.nn.loops import loop_edges, reason_receivers
+
+    graph = nn_edits._graph(_edited(LOOP, BEFORE))
+    assert reason_receivers(graph, "polish_check", loop_edges(graph)) == {"reloop": "polish"}
+    alone = nn_edits._graph(_edited(LOOP))
+    assert reason_receivers(alone, "polish_check", loop_edges(alone)) == {}

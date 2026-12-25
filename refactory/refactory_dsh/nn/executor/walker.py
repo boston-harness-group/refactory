@@ -1818,7 +1818,7 @@ class Executor:
             # own to the step it goes back to (`loops.reason_receivers`).
             from refactory_dsh.nn.loops import reason_receivers
 
-            chose = None if retry else reason_receivers(self.graph, node.id, self._retries).get(
+            chose = reason_receivers(self.graph, node.id, self._retries).get(
                 (selected.condition or "").lower())
             self.record.gate(self.graph, node.id, verdict, target=selected.target, retry=retry,
                              reason=_clipped(why.strip()), chose=chose)

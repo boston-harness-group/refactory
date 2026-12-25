@@ -216,12 +216,40 @@ def cycle_nodes(graph: Graph, target: str, gate: str) -> set[str]:
 _PLAIN_VERDICTS = ("proceed", "reloop", "halt")
 
 
+def judged_step(graph: Graph, gate_id: str, back_to: str,
+                retries: set[tuple[str, str, str]]) -> str | None:
+    """The step gate ``gate_id`` judges, when its reloop goes back to another step
+    (``back_to``): the last agent before the gate, behind its judge (the agent whose
+    answer a verdict gate reads, `lowering.judge_verdict`) and the ops between them.
+    None when ``back_to`` is that step, or the way back from the gate meets a gate, a
+    fork, a join or ``back_to`` first."""
+    from refactory_dsh.lowering import judge_verdict
+
+    current, seen = gate_id, {gate_id}
+    while True:
+        back = [edge.source for edge in graph.in_edges(current)
+                if (edge.source, edge.target, edge.condition or "") not in retries]
+        if len(back) != 1 or back[0] in seen or back[0] not in graph.nodes:
+            return None
+        current = back[0]
+        seen.add(current)
+        node = graph.nodes[current]
+        if node.kind == "agent":
+            if (judge_verdict(graph, current) or {}).get("gate") == gate_id:
+                continue
+            return None if current == back_to else current
+        if node.kind != "op" or current == back_to:
+            return None
+
+
 def reason_receivers(graph: Graph, gate_id: str,
                      retries: set[tuple[str, str, str]] | None = None) -> dict[str, str]:
-    """Where a route's reason goes: for each way of gate ``gate_id`` (an out-edge whose
-    condition is a label of its own, not ``proceed``, ``reloop`` or ``halt``, and no
-    retry), the step it chose -- the first agent the way leads to, through the ops in
-    front of it (its collect step) -- by lower-cased label. The runtime hands that step
+    """Where a gate's reason goes besides a reloop's own target, by lower-cased label.
+    For each way of gate ``gate_id`` (an out-edge whose condition is a label of its own,
+    not ``proceed``, ``reloop`` or ``halt``, and no retry), the step it chose -- the first
+    agent the way leads to, through the ops in front of it (its collect step). For a
+    reloop that goes back to a step that is no agent, the step the gate judged
+    (`judged_step`). The runtime hands that step
     the verdict's reason as it hands a reloop's to the step it goes back to (the walker's
     `RunRecord.gate`, the spine's ``Spine.verdict`` from the lowered ``reason_to``).
 
@@ -239,8 +267,18 @@ def reason_receivers(graph: Graph, gate_id: str,
     found: dict[str, str] = {}
     for edge in graph.out_edges(gate_id):
         label = (edge.condition or "").lower()
-        if not label or label in _PLAIN_VERDICTS \
-                or (gate_id, edge.target, edge.condition or "") in retries:
+        if label and (gate_id, edge.target, edge.condition or "") in retries:
+            # A reloop's reason goes to the step it goes back to. Where that is no agent
+            # (the collect step of a step put in front of the judged one since, which
+            # took the reloop edge), no prompt would take it: the step the gate judged
+            # does.
+            back_to = graph.nodes.get(edge.target)
+            judged = (judged_step(graph, gate_id, edge.target, retries)
+                      if back_to is not None and back_to.kind != "agent" else None)
+            if judged is not None:
+                found[label] = judged
+            continue
+        if not label or label in _PLAIN_VERDICTS:
             continue
         current, seen = edge.target, set()
         while current in graph.nodes and current not in seen:
