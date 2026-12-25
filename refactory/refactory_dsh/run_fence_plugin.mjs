@@ -17,7 +17,8 @@
  * - a `write` or `edit` into the run's own `.refactory` is refused: the run's record and
  *   this fence's log are not the agent's (the shield makes them read only for its commands);
  * - a call asking for wider access (`sandbox_permissions`) is refused: the run's approval
- *   policy is `never` already, and this says why.
+ *   policy is `never` already, and this says why. One naming the mode the call already has
+ *   asks for nothing and is not refused (`escalation.mjs`).
  *
  * The shell can still read other runs: that needs read confinement, later work. Every call
  * the fence sees is logged, one JSON line each, for create's self-check (`reach_scan`).
@@ -31,6 +32,8 @@
  */
 import { appendFileSync, existsSync, mkdirSync, readdirSync, realpathSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path'
+
+import { asksNoWiderAccess } from './escalation.mjs'
 
 export const inject = ['tools']
 
@@ -136,7 +139,7 @@ export function apply(ctx, config) {
     const kept = secretReason(exec)
     if (kept !== undefined || secretsOnly) return kept
     const args = exec.arguments ?? {}
-    if (args.sandbox_permissions !== undefined) {
+    if (args.sandbox_permissions !== undefined && !asksNoWiderAccess(ctx, exec)) {
       return 'refactory-run-fence: this agent works only in its run folder; wider access '
         + `(sandbox_permissions) is not granted to a mode create built. Work inside ${run}`
     }

@@ -477,6 +477,11 @@
       "reason": "verdict routing shared test cases used by test_route_verdict.py and verdict-routing.test.ts"
     },
     {
+      "path": "refactory_dsh/escalation.mjs",
+      "classification": "core",
+      "reason": "whether a call's sandbox_permissions names the mode it already has; used by the tools plugin and run fence"
+    },
+    {
       "path": "refactory_dsh/no_tools_plugin.mjs",
       "classification": "core",
       "reason": "no-tools registry guard and provider boundary used by workers"
