@@ -2715,6 +2715,18 @@ prompt in place, as `rewire` does: a `## <Fact>` section with the new step's `{{
 goes after it, and the prompt becomes the step's own `<id>__task` knob. A frozen knob
 stays frozen: `to` naming one is still refused (`E-wiring`).
 
+**No `to`, and the next agent's prompt is no knob.** A proposal's new step (`insert`,
+`branch`, `parallelize`, `map`, `split`, `route`) whose output goes to the next agent is
+wired the same way when that agent's prompt is a template: the platform makes the agent's
+`<id>__task` knob, marked `platform` in its spec, its default the declared prompt and its
+value that prompt with the `## <Fact>` section. The step itself, its declared prompt
+included, stays as the mode has it. As with `to`, the knob holds the whole prompt, so a
+later round can set it. `remove` (of the step, or of a map) takes the section out, and
+when nothing but the declared prompt is left the knob goes too: the candidate is its
+parent again. A knob that still holds another step's section, or a text a later round
+set, stays. Only a proposal's edit does this; a mode's own build is unchanged, and
+writing a candidate back as code writes the knob as an ordinary one.
+
 **Each kind tried, against the noise.** A kind tried once with a small result read as a
 run-long ban: after one loop broke 2 items, S1-s43's note said "AVOID loops"; S4-s44's,
 after one branch, "DON'T add more parallel analysis branches". Yet one of S1's 17

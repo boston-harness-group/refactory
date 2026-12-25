@@ -10,7 +10,7 @@ from .state import _available, _consumed, _fresh, _outputs, _sole_out
 from .visibility import _heading, _readable, _seen, _strip_unseen, _with_sections
 from .build import _Steps, _add_chain, _add_detached, _anchor_instructions, _drop_orphans, _respec, _simulate, _spec, _step_nodes
 from .placement import _file_writer, _new_facts, _new_files, _place_all
-from .checks import _losses, _owned, _plain_step, _strip_steps
+from .checks import _losses, _owned, _plain_step, _prompt_back, _strip_steps
 from .insert import _neighbour_view
 
 
@@ -332,7 +332,10 @@ def _unplaced(state: Mapping[str, Any], found: dict[str, Any]) -> list[dict]:
             new = re.sub(r"(?m)^[ \t]*" + slot + r"[ \t]*\n?", "", new)
             new = re.sub(r"[ \t]*" + slot, "", new)
         new = re.sub(r"\n{3,}", "\n\n", new).strip()
-        if new != value:
+        back = _prompt_back(state, name, new)
+        if back is not None:
+            steps.extend(back)
+        elif new != value:
             steps.append({"op": "set_knob", "name": name, "value": new})
     return steps
 

@@ -5,7 +5,7 @@ from typing import Any, Mapping, Sequence
 
 from refactory_dsh.nn.graph import Graph, Node
 
-from ._common import _Refused, _edits
+from ._common import _IN_PROPOSAL, _Refused, _edits
 from .state import _available, _consumed, _downstream, _task_knob
 from .visibility import _heading
 from .build import _Steps, _respec
@@ -187,6 +187,12 @@ def _place(state: Mapping[str, Any], fact: str, *, readers: Sequence[str],
                 # fills, say) is re-slotted in place, as `rewire` re-slots one: the same
                 # step, with a section for the fact after its prompt.
                 return _reslotted(state, node, fact, section)
+            if to is None and _IN_PROPOSAL.get() and node is not None \
+                    and node.kind == "agent" and _task_knob(node) is None:
+                # The next model step's prompt is no knob: a proposal's new output still
+                # reaches it, in a knob the platform makes for it and takes back when the
+                # step that made the output is removed.
+                return _reslotted(state, node, fact, section, platform=True)
             if to is not None:
                 raise edits.EditError(f"step {reader!r} has no prompt knob of its own to put "
                                       f"{{{{{fact}}}}} in; name the knob with 'to'",
@@ -199,18 +205,39 @@ def _place(state: Mapping[str, Any], fact: str, *, readers: Sequence[str],
     return []
 
 
-def _reslotted(state: Mapping[str, Any], node: Node, fact: str, section: str) -> list[dict]:
+def _reslotted(state: Mapping[str, Any], node: Node, fact: str, section: str, *,
+               platform: bool = False) -> list[dict]:
     """The steps that give agent ``node``, whose prompt is no knob, ``section`` (the slot
     for ``fact``) after its prompt, in place (`_respec`): its id, outputs, settings and
     place in any fork, join, loop or pass stay; its prompt becomes a knob of its own
     (``<id>__task``) when it is added again (`edits._own_bindings`), as a rewired one's
-    does. Nothing when the prompt already fills ``fact``."""
+    does. Nothing when the prompt already fills ``fact``.
+
+    With ``platform`` (no 'to' named the step: the platform chose it) the step itself
+    stays as it is, its declared prompt too: only the ``<id>__task`` knob is new, marked
+    as the platform's (`Knob.platform`), its default the prompt as it was and its value
+    that prompt with the section, so `checks._strip_steps` can take it back exactly."""
     text = str(node.prompt_template or "")
     if re.search(r"\{\{\s*" + re.escape(fact) + r"\s*\}\}", text):
         return []
     new_state = node.to_state()
-    new_state["prompt_template"] = f"{text.rstrip()}\n\n{section}".lstrip()
-    return _respec(state, node.id, new_state)
+    value = f"{text.rstrip()}\n\n{section}".lstrip()
+    if not platform:
+        new_state["prompt_template"] = value
+        return _respec(state, node.id, new_state)
+    from refactory_dsh.nn.knob import Knob
+
+    name = f"{node.id}__task"
+    if name in (state.get("knobs") or {}):
+        return []
+    new_state["knobs"] = [*node.knobs, name]
+    new_state["field_bindings"] = [*(list(pair) for pair in node.field_bindings),
+                                   ["prompt_template", name]]
+    spec = Knob(text, "str", description=f"task text (prompt) for {node.id}",
+                platform=True).spec()
+    return [{"op": "add_knob", "name": name, "spec": spec},
+            *_respec(state, node.id, new_state, exact=True),
+            {"op": "set_knob", "name": name, "value": value}]
 
 
 def _place_all(build: _Steps, facts: Sequence[str], *, after: str, to: str | None = None,

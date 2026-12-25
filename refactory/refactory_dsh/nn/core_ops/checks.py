@@ -7,6 +7,7 @@ from refactory_dsh.nn.graph import Graph, Node
 from ._common import _IN_PROPOSAL, _Refused, _edits
 from .state import _consumed, _outputs, _require_step, _system_of, _task_knob
 from .visibility import _strip_unseen
+from .build import _respec
 
 
 def _plain_step(graph: Graph, node_id: Any, what: str) -> Node:
@@ -78,9 +79,34 @@ def _strip_steps(state: Mapping[str, Any], strip: Mapping[str, set[str]]) -> lis
                             inherited=True, system=_system_of(graph.nodes[node_id], state),
                             fix="rewire that step with its own 'text' first, or keep the "
                                 "step that makes it").rstrip()
-        if new != value:
+        back = _prompt_back(state, knob, new)
+        if back is not None:
+            steps.extend(back)
+        elif new != value:
             steps.append({"op": "set_knob", "name": knob, "value": new})
     return steps
+
+
+def _prompt_back(state: Mapping[str, Any], knob: str, new: str) -> list[dict] | None:
+    """The steps that give a step its declared prompt back when ``new``, what is left of
+    the knob the platform made for it (`placement._reslotted`), holds nothing the platform
+    wired any more: the knob goes and the step is as it was before. None for any other
+    knob, and while the platform's knob still holds more than that prompt (another added
+    step's output, or a text a later round set)."""
+    spec = ((state.get("knobs") or {}).get(knob) or {}).get("spec") or {}
+    if not spec.get("platform") or new.strip() != str(spec.get("default") or "").strip():
+        return None
+    graph = _edits()._graph(state)
+    owners = [n for n in graph.nodes.values() if _task_knob(n) == knob]
+    if len(owners) != 1:
+        return None
+    node = owners[0].to_state()
+    node["knobs"] = [k for k in node.get("knobs") or () if k != knob]
+    node["field_bindings"] = [pair for pair in node.get("field_bindings") or ()
+                              if pair[1] != knob]
+    if not node["field_bindings"]:
+        del node["field_bindings"]
+    return _respec(state, owners[0].id, node, exact=True)
 
 
 def _owned(graph: Graph, step: str, state: Mapping[str, Any]) -> list[str]:

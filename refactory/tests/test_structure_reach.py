@@ -641,12 +641,22 @@ def test_to_a_frozen_or_unfilled_knob_is_still_refused(to):
     assert isinstance(out, list) and any("E-wiring" in r for r in out), out
 
 
-def test_without_to_the_new_step_is_unread_and_the_hint_names_the_agent():
-    """[edit layer] With no 'to', nothing reads the new step; the refusal says to name the
-    agent in 'to'."""
+def test_without_to_the_platform_gives_the_agent_the_new_steps_output():
+    """[edit layer] With no 'to', the platform puts the new step's output in the next
+    agent's prompt, as 'to' naming it does; the agent itself stays as the seed has it, and
+    removing the new step gives the seed back, knobs and all."""
     out = _sb_attempt([INSPECT])
-    assert isinstance(out, list) and out[0].startswith("E-unread"), out
-    assert "name solve in 'to'" in out[0], out
+    assert isinstance(out, Candidate), out
+    seed = sb_mode.Solver().state_dict()
+    made = out.state["knobs"]["solve__task"]
+    assert made["value"].startswith("{{solver_prompt}}") and "{{inspect}}" in made["value"]
+    assert made["spec"]["platform"] is True and made["spec"]["default"] == "{{solver_prompt}}"
+    before, after = seed["graph"]["nodes"]["solve"], out.state["graph"]["nodes"]["solve"]
+    assert {k: v for k, v in after.items() if k not in ("knobs", "field_bindings")} \
+        == {k: v for k, v in before.items() if k not in ("knobs", "field_bindings")}
+    back = _sb_attempt([INSPECT, {"op": "remove", "step": "inspect"}])
+    # The two edits together are the seed again, which the attempt says by refusing them.
+    assert isinstance(back, list) and back[0].startswith("E-noop"), back
 
 
 @pytest.mark.parametrize("seed,edit,target", [

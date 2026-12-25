@@ -347,13 +347,19 @@ def _collect_all_operator_cases() -> list[tuple[str, dict, dict, str, str, str, 
                        lm, "livemath", "SkillGraph", "skill_graph.py", "accept"))
         covered.add("branch")
 
+        # branch: a bare branch on a shipped mode whose judge's prompt is no knob; the
+        # platform gives the judge the new branch's output (it was refused E-unread)
+        cases.append(("branch/livemath_judge",
+                       {"op": "branch", "fork": "attempt_fork", "kind": "agent"},
+                       dict(states["livemath"]), "livemath", "SolverJudge", "mode.py",
+                       "accept"))
+
         # ── CORE_OPS: refuse cases (E-unread on shipped modes) ──
         _unread_modes: dict[str, tuple[str, str, str]] = {
             "insert": ("circle_packing", "CirclePacking", "mode.py"),
             "map": ("circle_packing", "CirclePacking", "mode.py"),
             "route": ("circle_packing", "CirclePacking", "mode.py"),
             "parallelize": ("banking77", "Route", "mode.py"),
-            "branch": ("livemath", "SolverJudge", "mode.py"),
         }
         for op_name, (upkg, ucls, usrc) in _unread_modes.items():
             ustate = states[upkg]
