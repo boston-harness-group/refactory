@@ -30,7 +30,7 @@ _TS_EXTENSIONS = frozenset(('.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs'))
 
 #: A generated source file says so in its first lines ("Generated … Do not edit"), as
 #: ``gen_discovery`` writes ``generated-help.ts``. Nobody reviews its callers by hand.
-_GENERATED_MARK = re.compile(r'\bgenerated\b.*\bdo not edit\b', re.IGNORECASE)
+GENERATED_MARK = re.compile(r'\bgenerated\b.*\bdo not edit\b', re.IGNORECASE)
 _GENERATED_HEAD_LINES = 5
 
 
@@ -51,7 +51,7 @@ def is_generated(source_root: Path, path: str) -> bool:
             head = [next(handle, "") for _ in range(_GENERATED_HEAD_LINES)]
     except OSError:
         return False
-    return any(_GENERATED_MARK.search(line) for line in head)
+    return any(GENERATED_MARK.search(line) for line in head)
 
 
 def review_functions(entries: list[dict[str, Any]]) -> list[str]:
@@ -66,13 +66,14 @@ def review_functions(entries: list[dict[str, Any]]) -> list[str]:
             and not entry.get("test") and not entry.get("generated")]
 
 
-def _parse_diff(diff_text: str) -> dict[str, dict[str, list[int]]]:
+def parse_diff(diff_text: str) -> dict[str, dict[str, list[int]]]:
     """Parse unified diff into per-file added/removed line numbers.
 
     Returns ``{path: {"added": [line, ...], "removed": [line, ...]}}``.
     """
     result: dict[str, dict[str, list[int]]] = {}
     current_file: str | None = None
+    in_hunk = False
     old_line = 0
     new_line = 0
 
@@ -80,6 +81,7 @@ def _parse_diff(diff_text: str) -> dict[str, dict[str, list[int]]]:
         header = _DIFF_HEADER.match(line)
         if header:
             current_file = header.group(2)
+            in_hunk = False
             if current_file not in result:
                 result[current_file] = {"added": [], "removed": []}
             continue
@@ -88,15 +90,19 @@ def _parse_diff(diff_text: str) -> dict[str, dict[str, list[int]]]:
         if hunk:
             old_line = int(hunk.group(1))
             new_line = int(hunk.group(3))
+            in_hunk = True
             continue
 
-        if current_file is None:
+        # The ``---``/``+++`` file lines come before the first hunk. Inside a hunk a
+        # removed ``---`` (shown ``----``) or an added ``++x`` is a changed line, not a
+        # header, and ``\ No newline at end of file`` is neither side's line.
+        if current_file is None or not in_hunk or line.startswith('\\'):
             continue
 
-        if line.startswith('+') and not line.startswith('+++'):
+        if line.startswith('+'):
             result[current_file]["added"].append(new_line)
             new_line += 1
-        elif line.startswith('-') and not line.startswith('---'):
+        elif line.startswith('-'):
             result[current_file]["removed"].append(old_line)
             old_line += 1
         else:
@@ -165,7 +171,7 @@ def _parse_diff_ts_hunks(diff_text: str) -> dict[str, list[tuple[int, int]]]:
 
 # ── Python span mapping ──────────────────────────────────────────────────────
 
-def _python_spans(source: str) -> list[tuple[int, int, str]]:
+def python_spans(source: str) -> list[tuple[int, int, str]]:
     """Return (start, end, qualname) for each function/class in *source*.
 
     A decorator counts as part of the function: the span starts at
@@ -195,7 +201,7 @@ def _python_spans(source: str) -> list[tuple[int, int, str]]:
     return spans
 
 
-def _python_top_level_names(source: str) -> list[tuple[int, int, str]]:
+def python_top_level_names(source: str) -> list[tuple[int, int, str]]:
     """Return (start, end, NAME) for top-level assignments outside any function."""
     try:
         tree = ast.parse(source)
@@ -217,7 +223,7 @@ def _python_top_level_names(source: str) -> list[tuple[int, int, str]]:
     return names
 
 
-def _git_show(source_root: Path, base_ref: str, path: str) -> str | None:
+def git_show(source_root: Path, base_ref: str, path: str) -> str | None:
     """Read a file from the base revision; return None if it does not exist."""
     try:
         result = subprocess.run(
@@ -259,6 +265,14 @@ def _match_lines_to_spans(
     return matched
 
 
+#: The names other modules used before these were public (`test_changed_functions.py`
+#: imports them); kept so no caller has to change.
+_parse_diff = parse_diff
+_python_spans = python_spans
+_python_top_level_names = python_top_level_names
+_git_show = git_show
+
+
 def changed_functions(diff_text: str, source_root: Path, base_ref: str) -> list[dict[str, Any]]:
     """Map diff hunk line ranges onto function spans.
 
@@ -269,7 +283,7 @@ def changed_functions(diff_text: str, source_root: Path, base_ref: str) -> list[
     if not diff_text.strip():
         return []
 
-    per_file = _parse_diff(diff_text)
+    per_file = parse_diff(diff_text)
     ts_hunks = _parse_diff_ts_hunks(diff_text)
     result: list[dict[str, Any]] = []
     seen: set[str] = set()
@@ -289,8 +303,8 @@ def changed_functions(diff_text: str, source_root: Path, base_ref: str) -> list[
                     pass
 
             if head_source and changes["added"]:
-                func_spans = _python_spans(head_source)
-                top_names = _python_top_level_names(head_source)
+                func_spans = python_spans(head_source)
+                top_names = python_top_level_names(head_source)
                 matched = _match_lines_to_spans(changes["added"], func_spans, top_names)
                 for name in sorted(matched):
                     key = f"{path}::{name}"
@@ -309,16 +323,16 @@ def changed_functions(diff_text: str, source_root: Path, base_ref: str) -> list[
 
             # ── base-side: removed lines ──
             if changes["removed"]:
-                base_source = _git_show(source_root, base_ref, path)
+                base_source = git_show(source_root, base_ref, path)
                 if base_source:
-                    base_func_spans = _python_spans(base_source)
-                    base_top_names = _python_top_level_names(base_source)
+                    base_func_spans = python_spans(base_source)
+                    base_top_names = python_top_level_names(base_source)
                     base_matched = _match_lines_to_spans(changes["removed"], base_func_spans, base_top_names)
                     # Only add functions that exist in the base but not in the head
                     head_names = set()
                     if head_source:
-                        head_names = {n for _, _, n in _python_spans(head_source)}
-                        head_names |= {n for _, _, n in _python_top_level_names(head_source)}
+                        head_names = {n for _, _, n in python_spans(head_source)}
+                        head_names |= {n for _, _, n in python_top_level_names(head_source)}
                     for name in sorted(base_matched):
                         key = f"{path}::{name}"
                         if key not in seen:
@@ -360,7 +374,7 @@ def format_changed_functions(entries: list[dict[str, Any]]) -> str:
     return "\n".join(lines)
 
 
-def _git(source_root: Path, *args: str) -> str | None:
+def git_stdout(source_root: Path, *args: str) -> str | None:
     """One git command's stdout in *source_root*, or None when it fails."""
     try:
         result = subprocess.run(["git", "-C", str(source_root), *args],
@@ -377,11 +391,11 @@ def merged_upstream(source_root: Path, base_ref: str) -> str | None:
     conflict, or delivery). Each such merge's other parent is history the run did not
     write, so the newest one marks where the run's own changes begin.
     """
-    merges = _git(source_root, "rev-list", "--first-parent", "--merges", f"{base_ref}..HEAD")
+    merges = git_stdout(source_root, "rev-list", "--first-parent", "--merges", f"{base_ref}..HEAD")
     for merge in (merges or "").split():
-        parents = (_git(source_root, "rev-list", "--parents", "-n", "1", merge) or "").split()[2:]
+        parents = (git_stdout(source_root, "rev-list", "--parents", "-n", "1", merge) or "").split()[2:]
         for parent in parents:
-            if _git(source_root, "merge-base", "--is-ancestor", parent, base_ref) is None:
+            if git_stdout(source_root, "merge-base", "--is-ancestor", parent, base_ref) is None:
                 return parent
     return None
 
@@ -428,7 +442,7 @@ def compute_and_write(
     entries = changed_functions(diff_text, source_root, base_ref) if diff_text.strip() else []
     upstream = merged_upstream(source_root, base_ref) if entries else None
     if upstream is not None:
-        upstream_diff = _git(source_root, "diff", upstream, "HEAD") or ""
+        upstream_diff = git_stdout(source_root, "diff", upstream, "HEAD") or ""
         entries = _own_entries(entries, changed_functions(upstream_diff, source_root, upstream))
     (workdir / "changed-functions.json").write_text(json.dumps(entries, indent=2) + "\n")
     return format_changed_functions(entries)

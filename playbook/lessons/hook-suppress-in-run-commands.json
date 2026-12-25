@@ -1,0 +1,27 @@
+{
+  "id": "hook-suppress-in-run-commands",
+  "scope": {
+    "paths": [
+      "refactory/refactory_dsh/invocations.py",
+      "refactory/refactory_dsh/worktree.py",
+      "refactory/refactory_dsh/model.py",
+      "refactory/refactory_dsh/clones.py",
+      "refactory/refactory_dsh/workspace.py"
+    ],
+    "phases": [
+      "implement"
+    ]
+  },
+  "claim": "Pass HOOK_SUPPRESS in the environment of every install or command a run starts in a worktree.",
+  "why": "An install in a run's worktree re-ran lefthook install and rewrote the person's shared .git/hooks before anything was approved (#347). The constant lives in invocations.py, not worktree.py as the hardening prose says.",
+  "anchors": [
+    "refactory/refactory_dsh/invocations.py::HOOK_SUPPRESS"
+  ],
+  "evidence": [
+    "refactory/docs/hardening.md#10-planning-steps-changed-the-persons-git-hooks-347"
+  ],
+  "helpful": 0,
+  "harmful": 0,
+  "last_verified_sha": "34b42cca122a6a13d56412a900bc061940b10bdf",
+  "status": "active"
+}

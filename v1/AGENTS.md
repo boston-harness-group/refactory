@@ -1,4 +1,10 @@
 <!-- Keep in sync with CLAUDE.md -->
+<!-- playbook:legacy-header -->
+> **Legacy.** `v1/` is the predecessor of refactory, kept for downstream v1 release builds,
+> v1 fixes (#1041, #1042) and CI's v1 version test (`v1/tests/test_build_version.py`).
+> refactory does not import it. New work goes in `refactory/` and `packages/`; the root
+> AGENTS.md governs the repository.
+<!-- /playbook:legacy-header -->
 # AGENTS.md
 
 This file provides guidance to Codex CLI and other AGENTS.md-compatible tools when working with this repository.

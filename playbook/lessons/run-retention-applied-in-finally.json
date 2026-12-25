@@ -1,0 +1,27 @@
+{
+  "id": "run-retention-applied-in-finally",
+  "scope": {
+    "paths": [
+      "refactory/refactory_dsh/memory.py",
+      "refactory/refactory_dsh/evaluators.py",
+      "refactory/refactory_dsh/nn/declarations.py"
+    ],
+    "phases": [
+      "implement",
+      "review"
+    ]
+  },
+  "claim": "Apply a declared retention where the run ends, in a finally block, so a crash or a stop applies it too.",
+  "why": "MemoryStore.forget_run_scoped existed and nothing called it, so run-scoped memory survived like project memory and a resumed run read it back (#24).",
+  "anchors": [
+    "refactory/refactory_dsh/memory.py::MemoryStore.forget_run_scoped",
+    "refactory/refactory_dsh/evaluators.py::WalkerEvaluator.evaluate"
+  ],
+  "evidence": [
+    "refactory/docs/hardening.md#2-run-retention-was-declared-and-never-applied-24"
+  ],
+  "helpful": 0,
+  "harmful": 0,
+  "last_verified_sha": "34b42cca122a6a13d56412a900bc061940b10bdf",
+  "status": "active"
+}

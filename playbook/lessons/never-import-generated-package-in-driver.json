@@ -1,0 +1,26 @@
+{
+  "id": "never-import-generated-package-in-driver",
+  "scope": {
+    "paths": [
+      "refactory/refactory_dsh/sandbox.py",
+      "refactory/refactory_dsh/create_ops.py"
+    ],
+    "phases": [
+      "implement",
+      "review"
+    ]
+  },
+  "claim": "Check or describe a generated package only in the sandbox subprocess; never import it in the driver.",
+  "why": "check_package imported model-written code in the driver with full access while its docstring said it never did; verify_sandboxed and describe_package now do the whole job out of process (#23).",
+  "anchors": [
+    "refactory/refactory_dsh/sandbox.py::verify_sandboxed",
+    "refactory/refactory_dsh/sandbox.py::describe_package"
+  ],
+  "evidence": [
+    "refactory/docs/hardening.md#1-check_package-executed-generated-code-in-the-driver-23"
+  ],
+  "helpful": 0,
+  "harmful": 0,
+  "last_verified_sha": "34b42cca122a6a13d56412a900bc061940b10bdf",
+  "status": "active"
+}
