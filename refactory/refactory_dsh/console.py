@@ -991,7 +991,7 @@ def _steer(
     *,
     seed: str | None = None,
     note: str | None = None,
-    kind: str = "info",
+    kind: str | None = None,
     scope: str = "product",
     source: str = "user-relayed",
     verdicts: tuple[str, ...] | list[str] = (),
@@ -1021,16 +1021,26 @@ def _steer(
     from refactory_dsh.finished_control import latest_receipt
 
     ledger = Ledger(run_root)
+    # An answer for a gate that already took one for what it shows now waits for a visit
+    # that comes only if the gate asks again; the person is told so (`format_steer`).
+    due = {str(node) for node in (_spine(run_root).get("nodes") or [])}
+    passed: dict[str, dict[str, str]] = {}
+    for pair in verdicts:
+        gate = str(pair).partition("=")[0].strip()
+        took = None if gate in due else ledger.answered(gate)
+        if took:
+            passed[gate] = took
     if seed is not None:
         Ledger.seed(run_root, seed)
-    effective_kind = kind
+    effective_kind = kind or "info"
     if note is not None:
         if not note.strip():
             raise SteeringError("--note must not be empty")
-        if verdicts and kind == "info":
+        if verdicts and kind is None:
+            # No kind named: a note given with a verdict takes that verdict's kind.
             from refactory_dsh.steering import NOTE_KINDS
             _, _, verdict_value = str(verdicts[-1]).partition("=")
-            effective_kind = NOTE_KINDS.get(verdict_value.strip().lower(), kind)
+            effective_kind = NOTE_KINDS.get(verdict_value.strip().lower(), "info")
     _effective_kind = effective_kind
     recorded_scopes: dict[str, str] = {}
     if verdicts and source == "ceo":
@@ -1066,6 +1076,7 @@ def _steer(
         "constraints": ledger.constraints(),
         "verdicts": ledger.verdicts(),
         "recorded_scopes": recorded_scopes,
+        "passed_gates": passed,
         "chain": chain(ledger, outputs, deliveries=deliveries,
                         completed_nodes=_completed) if ledger.exists() else [],
         "problems": fidelity(ledger, outputs, deliveries=deliveries,
@@ -1539,8 +1550,9 @@ def _parser() -> argparse.ArgumentParser:
     steer.add_argument("--seed", default=None, help="the request this run is for")
     steer.add_argument("--note", default=None, help="something said while it runs")
     steer.add_argument(
-        "--kind", default="info", choices=["info", "correction", "constraint"],
-        help="a constraint must be respected; the others are context",
+        "--kind", default=None, choices=["info", "correction", "constraint"],
+        help="a constraint must be respected; the others are context (default info; a note "
+             "given with --verdict proceed or reloop and no --kind is a correction)",
     )
     steer.add_argument(
         "--scope", default="product", choices=["product", "process"],

@@ -190,9 +190,8 @@ def test_card_command_note_collected_without_explicit_kind(tmp_path):
     from refactory_dsh.design_ops import pick_gate_corrections
 
     run = _setup_run(tmp_path)
-    # kind="info" is the default when --kind is not given.
-    _steer(run, verdicts=["gate_strategy=proceed"], kind="info",
-           note="use websockets")
+    # No kind named, as when --kind is not given.
+    _steer(run, verdicts=["gate_strategy=proceed"], note="use websockets")
 
     ctx = _Ctx(run)
     result = pick_gate_corrections(ctx)
@@ -1005,7 +1004,7 @@ def test_a_proceeds_note_is_a_correction_on_the_cli_and_the_bridge(tmp_path, mon
     (tmp_path / "cli").mkdir()
     (tmp_path / "bridge").mkdir()
     cli = _setup_run(tmp_path / "cli")
-    payload = _steer(cli, verdicts=["gate_strategy=proceed"], kind="info", note="use Decimal")
+    payload = _steer(cli, verdicts=["gate_strategy=proceed"], note="use Decimal")
     assert payload["_effective_kind"] == "correction"
     assert Ledger(cli).entries()[-1]["kind"] == "correction"
 
