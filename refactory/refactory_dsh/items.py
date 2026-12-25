@@ -1002,6 +1002,59 @@ def missing_steps(pass_dir: Path) -> dict[str, dict[str, Any]]:
     return found
 
 
+#: Where a watched step's files are kept as one visit found and left them, in the
+#: directory it ran in: ``<step>/before/`` its declared reads, taken before the step ran,
+#: ``<step>/after/`` its declared writes, taken as it finished (`snapshot_step`). A later
+#: step may rewrite the same file, so the directory itself does not say what the step
+#: saw or made. The walker keeps them; the spine does not.
+STEP_SNAPSHOTS = ".refactory/step_snapshots"
+
+#: The steps watched in each run directory being walked in this process (`watching_steps`).
+_WATCHED: dict[str, frozenset[str]] = {}
+
+
+@contextlib.contextmanager
+def watching_steps(run_dir: Path, steps: Iterable[str]) -> Iterator[None]:
+    """While the run in ``run_dir`` is walked, keep `STEP_SNAPSHOTS` of ``steps``."""
+    key, watched = str(Path(run_dir).resolve()), frozenset(steps)
+    if watched:
+        _WATCHED[key] = watched
+    try:
+        yield
+    finally:
+        _WATCHED.pop(key, None)
+
+
+def snapshot_step(workdir: Path, step: str, names: Iterable[str], side: str,
+                  facts: Mapping[str, Any] | None = None) -> None:
+    """Copy the files and directories ``names`` of ``workdir`` into ``step``'s
+    ``before`` or ``after`` snapshot (``side``), and ``facts`` (the facts it reads, or
+    the ones it produced) beside it as ``<side>_facts.json``, when the run ``workdir``
+    belongs to watches the step (`watching_steps`). ``before`` starts the visit's
+    snapshot afresh. A copy that fails leaves no ``side`` at all: a reader finds no
+    snapshot, never half of one."""
+    if not _WATCHED or step not in _WATCHED.get(run_roots(workdir)[0], ()):
+        return
+    home = Path(workdir) / STEP_SNAPSHOTS / step
+    if side == "before":
+        shutil.rmtree(home, ignore_errors=True)
+    elif not (home / "before").is_dir():
+        return
+    target = home / side
+    try:
+        target.mkdir(parents=True, exist_ok=True)
+        for name in names:
+            source = Path(workdir) / str(name)
+            if source.is_dir():
+                shutil.copytree(source, target / str(name), dirs_exist_ok=True)
+            elif source.is_file():
+                (target / str(name)).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(source, target / str(name))
+        (home / f"{side}_facts.json").write_text(json.dumps(dict(facts or {}), default=str))
+    except OSError:
+        shutil.rmtree(target, ignore_errors=True)
+
+
 #: The declared wall in a `model.declared_timeout` message.
 _DECLARED_WALL = re.compile(re.escape(DECLARED_TIMEOUT_TEXT) + r" \((\d+(?:\.\d+)?)s\)")
 

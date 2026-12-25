@@ -1380,6 +1380,11 @@ class Executor:
         retry = {"retry": True} if self._retrying else {}
         emit(self.ctx.workdir, "node_started", node_id=node.id, state="running", summary=render(node.notes, self.ctx),
              **retry)
+        from refactory_dsh.items import snapshot_step
+
+        # What a watched step reads, as it finds it (the post-trial audit's evidence).
+        snapshot_step(self.ctx.workdir, node.id, node.reads, "before",
+                      {name: self.ctx.facts[name] for name in node.inputs if name in self.ctx.facts})
         try:
             result = self._dispatch(node, answer)
         except BaseException as exc:
@@ -1387,6 +1392,9 @@ class Executor:
             raise
         self._outcome = "completed"
         self._next_after_completion = result[0]
+        # What a watched step made, before a later step can rewrite it.
+        snapshot_step(self.ctx.workdir, node.id, node.writes, "after",
+                      {name: self.ctx.facts[name] for name in node.produces if name in self.ctx.facts})
         if node.kind in ("op", "agent"):
             from refactory_dsh.node_retry import clear_spent
 
