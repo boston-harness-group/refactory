@@ -28,12 +28,27 @@ export const inject = ['userQuestions']
 /** The header of the question that confirms what the runtime understood (`answerInWords`). */
 export const CONFIRM_HEADER = 'Confirm'
 
+/**
+ * One line typed at the terminal. Rejects when the reader closes first -- the question
+ * was withdrawn -- so a withdrawn question never waits on a line that is not its own.
+ */
+function readAnswer(rl: ReturnType<typeof createInterface>, prompt: string): Promise<string> {
+  return new Promise<string>((resolve, reject) => {
+    const withdrawn = (): void => { reject(new Error('the question was withdrawn')) }
+    rl.once('close', withdrawn)
+    rl.question(prompt, (line) => {
+      rl.off('close', withdrawn)
+      resolve(line)
+    })
+  })
+}
+
 /** Read a multi-line note from the terminal, terminated by a line containing only `.`. */
 async function readNote(rl: ReturnType<typeof createInterface>): Promise<string> {
   process.stdout.write('Add a note (end with a line containing only ".", or press Enter to skip):\n')
   const lines: string[] = []
   for (;;) {
-    const line = await new Promise<string>((resolve) => { rl.question('', resolve) })
+    const line = await readAnswer(rl, '')
     // First line empty → skip note entirely
     if (lines.length === 0 && line === '') return ''
     // Lone dot terminates the note
@@ -46,10 +61,17 @@ async function readNote(rl: ReturnType<typeof createInterface>): Promise<string>
  * Ask one question on the terminal and return the chosen option label, plus an optional note.
  * The question's detail -- design mode's card, the CEO's observations -- is printed first,
  * paragraphs kept: the spine keeps the question itself to the one-line ask.
+ *
+ * The request's signal withdraws the question: the spine aborts it when the answer
+ * came another way (`refactory steer --verdict`, the panel) or the run paused. The
+ * reader is closed then, and says so, so it cannot take the next line the person
+ * types -- that line is the chat's, or the next gate's.
  */
 async function askTerminal(
   question: { id: string; header?: string; question: string; detail?: string; options?: Array<{ label: string }> },
+  signal?: AbortSignal,
 ): Promise<{ selected: string | undefined; custom: string }> {
+  signal?.throwIfAborted()
   const options = question.options ?? []
   if (question.detail !== undefined && question.detail.trim() !== '') {
     process.stdout.write(`\n${question.detail.trim()}\n`)
@@ -59,10 +81,15 @@ async function askTerminal(
     process.stdout.write(`  ${index + 1}. ${option.label}\n`)
   })
   const rl = createInterface({ input: process.stdin, output: process.stdout })
+  const withdraw = (): void => {
+    process.stdout.write(`\n[gate ${question.id}] answered elsewhere or withdrawn; this prompt is closed.\n`)
+    rl.close()
+  }
+  signal?.addEventListener('abort', withdraw, { once: true })
   try {
     let selected: string
     for (;;) {
-      const line = (await new Promise<string>((resolve) => { rl.question('> ', resolve) })).trim()
+      const line = (await readAnswer(rl, '> ')).trim()
       if (line === '') continue
       const index = Number(line)
       const byIndex = Number.isInteger(index) && index >= 1 && index <= options.length
@@ -81,6 +108,7 @@ async function askTerminal(
     const custom = question.header === CONFIRM_HEADER ? '' : await readNote(rl)
     return { selected, custom }
   } finally {
+    signal?.removeEventListener('abort', withdraw)
     rl.close()
   }
 }
@@ -104,7 +132,7 @@ export function apply(ctx: Context): void {
     if (startup === undefined || !startup.chat || !process.stdin.isTTY) return next()
     const answers = []
     for (const question of request.questions) {
-      const { selected, custom } = await askTerminal(question)
+      const { selected, custom } = await askTerminal(question, request.signal)
       answers.push({ id: question.id, selected: selected === undefined ? [] : [selected], ...(custom ? { custom } : {}) })
     }
     return { answers }

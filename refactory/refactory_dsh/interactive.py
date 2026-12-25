@@ -635,8 +635,17 @@ def run(
         from refactory_dsh.workers import RUN_SUMMARY
         summary_path = workdir / RUN_SUMMARY
         summary_path.parent.mkdir(parents=True, exist_ok=True)
-        summary_file = open(summary_path, 'w')
-        inherited["stdout"] = summary_file
+        # Only a headless run's stdout is the runner's JSON report, and goes to the file.
+        # A live run's stdout is the person's terminal -- the CEO's messages, a `user`
+        # gate's card and its `> ` prompt, the chat prompt -- and stays theirs; its
+        # runner writes the report to the file itself (`reportResult`, dsh-graph).
+        # Sending it to the file too hid every gate of a live run (#879's R2).
+        summary_file = open(summary_path, 'w') if headless else None
+        if summary_file is not None:
+            inherited["stdout"] = summary_file
+        else:
+            # An earlier run's report must not stand in for this one's.
+            summary_path.unlink(missing_ok=True)
         env = dict(os.environ)
         from refactory_dsh.workers import environment
         env.update(environment(model_context))
@@ -687,7 +696,8 @@ def run(
                     code = run_owned(argv, cwd=str(REPO_ROOT), timeout=timeout_s, env=env,
                                      stop_condition=stop_condition, **inherited).returncode
         finally:
-            summary_file.close()
+            if summary_file is not None:
+                summary_file.close()
             if budget is not None:
                 budget.pause()
     # ── dm-94: ownership released; inline supervision runs outside ──
