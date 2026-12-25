@@ -1309,9 +1309,9 @@ def test_the_time_a_try_takes_is_not_the_sessions_working_time(tmp_path, monkeyp
     works on after them, submits, and ends by itself: only its own time is counted."""
     real = Workbench.try_items
 
-    def slow(self, candidate, parent, items):  # type: ignore[no-untyped-def]
+    def slow(self, candidate, parent, items, until=None):  # type: ignore[no-untyped-def]
         time.sleep(1.5)
-        return real(self, candidate, parent, items)
+        return real(self, candidate, parent, items, until=until)
 
     monkeypatch.setattr(Workbench, "try_items", slow)
 
@@ -1344,14 +1344,15 @@ def test_the_time_a_try_takes_is_not_the_sessions_working_time(tmp_path, monkeyp
 
 def test_the_wall_over_the_whole_session_ends_one_that_waits_too_long(tmp_path, monkeypatch):
     """A wait that outlasts what the session's tries may take ends it at the wall,
-    though working time is left: the submission as it stood is taken, and the record
-    names the wall, not the working time."""
+    though working time is left: the try is stopped there and answers that time ran
+    out, the submission as it stood is taken, and the record names the wall, not the
+    working time."""
     monkeypatch.setattr(agentic, "GRACE_S", 20.0)
     real = Workbench.try_items
 
-    def stuck(self, candidate, parent, items):  # type: ignore[no-untyped-def]
-        time.sleep(3.0)
-        return real(self, candidate, parent, items)
+    def stuck(self, candidate, parent, items, until=None):  # type: ignore[no-untyped-def]
+        time.sleep(4.0)
+        return real(self, candidate, parent, items, until=until)
 
     monkeypatch.setattr(Workbench, "try_items", stuck)
     late: dict[str, Any] = {}
@@ -1359,17 +1360,60 @@ def test_the_wall_over_the_whole_session_ends_one_that_waits_too_long(tmp_path, 
     def waits(shell: Shell) -> str:
         assert shell.run(GRAPH_OP, MODE, "set_knob", "--args", json.dumps(FIX)).returncode == OK
         shell.submit()
-        assert shell.run(TRY, "t2").returncode == OK
+        late["try"] = shell.run(TRY, "t2")
         late["command"] = shell.run(RESET)
         return "lingered"
 
     loop, model = _loop(tmp_path, waits, options={"session_s": 1.0, "max_tries": 1, "try_items": 1})
     _session_ok(model)
     (session,) = _journal(loop, "agentic_session")
-    assert session["budgets"]["wall_s"] < 3.0 < session["waited_s"]
+    assert session["budgets"]["wall_s"] <= 3.0 < 4.0 <= session["waited_s"]
     assert session["ended"] == "wall" and session["budget_hit"] == ["wall"]
     assert session["outcome"] == "proposal"
+    assert late["try"].returncode == BUDGET
+    assert "time ran out during the try: 0 of 1 item(s) finished" in late["try"].stderr
     assert late["command"].returncode == BUDGET and "seconds are over" in late["command"].stderr
+
+
+def test_a_try_in_flight_when_the_session_ends_is_stopped_with_what_finished(tmp_path, monkeypatch):
+    """The session's end sets the run's stop: the item in flight finishes, no further
+    item starts, and the try answers that time ran out, with the item that finished."""
+    pace = {"s": 0.0}
+
+    class Paced(SlowModel):
+        def for_node(self, node_id: str, role: str | None = None) -> "Paced":
+            view = object.__new__(Paced)
+            view.__dict__ = self.__dict__.copy()
+            view.node = node_id
+            view._root = getattr(self, "_root", self)
+            return view
+
+        def complete(self, prompt: str, *, system: str = "", **kwargs: Any) -> str:
+            if prompt.startswith("Item "):
+                time.sleep(pace["s"])
+            return AgentModel.complete(self, prompt, system=system, **kwargs)
+
+    real = Workbench.try_items
+    monkeypatch.setattr(Workbench, "try_items", lambda self, candidate, parent, items, until=None:
+                        real(self, candidate, parent, items, until=time.monotonic() + 1.5))
+    seen: dict[str, Any] = {}
+
+    def tries(shell: Shell) -> str:
+        pace["s"] = 3.0
+        seen["try"] = shell.run(TRY, "t1", "t2")
+        pace["s"] = 0.0
+        seen["summary"] = shell.json("tries/1/summary.json")
+        return "tried"
+
+    loop, model = _loop(tmp_path, tries, model_class=Paced)
+    _session_ok(model)
+    assert seen["try"].returncode == BUDGET, seen["try"].stderr
+    assert "time ran out during the try: 1 of 2 item(s) finished" in seen["try"].stderr
+    assert seen["summary"]["timed_out"] is True
+    scored = [row["score"] is not None for row in seen["summary"]["items"]]
+    assert sorted(scored) == [False, True]  # the one in flight finished, the other never ran
+    (session,) = _journal(loop, "agentic_session")
+    assert session["budget_hit"] == ["wall"] and session["tries"] == 1
 
 
 def test_the_wall_is_made_from_the_budgets_and_the_parents_item_times(tmp_path):
