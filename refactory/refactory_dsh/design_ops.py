@@ -2732,10 +2732,13 @@ def _full_check(ctx: Any, command: str, check_timeout: int, prev_record: dict[st
                     f"the base check could not run: {filtered.base_environment_failure}",
                 )
 
-        # Diagnose unbuilt packages from the worktree's own manifests.
+        # Diagnose unbuilt packages from the worktree's own manifests, when a failure
+        # points at one: otherwise the diagnosis leads with a cause that is not it.
         wt_path = Path(found.path)
         unbuilt = unbuilt_check.scan_unbuilt_packages(wt_path, found.base, found.head)
-        unbuilt_msg = unbuilt_check.format_unbuilt_diagnosis(unbuilt) if unbuilt else ""
+        linked = unbuilt_check.failures_linked_to_unbuilt(
+            detail + "\n" + (filtered.inherited_detail or ""), unbuilt)
+        unbuilt_msg = unbuilt_check.format_unbuilt_diagnosis(unbuilt) if linked else ""
 
         if filtered.all_excused:
             inherited_detail = filtered.inherited_detail

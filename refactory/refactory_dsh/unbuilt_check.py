@@ -272,6 +272,24 @@ def format_unbuilt_diagnosis(packages: list[UnbuiltPackage]) -> str:
     return "\n".join(lines)
 
 
+def failures_linked_to_unbuilt(
+    error_output: str, unbuilt: list[UnbuiltPackage],
+) -> bool:
+    """Whether the check's output points at an unbuilt package at all.
+
+    It does when it names one's missing entry point by its repo-relative path (an
+    absolute path contains it), or a line names the package in quotes, as "Cannot find
+    module '<name>'" and "No module named '<name>'" do. Failures that name none of them
+    have another cause: the diagnosis would lead a reader or the builder to the wrong one
+    (a leftover process, a socket bind).
+    """
+    if not unbuilt or not error_output.strip():
+        return False
+    if any(pkg.entry_point in error_output for pkg in unbuilt):
+        return True
+    return any(f"'{pkg.name}'" in error_output or f'"{pkg.name}"' in error_output for pkg in unbuilt)
+
+
 def failures_explained_by_unbuilt(
     error_output: str, unbuilt: list[UnbuiltPackage],
 ) -> bool:
