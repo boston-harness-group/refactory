@@ -304,7 +304,7 @@ def composition_section(catalogue: Sequence[dict[str, Any]], node_states: Sequen
             f"- **code op**: `\"call\": \"{snippet.RUN}\"` with `code`, Python that defines "
             "`main(inp)`. `inp` is `{\"files\": {each declared read whose content is text: "
             "its text}, \"facts\": {each name in its `inputs`: its value}}`; binary reads "
-            "(e.g. .xlsx) are silently absent from `inp[\"files\"]`, and without "
+            "are silently absent from `inp[\"files\"]`, and without "
             "`\"sealed\": true` a code step cannot read them from disk (the sandbox has no "
             "file access). `main` returns "
             "`{\"facts\": {...}, \"files\": {...}}`, each one declared in its `produces` / "
@@ -321,7 +321,7 @@ def composition_section(catalogue: Sequence[dict[str, Any]], node_states: Sequen
             sealed_io = (
                 " The files it names in `sees` become its declared reads and are present "
                 "as files in the working directory, so it can `open()` them directly "
-                "(including binary files such as .xlsx that `inp[\"files\"]` does not carry). "
+                "(including binary files, which `inp[\"files\"]` does not carry). "
                 "It may also write its declared `writes` "
                 "to the working directory; those files are copied back to the run directory "
                 "after a successful run, so downstream steps read them.")

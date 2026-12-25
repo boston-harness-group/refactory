@@ -225,7 +225,7 @@ JUDGE_TOOLS = ("; with 'tools' (an agent judge, as insert's) it runs sealed inst
 SEALED_CODE = ("; 'sealed' true on a code step: its code runs in the Task's tool "
                "environment (its Python interpreter, its extra commands) sealed -- the files "
                "it sees read-only, no network, no grader files -- so it may import any "
-               "package the Task provides (openpyxl, pandas, numpy) and read item files; "
+               "package the Task provides and read item files; "
                "the import allowlist does not apply; the Task must declare a tool environment")
 
 
