@@ -1431,8 +1431,17 @@ class _EvaluateMixin:
             measure_kw["item_gate"] = item_gate
         if stop_event is not None:
             measure_kw["stop_event"] = stop_event
-        result, measurements = self._measure(candidate, workdir, task_module.TRAIN, seed=seed,
-                                             items=items, repeats=1, traces=False, **measure_kw)
+        # A structure step's trial keeps what each added step read and wrote as it ran,
+        # for the audit after it (`_trial_audit`, `items.STEP_SNAPSHOTS`).
+        from refactory_dsh.items import watching_steps
+        from refactory_dsh.optim.feedback import added_steps
+
+        watched = ([step for step, _kind in added_steps(parent.state, candidate.state)]
+                   if getattr(self, "structure_step", None) else ())
+        with watching_steps(workdir, watched):
+            result, measurements = self._measure(
+                candidate, workdir, task_module.TRAIN, seed=seed, items=items, repeats=1,
+                traces=False, **measure_kw)
         outcome, errors = self._smoke_outcome(result, measurements)
         rolled = ((len(result.item_records or ()) or 1)
                   if measurements.get("count") and not measurements.get("cached_from") else 0)
@@ -1481,6 +1490,116 @@ class _EvaluateMixin:
             for e in list(record.get("errors") or ())[:2])
         return (f"{SMOKE_CODE}: a smoke run on {items} train item(s) the parent ran without an "
                 "error failed: " + (said or f"before any item: {_clip(record.get('error'), 300)}"))
+
+    # ── the post-trial audit (``Run.attempt``, a structure step's proposals) ───────
+    def _trial_audit(self, parent: Candidate, candidate: Candidate) -> Candidate | list[str]:
+        """Audit what each step a structure step's proposal adds did on its trial run
+        (`optim.trial_audit.audit`): ``candidate``, or the refusal: ``E-trial-audit`` (the
+        step went missing, left a declared output absent or empty, or its code failed
+        when run again; a mechanics refusal a repair may fix) or ``E-trial-verdict`` (one
+        model call per step, through the optimizer's route, found it did not do what its
+        definition says, quoting the trial's record).
+
+        Journaled (``trial_audit``) with its verdict, reasons and notes, so a resumed
+        run audits no candidate twice and the report shows each. A candidate with no
+        passed trial to read (``not audited``: no trial ran, or it was inconclusive) and
+        an audit that could not run (``error``: a model call failed, or the audit's own
+        code did, ``internal``) are journaled too and pass, marked unaudited
+        (`_unaudited`); the next attempt of the same candidate, as after a resume, audits
+        it again. Only a spent budget is raised. A candidate that adds no step has
+        nothing to audit."""
+        from refactory_dsh.budgets import BudgetExhausted
+        from refactory_dsh.optim import trial_audit
+        from refactory_dsh.optim.feedback import added_steps
+
+        if not getattr(self, "structure_step", None):
+            return candidate
+        held = self._trial_audit_verdicts.get(candidate.id)
+        if held is None or held.get("verdict") in trial_audit.UNAUDITED:
+            # Not audited yet, or not to the end (a resumed run asks again).
+            added = [step for step, _kind in added_steps(parent.state, candidate.state)]
+            if not added:
+                return candidate
+            smoke = self._smoke_verdicts.get(candidate.id)
+            try:
+                if smoke is None or smoke.get("outcome") != "passed":
+                    found: dict[str, Any] = {
+                        "verdict": "not audited", "reasons": [],
+                        "notes": ["not audited: " + (f"trial {smoke.get('outcome')}"
+                                                     if smoke is not None else "no trial")]}
+                else:
+                    number = self._smoke_runs.get(candidate.id, 0)
+                    found = trial_audit.audit(
+                        candidate.state, added,
+                        self.root / "runs" / candidate.id / "occasions" / f"smoke_{number}",
+                        lambda prompt, step: self._trial_audit_call(
+                            prompt, candidate=candidate.id, parent=parent.id, step=step),
+                        parent_id=parent.id)
+            except BudgetExhausted:
+                raise
+            except Exception as exc:  # noqa: BLE001 - an audit that cannot run is recorded
+                # Not a model call that failed (`audit` records those): the audit's own code.
+                found = {"verdict": "error", "reasons": [], "notes": [], "internal": True,
+                         "errors": [f"the audit itself failed: {type(exc).__name__}: {exc}"]}
+            held = {"id": candidate.id, "parent": parent.id, "epoch": self.epoch,
+                    "steps": added, **found}
+            with self._state_lock:
+                self._trial_audit_verdicts[candidate.id] = held
+                self._journal("trial_audit", **held)
+            self._progress("trial_audit", candidate=candidate.id, parent=parent.id,
+                           verdict=held["verdict"])
+        return list(held.get("reasons") or ()) if held.get("verdict") == "refused" else candidate
+
+    def _unaudited(self, candidate_id: str) -> str | None:
+        """Why a candidate that adds steps went on without an audit of them, or None:
+        the audit could not run (``error``), it had no passed trial to read
+        (``not audited``), or a step was not judged (``inconclusive``). A structure step marks the candidates it keeps with it."""
+        from refactory_dsh.optim import trial_audit
+
+        held = self._trial_audit_verdicts.get(candidate_id) or {}
+        if held.get("verdict") not in (*trial_audit.UNAUDITED, "inconclusive"):
+            return None
+        return "; ".join([*(held.get("errors") or ()), *(held.get("notes") or ())]) or str(held["verdict"])
+
+    def _trial_audit_call(self, prompt: str, **fields: Any) -> str:
+        """One model call of the post-trial audit: the judge's client (`_judge_client`:
+        the optimizer's route, no tools), recorded in the optimizer trace (kind
+        ``trial_audit``). Raises what the client raises, and `LoopError` with no model."""
+        from refactory_dsh.optim import trial_audit
+
+        client = self._judge_client()
+        if client is None:
+            raise LoopError("this run has no model to audit an added step with (the audit "
+                            "uses the optimizer's model route)")
+        import inspect
+        options: dict[str, Any] = {}
+        try:
+            if "workdir" in inspect.signature(client.complete).parameters:
+                options["workdir"] = self.root / "proposer"
+        except (TypeError, ValueError):
+            pass
+        call = {"kind": "trial_audit", "epoch": self.epoch, "generation": self.generation,
+                **fields, "system": trial_audit.SYSTEM, "prompt": prompt}
+        try:
+            reply = str(client.complete(prompt, system=trial_audit.SYSTEM, **options))
+        except Exception as exc:
+            self.optimizer.record_call(**call, reply=None, error=f"{type(exc).__name__}: {exc}")
+            raise
+        self.optimizer.record_call(**call, reply=reply, error=None)
+        return reply
+
+    def _trial_audit_report(self) -> dict[str, Any]:
+        """The report's ``trial_audit``: each audited candidate's verdict, with how many
+        got each."""
+        held = list(self._trial_audit_verdicts.values())
+        return {
+            "audited": len(held),
+            "verdicts": {name: sum(1 for v in held if v.get("verdict") == name)
+                         for name in ("passed", "refused", "inconclusive", "error", "not audited")},
+            "candidates": [{key: v.get(key) for key in
+                            ("id", "steps", "verdict", "reasons", "notes", "errors", "internal")}
+                           for v in held],
+        }
 
     def _smoke_check_batch(
         self,

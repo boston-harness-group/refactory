@@ -1464,8 +1464,10 @@ The per-item half of a data node, from the command line.
 | function | `run_roots` | `(workdir: 'Path') -> 'list[str]'` |
 | function | `sanitize_item_id` | `(item_id: 'str') -> 'str'` |
 | function | `score_component_tasks` | `(node: "'Node'", pass_dir: "'Path'", item: 'dict[str, Any]') -> 'dict[str, Any]'` |
+| function | `snapshot_step` | `(workdir: 'Path', step: 'str', names: 'Iterable[str]', side: 'str', facts: 'Mapping[str, Any] \| None' = None) -> 'None'` |
 | function | `source_override` | `(workdir: 'Path', node_id: 'str') -> 'dict[str, Any]'` |
 | function | `update_record_file` | `(path: 'Path', change: 'Callable[[Any], Any]', empty: 'Callable[[], Any]') -> 'Any'` |
+| function | `watching_steps` | `(run_dir: 'Path', steps: 'Iterable[str]') -> 'Iterator[None]'` |
 | function | `write_source` | `(workdir: 'Path', *, source_path: 'str', source_format: 'str' = 'directory', node_id: 'str' = '*') -> 'Path'` |
 | function | `write_whole` | `(path: 'Path', text: 'str') -> 'None'` |
 
@@ -1507,7 +1509,9 @@ The per-item half of a data node, from the command line.
 - **`run_roots`** — The run an item's pass belongs to and, above it, the outer loop's root (every
 - **`sanitize_item_id`** — Make an item id safe for use as a directory name.
 - **`score_component_tasks`** — Score one item with each component task from the fused node's provenance.
+- **`snapshot_step`** — Copy the files and directories ``names`` of ``workdir`` into ``step``'s
 - **`source_override`** — What this run says the data node should read, or an empty answer.
 - **`update_record_file`** — Read, change and rewrite the JSON record file ``path`` under an exclusive lock
+- **`watching_steps`** — While the run in ``run_dir`` is walked, keep `STEP_SNAPSHOTS` of ``steps``.
 - **`write_source`** — Point a data node of this run at a source, before the graph starts.
 - **`write_whole`** — Replace ``path`` with ``text`` whole: write a temporary file in the same folder,
