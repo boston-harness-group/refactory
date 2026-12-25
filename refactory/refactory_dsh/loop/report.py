@@ -693,12 +693,15 @@ class _ReportMixin:
                 strategy_error = strategy_error or f"the strategy's report failed: {e}"
         best = strategy_best if strategy_best is not None else (board[0] if board else None)
 
-        audit = self.audit_holdout(winner=best)
         # When the winner has explicit val/test parts, use audit_parts for a
         # like-with-like overfit comparison (both unseen by the optimizer).
         gated = strategy is None and self.config.val_gate
+        parts_audit = self.audit_parts(best) if best is not None else None
+        # Under val_gate the audit's own run would score the test part again, only for
+        # audit_parts to replace it; it runs only when the winner has no part results.
+        audit = (parts_audit if gated and parts_audit is not None
+                 else self.audit_holdout(winner=best))
         if best is not None:
-            parts_audit = self.audit_parts(best)
             if parts_audit is not None:
                 audit = parts_audit
                 self._progress(
@@ -899,8 +902,8 @@ class _ReportMixin:
             note = (
                 "the run's holdout is 0, so no holdout was scored"
                 if self.config.holdout <= 0 else
-                "the parts manifest names no val items, so there is no holdout: the "
-                "audit never runs the manifest's test items"
+                f"the parts manifest names no {audit_info.get('split', 'val')} items, "
+                "so the audit has nothing to score"
             )
         elif manifest is not None and self._audit_split().get("independent") is False:
             # The audit's items are the val part the search selected on: a train-vs-val
@@ -973,7 +976,7 @@ class _ReportMixin:
         return audit
 
     def _holdout_score(self, winner: Candidate) -> tuple[float | None, str]:
-        """Run the winner on the held-out part, in a directory of its own.
+        """Run the winner on the audit's part (`_audit_split`), in a directory of its own.
 
         Its own directory rather than the candidate's, so the score the search
         recorded stays what it was and a reader can still see both runs.
@@ -986,8 +989,18 @@ class _ReportMixin:
             manifest = self.root / task_module.MANIFEST
             if self._parts_manifest is not None and manifest.exists():
                 shutil.copyfile(manifest, workdir / task_module.MANIFEST)
-            result, self.holdout_measurements = self._measure(
-                winner, workdir, task_module.HOLDOUT, seed=self.config.seed)
+            # The part the audit reports (`_audit_split`): under val_gate with a test
+            # part that is test, which the HOLDOUT name would resolve to val.
+            part = self._audit_split().get("split", task_module.HOLDOUT)
+            # End-of-run scoring whatever the part's name, so the budget keeps the
+            # validation reserve for it (`_measure` reads `_final_scoring`).
+            before = getattr(self, "_final_scoring", False)
+            self._final_scoring = True
+            try:
+                result, self.holdout_measurements = self._measure(
+                    winner, workdir, part, seed=self.config.seed)
+            finally:
+                self._final_scoring = before
         except Exception as exc:  # a failed audit is recorded, not raised
             return None, f"the holdout run failed: {type(exc).__name__}: {exc}"
         if not result.exit_ok:
