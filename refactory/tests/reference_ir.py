@@ -65,6 +65,7 @@ FIELD_SNAPSHOT: dict[str, frozenset[str]] = {
         "id", "reads", "writes", "blocking", "resource_role",
         "evaluator_type", "evaluator_role", "evaluator_command",
         "command_timeout_s", "gate_prompt", "gate_ask", "max_iterations", "on_exhausted",
+        "reason_to",
     }),
     "ForkNode": frozenset({
         "id", "reads", "writes", "blocking", "resource_role",

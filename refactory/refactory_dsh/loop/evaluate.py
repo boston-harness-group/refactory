@@ -1439,13 +1439,13 @@ class _EvaluateMixin:
         watched = ([step for step, _kind in added_steps(parent.state, candidate.state)]
                    if getattr(self, "structure_step", None) else ())
         if getattr(self, "structure_step", None):
-            # And it holds each step the proposal added or changed to a filled prompt:
-            # an unfilled slot there fails the item, on both runtimes (`items.STRICT_SLOTS`).
-            from refactory_dsh.items import require_filled_slots
-            from refactory_dsh.optim.feedback import added_gates, touched_steps
+            # And it holds the proposal to what it introduced, on both runtimes: a slot it
+            # put into a prompt is filled, a code step it added or changed returns the
+            # facts it declares, a gate it added gets a verdict (`items.STRICT_SLOTS`).
+            from refactory_dsh.items import hold_trial
+            from refactory_dsh.optim.feedback import trial_holds
 
-            require_filled_slots(workdir, *touched_steps(parent.state, candidate.state),
-                                 gates=added_gates(parent.state, candidate.state))
+            hold_trial(workdir, trial_holds(parent.state, candidate.state))
         with watching_steps(workdir, watched):
             result, measurements = self._measure(
                 candidate, workdir, task_module.TRAIN, seed=seed, items=items, repeats=1,

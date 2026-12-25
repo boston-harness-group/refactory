@@ -1079,17 +1079,10 @@ def main() -> int:
             # so a brief containing {{word}} must not block begin (#347, C2).
             # Strip the STEERING_START…STEERING_END block before scanning so
             # keys inside the brief (folded in via the ledger) are not warned.
-            from refactory_dsh.steering import STEERING_START, STEERING_END
-            scan_prompt = prompt
-            st_start = scan_prompt.find(STEERING_START)
-            st_end = scan_prompt.find(STEERING_END, st_start) if st_start >= 0 else -1
-            if st_start >= 0 and st_end >= st_start:
-                scan_prompt = scan_prompt[:st_start] + scan_prompt[st_end + len(STEERING_END):]
-            template_keys = _re.findall(r'\{\{\s*([A-Za-z_]\w*)\s*\}\}', scan_prompt)
-            unresolved = [k for k in template_keys if k.strip() not in values and k not in (refilled_keys or [])]
-            # On a structure step's trial, a step the proposal added or changed is
+            from refactory_dsh.items import unfilled_slots, unfilled_slots_refusal
+            unresolved = unfilled_slots(prompt, values, refilled_keys or ())
+            # On a structure step's trial, a slot the proposal put into this prompt is
             # refused, as the walker refuses it (`items.STRICT_SLOTS`).
-            from refactory_dsh.items import unfilled_slots_refusal
             refused_slots = unfilled_slots_refusal(workdir, request['node'], unresolved)
             if refused_slots:
                 raise ValueError(refused_slots)

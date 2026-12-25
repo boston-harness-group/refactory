@@ -963,7 +963,7 @@ Code nodes: an op or a gate whose Python an optimizer writes, run sandboxed.
 | function | `available` | `() -> 'tuple[bool, str]'` |
 | function | `check_claim` | `(code: 'str', inp: 'Any', *, timeout_s: 'float' = 10, hide: 'tuple[str, ...]' = ()) -> 'str'` |
 | function | `check_claim_sealed` | `(code: 'str', inp: 'Any', *, workdir: 'Path', node_id: 'str' = 'check', reads: 'Sequence[str]' = (), timeout_s: 'float' = 300) -> 'str'` |
-| function | `checked_result` | `(node_id: 'str', result: 'Any', writes: 'Any', facts: 'Any') -> 'tuple[dict[str, Any], dict[str, str]]'` |
+| function | `checked_result` | `(node_id: 'str', result: 'Any', writes: 'Any', facts: 'Any', *, every_fact: 'bool' = False) -> 'tuple[dict[str, Any], dict[str, str]]'` |
 | function | `checked_verdict` | `(node_id: 'str', result: 'Any', found: 'dict[str, Any]') -> 'tuple[str, str]'` |
 | function | `execute` | `(code: 'str', inp: 'Any', *, timeout_s: 'float' = 10, hide: 'tuple[str, ...]' = ()) -> 'Any'` |
 | function | `gate` | `(ctx: 'Any') -> 'Any'` |
@@ -1441,6 +1441,7 @@ The per-item half of a data node, from the command line.
 | function | `first_line` | `(text: 'Any') -> 'str'` |
 | function | `gate_visit` | `(node: 'str', verdict: 'Any') -> 'dict[str, Any]'` |
 | function | `harness_incident` | `(record: 'dict[str, Any]') -> 'bool'` |
+| function | `hold_trial` | `(run_dir: 'Path', holds: 'Mapping[str, Any]') -> 'None'` |
 | function | `interrupted_cause` | `(text: 'str \| None') -> 'str \| None'` |
 | function | `interrupted_item` | `(record: 'dict[str, Any]') -> 'str \| None'` |
 | function | `item_duration` | `(pass_dir: 'Path \| None') -> 'float \| None'` |
@@ -1461,12 +1462,12 @@ The per-item half of a data node, from the command line.
 | function | `record_lock` | `(path: 'Path') -> 'Iterator[None]'` |
 | function | `record_visit` | `(workdir: 'Path', visit: 'dict[str, Any]', reloop: 'Mapping[str, Any] \| None' = None) -> 'None'` |
 | function | `refused_at_cap` | `(earlier: 'Sequence[Mapping[str, Any]]', visit: 'Mapping[str, Any]', reloop: 'Mapping[str, Any] \| None') -> 'bool'` |
-| function | `require_filled_slots` | `(run_dir: 'Path', steps: 'Iterable[str]', fillers: 'Mapping[str, str]', gates: 'Iterable[str]' = ()) -> 'None'` |
 | function | `run_roots` | `(workdir: 'Path') -> 'list[str]'` |
 | function | `sanitize_item_id` | `(item_id: 'str') -> 'str'` |
 | function | `score_component_tasks` | `(node: "'Node'", pass_dir: "'Path'", item: 'dict[str, Any]') -> 'dict[str, Any]'` |
 | function | `snapshot_step` | `(workdir: 'Path', step: 'str', names: 'Iterable[str]', side: 'str', facts: 'Mapping[str, Any] \| None' = None) -> 'None'` |
 | function | `source_override` | `(workdir: 'Path', node_id: 'str') -> 'dict[str, Any]'` |
+| function | `strict_code` | `(workdir: 'Path', step: 'str') -> 'bool'` |
 | function | `strict_gate` | `(workdir: 'Path', gate: 'str') -> 'bool'` |
 | function | `unfilled_slots` | `(template: 'str', values: 'Mapping[str, Any]', refilled: 'Iterable[str]' = ()) -> 'list[str]'` |
 | function | `unfilled_slots_refusal` | `(workdir: 'Path', step: 'str', slots: 'Iterable[str]') -> 'str \| None'` |
@@ -1491,6 +1492,7 @@ The per-item half of a data node, from the command line.
 - **`first_line`** — The first line of an error's text: the only one the harness writes itself. Empty
 - **`gate_visit`** — One code-gate visit of an item's pass: the verdict it answered and its reason.
 - **`harness_incident`** — Whether an item record is a harness incident: a harness fault
+- **`hold_trial`** — Hold the run in ``run_dir`` to what its proposal introduced (`STRICT_SLOTS`);
 - **`interrupted_cause`** — Why ``text`` (a failed item's or run's error) is an interruption, or None
 - **`interrupted_item`** — Why an item record's outcome is unknown, or None when it is the item's own result.
 - **`item_duration`** — Seconds from the item's pass starting (`ITEM_STARTED`) to now, its record being
@@ -1510,15 +1512,15 @@ The per-item half of a data node, from the command line.
 - **`record_lock`** — Hold the exclusive lock of the record file ``path`` (``<name>.lock`` beside it):
 - **`record_visit`** — Append one op or gate visit (`op_visit`, `gate_visit`) to the per-item sidecar,
 - **`refused_at_cap`** — Whether a gate visit's verdict is a reloop its cap refuses: one of the gate's
-- **`require_filled_slots`** — Make the run in ``run_dir`` refuse an unfilled slot in the prompt of each of
 - **`run_roots`** — The run an item's pass belongs to and, above it, the outer loop's root (every
 - **`sanitize_item_id`** — Make an item id safe for use as a directory name.
 - **`score_component_tasks`** — Score one item with each component task from the fused node's provenance.
 - **`snapshot_step`** — Copy the files and directories ``names`` of ``workdir`` into ``step``'s
 - **`source_override`** — What this run says the data node should read, or an empty answer.
+- **`strict_code`** — Whether the run holds code step ``step`` to returning every fact it declares: a
 - **`strict_gate`** — Whether the run holds ``gate`` to a verdict its judge names: a structure step's
 - **`unfilled_slots`** — The slots of ``template`` that ``values`` (the knobs and facts a step is filled
-- **`unfilled_slots_refusal`** — Why ``step`` cannot run with the ``slots`` of its prompt unfilled, when the run
+- **`unfilled_slots_refusal`** — Why ``step`` cannot run with ``slots`` of its prompt unfilled, when the run
 - **`update_record_file`** — Read, change and rewrite the JSON record file ``path`` under an exclusive lock
 - **`watching_steps`** — While the run in ``run_dir`` is walked, keep `STEP_SNAPSHOTS` of ``steps``.
 - **`write_source`** — Point a data node of this run at a source, before the graph starts.

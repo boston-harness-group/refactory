@@ -20,6 +20,8 @@ is reverted.
 
 from __future__ import annotations
 
+import dataclasses
+
 import json
 import sys
 from pathlib import Path
@@ -146,14 +148,18 @@ def _sent_back_once_and_kept(loop: Any, model: RepairingModel, error: str) -> No
 
 
 @pytest.mark.parametrize("result", [None, {}, {"facts": {}}, {"facts": {"other": 1}}])
-def test_a_code_op_that_does_not_return_a_declared_fact_is_refused(result):
-    """The check the code op and the attempt path's dry run share: a declared fact that is
-    not returned is refused, by name; one that is returned passes."""
+def test_a_code_op_held_to_its_facts_is_refused_one_it_does_not_return(result):
+    """The check the code op and the attempt path's dry run share. Held to every declared
+    fact (a structure step's trial, for a step its proposal added or changed), a declared
+    fact that is not returned is refused, by name; anywhere else it is left unset."""
+    declared = ["note", *((result or {}).get("facts") or {})]
     with pytest.raises(ExecutionError, match=r"declares the fact\(s\) \['note'\] and did not "
                                              r"return them"):
-        snippet.checked_result("maker", result, [], ["note", *((result or {}).get("facts") or {})])
-    assert snippet.checked_result("maker", {"facts": {"note": "n"}}, [], ["note"]) == (
-        {"note": "n"}, {})
+        snippet.checked_result("maker", result, [], declared, every_fact=True)
+    assert snippet.checked_result("maker", result, [], declared) == (
+        dict((result or {}).get("facts") or {}), {})
+    assert snippet.checked_result("maker", {"facts": {"note": "n"}}, [], ["note"],
+                                  every_fact=True) == ({"note": "n"}, {})
 
 
 def _maker(body: str) -> dict[str, Any]:
@@ -176,6 +182,51 @@ def test_a_declared_fact_not_returned_fails_the_trial_and_is_repaired(
     _sent_back_once_and_kept(
         loop, model, "ExecutionError at node maker (item t1): code op 'maker' declares the "
                      "fact(s) ['note'] and did not return them; returned facts: []")
+
+
+def _with_quiet(monkeypatch: Any) -> None:
+    """The toy mode with a code step of its own before ``solve``, ``quiet``: it declares
+    the fact ``hint`` and returns none, as a mode built before this rule may."""
+    from refactory_dsh import nn
+    from trial_audit_mode import Polished
+
+    build = Polished.build
+
+    def quiet(self: Any) -> nn.Graph:
+        graph = build(self)
+        graph.add(nn.Node("quiet", "op", call=snippet.RUN, produces=("hint",),
+                          code="def main(inp):\n    return {}\n"))
+        graph.edges = [edge for edge in graph.edges if (edge.source, edge.target) != ("prep", "solve")]
+        graph.connect("prep", "quiet")
+        graph.connect("quiet", "solve")
+        return graph
+
+    monkeypatch.setattr(Polished, "build", quiet)
+
+
+def _kept_first_time(loop: Any) -> dict[str, Any]:
+    """The proposal passed its trial at once and is the candidate kept; its audit event."""
+    smokes = _events(loop, "smoke")
+    assert [smoke["outcome"] for smoke in smokes] == ["passed"], (
+        smokes, [r.reasons for r in loop.rejections])
+    [smoke] = smokes
+    assert _kept(loop) == [smoke["id"]]
+    [audit] = _events(loop, "trial_audit")
+    return audit
+
+
+@pytest.mark.parametrize("runtime", RUNTIMES)
+def test_a_code_step_the_proposal_left_alone_is_not_held_to_its_facts(
+        tmp_path, monkeypatch, runtime):
+    """[walker] / [spine] The mode's own code step declares a fact and returns none. A
+    proposal that adds a working step elsewhere passes its trial and is kept: only a code
+    step the proposal added or changed is held to the facts it declares. Any run of the
+    mode goes on as before, too."""
+    _with_quiet(monkeypatch)
+    _dsh, _item, error = _run(runtime, _seed(), tmp_path / "plain", {
+        "Item ": ["OK:t1"], "Polish ": ["OK:t1 polished"]})
+    assert error is None, error
+    _kept_first_time(_trial(tmp_path, monkeypatch, runtime, TrialModel([[_checker("Check {{question}}")]])))
 
 
 # ── 2. unfilled slots ─────────────────────────────────────────────────────
@@ -207,9 +258,8 @@ def _checker(text: str, *sees: str) -> dict[str, Any]:
             "rationale": "check the answer"}
 
 
-SLOT_ERROR = ("unfilled slot in the prompt of the step 'checker', which the proposal added "
-              "or changed: {{hint}} (the step 'hinter' declares the fact 'hint' and had not "
-              "set it)")
+SLOT_ERROR = ("unfilled slot the proposal put into the prompt of the step 'checker': {{hint}} "
+              "(the step 'hinter' declares the fact 'hint' and had not set it)")
 
 
 @pytest.mark.parametrize("runtime", RUNTIMES)
@@ -240,33 +290,101 @@ def test_outside_a_structure_trial_an_unfilled_slot_does_not_fail_the_run(
     assert error is None and "Check t1 against {{hint}}" in check
 
 
-def test_an_untouched_steps_unfilled_slot_is_not_refused_on_the_trial(tmp_path):
-    """Only the steps the proposal added or changed are held to filled prompts: the
-    refusal names none for a step the trial's marker does not list, or a run without one."""
-    from refactory_dsh.items import require_filled_slots, unfilled_slots_refusal
+@pytest.mark.parametrize("runtime", RUNTIMES)
+def test_a_slot_the_parent_already_left_unfilled_does_not_fail_the_trial(
+        tmp_path, monkeypatch, runtime):
+    """[walker] / [spine] ``polish``'s own prompt has a slot the mode's op never sets. A
+    proposal that changes ``polish`` (a new step's output is put into its prompt) passes
+    its trial and is kept: the slot was there before the proposal, so it stays a warning."""
+    from trial_audit_mode import Polished
+
+    _with_hinter(monkeypatch)
+    build = Polished.build
+
+    def hinted(self: Any) -> Any:
+        graph = build(self)
+        graph.nodes["polish"] = dataclasses.replace(
+            graph.nodes["polish"], prompt_template="Polish {{question}} {{hint}}")
+        return graph
+
+    monkeypatch.setattr(Polished, "build", hinted)
+    loop = _trial(tmp_path, monkeypatch, runtime, TrialModel([[_checker("Check {{question}}")]]))
+    _kept_first_time(loop)
+    kept = loop.candidates[_kept(loop)[0]].state if hasattr(loop, "candidates") else None
+    if kept is not None:
+        assert "{{checker}}" in kept["knobs"]["polish__task"]["value"]
+
+
+ROUTE = {"op": "route", "after": "solve", "judge": "code",
+         "text": "def main(inp):\n    return {'verdict': 'proceed', 'reason': 'fine'}\n",
+         "to": {"proceed": "polish",
+                "revise": {"kind": "agent", "text": "Revise the answer.", "to": "polish"}}}
+
+
+@pytest.mark.parametrize("runtime", RUNTIMES)
+def test_a_new_way_no_trial_item_takes_is_kept_as_not_exercised(tmp_path, monkeypatch, runtime):
+    """[walker] / [spine] The proposal adds a route with a new way, and no trial item
+    takes it. ``polish`` is given a slot for the way's output inside a condition; the
+    condition is not met, so the slot is not unfilled, the trial passes and the candidate
+    is kept, its way noted as not exercised."""
+    loop = _trial(tmp_path, monkeypatch, runtime,
+                  TrialModel([[{"edit": ROUTE, "rationale": "revise where needed"}]]))
+    audit = _kept_first_time(loop)
+    assert audit["verdict"] != "refused", audit
+    assert any("not exercised" in note and "solve_revise" in note
+               for note in [*audit.get("notes", ()), *audit.get("unsure", ()),
+                            *audit.get("reasons", ())]), audit
+
+
+def test_a_slot_inside_a_condition_that_is_not_met_is_not_unfilled():
+    """The one scan of both runtimes asks the renderer: a slot in a branch it drops is
+    not unfilled; one in a branch it keeps, or outside any, is."""
+    from refactory_dsh.items import unfilled_slots
+
+    template = "{% if way %}## Way\n{{way}}{% endif %}\n{% if q %}{{missing}}{% endif %} {{bare}} {{q}}"
+    assert unfilled_slots(template, {"q": "x"}) == ["missing", "bare"]
+    assert unfilled_slots(template, {"q": "x"}, ["bare"]) == ["missing"]
+    assert unfilled_slots(template, {"q": "x", "way": "w", "missing": 1, "bare": 2}) == []
+
+
+def test_only_a_slot_the_proposal_put_there_is_refused_on_the_trial(tmp_path):
+    """The refusal names only slots the trial's mark lists for the step: none for another
+    step, for a slot that was in the prompt before, or for a run with no mark."""
+    from refactory_dsh.items import hold_trial, strict_code, strict_gate, unfilled_slots_refusal
 
     assert unfilled_slots_refusal(tmp_path, "checker", ["hint"]) is None
-    require_filled_slots(tmp_path, ["checker"], {"hint": "hinter"})
-    assert unfilled_slots_refusal(tmp_path, "checker", ["hint"]) == SLOT_ERROR
+    assert not strict_code(tmp_path, "maker") and not strict_gate(tmp_path, "check")
+    hold_trial(tmp_path, {"slots": {"checker": ["hint", "other"]}, "fillers": {"hint": "hinter"},
+                          "code": ["maker"], "gates": ["check"]})
+    assert unfilled_slots_refusal(tmp_path, "checker", ["hint", "old"]) == SLOT_ERROR
     assert unfilled_slots_refusal(tmp_path, "polish", ["hint"]) is None
-    assert unfilled_slots_refusal(tmp_path, "checker", []) is None
+    assert unfilled_slots_refusal(tmp_path, "checker", ["old"]) is None
     assert unfilled_slots_refusal(tmp_path, "checker", ["other"]).endswith(
         "{{other}} (no step declares a fact of that name)")
+    assert strict_code(tmp_path, "maker") and not strict_code(tmp_path, "quiet")
+    assert strict_gate(tmp_path, "check") and not strict_gate(tmp_path, "old_gate")
 
 
-def test_the_steps_a_proposal_touched_are_the_added_and_the_changed_ones():
-    """A step is touched when the proposal added it, changed its declaration, or changed
-    the prompt it sends; the other steps are not."""
-    from refactory_dsh.optim.feedback import touched_steps
+def test_a_trial_holds_a_proposal_to_what_it_introduced():
+    """The slots a proposal put into a prompt, the code steps it added or changed and the
+    gates it added; nothing for what the parent already had."""
+    from refactory_dsh.optim.feedback import trial_holds
 
     seed = _seed()
-    assert touched_steps(seed, seed)[0] == []
+    assert trial_holds(seed, seed) == {"slots": {}, "fillers": trial_holds(seed, seed)["fillers"],
+                                       "code": [], "gates": []}
     state = nn_edits.apply(_maker("    return {'facts': {'note': 'n'}}\n")["edit"], seed)
-    steps, fillers = touched_steps(seed, state)
-    assert steps == ["solve"] and fillers["note"] == "maker"
+    holds = trial_holds(seed, state)
+    assert holds["slots"] == {"solve": ["note"]} and holds["code"] == ["maker"]
+    assert holds["fillers"]["note"] == "maker"
+    assert trial_holds(state, state)["code"] == []
     added = nn_edits.apply({"op": "insert", "after": "solve", "kind": "agent", "id": "review",
-                            "text": "Review {{question}}", "writes": ["review.md"]}, seed)
-    assert sorted(touched_steps(seed, added)[0]) == ["polish", "review"]
+                            "text": "Review {{question}}", "to": "polish"}, seed)
+    slots = trial_holds(seed, added)["slots"]
+    assert slots["polish"] == ["review"] and "question" in slots["review"]
+    looped = nn_edits.apply({"op": "loop", "step": "solve", "judge": "agent", "text": "ok?"}, seed)
+    assert trial_holds(seed, looped)["gates"] == ["solve_check"]
+    assert trial_holds(looped, looped)["gates"] == []
 
 
 # ── 3. writes-only steps ──────────────────────────────────────────────────

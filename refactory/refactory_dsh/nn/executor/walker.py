@@ -1568,25 +1568,18 @@ class Executor:
         # Gap 20 / correction C: detect unresolved template keys and emit
         # run_warning events, matching the spine (index.ts:1800-1811).
         # Strip the steering block before scanning (agent_delivery.py:838-845).
-        import re as _re_tmpl
-        from refactory_dsh.steering import STEERING_START, STEERING_END
-        # The template this node sends (its bound one), as the spine scans it.
-        _scan = _pt
-        _st_s = _scan.find(STEERING_START)
-        _st_e = _scan.find(STEERING_END, _st_s) if _st_s >= 0 else -1
-        if _st_s >= 0 and _st_e >= _st_s:
-            _scan = _scan[:_st_s] + _scan[_st_e + len(STEERING_END):]
-        _tmpl_keys = _re_tmpl.findall(r'\{\{\s*([A-Za-z_]\w*)\s*\}\}', _scan)
+        from refactory_dsh.items import unfilled_slots
+        # The slots the template this node sends (its bound one) leaves unfilled, as the
+        # spine scans it (`items.unfilled_slots`).
         _vals = {**self.ctx.knobs_view(), **self.ctx.facts_view()}
-        _unresolved = [k for k in _tmpl_keys if k.strip() not in _vals
-                       and k not in (refilled_keys or [])]
+        _unresolved = unfilled_slots(_pt, _vals, refilled_keys or ())
         if _unresolved:
             from refactory_dsh.live import emit as _emit_warn
             for _uk in _unresolved:
                 _emit_warn(self.ctx.workdir, "run_warning", node_id=node.id,
                            state="warning",
                            summary=f"unresolved template key: {{{{{_uk}}}}}")
-            # On a structure step's trial, a step the proposal added or changed is
+            # On a structure step's trial, a slot the proposal put into this prompt is
             # refused here, as the spine's delivery refuses it (`items.STRICT_SLOTS`).
             from refactory_dsh.items import unfilled_slots_refusal
 

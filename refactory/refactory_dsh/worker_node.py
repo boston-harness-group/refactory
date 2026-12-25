@@ -138,8 +138,8 @@ def execute(spec: dict[str, Any], workdir: Path) -> dict[str, Any]:
         context = RunContext(workdir, knobs=context.knobs, facts={**context.facts, **{k: values[k] for k in refilled_keys}})
         context.fact_renames = _saved_fr
         context.knob_renames = _saved_kr
-    # On a structure step's trial, a step the proposal added or changed is refused with
-    # a slot of its prompt unfilled, as the walker refuses it (`items.STRICT_SLOTS`).
+    # On a structure step's trial, a slot the proposal put into this prompt and left
+    # unfilled is refused, as the walker refuses it (`items.STRICT_SLOTS`).
     from refactory_dsh.items import unfilled_slots, unfilled_slots_refusal
     _refused_slots = unfilled_slots_refusal(workdir, node,
                                             unfilled_slots(prompt, values, refilled_keys))

@@ -2492,14 +2492,16 @@ through the run's evaluator (the walker, or the spine through the lowering). An 
 fails with an error (`optim.base.pipeline_item_errors`: `<node>: <Kind>: <message>` on
 both runtimes), or a run that fails before any item, refuses the candidate `E-smoke`,
 naming the error, the step and the item; it is a mechanics refusal, so the slim repair call
-below may fix it, and the fix is smoked again. On a structure step's trial the run is also held to the wiring the proposal
-declares: an unfilled `{{slot}}` in the prompt of a step the proposal added or changed
-fails the item at that step, naming the slot and the step that declares the fact
-(`items.STRICT_SLOTS`; on any other run it stays a run warning), and a judge whose
-answer names none of its gate's verdicts, also when asked again, fails a gate the proposal
-added (`items.strict_gate`; on any other run the gate takes its declared way on). On every run, a code
-step that declares a fact and does not return it fails as one that leaves a declared file
-unwritten does (`snippet.checked_result`). An item a step stopped at its own declared
+below may fix it, and the fix is smoked again. On a structure step's trial the run is also held to what the proposal
+introduced, and to nothing else (`items.STRICT_SLOTS`): a `{{slot}}` the proposal put into a
+step's prompt and the run leaves unfilled fails the item at that step, naming the slot and
+the step that declares the fact (a slot the parent's prompt already had, and any slot on
+any other run, stays a run warning; a slot inside an `{% if %}` that is not met is not
+unfilled); a code step the proposal added or changed that declares a fact and does not
+return it fails (`snippet.checked_result`; any other code step, and any other run, leaves
+the fact unset); and a judge whose answer names none of its gate's verdicts, also when
+asked again, fails a gate the proposal added (`items.strict_gate`; any other gate takes its
+declared way on). An item a step stopped at its own declared
 `timeout_s` is a miss, not an error: it does not refuse the candidate (its train score
 counts it). An interrupted run, a harness timeout or
 incident, and a spent budget are inconclusive and pass; with no evaluation left
