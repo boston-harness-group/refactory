@@ -123,6 +123,10 @@ def main(args: list[str]) -> None:
         print(json.dumps({"login": login.read_text().strip()}))
     elif args[0] == "api" and args[1].count("/") == 2:
         slug = args[1].removeprefix("repos/")
+        # A renamed repository: GitHub answers its old name with the repository it is now.
+        moved = ROOT / f"{slug}.moved"
+        if moved.exists():
+            slug = moved.read_text().strip()
         if not (ROOT / f"{slug}.git").is_dir():
             print(json.dumps({"message": "Not Found", "status": "404"}))
             _fail("gh: Not Found (HTTP 404)")
