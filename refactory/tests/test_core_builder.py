@@ -283,7 +283,9 @@ def test_probe_findings_explains_protected_copy():
     from refactory_dsh import input_probe
 
     with tempfile.TemporaryDirectory() as d:
-        case = Path(d) / "case"
+        # Resolved, as the probe logs each folder (realpath, `pwd -P`): macOS's temp
+        # folder is under /var, a link to /private/var.
+        case = Path(d).resolve() / "case"
         case.mkdir()
         copies = case / "input-copies"
         copies.mkdir()
