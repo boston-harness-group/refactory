@@ -92,11 +92,19 @@ def _inputs(node: Any, folder: Path) -> tuple[dict[str, Any] | None, str]:
 
 def code_dry_run(parent_id: str, parent_state: Mapping[str, Any], state: Mapping[str, Any],
                  nodes: Sequence[str], recorded: Callable[[str], Mapping[str, Any]] | None,
-                 sandbox: tuple[bool, str] | None = None) -> tuple[list[str], list[str]]:
+                 sandbox: tuple[bool, str] | None = None, *,
+                 inputs_of: Callable[[Path], str] | None = None,
+                 seen: Callable[[str, Path, Any], None] | None = None,
+                 ) -> tuple[list[str], list[str]]:
     """Run each code node in ``nodes`` (new or changed against the parent) on up to
     `DRY_RUN_ITEMS` of the parent's recorded items: ``(refusals, notes)``. ``recorded``
     gives a candidate's recorded inputs (``{"run": dir, "passes": {data node: [item
-    dirs]}}``); ``None`` (a caller with no run directory) skips every node, with a note."""
+    dirs]}}``); ``None`` (a caller with no run directory) skips every node, with a note.
+
+    The post-trial audit runs an added code step again through here, on the inputs the
+    step had in its trial (`optim.trial_audit`): ``inputs_of`` says what a folder's
+    inputs are in a refusal, and ``seen`` is handed each result the node's runtime would
+    accept (an op's ``(facts, files)``, a gate's ``(verdict, reason)``)."""
     from refactory_dsh import snippet
 
     graph = _graph(state)
@@ -151,9 +159,11 @@ def code_dry_run(parent_id: str, parent_state: Mapping[str, Any], state: Mapping
             try:
                 result = snippet.execute(spec["code"], inp, hide=(str(folder),))
                 if node.kind == "gate":
-                    snippet.checked_verdict(node_id, result, spec)
+                    checked = snippet.checked_verdict(node_id, result, spec)
                 else:
-                    snippet.checked_result(node_id, result, node.writes, node.produces)
+                    checked = snippet.checked_result(node_id, result, node.writes, node.produces)
+                if seen is not None:
+                    seen(node_id, folder, checked)
             except snippet.SandboxUnavailable as exc:
                 if isinstance(exc, snippet.NoSandbox):
                     # No sandbox at all refuses, as any failure does; a busy machine
@@ -166,9 +176,11 @@ def code_dry_run(parent_id: str, parent_state: Mapping[str, Any], state: Mapping
                 skipped.append(f"{folder.name}: {exc}")
                 continue
             except Exception as exc:  # noqa: BLE001 - any failure is what the dry run is for
+                where = (inputs_of(folder) if inputs_of is not None else
+                         f"the parent's recorded inputs for item {folder.name!r}")
                 refusals.append(
-                    f"E-code-run: code node {node_id!r} failed when run on the parent's recorded "
-                    f"inputs for item {folder.name!r}: {str(exc)[:1500]}. Its inputs there: files "
+                    f"E-code-run: code node {node_id!r} failed when run on {where}: "
+                    f"{str(exc)[:1500]}. Its inputs there: files "
                     f"{sorted(inp['files'])}, facts {sorted(inp['facts'])}; read each one's "
                     "shape before using it")
                 break

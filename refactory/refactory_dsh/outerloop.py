@@ -162,7 +162,12 @@ class Run:
         Then, in the default loop, the smoke check (``Loop._smoke_check``): the candidate
         is run on up to two of its parent's train items, and a run that fails with an
         error is refused (``E-smoke``), a mechanics refusal a repair may fix. A custom
-        strategy's proposals are not smoked."""
+        strategy's proposals are not smoked.
+
+        In a structure step, a proposal whose trial passed is then audited
+        (``Loop._trial_audit``): a step it adds that went missing, left no output, or
+        that the audit's model call found did not do its job is refused
+        (``E-trial-audit``, ``E-trial-verdict``)."""
         outcome = self.mechanics(proposal, parent)
         # The wiring warnings the edit adds, shown to the proposer before anything judges
         # or runs the candidate (``Loop._wiring_check``): it may fix them or keep the change.
@@ -175,6 +180,11 @@ class Run:
         smoke = getattr(self._loop, "_smoke_check", None)
         if not isinstance(outcome, list) and callable(smoke):
             outcome = smoke(parent, outcome)
+        # A structure step's proposal that passed its trial: what each step it adds did
+        # on the trial's items (``Loop._trial_audit``).
+        audit = getattr(self._loop, "_trial_audit", None)
+        if not isinstance(outcome, list) and callable(audit):
+            outcome = audit(parent, outcome)
         if isinstance(outcome, list) and record:
             self._loop.rejections.append(
                 Rejection(attempt=1, edit=proposal.edit, reasons=outcome,

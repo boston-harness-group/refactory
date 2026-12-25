@@ -963,7 +963,10 @@ class StructureStep(Loop):
         for candidate in additions + removals:
             anchor, kind = candidate_kind(candidate.own_edits(), seed.state,
                                           candidate.state)
-            kept.append({"candidate": candidate.id, "kind": kind, "anchor": anchor})
+            unaudited = self._unaudited(candidate.id)
+            # A kept candidate whose added steps were not audited says so (`_trial_audit`).
+            kept.append({"candidate": candidate.id, "kind": kind, "anchor": anchor,
+                         **({"unaudited": unaudited} if unaudited else {})})
         self._strategy_state = {
             "kept": kept,
             "no_legal_removal": no_legal_removal,

@@ -407,6 +407,45 @@ def _integrity_section(report: dict[str, Any] | None) -> list[str]:
 
     return report_lines(report)
 
+def _trial_audit_section(report: dict[str, Any] | None) -> list[str]:
+    """The report's "Trial audit" section (`Loop._trial_audit`): how many structural
+    candidates were audited, and each one's verdict with its reasons, errors and notes;
+    nothing when none was audited."""
+    if not report or not report.get("audited"):
+        return []
+    counts = report.get("verdicts") or {}
+    lines = [
+        "## Trial audit",
+        "",
+        f"{report['audited']} structural candidate(s) audited on their trial run: "
+        + ", ".join(f"{count} {name}" for name, count in counts.items() if count) + ".",
+        "",
+    ]
+    for entry in report.get("candidates") or ():
+        steps = ", ".join(f"`{step}`" for step in entry.get("steps") or ())
+        lines.append(f"- `{entry.get('id')}`" + (f" (added {steps})" if steps else "")
+                     + f": {entry.get('verdict')}")
+        lines += [f"  - {said}" for key in ("reasons", "errors", "notes")
+                  for said in entry.get(key) or ()]
+    lines.append("")
+    return lines
+
+
+def _trial_audit_alert(report: dict[str, Any] | None) -> list[str]:
+    """The report's opening warning when the trial audit's own code failed on a
+    candidate (``internal``): a bug in the audit, so the candidate's added steps went
+    unaudited."""
+    failed = [entry for entry in (report or {}).get("candidates") or () if entry.get("internal")]
+    if not failed:
+        return []
+    ids = ", ".join(f"`{entry.get('id')}`" for entry in failed)
+    said = "; ".join(str(error) for error in failed[0].get("errors") or ())
+    return [f"**The trial audit itself failed on {len(failed)} candidate(s)** ({ids}), so the "
+            f"steps they add were not audited: {said}. This is a fault in the audit, not in "
+            "the candidates; see \"Trial audit\" below.",
+            ""]
+
+
 def _holdout_sentence(audit: dict[str, Any]) -> str:
     """The audit as one paragraph for the report, saying both numbers and the gap, and
     which split it ran on."""
@@ -865,6 +904,8 @@ class _ReportMixin:
                           "produce a different value for it",
             },
             "proposal_outcomes": self._proposal_outcomes(),
+            **({"trial_audit": self._trial_audit_report()}
+               if self._trial_audit_verdicts else {}),
             "epochs_summary": [asdict(summary) for summary in self.epochs],
             "proposer": proposer,
             "holdout": audit,
@@ -1179,6 +1220,7 @@ class _ReportMixin:
         lines = [
             f"# Outer loop — {payload['mode']}",
             "",
+            *_trial_audit_alert(payload.get("trial_audit")),
             _next_step(payload, self.root),
             "",
             f"Optimizer `{payload['optimizer']}`, {payload['epochs_completed']} epoch(s) "
@@ -1204,6 +1246,7 @@ class _ReportMixin:
             *memory_report_lines(payload.get("optimizer_memory")),
             *_selection_section(payload.get("selection") or {}),
             *_integrity_section(payload.get("integrity")),
+            *_trial_audit_section(payload.get("trial_audit")),
             "## Leaderboard",
             "",
             _md_table(
