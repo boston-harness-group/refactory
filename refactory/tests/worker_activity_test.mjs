@@ -18,7 +18,7 @@ try {
     usage: { status: 'unavailable', tokens: null } }))
   process.env.REFACTORY_WORKER_RECEIPT = path
   const events = new Map()
-  apply({ on: (name, callback) => events.set(name, callback), subagents: { list: () => ['spawn', 'fork'] } })
+  apply({ on: (name, callback) => events.set(name, callback), subagents: { getProvider: () => undefined } })
   const agent = { session: { id: 'root' } }
   const stream = events.get('agent/assistant-stream')
   await events.get('agent/request')({ agent }, async () => ({ provider: 'p', model: 'm' }))

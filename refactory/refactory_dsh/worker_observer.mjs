@@ -4,6 +4,10 @@ import { dirname, join } from 'node:path'
 import { createRequire } from 'node:module'
 export const name = 'refactory-worker-observer'
 export const inject = ['agents', 'subagents']
+/** The names DSH's out-of-process providers register under unless configured otherwise:
+ * `@deepseek-ai/dsh-subagent-claude-code`'s and `-codex`'s defaults, and the ACP provider's
+ * (DSH's `SubagentProvider.name` example). */
+const OUT_OF_PROCESS_DEFAULTS = ['acp', 'claude-code', 'codex']
 export function apply(ctx) {
   const path = process.env.REFACTORY_WORKER_RECEIPT
   if (!path) return
@@ -123,15 +127,36 @@ export function apply(ctx) {
     nativeObservations.push({ parent_session_id: parentId, ...metadata })
     save({ native_observations: nativeObservations, ...totals(usage()) }, 'metadata', 'Delegated native usage is incomplete')
   })
+  // A token limit holds only for model calls made in this process. A provider with
+  // `prepareContinuable` (dsh-base's spawn and fork) runs its children here, where this
+  // observer meters them; one that only has `start` (ACP, Claude Code, Codex) runs them
+  // elsewhere, unmetered. DSH lists no providers, so they are learned from the registry's
+  // events, looked up by the names the installed out-of-process providers take by default
+  // (a provider registered before this observer loaded sent its event unheard), and taken
+  // from any child that started outside this process.
+  const outside = new Set()
+  const ranOutside = new Set()
+  ctx.on('subagent/provider-added', provider => {
+    if (provider.prepareContinuable === undefined) outside.add(provider.name)
+    else outside.delete(provider.name)
+  })
+  ctx.on('subagent/provider-removed', name => outside.delete(name))
+  function unmeteredProviders() {
+    const found = new Set([...outside, ...ranOutside])
+    for (const name of OUT_OF_PROCESS_DEFAULTS) {
+      const provider = ctx.subagents.getProvider(name)
+      if (provider && provider.prepareContinuable === undefined) found.add(name)
+    }
+    return [...found].sort()
+  }
   ctx.on('agent/request', async ({ agent }, next) => {
     if (backend !== 'dsh') throw new Error(`External ${backend} worker cannot dispatch a DSH model request; check the worker-driver composition`)
     const ledger = process.env.REFACTORY_BUDGET_LEDGER
     if (ledger && JSON.parse(readFileSync(ledger, 'utf8')).limits?.max_tokens != null) {
-      // The shipped spawn/fork providers are in-process and observed here.
       // There is no public pre-start interception hook for arbitrary providers;
       // refuse incompatible compositions before allowing a model/tool turn.
-      const unsupported = ctx.subagents.list().filter(name => !['spawn', 'fork'].includes(name))
-      if (unsupported.length) throw new Error(`Token-limited DSH requires in-process spawn/fork providers; unmetered providers: ${unsupported.join(', ')}`)
+      const unsupported = unmeteredProviders()
+      if (unsupported.length) throw new Error(`Token-limited DSH requires in-process subagent providers; unmetered providers: ${unsupported.join(', ')}`)
     }
     let route = await next()
     rootSessionId ??= agent.session.id
@@ -193,7 +218,10 @@ export function apply(ctx) {
     streams.delete(agent.session.id)
   })
   ctx.on('subagent/start', info => {
-    if (backend === 'dsh' && !info.local) incompleteNestedUsage = true
+    if (backend === 'dsh' && !info.local) {
+      incompleteNestedUsage = true
+      ranOutside.add(info.provider)
+    }
     save({ backend_session_id: info.id, ...(incompleteNestedUsage ? totals(usage()) : {}) },
       'running', `Worker accepted by ${info.provider}`)
   })
