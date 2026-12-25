@@ -168,6 +168,9 @@ class Session:
     #: The session's budgets: how many tries, and how many items one may name.
     max_tries: int = 8
     try_items: int = 4
+    #: How many items a run of the parent works on at once (`Workbench.items_at_once`);
+    #: 0 when not known: a try's items are then taken to run together.
+    at_once: int = 0
     #: The edits applied to the parent so far, and the candidate they make.
     edits: list[dict[str, Any]] = field(default_factory=list)
     candidate: Candidate | None = None
@@ -270,12 +273,16 @@ class Session:
     # ── the session's clocks ───────────────────────────────────────────────
     def overall_s(self) -> float:
         """The wall over the whole session, in seconds: its working time and the most
-        its tries may take, each of its `max_tries` tries on `try_items` items at twice
-        the parent's slowest item (a changed pipeline may be slower than its parent).
-        With no item time of the parent's, the tries get the working time once more."""
+        its tries may take, each of its `max_tries` tries at twice the parent's slowest
+        item (a changed pipeline may be slower than its parent). A try's items run at
+        the same time, so a try takes as long as its slowest item; where the pipeline
+        works on fewer items at once than a try may name (`at_once`), a try takes that
+        many rounds of them. With no item time of the parent's, the tries get the
+        working time once more."""
         think = float(self.think_s or 0.0)
         slowest = max(self.durations.values(), default=0.0)
-        return think + (self.max_tries * self.try_items * 2 * slowest if slowest > 0 else think)
+        rounds = -(-self.try_items // self.at_once) if self.at_once > 0 else 1
+        return think + (self.max_tries * rounds * 2 * slowest if slowest > 0 else think)
 
     def begin(self, think_s: float) -> None:
         """Start the clocks of one turn of ``think_s`` seconds of working time."""
@@ -349,7 +356,7 @@ reads and writes this folder only, and has no network.
 - `tries/<n>/`: each try you ran: `summary.json`, and per item `record.json` and `files/`.
 - `step_runs/<n>/`: each run of one step alone (`bin/{RUN_STEP}`): `summary.json`, and
   per item `<item>.json`: what went in and where it was taken from, and what the step
-  returned and wrote, or its error.
+  returned and wrote, or its error; and `<item>/`, the files a sealed step wrote.
 
 ## Commands
 
@@ -372,7 +379,8 @@ reads and writes this folder only, and has no network.
   parent's run of each item, in the sandbox and under the rules of a real run. It
   takes seconds, runs nothing else of the pipeline, scores nothing, and is not a try.
   For each item it shows what went in, and what the step returned and wrote or the
-  error it raised, and writes `step_runs/<n>/`. Where what reached the step's place is
+  error it raised, and writes `step_runs/<n>/`. A sealed step runs sealed, with the
+  files it reads laid beside it; a file it wrote is kept in `step_runs/<n>/<item>/`. Where what reached the step's place is
   not known for an item, it says so and why, and does not run the step on it.
 - `bin/{RESET}` returns the pipeline to the parent (no edits applied).
 - `bin/{SUBMIT}` checks `{SUBMISSION}` as the run will check it when the session ends.
@@ -638,16 +646,31 @@ propose nothing.
             return USAGE, "", (f"{RUN_STEP}: at most {step_run.MAX_ITEMS} items per call, got "
                                f"{len(items)}; nothing ran\n")
         items = items or [item for item in train if item in self.folders][:step_run.MAX_ITEMS]
+        work = self.bench.step_run_dir()
         try:
-            rows = step_run.run_step(self.parent.state, self._state(), step, self.folders, items)
+            return self._step_ran(step, step_run.run_step(
+                self.parent.state, self._state(), step, self.folders, items, work=work))
         except step_run.StepRunRefused as exc:
             return USAGE, "", f"{RUN_STEP}: {exc}; nothing ran\n"
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
+
+    def _step_ran(self, step: str, rows: list[dict[str, Any]]) -> tuple[int, str, str]:
+        """Store and show what one step run did (`_run_step`). A file a sealed step
+        left on disk is copied to ``step_runs/<n>/<item>/``: text is shown, a file that
+        is not text by its size and that path."""
         number = len(self.step_runs) + 1
         lines = [f"{RUN_STEP}: run {number} of {step!r} alone on {len(rows)} training item(s) "
                  f"(nothing else ran, nothing was scored); details in step_runs/{number}/"]
         outcomes = []
         for row in rows:
-            self.files.write(f"step_runs/{number}/{_folder_name(row['item'])}.json", _json(row))
+            kept = f"step_runs/{number}/{_folder_name(row['item'])}"
+            written = [self._keep_written(kept, name, path)
+                       for name, path in sorted((row.get("written") or {}).items())]
+            if "written" in row:
+                row["written"] = {entry["name"]: {k: v for k, v in entry.items() if k != "name"}
+                                  for entry in written}
+            self.files.write(f"{kept}.json", _json(row))
             outcome = ("unknown" if "unknown" in row else "error" if "error" in row else "ran")
             outcomes.append({"id": row["item"], "outcome": outcome})
             if outcome == "unknown":
@@ -665,10 +688,32 @@ propose nothing.
                 for name, text in (value.items() if isinstance(value, dict) else [("", value)]):
                     shown = text if isinstance(text, str) else json.dumps(text, default=str)
                     lines.append(f"    {key}{' ' + name if name else ''}: {_short(shown)}")
+            for entry in written:
+                lines.append(f"    wrote {entry['name']}: " + (
+                    _short(entry["text"]) if "text" in entry else
+                    f"not text, {entry['size']} bytes in {entry['files']} file(s); open it at "
+                    f"{entry['path']}"))
         summary = {"run": number, "step": step, "edits": list(self.edits), "items": outcomes}
         self.files.write(f"step_runs/{number}/summary.json", _json(summary))
         self.step_runs.append(summary)
         return OK, "\n".join(lines) + "\n", ""
+
+    def _keep_written(self, kept: str, name: str, path: Path) -> dict[str, Any]:
+        """Copy what a sealed step wrote under ``name`` (a file, or a folder of files) into
+        the workspace folder ``kept``: its name, size, path there, and its text if it is
+        one text file."""
+        found = sorted(p for p in path.rglob("*") if p.is_file()) if path.is_dir() else [path]
+        size = 0
+        for source in found:
+            data = source.read_bytes()
+            size += len(data)
+            inner = f"/{source.relative_to(path).as_posix()}" if path.is_dir() else ""
+            self.files.write(f"{kept}/{name}{inner}", data)
+        entry = {"name": name, "size": size, "files": len(found), "path": f"{kept}/{name}"}
+        if not path.is_dir():
+            with contextlib.suppress(UnicodeDecodeError):
+                entry["text"] = data.decode()
+        return entry
 
     def _submit(self, argv: list[str]) -> tuple[int, str, str]:
         if argv:

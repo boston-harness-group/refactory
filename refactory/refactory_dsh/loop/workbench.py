@@ -36,6 +36,8 @@ TRY_EVENT = "try"
 
 #: Where the sessions of a proposer that works in a workspace are kept, under the run.
 SESSIONS = Path("proposer") / "sessions"
+#: Where a step run alone gets its folders for as long as it runs.
+STEP_RUNS = Path("proposer") / "step_runs"
 
 
 class TryRefused(ValueError):
@@ -214,6 +216,27 @@ class Workbench:
         folder = root / str(number)
         folder.mkdir()
         return folder
+
+    def items_at_once(self, candidate: Candidate) -> int:
+        """How many items a run of ``candidate`` works on at once: the most its data
+        nodes declare (a ``parallelism_knob`` honoured), under the run's
+        ``max_items_in_flight`` when one is set (as `Loop._init_item_gate` reads them)."""
+        loop = self._loop
+        mode = loop.mode_class(state=candidate.state)
+        knobs = mode.values()
+        most = max((node.effective_parallelism(knobs) for node in mode.graph().nodes.values()
+                    if node.kind == "data"), default=1)
+        cap = loop.config.max_items_in_flight
+        return max(1, min(most, int(cap)) if cap else most)
+
+    def step_run_dir(self) -> Path:
+        """A new folder under the run for one run of a step alone (`optim.step_run`):
+        ``proposer/step_runs/<random>``. Whoever asks removes it."""
+        import tempfile
+
+        root = self._loop.root / STEP_RUNS
+        root.mkdir(parents=True, exist_ok=True)
+        return Path(tempfile.mkdtemp(dir=root))
 
     def relative(self, path: Path) -> str:
         return str(self._loop._relative(Path(path)))  # noqa: SLF001

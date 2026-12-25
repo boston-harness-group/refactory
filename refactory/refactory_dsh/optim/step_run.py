@@ -6,6 +6,14 @@ were at the step's place in the parent's own train run, in the sandbox a real ru
 (`snippet.execute`), with a real run's result rules (`snippet.checked_result`,
 `snippet.checked_verdict`). The rest of the pipeline does not run, and nothing is scored.
 
+A sealed step runs as a run runs it (`snippet.sealed_execute`: the Task's interpreter
+and commands, or the package's own libraries, the run's limits), in a pass folder made
+for that one run (`_fresh_pass`), never in the parent's: each file it declares to read
+is laid there as it was at the step's place, text or not, and each file it declares to
+write is collected there. The seal finds the Task from the pass's marker and the
+package's environment from the run's record of it, so both are copied from the
+parent's run.
+
 **Where the inputs come from.** A train run under a proposer that works in a workspace
 keeps what every step read and wrote on each item as it ran (`items.STEP_SNAPSHOTS`,
 kept by the walker; `Loop._evaluate` asks for them): ``before/`` the step's declared
@@ -32,6 +40,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
@@ -183,6 +192,7 @@ def inputs_at(graph: Any, parent_ids: set[str], body: set[str], step: str, folde
         return {"unknown": ["the parent's run of this item did not get to this place, or "
                             "kept no record of what its steps read and wrote"]}
     inp: dict[str, dict[str, Any]] = {"files": {}, "facts": {}}
+    paths: dict[str, Path] = {}
     sources: dict[str, str] = {}
     absent: list[str] = []
     unknown: list[str] = []
@@ -199,24 +209,73 @@ def inputs_at(graph: Any, parent_ids: set[str], body: set[str], step: str, folde
         elif fact:
             inp["facts"][name] = value
         else:
-            try:  # a file that is not text is not handed to code, as in a run
+            paths[name] = Path(value)
+            try:  # a file that is not text is not in ``inp``, as in a run
                 inp["files"][name] = Path(value).read_text()
             except (UnicodeDecodeError, IsADirectoryError):
-                sources[name] = f"{where} (not text: not handed to the code, as in a run)"
+                sources[name] = (f"{where} (not text: not in inp, as in a run; a sealed "
+                                 "step opens it by name)")
             except OSError:
+                del paths[name]
                 absent.append(name)
     if unknown:
         return {"unknown": unknown}
-    return {"inp": inp, "sources": sources, "absent": absent}
+    return {"inp": inp, "sources": sources, "absent": absent, "paths": paths}
+
+
+def _fresh_pass(work: Path, folder: Path, paths: Mapping[str, Path]) -> Path:
+    """A new pass folder under ``work`` for one sealed run of a step on the item whose
+    parent pass is ``folder``: marked as that pass is (its Task, so the seal finds the
+    Task's tool environment as in a run), beside a copy of the run's record of its
+    package's environment, and holding each file in ``paths`` (name to where its bytes
+    at the step's place are kept), text or not. Nothing of ``folder`` is written."""
+    from refactory_dsh.items import PASS_MARKER
+    from refactory_dsh.package_env import RUN_RECORD
+
+    fresh = work / "passes" / folder.parent.name / folder.name
+    fresh.mkdir(parents=True)
+    marker = folder / PASS_MARKER
+    if marker.is_file():
+        (fresh / PASS_MARKER).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(marker, fresh / PASS_MARKER)
+    record = next((above / RUN_RECORD for above in folder.resolve().parents
+                   if (above / RUN_RECORD).is_file()), None)
+    if record is not None and not (work / RUN_RECORD).exists():
+        (work / RUN_RECORD).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(record, work / RUN_RECORD)
+    for name, source in paths.items():
+        target = fresh / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if Path(source).is_dir():
+            shutil.copytree(source, target)
+        else:
+            shutil.copyfile(source, target)
+    return fresh
+
+
+def _sealed(node: Any, spec: Mapping[str, Any], inp: Any, fresh: Path) -> Any:
+    """``main(inp)`` of a sealed step, run as a run runs it (`snippet._execute_code`):
+    `snippet.sealed_execute` in the pass ``fresh``, its declared reads staged from
+    there, its declared writes collected there."""
+    from refactory_dsh import snippet
+
+    reads = dict((node.renames or {}).get("reads") or {})
+    files = dict((spec.get("renames") or {}).get("files") or {})
+    return snippet.sealed_execute(spec["code"], inp, workdir=fresh, node_id=node.id,
+                                  reads=list(node.reads), writes=list(node.writes),
+                                  read_renames=reads or None, write_renames=files or None)
 
 
 def run_step(parent_state: Mapping[str, Any], state: Mapping[str, Any], step: str,
              folders: Mapping[str, Path], items: Sequence[str],
-             sandbox: tuple[bool, str] | None = None) -> list[dict[str, Any]]:
+             sandbox: tuple[bool, str] | None = None,
+             work: Path | None = None) -> list[dict[str, Any]]:
     """Run the added code step ``step`` of ``state`` on each of ``items`` (``folders``:
     item id to its folder in the parent's train run): per item ``{"item", "inputs",
     "sources", "absent"}`` and ``returned`` (an op's ``facts`` and ``files``, a gate's
     ``verdict`` and ``reason``) or ``error``; or ``{"item", "unknown": [reasons]}``.
+    A sealed step runs in a new pass folder under ``work`` per item; ``written`` names
+    each file it left on disk there and its path (the caller removes ``work``).
     Raises `StepRunRefused` when the step is not one this runs (module docstring)."""
     from refactory_dsh import snippet
     from refactory_dsh.nn.graph import Graph
@@ -233,18 +292,24 @@ def run_step(parent_state: Mapping[str, Any], state: Mapping[str, Any], step: st
         raise StepRunRefused(f"{step!r} is {'an agent step' if node.kind == 'agent' else f'a {node.kind} step'}, "
                              "and this command runs code steps and code gates only; a try "
                              "runs the others")
-    if node.sealed_script:
-        raise StepRunRefused(f"{step!r} is a sealed script step, which this command does not "
-                             "run; a try runs it")
     body = next((graph.data_body(data.id) for data in graph.nodes.values()
                  if data.kind == "data" and step in graph.data_body(data.id)), None)
     if body is None:
         raise StepRunRefused(f"{step!r} does not run once per item (it is outside the "
                              "pipeline's per-item pass), and this command runs a step on "
                              "items")
-    ok, why = sandbox if sandbox is not None else snippet.available()
-    if not ok:
-        raise StepRunRefused(f"this machine has no sandbox for code steps ({why})")
+    sealed = bool(node.sealed_script)
+    if sealed:
+        from refactory_dsh import seal
+
+        ok, why = seal.available()
+        if not ok or work is None:
+            raise StepRunRefused(f"{step!r} is a sealed step, and this machine cannot seal "
+                                 f"one ({why or 'no folder to run it in'})")
+    else:
+        ok, why = sandbox if sandbox is not None else snippet.available()
+        if not ok:
+            raise StepRunRefused(f"this machine has no sandbox for code steps ({why})")
     values = {name: (entry or {}).get("value") for name, entry in (state.get("knobs") or {}).items()}
     spec = snippet.spec(node, [e.condition for e in graph.out_edges(step)], values)
     results = []
@@ -261,14 +326,27 @@ def run_step(parent_state: Mapping[str, Any], state: Mapping[str, Any], step: st
         row = {"item": item, "inputs": found["inp"], "sources": found["sources"],
                "absent": found["absent"]}
         try:
-            result = snippet.execute(spec["code"], found["inp"],
-                                     hide=(str(folder), os.getcwd()))
+            if sealed:
+                fresh = _fresh_pass(Path(work), Path(folder), found["paths"])
+                result = _sealed(node, spec, found["inp"], fresh)
+                if isinstance(result, dict):
+                    row["written"] = {name: fresh / name
+                                      for name in result.pop("_sealed_files", ())}
+            else:
+                result = snippet.execute(spec["code"], found["inp"],
+                                         hide=(str(folder), os.getcwd()))
             if node.kind == "gate":
                 verdict, reason = snippet.checked_verdict(step, result, spec)
                 row["returned"] = {"verdict": verdict, "reason": reason}
             else:
                 result = snippet._renamed_result(result, spec.get("renames") or {})  # noqa: SLF001
                 facts, files = snippet.checked_result(step, result, node.writes, node.produces)
+                missing = [name for name in node.writes
+                           if name not in files and name not in row.get("written", {})]
+                if sealed and missing:  # as `snippet.run` refuses it
+                    raise snippet.SnippetError(
+                        f"sealed script {step!r}: declared write {missing[0]!r} was not "
+                        "produced (not on disk and not in the return value)")
                 row["returned"] = {"facts": facts, "files": files}
         except Exception as exc:  # noqa: BLE001 - what the step did on this item, as it is
             row["error"] = f"{type(exc).__name__}: {exc}"[:3000]

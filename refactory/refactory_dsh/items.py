@@ -1032,10 +1032,38 @@ def snapshot_step(workdir: Path, step: str, names: Iterable[str], side: str,
     the ones it produced) beside it as ``<side>_facts.json``, when the run ``workdir``
     belongs to watches the step (`watching_steps`). ``before`` starts the visit's
     snapshot afresh. A copy that fails leaves no ``side`` at all: a reader finds no
-    snapshot, never half of one."""
+    snapshot, never half of one. A file whose bytes another snapshot of the pass
+    already holds is stored once: the new entry is a hard link to that copy."""
     if not _WATCHED or step not in _WATCHED.get(run_roots(workdir)[0], ()):
         return
     home = Path(workdir) / STEP_SNAPSHOTS / step
+
+    def keep(source: str, to: str) -> str:
+        """Put ``source`` at ``to``: a link to a snapshot's copy of the same bytes under
+        the same name, else a copy (the pass's own file is never linked)."""
+        def same(one: Path) -> bool:  # byte for byte, read afresh each time
+            if one.stat().st_size != os.stat(source).st_size:
+                return False
+            with open(one, "rb") as a, open(source, "rb") as b:
+                while True:
+                    left, right = a.read(1 << 20), b.read(1 << 20)
+                    if left != right:
+                        return False
+                    if not left:
+                        return True
+
+        inner = Path(to).relative_to(target)
+        for held in home.parent.glob("*/*"):
+            other = held / inner
+            if (held.name in ("before", "after") and other != Path(to) and other.is_file()
+                    and not other.is_symlink() and same(other)):
+                try:
+                    os.link(other, to)
+                    return to
+                except OSError:
+                    break
+        return shutil.copyfile(source, to)
+
     if side == "before":
         shutil.rmtree(home, ignore_errors=True)
     elif not (home / "before").is_dir():
@@ -1046,10 +1074,11 @@ def snapshot_step(workdir: Path, step: str, names: Iterable[str], side: str,
         for name in names:
             source = Path(workdir) / str(name)
             if source.is_dir():
-                shutil.copytree(source, target / str(name), dirs_exist_ok=True)
+                shutil.copytree(source, target / str(name), dirs_exist_ok=True,
+                                copy_function=keep)
             elif source.is_file():
                 (target / str(name)).parent.mkdir(parents=True, exist_ok=True)
-                shutil.copyfile(source, target / str(name))
+                keep(str(source), str(target / str(name)))
         (home / f"{side}_facts.json").write_text(json.dumps(dict(facts or {}), default=str))
     except OSError:
         shutil.rmtree(target, ignore_errors=True)

@@ -1324,8 +1324,13 @@ answers it in its own process:
   added, alone, on up to 8 train items, in the sandbox and under the result rules of a
   real run (`optim/step_run.py`). It shows and stores, per item, what went in, and what
   the step returned and wrote or the error it raised. Nothing else of the pipeline
-  runs; it is no try, counts no rollout and refuses nothing. Agent steps and sealed
-  script steps are not run, and the reply says so. The inputs are the files and facts
+  runs; it is no try, counts no rollout and refuses nothing. Agent steps are not run, and
+  the reply says so. A sealed step runs as in a run (`snippet.sealed_execute`: the
+  Task's interpreter and commands or the package's libraries, the same limits), in a
+  folder of its own per item, never the parent's: the files it declares to read are
+  laid there as they were at its place, text or not, and what it wrote is shown, a
+  file that is not text by its size and where it is in the workspace
+  (`step_runs/<n>/<item>/`). On a machine that cannot seal a step the reply says so. The inputs are the files and facts
   as they were at the step's place in the parent's own train run: under this optimizer
   that run keeps what every step read and wrote on each item (the walker's step
   snapshots, `.refactory/step_snapshots` in the item's folder), and each name is taken
@@ -1360,8 +1365,11 @@ journal, every candidate's run folder, the val and test results) out of the agen
 `LoopConfig(optimizer_options={...})`): `session_s` (1800), `max_tries` (8) and
 `try_items` (4). `session_s` is the session's working time: the time a try or a step
 run takes is not counted against it. A wall over the whole session still bounds it:
-the working time plus `max_tries` × `try_items` × twice the parent's slowest item (the
-working time once more when the parent has no item times); the record has it as
+the working time plus `max_tries` × twice the parent's slowest item, since a try's
+items run at the same time (with the defaults, 110 minutes for a 300 s item and 150
+for a 450 s one; a pipeline that works on fewer items at once than a try may name
+gets that many rounds per try; the working time once more when the parent has no
+item times); the record has it as
 `budgets.wall_s`, and the seconds waited as `waited_s`. Once, when a fifth of the
 working time is left, the next command's reply says how much. When a clock ends,
 `submission.json` as it stands is the answer. A command waits for its answer no longer

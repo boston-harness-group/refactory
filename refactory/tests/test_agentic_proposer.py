@@ -967,7 +967,7 @@ class _NoBench:
 
 def _bare_session(tmp_path: Path, **fields: Any) -> Session:
     workspace = tmp_path / "ws"
-    workspace.mkdir()
+    workspace.mkdir(parents=True)
     return Session(workspace, bench=_NoBench(), mode_id=MODE,
                    parent=Candidate.from_state({"graph": {}, "knobs": {}}), **fields)
 
@@ -1310,6 +1310,8 @@ def test_the_time_a_try_takes_is_not_the_sessions_working_time(tmp_path, monkeyp
     # The wall over the whole session: its working time and its tries at the parent's pace.
     slowest = max(r["duration_s"] for r in loop._train_item_records[loop.population[0].id])
     assert slowest >= SlowModel.STEP_S
+    # The toy pipeline works on one item at a time, so a try of four takes four rounds.
+    assert loop.optimizer.workbench.items_at_once(loop.population[0]) == 1
     assert session["budgets"]["wall_s"] == pytest.approx(
         4.0 + agentic.MAX_TRIES * agentic.TRY_ITEMS * 2 * slowest, abs=0.2)
     assert "minutes of working time; the time a try or a step run takes" in model.sessions[0]["prompt"]
@@ -1348,7 +1350,19 @@ def test_the_wall_over_the_whole_session_ends_one_that_waits_too_long(tmp_path, 
 def test_the_wall_is_made_from_the_budgets_and_the_parents_item_times(tmp_path):
     timed = _bare_session(tmp_path, think_s=100.0, max_tries=2, try_items=3,
                           durations={"a": 10.0, "b": 30.0})
-    assert timed.overall_s() == 100.0 + 2 * 3 * 2 * 30.0
+    # A try's items run at the same time: each try may take twice the slowest item.
+    assert timed.overall_s() == 100.0 + 2 * 2 * 30.0
+    timed.at_once = 8
+    assert timed.overall_s() == 100.0 + 2 * 2 * 30.0
+    # A pipeline that works on two items at once runs a try of three in two rounds.
+    timed.at_once = 2
+    assert timed.overall_s() == 100.0 + 2 * 2 * 2 * 30.0
+    # The defaults, for a parent whose slowest item took 300 s and 450 s.
+    usual = _bare_session(tmp_path / "usual", think_s=agentic.SESSION_S, at_once=8,
+                          durations={"a": 300.0})
+    assert usual.overall_s() == 6600.0
+    usual.durations = {"a": 450.0}
+    assert usual.overall_s() == 9000.0
     timed.durations = {}
     assert timed.overall_s() == 200.0  # no item time: the tries get the working time again
 

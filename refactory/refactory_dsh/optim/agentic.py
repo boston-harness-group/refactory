@@ -432,6 +432,7 @@ class AgenticOptimizer(Optimizer):
             protected=tuple(ctx.protected),
             graders=tuple(ctx.graders), frozen=tuple(ctx.frozen),
             max_tries=max_tries, try_items=self.try_items,
+            at_once=self.workbench.items_at_once(parent),
             think_s=think_s, grace_s=GRACE_S)
         session.build()
         start = ""

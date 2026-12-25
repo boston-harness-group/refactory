@@ -15,13 +15,20 @@ import shutil
 from pathlib import Path
 from typing import Any
 
-from refactory_dsh import nn, strategies
+import pytest
+
+from refactory_dsh import nn, seal, strategies
 from refactory_dsh.items import STEP_SNAPSHOTS
+from refactory_dsh.nn import edits as nn_edits
 from refactory_dsh.loop import Loop, LoopConfig
+from refactory_dsh.loop.workbench import STEP_RUNS
 from refactory_dsh.optim import step_run
+from refactory_dsh.task import ToolEnvironment
 from refactory_dsh.optim.agentic_workspace import GRAPH_OP, OK, RESET, RUN_STEP, USAGE
 
 from test_agentic_proposer import AgentModel, Script, Shell, _journal, _session_ok
+from combo_mode import ComboTask
+import item_files_ops
 from test_loop import _patch_mode
 from test_sealed_tools import _sealable
 from trial_audit_mode import Polished
@@ -228,3 +235,185 @@ def test_what_another_added_step_makes_is_unknown_from_the_parents_run(tmp_path)
     found = step_run.inputs_at(graph, parents, body, "check", folder)
     assert found == {"unknown": ["the file 'answer.txt' is made by 'solve', a step this session "
                                 "added, and the parent's run has no such step"]}
+
+
+# ── sealed steps ──────────────────────────────────────────────────────────
+#: A file that is not text: what the sealed step finds at its place.
+BYTES = bytes(range(256))
+#: A sealed step after ``solve``: opens the file it reads by name, as bytes, and writes
+#: another file of bytes.
+SEALED = ("def main(inp):\n"
+          "    data = open('answer.txt', 'rb').read()\n"
+          "    with open('copy.bin', 'wb') as out:\n"
+          "        out.write(data[::-1])\n"
+          "    with open('note.txt', 'w') as out:\n"
+          "        out.write('seen %d' % len(data))\n"
+          "    return {'facts': {'size': len(data), 'in_inp': sorted(inp['files'])}}\n")
+ADD_SEALED = {"after": "solve", "kind": "code", "id": "copy", "sealed": True,
+              "sees": ["answer.txt"], "writes": ["copy.bin", "note.txt"],
+              "produces": ["size", "in_inp"], "text": SEALED, "to": "polish"}
+FAILS = {"name": "copy__code",
+         "value": "def main(inp):\n    raise ValueError('no rows in ' + open('answer.txt').read())\n"}
+#: A sealed code gate around ``solve``: it opens the file its step wrote.
+SEALED_GATE = {"step": "solve", "judge": "code", "sealed": True, "max_iterations": 1,
+               "text": ("def main(inp):\n"
+                        "    return {'verdict': 'proceed', 'reason': open('answer.txt').read()}\n")}
+
+needs_seal = pytest.mark.skipif(not seal.available()[0],
+                                reason=f"no seal on this machine: {seal.available()[1]}")
+
+
+def _with_interpreter(monkeypatch) -> None:
+    """The toy Task declares a tool environment, as a Task whose sealed steps run does."""
+    monkeypatch.setattr(ComboTask, "tool_environment",
+                        ToolEnvironment(summary=item_files_ops.TOOL_SUMMARY,
+                                        python=item_files_ops.test_interpreter),
+                        raising=False)
+
+
+@needs_seal
+def test_a_sealed_step_runs_alone_on_the_real_files_text_or_not(tmp_path, monkeypatch):
+    """A sealed step runs through the command as a run runs it: the file it reads is
+    laid in a folder of its own as it was at the step's place, bytes that are not text
+    included; what it wrote is shown, a file that is not text by size and a path in the
+    workspace that holds its bytes; a sealed step that fails says its error; the
+    parent's own folder is not written."""
+    _with_interpreter(monkeypatch)
+    seen: dict[str, Any] = {}
+
+    def checks(shell: Shell) -> str:
+        run = _run_dir(shell)
+        (pass_dir,) = run.glob("runs/*/passes/data/t1_*")
+        # What ``solve`` left for this item is not text.
+        (pass_dir / STEP_SNAPSHOTS / "solve" / "after" / "answer.txt").write_bytes(BYTES)
+        before = sorted(p.name for p in pass_dir.iterdir())
+        assert shell.run(GRAPH_OP, MODE, "insert", "--args", json.dumps(ADD_SEALED)).returncode == OK
+        ran = shell.run(RUN_STEP, "copy", "t1", "t2")
+        assert ran.returncode == OK, ran.stderr
+        seen["said"] = ran.stdout
+        seen["t1"], seen["t2"] = shell.json("step_runs/1/t1.json"), shell.json("step_runs/1/t2.json")
+        seen["copy"] = (shell.cwd / "step_runs/1/t1/copy.bin").read_bytes()
+        assert shell.run(GRAPH_OP, MODE, "set_knob", "--args", json.dumps(FAILS)).returncode == OK
+        bad = shell.run(RUN_STEP, "copy", "t2")
+        assert bad.returncode == OK, bad.stderr
+        seen["bad"], seen["bad_t2"] = bad.stdout, shell.json("step_runs/2/t2.json")
+        # A step that leaves a file it declares unwritten is refused as a run refuses it.
+        assert shell.run(GRAPH_OP, MODE, "set_knob", "--args", json.dumps(
+            {"name": "copy__code", "value": "def main(inp):\n    return {}\n"})).returncode == OK
+        assert shell.run(RUN_STEP, "copy", "t2").returncode == OK
+        seen["unwritten"] = shell.json("step_runs/3/t2.json")
+        # The parent's folder of the item is as it was, and the run's own folders are gone.
+        assert sorted(p.name for p in pass_dir.iterdir()) == before
+        assert (pass_dir / "answer.txt").read_text() == "final:t1"
+        assert list((run / STEP_RUNS).iterdir()) == []
+        assert shell.run(RESET).returncode == OK
+        return "looked"
+
+    loop, model = _loop(tmp_path, checks)
+    _session_ok(model)
+    t1, t2 = seen["t1"], seen["t2"]
+    assert t1["inputs"] == {"files": {}, "facts": {}} and "not text" in t1["sources"]["answer.txt"]
+    assert t1["returned"] == {"facts": {"size": 256, "in_inp": []}, "files": {}}, t1
+    assert seen["copy"] == BYTES[::-1]
+    assert t1["written"]["copy.bin"] == {"size": 256, "files": 1, "path": "step_runs/1/t1/copy.bin"}
+    assert t1["written"]["note.txt"]["text"] == "seen 256"
+    assert ("wrote copy.bin: not text, 256 bytes in 1 file(s); open it at "
+            "step_runs/1/t1/copy.bin") in seen["said"]
+    assert "wrote note.txt: seen 256" in seen["said"]
+    # A text file is in ``inp`` and on disk both, as in a run.
+    assert t2["inputs"]["files"] == {"answer.txt": "draft:t2"}
+    assert t2["returned"]["facts"] == {"size": len("draft:t2"), "in_inp": ["answer.txt"]}
+    assert "returned" not in seen["bad_t2"]
+    assert "ValueError: no rows in draft:t2" in seen["bad_t2"]["error"]
+    assert "error: " in seen["bad"] and "ValueError: no rows in draft:t2" in seen["bad"]
+    (session,) = _journal(loop, "agentic_session")
+    assert "returned" not in seen["unwritten"]
+    assert "declared write 'copy.bin' was not produced" in seen["unwritten"]["error"]
+    assert session["tries"] == 0 and session["step_runs"] == 3
+
+
+@needs_seal
+def test_a_sealed_gate_runs_alone_and_says_its_verdict(tmp_path, monkeypatch):
+    """A sealed code gate runs through the command: it opens the file its step wrote
+    and its verdict and reason come back."""
+    _with_interpreter(monkeypatch)
+    seen: dict[str, Any] = {}
+
+    def checks(shell: Shell) -> str:
+        made = shell.run(GRAPH_OP, MODE, "loop", "--args", json.dumps(SEALED_GATE))
+        assert made.returncode == OK, made.stderr
+        nodes = shell.json("pipeline/state.json")["graph"]["nodes"]
+        (gate,) = [name for name, node in nodes.items()
+                   if node.get("kind") == "gate" and node.get("sealed_script")]
+        ran = shell.run(RUN_STEP, gate, "t1")
+        assert ran.returncode == OK, ran.stderr
+        seen["said"], seen["t1"] = ran.stdout, shell.json("step_runs/1/t1.json")
+        assert shell.run(RESET).returncode == OK
+        return "looked"
+
+    _loop(tmp_path, checks)
+    assert seen["t1"]["returned"] == {"verdict": "proceed", "reason": "draft:t1"}, seen["t1"]
+    assert "verdict: proceed" in seen["said"] and "reason: draft:t1" in seen["said"]
+
+
+def test_a_sealed_step_is_refused_plainly_where_no_seal_runs(tmp_path, monkeypatch):
+    """On a machine that cannot seal a step, the command says so and runs nothing."""
+    monkeypatch.setattr(seal, "available", lambda: (False, "no user namespaces"))
+    parent = Polished().state_dict()
+    state = nn_edits.apply({"op": "insert", **ADD_SEALED}, parent)
+    with pytest.raises(step_run.StepRunRefused, match="cannot seal one \\(no user namespaces\\)"):
+        step_run.run_step(parent, state, "copy", {}, ["t1"], work=tmp_path)
+
+
+def test_a_file_no_step_changed_is_kept_once_across_a_passes_snapshots(tmp_path):
+    """A file handed on unchanged is stored once: each later snapshot of it is a link
+    to the first copy. A file a step rewrote is a copy of its own, and the pass's own
+    file is never a link."""
+    from refactory_dsh import items
+
+    pass_dir = tmp_path / "run" / "passes" / "data" / "a_0"
+    (pass_dir / ".refactory").mkdir(parents=True)
+    (pass_dir / items.PASS_MARKER).write_text(json.dumps({"node": "data", "item": "a", "index": 0}))
+    big = pass_dir / "big.bin"
+    with items.watching_steps(tmp_path / "run", ["one", "two", "three"]):
+        items.snapshot_step(pass_dir, "one", [], "before", {})
+        big.write_bytes(BYTES * 16)
+        items.snapshot_step(pass_dir, "one", ["big.bin"], "after", {})
+        items.snapshot_step(pass_dir, "two", ["big.bin"], "before", {})
+        items.snapshot_step(pass_dir, "two", [], "after", {})
+        items.snapshot_step(pass_dir, "three", ["big.bin"], "before", {})
+        big.write_bytes(BYTES[::-1] * 16)  # same size, other bytes
+        items.snapshot_step(pass_dir, "three", ["big.bin"], "after", {})
+    held = {f"{step}/{side}": pass_dir / STEP_SNAPSHOTS / step / side / "big.bin"
+            for step, side in (("one", "after"), ("two", "before"), ("three", "before"),
+                               ("three", "after"))}
+    first = held["one/after"].stat().st_ino
+    assert held["two/before"].stat().st_ino == held["three/before"].stat().st_ino == first
+    assert held["three/after"].stat().st_ino != first
+    assert held["three/before"].read_bytes() == BYTES * 16
+    assert held["three/after"].read_bytes() == BYTES[::-1] * 16
+    assert big.stat().st_nlink == 1
+
+
+def test_a_sealed_runs_folder_is_marked_as_the_parents_pass_and_knows_its_environment(tmp_path):
+    """The folder a sealed step runs in carries what the seal reads to find the step's
+    interpreter: the parent pass's marker (its Task) and the run's record of its
+    package's environment, both copied; the parent's folder is left as it was."""
+    from refactory_dsh.items import PASS_MARKER
+    from refactory_dsh.package_env import RUN_RECORD
+
+    run = tmp_path / "runs" / "c1"
+    folder = run / "passes" / "data" / "t1_0"
+    (folder / ".refactory").mkdir(parents=True)
+    (folder / PASS_MARKER).write_text(json.dumps({"task": "combo_mode:ComboTask"}))
+    (run / RUN_RECORD).parent.mkdir()
+    (run / RUN_RECORD).write_text(json.dumps({"package": "p", "env": None}))
+    (folder / "in.bin").write_bytes(BYTES)
+    before = sorted(str(p.relative_to(folder)) for p in folder.rglob("*"))
+    work = tmp_path / "work"
+    fresh = step_run._fresh_pass(work, folder, {"in.bin": folder / "in.bin"})
+    assert fresh == work / "passes" / "data" / "t1_0" and fresh != folder
+    assert json.loads((fresh / PASS_MARKER).read_text()) == {"task": "combo_mode:ComboTask"}
+    assert json.loads((work / RUN_RECORD).read_text()) == {"package": "p", "env": None}
+    assert (fresh / "in.bin").read_bytes() == BYTES
+    assert sorted(str(p.relative_to(folder)) for p in folder.rglob("*")) == before
