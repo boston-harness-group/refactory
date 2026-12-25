@@ -34,6 +34,15 @@ another step the session added (the parent's run has none), a file a later step
 rewrites with no copy kept from this place, a fact no snapshot holds, an item whose run
 never reached the place or kept no snapshots (a run on the spine, a run made before
 they were kept). A later file is never used in its place.
+
+**What the session changed.** The parent's run says nothing of a step the session
+changed (its node, a knob it reads, or what runs before it), nor of a step that reads
+what such a step makes (`changed`): what those make is unknown at any place after
+them, and so is a name a removed step made. A place on a gate's way is run for an item
+only when the parent's run of the item went that way: when it went another, the item
+is not run and the reply says so; when a gate before the place is itself such a step,
+or the run does not say which way the item went, the item is unknown (`way`). Where a
+step was visited more than once (a loop), the visit shown is the last and is named.
 """
 
 from __future__ import annotations
@@ -41,6 +50,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import time
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
@@ -84,6 +94,19 @@ def _all(graph: Any, node_id: str, body: set[str], step: Any) -> set[str]:
     return seen
 
 
+def _from(graph: Any, start: str, body: set[str], *, without: str) -> set[str]:
+    """Every step reached from ``start`` (itself included) on ways that avoid ``without``."""
+    if not start or start == without:
+        return set()
+    seen, stack = {start}, [start]
+    while stack:
+        for target in _targets(graph, stack.pop(), body):
+            if target != without and target not in seen:
+                seen.add(target)
+                stack.append(target)
+    return seen
+
+
 def _snapshot(folder: Path, node_id: str) -> Path | None:
     from .trial_audit import _snapshot as whole
 
@@ -102,6 +125,137 @@ def _held(snapshot: Path, side: str, name: str, fact: bool) -> tuple[bool, Any]:
     return name in facts, facts.get(name)
 
 
+def _visits(snapshot: Path) -> str:
+    """Which visit of its step a snapshot holds, said when there was more than one."""
+    from refactory_dsh.items import STEP_VISITS
+
+    try:
+        count = int((snapshot / STEP_VISITS).read_text())
+    except (OSError, ValueError):
+        return ""
+    return f" (visit {count} of {count})" if count > 1 else ""
+
+
+def _needs(node: Any, knobs: Mapping[str, Any]) -> set[str] | None:
+    """The files and facts a step is given: what it declares to read and what its
+    templates name. None for an agent with tools, which may open any file."""
+    from refactory_dsh.nn.validate import template_names
+
+    if node.kind == "agent" and node.tool_policy not in ("none", "refused"):
+        return None
+    names = {*node.reads, *node.inputs}
+    for field in ("prompt_template", "system_prompt_template"):
+        try:
+            text = node.bound(field, knobs) if node.bound_knob(field) else getattr(node, field, "")
+        except Exception:  # noqa: BLE001 - a binding that cannot be read: any name
+            return None
+        names |= template_names(str(text or ""))
+    return names
+
+
+def changed(parent_state: Mapping[str, Any], state: Mapping[str, Any], graph: Any,
+            body: set[str]) -> tuple[set[str], set[str]]:
+    """``(steps, names)`` the parent's run says nothing of. Steps: each one the session
+    added or changed (its node, the value of a knob it reads, or the parent steps that
+    run before it), and each one given a file or fact such a step before it makes.
+    Names: what a step the session removed made."""
+    from refactory_dsh.nn.graph import Graph
+
+    old_nodes = dict((parent_state.get("graph") or {}).get("nodes") or {})
+    new_nodes = dict((state.get("graph") or {}).get("nodes") or {})
+    old_graph = Graph.from_state(dict(parent_state.get("graph") or {}))
+    old_body = next((old_graph.data_body(data.id) for data in old_graph.nodes.values()
+                     if data.kind == "data" and old_graph.data_body(data.id) & body), set())
+
+    def value(of: Mapping[str, Any], name: str) -> Any:
+        return ((of.get("knobs") or {}).get(name) or {}).get("value")
+
+    before = {n: _all(graph, n, body, _sources) for n in body}
+    # A way back that a new step opens (a new gate's reloop) changes no first visit.
+    entry = next((d.subgraph_entry for d in graph.nodes.values()
+                  if d.kind == "data" and graph.data_body(d.id) == body), "")
+    back = {(x, t) for x in body - set(old_nodes) for t in _targets(graph, x, body)
+            if t == x or x not in _from(graph, entry, body, without=t)}
+
+    def handed_by(n: str) -> set[str]:
+        """The parent steps that hand on to ``n``, new steps between them looked through."""
+        found, seen, stack = set(), {n}, [n]
+        while stack:
+            at = stack.pop()
+            for source in _sources(graph, at, body):
+                if (source, at) in back:
+                    continue
+                if source in old_nodes:
+                    found.add(source)
+                elif source not in seen:
+                    seen.add(source)
+                    stack.append(source)
+        return found
+
+    bad = set()
+    for n in body:
+        node = graph.nodes[n]
+        if (n not in old_nodes or old_nodes[n] != new_nodes.get(n)
+                or any(value(parent_state, k) != value(state, k) for k in node.knobs)
+                or handed_by(n) != set(_sources(old_graph, n, old_body))):
+            bad.add(n)
+    knobs = {name: value(state, name) for name in (state.get("knobs") or {})}
+    needs = {n: _needs(graph.nodes[n], knobs) for n in body}
+    grown = True
+    while grown:
+        grown = False
+        for n in body - bad:
+            made = {name for m in before[n] & bad - {n}
+                    for name in (*graph.nodes[m].writes, *graph.nodes[m].produces)}
+            if made and (needs[n] is None or needs[n] & made):
+                bad.add(n)
+                grown = True
+    gone = {name for n, node in old_nodes.items() if n not in new_nodes
+            for name in (*(node.get("writes") or ()), *(node.get("produces") or ()))}
+    return bad, gone
+
+
+def way(parent_state: Mapping[str, Any], graph: Any, parent_ids: set[str], body: set[str],
+        step: str, folder: Path, bad: set[str]) -> tuple[str, str]:
+    """Whether the parent's run of the item in ``folder`` went the way ``step`` is on:
+    ``("", "")`` when it did or no gate decides it, ``("no", why)`` when it went another
+    way, ``("unknown", why)`` when the run does not say or a gate before the place is
+    one the parent's run says nothing of (``bad``)."""
+    from refactory_dsh.nn.graph import Graph
+
+    gates = sorted(n for n in _all(graph, step, body, _sources) - {step}
+                   if graph.nodes[n].kind == "gate" and n in bad)
+    if gates:
+        return "unknown", (f"which way the item goes is not known: the gate {gates[0]!r} "
+                           "before this place is new or changed, or is given what a new or "
+                           "changed step makes")
+    at, seen = step, {step}
+    while True:  # back through the session's own steps to the parent step that hands on
+        edges = [e for e in graph.in_edges(at) if e.source in body]
+        if len(edges) != 1 or len(_sources(graph, at, body)) != 1 or edges[0].source in seen:
+            return "", ""
+        edge = edges[0]
+        if edge.source in parent_ids:
+            break
+        at = edge.source
+        seen.add(at)
+    gate = graph.nodes[edge.source]
+    if gate.kind != "gate" or not edge.condition:
+        return "", ""
+    old = Graph.from_state(dict(parent_state.get("graph") or {}))
+    old_body = next((old.data_body(d.id) for d in old.nodes.values()
+                     if d.kind == "data" and gate.id in old.data_body(d.id)), set())
+    took = [e.target for e in old.out_edges(gate.id) if e.condition == edge.condition]
+    if (len(took) == 1 and took[0] in old_body and _sources(old, took[0], old_body) == [gate.id]
+            and _snapshot(folder, gate.id) is not None):
+        if _snapshot(folder, took[0]) is not None:
+            return "", ""
+        return "no", (f"the item did not go this way: {gate.id!r} did not answer "
+                      f"{edge.condition!r} for it in the parent's run")
+    return "unknown", (f"the parent's run does not say whether {gate.id!r} answered "
+                       f"{edge.condition!r} for this item")
+
+
 def reached(graph: Any, parent_ids: set[str], body: set[str], step: str, folder: Path) -> bool:
     """Whether the parent's run of the item in ``folder`` got to ``step``'s place and
     kept what its steps did: the pass starts there, or a parent step right before it
@@ -115,15 +269,16 @@ def reached(graph: Any, parent_ids: set[str], body: set[str], step: str, folder:
             if source in seen:
                 continue
             seen.add(source)
-            if source not in parent_ids:
-                stack.append(source)
+            if source not in parent_ids or graph.nodes[source].kind in ("fork", "join"):
+                stack.append(source)  # a new step, or a barrier: neither keeps a snapshot
             elif _snapshot(folder, source) is not None:
                 return True
     return False
 
 
 def state_at(graph: Any, parent_ids: set[str], body: set[str], step: str, folder: Path,
-             name: str, *, fact: bool = False) -> tuple[bool, Any, str]:
+             name: str, *, fact: bool = False, bad: set[str] = frozenset(),
+             gone: set[str] = frozenset()) -> tuple[bool, Any, str]:
     """The file or fact ``name`` as it was at ``step``'s place in the parent's run of
     the item in ``folder``: ``(present, the fact's value or the file's path, where it
     was taken from)``. Raises `Unknown` when the run does not say (module docstring)."""
@@ -141,6 +296,13 @@ def state_at(graph: Any, parent_ids: set[str], body: set[str], step: str, folder
     if new:
         raise Unknown(f"the {what} {name!r} is made by {new[0]!r}, a step this session "
                       "added, and the parent's run has no such step")
+    other = sorted(n for n in before if n in bad and makes(n))
+    if other:
+        raise Unknown(f"the {what} {name!r} is made by {other[0]!r}, which this session "
+                      "changed, or which runs after or is given what a new or changed step "
+                      "makes: the parent's run does not say what it makes now")
+    if name in gone:
+        raise Unknown(f"the {what} {name!r} was made by a step this session removed")
     # Back along the one way in: each step there ran right before this place.
     at, seen = step, {step}
     while True:
@@ -155,9 +317,11 @@ def state_at(graph: Any, parent_ids: set[str], body: set[str], step: str, folder
         if snapshot is None:
             break
         if makes(at):
-            return (*_held(snapshot, "after", name, fact), f"as {at!r} left it")
+            return (*_held(snapshot, "after", name, fact),
+                    f"as {at!r} left it{_visits(snapshot)}")
         if takes(at):
-            return (*_held(snapshot, "before", name, fact), f"as {at!r} found it")
+            return (*_held(snapshot, "before", name, fact),
+                    f"as {at!r} found it{_visits(snapshot)}")
     later = sorted(n for n in _all(graph, step, body, _targets) - {step}
                    if n in parent_ids and makes(n))
     if not later and not fact:
@@ -166,7 +330,8 @@ def state_at(graph: Any, parent_ids: set[str], body: set[str], step: str, folder
         makers = sorted(n for n in before if n in parent_ids and makes(n))
         snapshot = _snapshot(folder, makers[0]) if len(makers) == 1 else None
         if snapshot is not None:
-            return (*_held(snapshot, "after", name, fact), f"as {makers[0]!r} left it")
+            return (*_held(snapshot, "after", name, fact),
+                    f"as {makers[0]!r} left it{_visits(snapshot)}")
         raise Unknown(f"the fact {name!r}: the parent's run kept no record of it for this "
                       "item at this place")
     after = _targets(graph, step, body)
@@ -175,19 +340,25 @@ def state_at(graph: Any, parent_ids: set[str], body: set[str], step: str, folder
         snapshot = _snapshot(folder, after[0])
         if snapshot is not None:
             return (*_held(snapshot, "before", name, fact),
-                    f"as {after[0]!r}, the step after this place, found it")
+                    f"as {after[0]!r}, the step after this place, found it"
+                    f"{_visits(snapshot)}")
     raise Unknown(f"the {what} {name!r} is written later in the pass by "
                   f"{', '.join(repr(n) for n in later)}, and the parent's run kept no copy "
                   "of it from this place")
 
 
-def inputs_at(graph: Any, parent_ids: set[str], body: set[str], step: str, folder: Path
-              ) -> dict[str, Any]:
+def inputs_at(graph: Any, parent_ids: set[str], body: set[str], step: str, folder: Path,
+              *, bad: set[str] = frozenset(), gone: set[str] = frozenset(),
+              parent_state: Mapping[str, Any] | None = None) -> dict[str, Any]:
     """What ``step``'s code would get on the item in ``folder`` (``inp``: ``files`` and
     ``facts``, as `snippet._input` builds them), with where each was taken from
     (``sources``) and the names that were not there (``absent``); or ``unknown``, the
     reasons its place's state cannot be known for the item."""
     node = graph.nodes[step]
+    if parent_state is not None:
+        went, why = way(parent_state, graph, parent_ids, body, step, folder, set(bad))
+        if went:
+            return {"not_this_way" if went == "no" else "unknown": [why]}
     if not reached(graph, parent_ids, body, step, folder):
         return {"unknown": ["the parent's run of this item did not get to this place, or "
                             "kept no record of what its steps read and wrote"]}
@@ -199,7 +370,7 @@ def inputs_at(graph: Any, parent_ids: set[str], body: set[str], step: str, folde
     for name, fact in [*((n, False) for n in node.reads), *((n, True) for n in node.inputs)]:
         try:
             present, value, where = state_at(graph, parent_ids, body, step, folder, name,
-                                             fact=fact)
+                                             fact=fact, bad=bad, gone=gone)
         except Unknown as exc:
             unknown.append(str(exc))
             continue
@@ -253,7 +424,8 @@ def _fresh_pass(work: Path, folder: Path, paths: Mapping[str, Path]) -> Path:
     return fresh
 
 
-def _sealed(node: Any, spec: Mapping[str, Any], inp: Any, fresh: Path) -> Any:
+def _sealed(node: Any, spec: Mapping[str, Any], inp: Any, fresh: Path,
+            until: float | None = None) -> Any:
     """``main(inp)`` of a sealed step, run as a run runs it (`snippet._execute_code`):
     `snippet.sealed_execute` in the pass ``fresh``, its declared reads staged from
     there, its declared writes collected there."""
@@ -261,21 +433,27 @@ def _sealed(node: Any, spec: Mapping[str, Any], inp: Any, fresh: Path) -> Any:
 
     reads = dict((node.renames or {}).get("reads") or {})
     files = dict((spec.get("renames") or {}).get("files") or {})
+    wall = float(snippet.SEALED_WALL_S)
+    if until is not None:  # a run's own limit, and no longer than the session lasts
+        wall = max(1.0, min(wall, until - time.monotonic()))
     return snippet.sealed_execute(spec["code"], inp, workdir=fresh, node_id=node.id,
                                   reads=list(node.reads), writes=list(node.writes),
-                                  read_renames=reads or None, write_renames=files or None)
+                                  read_renames=reads or None, write_renames=files or None,
+                                  timeout_s=wall)
 
 
 def run_step(parent_state: Mapping[str, Any], state: Mapping[str, Any], step: str,
              folders: Mapping[str, Path], items: Sequence[str],
              sandbox: tuple[bool, str] | None = None,
-             work: Path | None = None) -> list[dict[str, Any]]:
+             work: Path | None = None, until: float | None = None) -> list[dict[str, Any]]:
     """Run the added code step ``step`` of ``state`` on each of ``items`` (``folders``:
     item id to its folder in the parent's train run): per item ``{"item", "inputs",
     "sources", "absent"}`` and ``returned`` (an op's ``facts`` and ``files``, a gate's
     ``verdict`` and ``reason``) or ``error``; or ``{"item", "unknown": [reasons]}``.
     A sealed step runs in a new pass folder under ``work`` per item; ``written`` names
     each file it left on disk there and its path (the caller removes ``work``).
+    ``until`` (``time.monotonic()``) is when the session ends: an item whose turn comes
+    after it is not run (``stopped``), and a sealed step is stopped at it.
     Raises `StepRunRefused` when the step is not one this runs (module docstring)."""
     from refactory_dsh import snippet
     from refactory_dsh.nn.graph import Graph
@@ -310,17 +488,23 @@ def run_step(parent_state: Mapping[str, Any], state: Mapping[str, Any], step: st
         ok, why = sandbox if sandbox is not None else snippet.available()
         if not ok:
             raise StepRunRefused(f"this machine has no sandbox for code steps ({why})")
+    bad, gone = changed(parent_state, state, graph, body)
     values = {name: (entry or {}).get("value") for name, entry in (state.get("knobs") or {}).items()}
     spec = snippet.spec(node, [e.condition for e in graph.out_edges(step)], values)
     results = []
     for item in items:
+        if until is not None and time.monotonic() >= until:
+            results.append({"item": item, "stopped": "the session's time ended before this "
+                                                     "item's turn"})
+            continue
         folder = folders.get(item)
         if folder is None or not Path(folder).is_dir():
             results.append({"item": item, "unknown": ["the parent's run kept no folder of "
                                                       "this item"]})
             continue
-        found = inputs_at(graph, parent_ids, body, step, Path(folder))
-        if "unknown" in found:
+        found = inputs_at(graph, parent_ids, body, step, Path(folder), bad=bad, gone=gone,
+                          parent_state=parent_state)
+        if "unknown" in found or "not_this_way" in found:
             results.append({"item": item, **found})
             continue
         row = {"item": item, "inputs": found["inp"], "sources": found["sources"],
@@ -328,7 +512,7 @@ def run_step(parent_state: Mapping[str, Any], state: Mapping[str, Any], step: st
         try:
             if sealed:
                 fresh = _fresh_pass(Path(work), Path(folder), found["paths"])
-                result = _sealed(node, spec, found["inp"], fresh)
+                result = _sealed(node, spec, found["inp"], fresh, until)
                 if isinstance(result, dict):
                     row["written"] = {name: fresh / name
                                       for name in result.pop("_sealed_files", ())}

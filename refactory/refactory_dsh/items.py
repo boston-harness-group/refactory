@@ -1008,6 +1008,9 @@ def missing_steps(pass_dir: Path) -> dict[str, dict[str, Any]]:
 #: step may rewrite the same file, so the directory itself does not say what the step
 #: saw or made. The walker keeps them; the spine does not.
 STEP_SNAPSHOTS = ".refactory/step_snapshots"
+#: In a step's snapshot folder: how many times the pass visited the step (the snapshot
+#: holds the last visit).
+STEP_VISITS = "visits"
 
 #: The steps watched in each run directory being walked in this process (`watching_steps`).
 _WATCHED: dict[str, frozenset[str]] = {}
@@ -1037,6 +1040,10 @@ def snapshot_step(workdir: Path, step: str, names: Iterable[str], side: str,
     if not _WATCHED or step not in _WATCHED.get(run_roots(workdir)[0], ()):
         return
     home = Path(workdir) / STEP_SNAPSHOTS / step
+    visits = 0
+    if side == "before":
+        with contextlib.suppress(OSError, ValueError):
+            visits = int((home / STEP_VISITS).read_text())
 
     def keep(source: str, to: str) -> str:
         """Put ``source`` at ``to``: a link to a snapshot's copy of the same bytes under
@@ -1080,6 +1087,8 @@ def snapshot_step(workdir: Path, step: str, names: Iterable[str], side: str,
                 (target / str(name)).parent.mkdir(parents=True, exist_ok=True)
                 keep(str(source), str(target / str(name)))
         (home / f"{side}_facts.json").write_text(json.dumps(dict(facts or {}), default=str))
+        if side == "before":
+            (home / STEP_VISITS).write_text(str(visits + 1))
     except OSError:
         shutil.rmtree(target, ignore_errors=True)
 

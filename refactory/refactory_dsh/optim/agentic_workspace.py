@@ -671,8 +671,15 @@ propose nothing.
                 row["written"] = {entry["name"]: {k: v for k, v in entry.items() if k != "name"}
                                   for entry in written}
             self.files.write(f"{kept}.json", _json(row))
-            outcome = ("unknown" if "unknown" in row else "error" if "error" in row else "ran")
+            outcome = ("unknown" if "unknown" in row else
+                       "not this way" if "not_this_way" in row else
+                       "not run" if "stopped" in row else
+                       "error" if "error" in row else "ran")
             outcomes.append({"id": row["item"], "outcome": outcome})
+            if outcome in ("not this way", "not run"):
+                lines.append(f"  {row['item']}: not run: "
+                             + "; ".join(row.get("not_this_way") or [row["stopped"]]))
+                continue
             if outcome == "unknown":
                 lines.append(f"  {row['item']}: not run: what reached this place is not known: "
                              + "; ".join(row["unknown"]))

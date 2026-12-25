@@ -20,6 +20,7 @@ import pytest
 from refactory_dsh import nn, seal, strategies
 from refactory_dsh.items import STEP_SNAPSHOTS
 from refactory_dsh.nn import edits as nn_edits
+from refactory_dsh.nn.graph import Graph
 from refactory_dsh.loop import Loop, LoopConfig
 from refactory_dsh.loop.workbench import STEP_RUNS
 from refactory_dsh.optim import step_run
@@ -235,6 +236,59 @@ def test_what_another_added_step_makes_is_unknown_from_the_parents_run(tmp_path)
     found = step_run.inputs_at(graph, parents, body, "check", folder)
     assert found == {"unknown": ["the file 'answer.txt' is made by 'solve', a step this session "
                                 "added, and the parent's run has no such step"]}
+
+
+def _one_item(tmp_path: Path) -> tuple[dict, dict, Path]:
+    """The parent, the parent with a code step that reads nothing after ``solve``, and
+    an item's folder in which ``solve`` ran."""
+    parent = Polished().state_dict()
+    state = nn_edits.apply({"op": "insert", "after": "solve", "kind": "code", "id": "check",
+                            "sees": [], "produces": ["seen"], "to": "polish",
+                            "text": "def main(inp):\n    return {'facts': {'seen': 1}}\n"}, parent)
+    folder = tmp_path / "run" / "passes" / "data" / "t1_0"
+    for side in ("before", "after"):
+        (folder / STEP_SNAPSHOTS / "solve" / side).mkdir(parents=True)
+    return parent, state, folder
+
+
+def test_the_code_of_a_step_run_alone_cannot_see_the_parents_folder(tmp_path, monkeypatch):
+    """The sandbox hides the item's folder in the parent's run from the step's code, as
+    a run hides the pass (`snippet._hide`): it gets ``inp`` and nothing else of the item."""
+    from refactory_dsh import snippet
+
+    parent, state, folder = _one_item(tmp_path)
+    hidden: list[Any] = []
+
+    def execute(code, inp, hide=()):  # type: ignore[no-untyped-def]
+        hidden.append(tuple(hide))
+        return {"facts": {"seen": 1}}
+
+    monkeypatch.setattr(snippet, "execute", execute)
+    (row,) = step_run.run_step(parent, state, "check", {"t1": folder}, ["t1"], sandbox=(True, ""))
+    assert row.get("returned") == {"facts": {"seen": 1}, "files": {}}, row
+    assert len(hidden) == 1 and str(folder) in hidden[0]
+
+
+def test_a_step_run_stops_when_the_session_ends(tmp_path, monkeypatch):
+    """An item whose turn comes after the session's end is not run and says so; a
+    sealed step is given no longer than the session has left."""
+    import time
+
+    from refactory_dsh import snippet
+
+    parent, state, folder = _one_item(tmp_path)
+    monkeypatch.setattr(snippet, "execute", lambda *a, **k: pytest.fail("the step ran"))
+    rows = step_run.run_step(parent, state, "check", {"t1": folder, "t2": folder}, ["t1", "t2"],
+                             sandbox=(True, ""), until=time.monotonic() - 1.0)
+    assert [set(row) for row in rows] == [{"item", "stopped"}] * 2
+    assert "the session's time ended" in rows[0]["stopped"]
+    walls: list[float] = []
+    monkeypatch.setattr(snippet, "sealed_execute",
+                        lambda code, inp, **kw: walls.append(kw["timeout_s"]) or {})
+    node = Graph.from_state(state["graph"]).nodes["check"]
+    step_run._sealed(node, {"code": "x"}, {}, tmp_path, time.monotonic() + 20.0)
+    step_run._sealed(node, {"code": "x"}, {}, tmp_path)
+    assert 1.0 <= walls[0] <= 20.0 and walls[1] == snippet.SEALED_WALL_S
 
 
 # ── sealed steps ──────────────────────────────────────────────────────────
