@@ -612,7 +612,7 @@ def _sb2_apply_no_wiring(seed_file: str, edits_file: str):
     # Monkey-patch _wire_files inside the placement module so _place_all's
     # local call sees the patched version.
     orig = placement._wire_files
-    placement._wire_files = lambda build, files, *, after, to=None: None
+    placement._wire_files = lambda build, files, *, after, to=None, **_writer: None
     token = _IN_PROPOSAL.set(True)
     try:
         return optimizer.attempt(

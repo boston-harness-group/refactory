@@ -659,6 +659,38 @@ def added_steps(parent_state: Mapping[str, Any] | None,
             if node_id not in before and _node_kind(node) not in PLUMBING_KINDS]
 
 
+def touched_steps(parent_state: Mapping[str, Any] | None,
+                  child_state: Mapping[str, Any] | None) -> tuple[list[str], dict[str, str]]:
+    """The agent steps a proposal added or changed, and the step that declares each fact
+    of the child: ``(steps, fillers)``, what a structure step's trial holds to filled
+    prompts (`items.require_filled_slots`). Changed: the step's own declaration differs
+    from the parent's, or the prompt it sends does (a prompt bound to a knob whose value
+    the proposal set). Nothing for a state whose graph does not parse."""
+    from refactory_dsh.nn.graph import Graph
+
+    def knobs(state: Mapping[str, Any] | None) -> dict[str, Any]:
+        return {name: entry.get("value") for name, entry in ((state or {}).get("knobs") or {}).items()
+                if isinstance(entry, Mapping)}
+
+    def sent(node: Any, values: Mapping[str, Any]) -> tuple[Any, Any, Any]:
+        return (node.to_state(), node.bound("prompt_template", values),
+                node.bound("system_prompt_template", values))
+
+    try:
+        before = Graph.from_state((parent_state or {}).get("graph") or {})
+        after = Graph.from_state((child_state or {}).get("graph") or {})
+    except Exception:  # noqa: BLE001 - a graph that does not parse is refused elsewhere
+        return [], {}
+    old, new = knobs(parent_state), knobs(child_state)
+    steps = [node.id for node in after.nodes.values() if node.kind == "agent" and (
+        node.id not in before.nodes or sent(before.nodes[node.id], old) != sent(node, new))]
+    fillers: dict[str, str] = {}
+    for node in after.nodes.values():
+        for fact in node.produces:
+            fillers.setdefault(fact, node.id)
+    return steps, fillers
+
+
 def _final_output(record: Mapping[str, Any]) -> str | None:
     """The last recorded step output of an item, whitespace-normalised; ``None`` when
     the item recorded none."""

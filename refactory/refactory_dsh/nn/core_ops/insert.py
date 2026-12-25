@@ -10,7 +10,7 @@ from .state import _available, _consumed, _downstream, _fresh, _outputs, _requir
 from .build import _Steps, _add_chain, _chain, _copy_spec, _output_renames, _renamed, _respec, _spec, _step_nodes
 from . import placement
 from .code_reads import code_reads
-from .placement import _new_facts, _new_files, _place_all
+from .placement import _file_writer, _new_facts, _new_files, _place_all
 from .loop import _forward_flow, _reach
 from .fallback import _at_rejoin, _fallback_parts
 from .visibility import _seen
@@ -614,12 +614,13 @@ def _expand_insert(edit: dict, state: dict) -> list[dict]:
         build.add(_add_chain(nodes, {side: anchor.id}))
     if plan is None:
         _place_all(build, _new_facts(nodes), after=node_id, to=spec.get("to"),
-                   files=_new_files(nodes))
+                   files=_new_files(nodes), writer=_file_writer(nodes))
     else:
         # A take-over's step keeps the taken names' readers; a file it writes beside
         # them (a report a later step is told to open) is wired like any new file.
         taken = {old for (kind, old) in plan[1] if kind == "file"}
         extra = [f for f in _new_files(nodes) if f not in taken]
         if extra:
-            placement._wire_files(build, extra, after=node_id, to=spec.get("to"))
+            placement._wire_files(build, extra, after=node_id, to=spec.get("to"),
+                                  writer=_file_writer(nodes))
     return build.steps

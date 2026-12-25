@@ -1557,7 +1557,7 @@ class Executor:
         feedback = self.record.feedback.get(node.id, "")
         # The step's own output from its previous visit, with the feedback, as
         # the spine's worker reads it (`agent_delivery.previous_output`).
-        previous = previous_output(self.ctx.workdir, node.writes, sees_run_dir=(
+        previous = previous_output(self.ctx.workdir, node.writes, node=node.id, sees_run_dir=(
             not tool_policies.no_effect(node.tool_policy) and not node.workspace)) if feedback else ""
         prompt = with_feedback(render(_pt, self.ctx), feedback, previous)
         # A step the person's pause stopped mid-work is told so, with what it had changed
@@ -1586,6 +1586,13 @@ class Executor:
                 _emit_warn(self.ctx.workdir, "run_warning", node_id=node.id,
                            state="warning",
                            summary=f"unresolved template key: {{{{{_uk}}}}}")
+            # On a structure step's trial, a step the proposal added or changed is
+            # refused here, as the spine's delivery refuses it (`items.STRICT_SLOTS`).
+            from refactory_dsh.items import unfilled_slots_refusal
+
+            _refused_slots = unfilled_slots_refusal(self.ctx.workdir, node.id, _unresolved)
+            if _refused_slots:
+                raise ExecutionError(_refused_slots)
         # Pre-flight: refuse a non-empty system prompt on a route that cannot carry it.
         if system:
             from refactory_dsh.workers import capabilities as _caps
@@ -1807,8 +1814,14 @@ class Executor:
             # `halt`: the spine records the gate halted and goes back over nothing; the
             # retry itself is refused below (`_count_retry`).
         else:
+            # A route's way hands its reason to the step it chose, as a reloop hands its
+            # own to the step it goes back to (`loops.reason_receivers`).
+            from refactory_dsh.nn.loops import reason_receivers
+
+            chose = None if retry else reason_receivers(self.graph, node.id, self._retries).get(
+                (selected.condition or "").lower())
             self.record.gate(self.graph, node.id, verdict, target=selected.target, retry=retry,
-                             reason=_clipped(why.strip()))
+                             reason=_clipped(why.strip()), chose=chose)
         return selected.target, Verdict(selected.condition or "", reason=why)
 
 

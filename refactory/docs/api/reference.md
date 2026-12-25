@@ -696,7 +696,7 @@ The workflow IR this package owns and lowers a mode state into.
 | class | `Edge` | `(*, source: str, target: str, condition: refactory_dsh.ir.VerdictType \| str \| None = None) -> None` |
 | class | `FnNode` | `(*, id: str, reads: set[str] = <factory>, writes: set[str] = <factory>, blocking: bool = True, resource_role: Literal['work', 'final_validation'] \| None = None, command: str = '', callable_name: str \| None = None, notes: str = '', command_timeout_s: Annotated[int \| None, Gt(gt=0), Le(le=2147483)] = None, knob_outputs: dict[str, list[str]] \| None = None, knobs: list[str] \| None = None, produces: list[str] \| None = None, falls_back: bool \| None = None) -> None` |
 | class | `ForkNode` | `(*, id: str, reads: set[str] = <factory>, writes: set[str] = <factory>, blocking: bool = True, resource_role: Literal['work', 'final_validation'] \| None = None, targets: list[str], optional_targets: list[str] = <factory>) -> None` |
-| class | `GateNode` | `(*, id: str, reads: set[str] = <factory>, writes: set[str] = <factory>, blocking: bool = True, resource_role: Literal['work', 'final_validation'] \| None = None, evaluator_type: Literal['agent', 'fn', 'user'] = 'agent', evaluator_role: refactory_dsh.ir.AgentRole \| None = None, evaluator_command: str \| None = None, command_timeout_s: Annotated[int \| None, Gt(gt=0), Le(le=2147483)] = None, gate_prompt: str = '', gate_ask: str = '', max_iterations: int \| None = None, on_exhausted: Literal['continue', 'fail_item'] \| None = None) -> None` |
+| class | `GateNode` | `(*, id: str, reads: set[str] = <factory>, writes: set[str] = <factory>, blocking: bool = True, resource_role: Literal['work', 'final_validation'] \| None = None, evaluator_type: Literal['agent', 'fn', 'user'] = 'agent', evaluator_role: refactory_dsh.ir.AgentRole \| None = None, evaluator_command: str \| None = None, command_timeout_s: Annotated[int \| None, Gt(gt=0), Le(le=2147483)] = None, gate_prompt: str = '', gate_ask: str = '', max_iterations: int \| None = None, on_exhausted: Literal['continue', 'fail_item'] \| None = None, reason_to: dict[str, str] \| None = None) -> None` |
 | class | `JoinNode` | `(*, id: str, reads: set[str] = <factory>, writes: set[str] = <factory>, blocking: bool = True, resource_role: Literal['work', 'final_validation'] \| None = None, sources: list[str]) -> None` |
 | class | `Node` | `(*, id: str, reads: set[str] = <factory>, writes: set[str] = <factory>, blocking: bool = True, resource_role: Literal['work', 'final_validation'] \| None = None) -> None` |
 | class | `VerdictType` | `(*values)` |
@@ -1461,11 +1461,14 @@ The per-item half of a data node, from the command line.
 | function | `record_lock` | `(path: 'Path') -> 'Iterator[None]'` |
 | function | `record_visit` | `(workdir: 'Path', visit: 'dict[str, Any]', reloop: 'Mapping[str, Any] \| None' = None) -> 'None'` |
 | function | `refused_at_cap` | `(earlier: 'Sequence[Mapping[str, Any]]', visit: 'Mapping[str, Any]', reloop: 'Mapping[str, Any] \| None') -> 'bool'` |
+| function | `require_filled_slots` | `(run_dir: 'Path', steps: 'Iterable[str]', fillers: 'Mapping[str, str]') -> 'None'` |
 | function | `run_roots` | `(workdir: 'Path') -> 'list[str]'` |
 | function | `sanitize_item_id` | `(item_id: 'str') -> 'str'` |
 | function | `score_component_tasks` | `(node: "'Node'", pass_dir: "'Path'", item: 'dict[str, Any]') -> 'dict[str, Any]'` |
 | function | `snapshot_step` | `(workdir: 'Path', step: 'str', names: 'Iterable[str]', side: 'str', facts: 'Mapping[str, Any] \| None' = None) -> 'None'` |
 | function | `source_override` | `(workdir: 'Path', node_id: 'str') -> 'dict[str, Any]'` |
+| function | `unfilled_slots` | `(template: 'str', values: 'Mapping[str, Any]', refilled: 'Iterable[str]' = ()) -> 'list[str]'` |
+| function | `unfilled_slots_refusal` | `(workdir: 'Path', step: 'str', slots: 'Iterable[str]') -> 'str \| None'` |
 | function | `update_record_file` | `(path: 'Path', change: 'Callable[[Any], Any]', empty: 'Callable[[], Any]') -> 'Any'` |
 | function | `watching_steps` | `(run_dir: 'Path', steps: 'Iterable[str]') -> 'Iterator[None]'` |
 | function | `write_source` | `(workdir: 'Path', *, source_path: 'str', source_format: 'str' = 'directory', node_id: 'str' = '*') -> 'Path'` |
@@ -1506,11 +1509,14 @@ The per-item half of a data node, from the command line.
 - **`record_lock`** — Hold the exclusive lock of the record file ``path`` (``<name>.lock`` beside it):
 - **`record_visit`** — Append one op or gate visit (`op_visit`, `gate_visit`) to the per-item sidecar,
 - **`refused_at_cap`** — Whether a gate visit's verdict is a reloop its cap refuses: one of the gate's
+- **`require_filled_slots`** — Make the run in ``run_dir`` refuse an unfilled slot in the prompt of each of
 - **`run_roots`** — The run an item's pass belongs to and, above it, the outer loop's root (every
 - **`sanitize_item_id`** — Make an item id safe for use as a directory name.
 - **`score_component_tasks`** — Score one item with each component task from the fused node's provenance.
 - **`snapshot_step`** — Copy the files and directories ``names`` of ``workdir`` into ``step``'s
 - **`source_override`** — What this run says the data node should read, or an empty answer.
+- **`unfilled_slots`** — The slots of ``template`` that ``values`` (the knobs and facts a step is filled
+- **`unfilled_slots_refusal`** — Why ``step`` cannot run with the ``slots`` of its prompt unfilled, when the run
 - **`update_record_file`** — Read, change and rewrite the JSON record file ``path`` under an exclusive lock
 - **`watching_steps`** — While the run in ``run_dir`` is walked, keep `STEP_SNAPSHOTS` of ``steps``.
 - **`write_source`** — Point a data node of this run at a source, before the graph starts.

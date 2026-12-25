@@ -1307,7 +1307,8 @@ export class Spine {
    * unconditional edge.
    * @param gate - the gate node id.
    * @param verdict - the outcome label; matched case-insensitively.
-   * @param feedback - feedback attached to the reloop target (reloop only).
+   * @param feedback - the verdict's reason: attached to the reloop target, or to the step
+   *   a route's way chose (the gate's `reason_to`).
    * @returns the spine's next state.
    */
   verdict(gate: string, verdict: string, feedback = ''): SpineNext {
@@ -1392,6 +1393,10 @@ export class Spine {
       }
       record()
       delete this.gateReasons[gate]
+      // A route's way hands its reason to the step it chose (`reason_to`, resolved by
+      // the lowering), as a reloop hands its own to the step it goes back to.
+      const chose = this.nodes.get(gate)?.reason_to?.[outcome]
+      if (chose !== undefined && feedback !== '' && this.nodes.has(chose)) this.feedback[chose] = feedback
       this.halted = undefined
       this.splicePosition(gate, [target])
       this.checkContainerDrained()

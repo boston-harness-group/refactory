@@ -1186,8 +1186,10 @@ def checked_result(node_id: str, result: Any, writes: Any, facts: Any
                    ) -> tuple[dict[str, Any], dict[str, str]]:
     """A code op's ``main(inp)`` result as ``(facts, files)``, refused as its runtime
     refuses it: not ``{'facts': {...}, 'files': {...}}``, a file that is not text or not
-    declared in ``writes``, or a fact not declared in ``facts``. Shared by the code op
-    (`run`) and the attempt path's dry run (`optim.checks`), so the two agree."""
+    declared in ``writes``, a fact not declared in ``facts``, or a declared fact it does
+    not return (a step after it would be filled with nothing). Shared by the code op
+    (`run`, on the walker and under the spine's runner) and the attempt path's dry run
+    (`optim.checks`), so they agree."""
     from refactory_dsh.nn import ExecutionError
 
     if result is None:
@@ -1211,6 +1213,10 @@ def checked_result(node_id: str, result: Any, writes: Any, facts: Any
     if extra:
         raise ExecutionError(f"code op {node_id!r} returned the fact(s) {extra}, which it "
                              f"does not declare; declared facts: {sorted(declared)}")
+    absent = sorted(declared - set(made))
+    if absent:
+        raise ExecutionError(f"code op {node_id!r} declares the fact(s) {absent} and did not "
+                             f"return them; returned facts: {sorted(made)}")
     return dict(made), dict(files)
 
 
@@ -1257,7 +1263,8 @@ def _execute_code(ctx: Any, found: dict[str, Any]) -> Any:
 
 def run(ctx: Any) -> dict[str, Any]:
     """The code op: run the node's code on its declared inputs; write the files it
-    returns (each a declared write) and return the facts it returns (each declared)."""
+    returns (each a declared write) and return the facts it returns (each declared, and
+    every declared one)."""
     found = _spec(ctx)
     result = _renamed_result(_execute_code(ctx, found), found.get("renames") or {})
     sealed_files = set()
@@ -1281,7 +1288,8 @@ def run(ctx: Any) -> dict[str, Any]:
 
 def gate(ctx: Any) -> Any:
     """The code gate: run the node's code; its ``verdict`` (one of the gate's out-edge
-    conditions) routes, its ``reason`` goes to the node a reloop sends control back to."""
+    conditions) routes, its ``reason`` goes to the node a reloop sends control back to, or
+    to the step a route's way chose (`nn.loops.reason_receivers`)."""
     from refactory_dsh.nn import Verdict
 
     found = _spec(ctx)

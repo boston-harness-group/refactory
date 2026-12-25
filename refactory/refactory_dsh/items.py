@@ -1025,6 +1025,68 @@ def watching_steps(run_dir: Path, steps: Iterable[str]) -> Iterator[None]:
         _WATCHED.pop(key, None)
 
 
+#: A structure step's trial run names here, in its run directory, the steps its proposal
+#: added or changed (``steps``) and the step that declares each fact (``fillers``): an
+#: unfilled ``{{slot}}`` in one of those steps' prompts fails the item there
+#: (`unfilled_slots_refusal`), on both runtimes. A file, since the spine's steps run in
+#: processes of their own. Any other run has none, and an unfilled slot stays a warning.
+STRICT_SLOTS = ".refactory/strict_slots.json"
+
+#: A prompt's ``{{slot}}`` names, as both runtimes scan a template for unfilled ones.
+SLOT = re.compile(r"\{\{\s*([A-Za-z_]\w*)\s*\}\}")
+
+
+def unfilled_slots(template: str, values: Mapping[str, Any],
+                   refilled: Iterable[str] = ()) -> list[str]:
+    """The slots of ``template`` that ``values`` (the knobs and facts a step is filled
+    with) and ``refilled`` (its feedback keys) leave unfilled, outside the steering block
+    (the brief is folded in verbatim, so a ``{{word}}`` there is no slot)."""
+    from refactory_dsh.steering import STEERING_END, STEERING_START
+
+    start = template.find(STEERING_START)
+    end = template.find(STEERING_END, start) if start >= 0 else -1
+    if start >= 0 and end >= start:
+        template = template[:start] + template[end + len(STEERING_END):]
+    done = set(refilled or ())
+    return [key for key in SLOT.findall(template) if key not in values and key not in done]
+
+
+def require_filled_slots(run_dir: Path, steps: Iterable[str],
+                         fillers: Mapping[str, str]) -> None:
+    """Make the run in ``run_dir`` refuse an unfilled slot in the prompt of each of
+    ``steps`` (`STRICT_SLOTS`); nothing is written when there are none."""
+    named = sorted(set(steps))
+    if not named:
+        return
+    path = Path(run_dir) / STRICT_SLOTS
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"steps": named, "fillers": dict(fillers)}))
+
+
+def unfilled_slots_refusal(workdir: Path, step: str, slots: Iterable[str]) -> str | None:
+    """Why ``step`` cannot run with the ``slots`` of its prompt unfilled, when the run
+    ``workdir`` belongs to refuses that for it (`require_filled_slots`): each slot by
+    name, and the step that declares the fact when one does. None for any other run or
+    step, and when no slot is unfilled."""
+    slots = list(dict.fromkeys(slots))
+    if not slots:
+        return None
+    try:
+        found = json.loads((Path(run_roots(workdir)[0]) / STRICT_SLOTS).read_text())
+    except (OSError, ValueError):
+        return None
+    if not isinstance(found, dict) or step not in (found.get("steps") or ()):
+        return None
+    fillers = found.get("fillers") or {}
+    said = "; ".join(
+        f"{{{{{slot}}}}}" + (f" (the step {fillers[slot]!r} declares the fact {slot!r} and "
+                             "had not set it)" if fillers.get(slot) else
+                             " (no step declares a fact of that name)")
+        for slot in slots)
+    return (f"unfilled slot in the prompt of the step {step!r}, which the proposal added "
+            f"or changed: {said}")
+
+
 def snapshot_step(workdir: Path, step: str, names: Iterable[str], side: str,
                   facts: Mapping[str, Any] | None = None) -> None:
     """Copy the files and directories ``names`` of ``workdir`` into ``step``'s
