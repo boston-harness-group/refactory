@@ -59,8 +59,8 @@ _PYTEST_ERROR = re.compile(
 )
 
 
-def _strip_pytest_reason(raw: str) -> str:
-    """Strip trailing `` - reason`` from a pytest FAILED/ERROR line.
+def split_pytest_reason(raw: str) -> tuple[str, str]:
+    """A pytest FAILED/ERROR line's test id and its trailing `` - reason`` ("" when none).
 
     Respects balanced brackets so that parametrised IDs like ``test[a - b]``
     are not truncated.
@@ -70,11 +70,16 @@ def _strip_pytest_reason(raw: str) -> str:
     while True:
         pos = raw.rfind(" - ", 0, idx)
         if pos < 0:
-            return raw
+            return raw, ""
         before = raw[:pos]
         if before.count("[") <= before.count("]"):
-            return before.rstrip()
+            return before.rstrip(), raw[pos + 3:].strip()
         idx = pos
+
+
+def _strip_pytest_reason(raw: str) -> str:
+    """A pytest FAILED/ERROR line's test id, without its trailing `` - reason``."""
+    return split_pytest_reason(raw)[0]
 
 CACHE_FILE = Path(".refactory") / "base-check.json"
 BASE_WORKTREE_PREFIX = "base-"
