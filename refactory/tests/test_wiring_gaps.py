@@ -60,7 +60,8 @@ def _edited(*edits: dict[str, Any]) -> dict[str, Any]:
 
 
 @pytest.mark.parametrize("runtime", RUNTIMES)
-@pytest.mark.parametrize("edits", [(LOOP, BEFORE), (LOOP,)], ids=["step-in-front", "loop-alone"])
+@pytest.mark.parametrize("edits", [(LOOP, BEFORE), (LOOP, {**BEFORE, "sees": ["question"]}),
+                                   (LOOP,)], ids=["step-in-front", "step-is-target", "loop-alone"])
 def test_a_loops_reason_reaches_the_step_it_judged(tmp_path, runtime, edits):
     """[walker] / [spine] A loop judges ``polish`` and sends it back with a reason. With a
     step put in front of ``polish`` afterwards the loop goes back to that step (its
@@ -77,6 +78,10 @@ def test_a_loops_reason_reaches_the_step_it_judged(tmp_path, runtime, edits):
     first, second = _sent(dsh, "Polish ")
     assert "MARK-REASON" not in first
     assert "## Feedback for this visit\n\nMARK-REASON" in second, second
+    if len(edits) == 2:  # the step in front runs again too; as the loop's target it has the reason
+        labels = dsh.prompts("Label check")
+        assert len(labels) == 2
+        assert ("MARK-REASON" in labels[1]) is ("sees" in edits[1])
     assert (item / "answer.txt").read_text().strip() == "OK:t1 polished again"
 
 
@@ -88,6 +93,11 @@ def test_the_step_a_gate_judged_is_found_behind_its_judge():
     assert reason_receivers(graph, "polish_check", loop_edges(graph)) == {"reloop": "polish"}
     alone = nn_edits._graph(_edited(LOOP))
     assert reason_receivers(alone, "polish_check", loop_edges(alone)) == {}
+    # A step in front that reads no file is the loop's target itself: both get the reason.
+    direct = nn_edits._graph(_edited(LOOP, {**BEFORE, "sees": ["question"]}))
+    assert [e.target for e in direct.out_edges("polish_check") if e.condition == "reloop"] == [
+        "polish_prep"]
+    assert reason_receivers(direct, "polish_check", loop_edges(direct)) == {"reloop": "polish"}
 
 
 # ── a judge that names no verdict, on the trial of the gate it came with ──

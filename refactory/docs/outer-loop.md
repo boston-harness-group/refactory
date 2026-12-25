@@ -2278,9 +2278,9 @@ generic callables in `refactory_dsh.snippet` and one macro close that gap:
   and branch id.
 
 A reloop delivers the gate's reason to the step it sends control back to, as feedback.
-This is the existing `with_feedback` path, on both runtimes. Where that step is no agent
-(the collect step of a step put in front of the judged one since), the step the gate
-judged takes the reason (`loops.judged_step`). A route delivers its reason
+This is the existing `with_feedback` path, on both runtimes. Where that is another step than
+the one the gate judged (a step put in front of it since, or an earlier step the loop
+goes back to), the judged step takes the reason too (`loops.judged_step`). A route delivers its reason
 the same way to the step its way chose: the first agent that way leads to
 (`loops.reason_receivers`, which the lowering hands to the spine as the gate's
 `reason_to`). That step runs for the first time, so it is shown no "previous output". The gate's `max_iterations`

@@ -1364,8 +1364,8 @@ export class Spine {
       }
       this.halted = undefined
       this.feedback[target] = feedback
-      // The step the gate judged takes the reason too, when the reloop goes back to a
-      // step that is no agent (`reason_to`, `loops.judged_step`).
+      // The step the gate judged takes the reason too, when the reloop goes back to
+      // another one (`reason_to`, `loops.judged_step`).
       const judged = this.nodes.get(gate)?.reason_to?.[outcome]
       if (judged !== undefined && feedback !== '' && this.nodes.has(judged)) this.feedback[judged] = feedback
       this.uncompleteBetween(target, gate)
