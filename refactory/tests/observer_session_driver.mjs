@@ -10,7 +10,7 @@ import { pathToFileURL } from 'node:url'
 const [observerPath, sessionId, tokens] = process.argv.slice(2)
 const { apply } = await import(pathToFileURL(observerPath).href)
 const events = new Map()
-apply({ on: (name, callback) => events.set(name, callback), subagents: { list: () => ['spawn', 'fork'] } })
+apply({ on: (name, callback) => events.set(name, callback), subagents: { getProvider: () => undefined } })
 const agent = { session: { id: sessionId } }
 if (tokens === 'start') process.exit(0)
 await events.get('agent/request')({ agent }, async () => ({ provider: 'p', model: 'm' }))

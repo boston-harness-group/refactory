@@ -172,6 +172,44 @@ def test_observer_keeps_nested_external_usage_incomplete_without_model_calls():
     subprocess.run(['node', str(Path(__file__).with_name('worker_observer_test.mjs'))], check=True)
 
 
+@pytest.mark.parametrize('external, refused', [
+    (None, None),
+    ({'when': 'after', 'name': 'remote'}, 'remote'),
+    ({'when': 'before', 'name': 'claude-code'}, 'claude-code'),
+])
+def test_a_token_limited_dsh_worker_runs_through_dsh_s_real_subagent_registry(tmp_path, external, refused):
+    """`--max-tokens` stopped every DSH worker at its first request: the observer asked the
+    registry for `list()`, which DSH's `SubagentRuntime` does not have. Through DSH's real
+    runtime with dsh-base's spawn and fork providers, a limited turn reaches the model and is
+    metered; an out-of-process provider stops it before the model is called, named."""
+    root = Path(__file__).resolve().parents[2]
+    if not list((root / 'node_modules/.pnpm').glob('@deepseek-ai+dsh-subagent@*')):
+        pytest.skip('pinned DSH subagent package not installed')
+    receipt = tmp_path / '.refactory' / 'workers' / 'one.json'
+    receipt.parent.mkdir(parents=True)
+    receipt.write_text(json.dumps({'requested_route': {'worker_backend': 'dsh'}, 'worker_id': 'one',
+                                   'run_id': str(tmp_path), 'usage': {'status': 'unavailable', 'tokens': None}}))
+    ledger = tmp_path / 'budget.json'
+    ledger.write_text(json.dumps({'limits': {'max_tokens': 1000}}))
+    request = tmp_path / 'request.json'
+    request.write_text(json.dumps({
+        'observer': str(Path(workers.__file__).with_name('worker_observer.mjs')),
+        'receipt': str(receipt), 'ledger': str(ledger), 'cwd': str(tmp_path),
+        **({'external': external} if external else {})}))
+    result = subprocess.run(['node', str(Path(__file__).with_name('observer_budget_driver.mjs')),
+                             str(root), str(request)], capture_output=True, text=True, timeout=60)
+    assert result.returncode == 0, result.stdout + result.stderr
+    said = json.loads(result.stdout.splitlines()[-1])
+    if refused is None:
+        assert said['error'] is None and said['called']
+        assert said['receipt']['usage']['status'] == 'measured'
+        assert said['receipt']['usage']['tokens'] == 7
+    else:
+        assert said['error'] == ('Token-limited DSH requires in-process subagent providers; '
+                                 f'unmetered providers: {refused}')
+        assert not said['called']
+
+
 def test_worker_patch_carries_declared_provider_profiles(tmp_path):
     """A declared provider route must ride the patch into the nested runtime."""
     gateway = {"apiKeyEnv": "LITELLM_API_KEY", "api": "anthropic-messages",
