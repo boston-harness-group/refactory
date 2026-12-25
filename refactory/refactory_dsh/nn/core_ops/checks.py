@@ -5,7 +5,7 @@ from typing import Any, Mapping
 from refactory_dsh.nn.graph import Graph, Node
 
 from ._common import _IN_PROPOSAL, _Refused, _edits
-from .state import _consumed, _outputs, _require_step, _task_knob
+from .state import _consumed, _outputs, _require_step, _system_of, _task_knob
 from .visibility import _strip_unseen
 
 
@@ -75,7 +75,7 @@ def _strip_steps(state: Mapping[str, Any], strip: Mapping[str, set[str]]) -> lis
         keep = template_names(value) - set(names)
         new = _strip_unseen(value, keep | set(state.get("knobs") or {}),
                             proposal=_IN_PROPOSAL.get(), step_id=node_id,
-                            inherited=True,
+                            inherited=True, system=_system_of(graph.nodes[node_id], state),
                             fix="rewire that step with its own 'text' first, or keep the "
                                 "step that makes it").rstrip()
         if new != value:

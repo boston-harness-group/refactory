@@ -201,7 +201,8 @@ UNFILLED_FIX = "add the source to 'sees', or remove the slot from the prompt"
 
 def _strip_unseen(text: str, keep: set[str], *, proposal: bool = False,
                   step_id: str = "", inherited: bool = False,
-                  fix: str = UNFILLED_FIX, own: Collection[str] = ()) -> str:
+                  fix: str = UNFILLED_FIX, own: Collection[str] = (),
+                  system: str = "") -> str:
     """``text`` with each ``{{name}}`` slot not in ``keep`` taken out: a line that is only
     the slot goes (with a heading line right above it), an inline one is said to be not
     given.
@@ -214,8 +215,9 @@ def _strip_unseen(text: str, keep: set[str], *, proposal: bool = False,
     its maker away) the input's own section still goes (`_without_sections`), which is
     the edit asked for; any other slot is refused, and so is a prompt left with no
     instruction. ``own`` are slots of an inherited prompt that the proposal wrote itself
-    (an earlier edit of it set that prompt): refused like its own text's. ``fix`` is what
-    the refusal says to do."""
+    (an earlier edit of it set that prompt): refused like its own text's. ``system`` is the step's system prompt: a
+    prompt of sections alone is whole when the instruction is there. ``fix`` is what the
+    refusal says to do."""
     from refactory_dsh.nn.validate import template_names
 
     unseen = {name for name in template_names(text) if name not in keep}
@@ -226,13 +228,13 @@ def _strip_unseen(text: str, keep: set[str], *, proposal: bool = False,
         left = {name for name in template_names(result) if name not in keep}
         if left:
             raise _Refused(_unfilled(left, step_id, fix))
-        if not _instructs(result):
+        if not _instructs(result) and not _instructs(system):
             step_desc = f" of step {step_id!r}" if step_id else ""
             slots = ", ".join(f"{{{{{n}}}}}" for n in sorted(unseen))
             raise _Refused(
                 f"the prompt{step_desc} would be left with no instruction once {slots}, "
                 f"which the step will not receive, is taken out (only headings and slots "
-                f"stay); {fix}")
+                f"stay, and its system prompt gives none); {fix}")
         return result
     for name in sorted(unseen):
         text = re.sub(r"\{%-?\s*if\s+" + re.escape(name) + r"\s*-?%\}.*?\{%-?\s*endif\s*-?%\}",

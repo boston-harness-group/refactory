@@ -1649,11 +1649,43 @@ def test_a_prompt_left_with_only_headings_and_slots_is_refused_in_a_proposal():
     with pytest.raises(_Refused, match="would be left with no instruction once "
                                        + re.escape("{{draft}}")):
         _strip_unseen(text, {"brief"}, proposal=True, step_id="s", inherited=True)
-    # On a path: a rewire of a step whose prompt is its inputs' sections and nothing more.
-    state = nn_edits.apply({"op": "set_knob", "name": "finalize_task", "value":
-                            "## Draft\n{{draft}}\n\n## Review\n{{review}}"},
-                           sf.seeds()["fuzz_draft_review"].state())
-    out = _in_proposal({"op": "rewire", "step": "finalize", "sees": ["review"]}, state)
+    # The instruction may live in the system prompt: then the sections alone are whole.
+    assert _strip_unseen(text, {"brief"}, proposal=True, step_id="s", inherited=True,
+                         system="You review drafts.") == "## Brief\n{{brief}}\n\n"
+
+
+def _sections_only(system: str) -> dict:
+    """``finalize`` with a prompt made only of its inputs' sections, and ``system`` as its
+    system prompt."""
+    state = sf.seeds()["fuzz_draft_review"].state()
+    for name, value in (("finalize_task", "## Draft\n{{draft}}\n\n## Review\n{{review}}"),
+                        ("finalize__system_prompt", system)):
+        state = nn_edits.apply({"op": "set_knob", "name": name, "value": value}, state)
+    return state
+
+
+_TAKE_DRAFT = {"op": "rewire", "step": "finalize", "sees": ["review"]}
+
+
+def test_a_rewire_of_a_sections_only_prompt_is_fine_when_the_system_prompt_instructs():
+    out = _in_proposal(_TAKE_DRAFT, _sections_only("You write the final answer."))
+    assert isinstance(out, dict), out
+    task = out["knobs"]["finalize_task"]["value"]
+    assert "{{draft}}" not in task and "## Draft" not in task and "{{review}}" in task
+
+
+def test_a_removal_from_a_sections_only_prompt_is_fine_when_the_system_prompt_instructs():
+    state, _inline = _inserted_then_named_inline()
+    state = nn_edits.apply({"op": "set_knob", "name": "review_task", "value":
+                            "## Brief\n{{brief}}\n\n## Draft\n{{draft}}\n\n"
+                            "## Draft next\n{{draft_next}}"}, state)
+    out = _in_proposal(_REMOVE, state)
+    assert isinstance(out, dict), out
+    assert out["knobs"]["review_task"]["value"] == "## Brief\n{{brief}}\n\n## Draft\n{{draft}}"
+
+
+def test_a_rewire_of_a_sections_only_prompt_is_refused_when_nothing_instructs():
+    out = _in_proposal(_TAKE_DRAFT, _sections_only("## Notes"))
     assert isinstance(out, str) and "would be left with no instruction" in out, out
 
 
@@ -1788,24 +1820,41 @@ def test_an_edit_carrying_an_internal_underscore_key_is_refused(edit):
                                            "value": {"_private": 1}})) == []
 
 
-def test_a_prompt_the_proposal_wrote_first_is_not_a_copy_s_kept_prompt():
-    """Set the anchor's prompt, then copy it with no text, in one proposal: the copied
-    text is the proposal's own, so its unfilled section is refused, not taken out. The
-    same copy of the prompt as it stood is accepted (round 8)."""
+_COPY_OF_FINALIZE = {"op": "insert", "after": "finalize", "id": "again", "sees": ["final"],
+                     "takes_over": "finalize"}
+
+
+def test_a_copy_keeps_the_lines_the_proposal_left_as_they_stood():
+    """The proposal rewords the anchor's instruction and leaves its sections alone, then
+    copies it with no text: the sections are still the kept prompt's, so the ones the
+    copy is not given go, and the new instruction stays."""
     applier = sf.Applier(sf.seeds()["fuzz_draft_review"])
     parent = applier.seed_candidate()
-    copy = {"op": "insert", "after": "finalize", "id": "again", "sees": ["final"],
-            "takes_over": "finalize"}
-    alone = applier.attempt(parent, copy, {parent.id})
-    assert isinstance(alone, Candidate), alone
-    spoofed = applier.attempt(parent, {"edits": [
+    out = applier.attempt(parent, {"edits": [
         {"op": "set_knob", "name": "finalize_task",
          "value": "Write the final answer, mind both.\n\n## Draft\n{{draft}}\n\n"
                   "## Review\n{{review}}"},
-        copy]}, {parent.id})
+        _COPY_OF_FINALIZE]}, {parent.id})
+    assert isinstance(out, Candidate), out
+    assert out.state["knobs"]["again__task"]["value"] == \
+        "Write the final answer, mind both.\n\n## Final\n{{finalize}}"
+
+
+def test_a_slot_line_the_proposal_added_is_not_a_copy_s_kept_prompt():
+    """Set the anchor's prompt with a new slot line, then copy it with no text, in one
+    proposal: that line is the proposal's own text, so its unfilled slot is refused, not
+    taken out."""
+    applier = sf.Applier(sf.seeds()["fuzz_draft_review"])
+    parent = applier.seed_candidate()
+    alone = applier.attempt(parent, _COPY_OF_FINALIZE, {parent.id})
+    assert isinstance(alone, Candidate), alone
+    spoofed = applier.attempt(parent, {"edits": [
+        {"op": "set_knob", "name": "finalize_task",
+         "value": "Write the final answer.\n\n## Draft\n{{draft}}\n\n## Review\n{{review}}"
+                  "\n\n## Brief\n{{brief}}"},
+        _COPY_OF_FINALIZE]}, {parent.id})
     assert isinstance(spoofed, list), "the spoofed copy was accepted"
-    assert "the prompt of step 'again' names {{draft}}, {{review}}, " + _WILL_NOT_RECEIVE \
-        in spoofed[0]
+    assert "the prompt of step 'again' names {{brief}}, " + _WILL_NOT_RECEIVE in spoofed[0]
 
 
 def test_a_copy_of_an_untouched_prompt_is_kept_whatever_else_the_proposal_wrote():

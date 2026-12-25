@@ -15,15 +15,27 @@ from .visibility import UNFILLED_FIX, _strip_unseen, _with_sections
 COPY_FIX = "add the source to 'sees', or give the new step its own 'text'"
 
 
-def _stood_before(text: str) -> bool:
-    """Whether ``text`` is an agent's prompt as it stood before the proposal being applied
-    (`_common.proposal_scope`), not one an earlier edit of the same proposal wrote."""
-    parent = _PROPOSAL_PARENT.get()
-    if not isinstance(parent, Mapping):
-        return False
-    graph = _edits()._graph(parent)
-    return any(node.kind == "agent" and _text_of(node, parent) == text
-               for node in graph.nodes.values())
+def _own_slots(parts: Sequence[str], graph: Graph, state: Mapping[str, Any]) -> set[str]:
+    """The slots of the kept prompts ``parts`` that the proposal being applied wrote
+    itself (`_common.proposal_scope`): named in one of its edits, on a line that was not
+    in that step's prompt as it stood before the proposal. A line the proposal left as it
+    was is still the kept prompt's, whatever an earlier edit changed around it."""
+    from refactory_dsh.nn.validate import template_names
+
+    written, parent = _PROPOSAL_SLOTS.get(), _PROPOSAL_PARENT.get()
+    if not written or not isinstance(parent, Mapping):
+        return set()
+    before = _edits()._graph(parent)
+    own: set[str] = set()
+    for part in parts:
+        stood = {line.strip() for node in graph.nodes.values()
+                 if node.kind == "agent" and node.id in before.nodes
+                 and _text_of(node, state) == part
+                 for line in _text_of(before.nodes[node.id], parent).split("\n")}
+        for line in part.split("\n"):
+            if line.strip() not in stood:
+                own |= template_names(line) & written
+    return own
 
 
 def _spec(raw: Any, *, default_kind: str = "agent", default_text: str = NEUTRAL_STEP) -> dict:
@@ -185,14 +197,14 @@ def _step_nodes(graph: Graph, state: Mapping[str, Any], spec: dict, node_id: str
                 like is not None and spec["text"] == _text_of(like, state))):
             parts = [spec["text"]]
         kept = parts is not None
-        # A prompt an earlier edit of the same proposal wrote or changed is kept too, but
-        # not for the slots the proposal wrote itself: those it asked for.
-        own = _PROPOSAL_SLOTS.get() if kept and not all(
-            _stood_before(part) for part in parts) else frozenset()
+        # A line an earlier edit of the same proposal wrote into a kept prompt is the
+        # proposal's own text: its slots are refused like any it writes.
+        own = _own_slots(parts, graph, state) if kept else set()
         text = _strip_unseen(spec["text"] or NEUTRAL_STEP,
                              set(facts) | set(state.get("knobs") or {}),
                              proposal=_IN_PROPOSAL.get(), step_id=node_id, inherited=kept,
-                             own=own, fix=COPY_FIX if kept else UNFILLED_FIX)
+                             own=own, system=str(spec.get("system") or ""),
+                             fix=COPY_FIX if kept else UNFILLED_FIX)
         tools = spec.get("tools")
         if not tools and like is not None and _sealed(like):
             # A copy of a sealed tool step is sealed as it is: its files in its own
