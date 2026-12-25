@@ -1817,10 +1817,11 @@ def _any_git_holds_path_linux(resolved: str) -> bool:
 
 
 def _any_git_holds_path_fallback(resolved: str) -> bool | None:
-    """Non-Linux: use ``ps`` to find git processes, then check args.
+    """Non-Linux: use ``ps`` to find git processes, then check their args and cwd.
 
-    Returns None if detection itself fails (ps unavailable etc.), signalling
-    the caller to keep the locks.
+    Git usually runs inside the clone with no path in its args, so each git process's
+    cwd is read too (`_git_cwd_inside`). Returns None if detection itself fails (ps or
+    lsof unavailable etc.), signalling the caller to keep the locks.
     """
     try:
         result = subprocess.run(
@@ -1831,6 +1832,7 @@ def _any_git_holds_path_fallback(resolved: str) -> bool | None:
             return None
     except (OSError, subprocess.TimeoutExpired):
         return None
+    git_pids: list[str] = []
     for line in result.stdout.splitlines():
         line = line.strip()
         if not line:
@@ -1844,6 +1846,30 @@ def _any_git_holds_path_fallback(resolved: str) -> bool | None:
             continue
         if resolved in cmd:
             return True
+        git_pids.append(parts[0])
+    if not git_pids:
+        return False
+    return _git_cwd_inside(git_pids, resolved)
+
+
+def _git_cwd_inside(pids: list[str], resolved: str) -> bool | None:
+    """Whether any of ``pids`` has its cwd at or under *resolved*, read with ``lsof``;
+    None when lsof cannot be run. lsof exits 1 when one of the pids has gone or none
+    matched, so its output is read whatever its status."""
+    try:
+        result = subprocess.run(
+            ["lsof", "-a", "-p", ",".join(pids), "-d", "cwd", "-n", "-P", "-Fn"],
+            capture_output=True, text=True, timeout=5,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if result.returncode not in (0, 1):
+        return None
+    for line in result.stdout.splitlines():
+        if line.startswith("n"):
+            cwd = line[1:]
+            if cwd == resolved or cwd.startswith(resolved + os.sep):
+                return True
     return False
 
 
