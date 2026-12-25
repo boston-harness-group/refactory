@@ -45,53 +45,40 @@ def _make_pass_dir(tmp: Path, item_id: str = "item_0",
 
 
 class TestPrecheckStepErrored:
-    def test_precheck_refuses_step_via_smoke_errors(self) -> None:
-        """A smoke error naming the added step's node triggers E-trial-audit.
+    def test_precheck_refuses_step_with_error_file(self, tmp_path: Path) -> None:
+        """A step-error file in the pass directory triggers E-trial-audit.
 
-        smoke_errors carry ``{"kind", "node", "count", "item", "first"}`` from
-        ``pipeline_item_errors``; this is the runtime format, not a synthetic
-        ``error_text`` on a step visit.
+        The walker writes ``.refactory/step-errors/<node>.txt`` when a step
+        crashes (`step_errors.keep`); a successful retry clears it
+        (`step_errors.clear`).  The file's presence after the smoke run means
+        the step errored and no retry succeeded on that item — a data source
+        that is live regardless of the smoke outcome.
         """
-        smoke_errors = [
-            {"kind": "SnippetError", "node": "extract", "count": 1,
-             "item": "item_0", "first": "KeyError: 'missing_field'"},
-        ]
-        item_records = [{"id": "item_0", "steps": []}]
-        reasons = trial_audit.check_step_errored(
-            "extract", item_records, smoke_errors=smoke_errors)
+        pdir = _make_pass_dir(tmp_path, "item_0")
+        err_dir = pdir / ".refactory" / "step-errors"
+        err_dir.mkdir(parents=True, exist_ok=True)
+        (err_dir / "extract.txt").write_text("KeyError: 'missing_field'\n")
+
+        reasons = trial_audit.check_step_errored("extract", [pdir])
         assert reasons
         assert all(r.startswith("E-trial-audit:") for r in reasons)
         assert "extract" in reasons[0]
         assert "KeyError" in reasons[0]
 
-    def test_precheck_refuses_step_via_item_error_text(self) -> None:
-        """An item whose error_text mentions the step node triggers E-trial-audit."""
-        item_records = [
-            {"id": "item_0", "steps": [],
-             "error_text": "extract: SnippetError: KeyError: 'missing_field'"},
-        ]
-        reasons = trial_audit.check_step_errored("extract", item_records)
-        assert reasons
-        assert all(r.startswith("E-trial-audit:") for r in reasons)
-        assert "extract" in reasons[0]
+    def test_no_error_file_passes(self, tmp_path: Path) -> None:
+        """No step-error file → no refusal."""
+        pdir = _make_pass_dir(tmp_path, "item_0")
+        reasons = trial_audit.check_step_errored("extract", [pdir])
+        assert reasons == []
 
-    def test_precheck_refuses_step_via_missing_steps(self) -> None:
-        """An item whose missing_steps names the added step triggers E-trial-audit."""
-        item_records = [
-            {"id": "item_0", "steps": [],
-             "missing_steps": {"extract": {"cause": "crash"}}},
-        ]
-        reasons = trial_audit.check_step_errored("extract", item_records)
-        assert reasons
-        assert all(r.startswith("E-trial-audit:") for r in reasons)
-
-    def test_no_error_passes(self) -> None:
-        item_records = [
-            {"id": "item_0", "steps": [
-                {"node": "extract", "kind": "op", "output": "some output"},
-            ]},
-        ]
-        reasons = trial_audit.check_step_errored("extract", item_records)
+    def test_cleared_error_file_passes(self, tmp_path: Path) -> None:
+        """A step whose error was cleared by a successful retry passes."""
+        pdir = _make_pass_dir(tmp_path, "item_0")
+        err_dir = pdir / ".refactory" / "step-errors"
+        err_dir.mkdir(parents=True, exist_ok=True)
+        # The retry cleared the file — it should not exist
+        assert not (err_dir / "extract.txt").exists()
+        reasons = trial_audit.check_step_errored("extract", [pdir])
         assert reasons == []
 
 

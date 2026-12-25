@@ -24,55 +24,38 @@ TRIAL_VERDICT_CODE = "E-trial-verdict"
 
 
 def check_step_errored(
-    step_id: str, item_records: list[dict[str, Any]], *,
-    smoke_errors: list[dict[str, Any]] | None = None,
+    step_id: str, pass_dirs: list[Path],
 ) -> list[str]:
     """Check if the added step errored on any trial item.
 
     Distinct from E-smoke: ``_smoke_refusal`` checks whether any item failed
     overall; this checks whether a *specific added step* errored (the item may
-    pass while the step errors if the error is non-fatal).
+    pass while the step errors if the error is non-fatal, e.g. a fallback
+    recovered).
 
-    Checks three sources:
-    1. ``smoke_errors`` — the ``pipeline_item_errors`` from ``_smoke_outcome``,
-       which carry ``{"kind", "node", "count", "item", "first"}``.
-    2. The item record's ``error_text`` mentioning the step (the ``<node>:
-       <Error>: <message>`` format ``_error_origin`` uses).
-    3. The item record's ``missing_steps`` dict listing steps that crashed and
-       left no output.
+    Reads the step-error files the walker persists in each pass directory at
+    ``.refactory/step-errors/<node>.txt`` (`step_errors.keep`).  A successful
+    retry clears the file (`step_errors.clear`), so its presence after the
+    smoke run means the step errored and no retry succeeded on that item.
+    This data source is live for both passed and failed smoke runs.
 
     Returns a list of ``E-trial-audit`` reason strings, or an empty list.
     """
+    import re as _re
+
     reasons: list[str] = []
-    # 1. Smoke errors that name this node
-    for err in smoke_errors or ():
-        if str(err.get("node", "")) == step_id:
-            first = str(err.get("first", ""))[:300]
-            item = str(err.get("item", "?"))
+    safe_id = _re.sub(r"[^\w.-]", "_", step_id)
+    for pdir in pass_dirs:
+        err_file = pdir / ".refactory" / "step-errors" / f"{safe_id}.txt"
+        if err_file.is_file():
+            try:
+                text = err_file.read_text()[:300].strip()
+            except (OSError, UnicodeDecodeError):
+                text = "(unreadable)"
             reasons.append(
                 f"{TRIAL_AUDIT_CODE}: added step {step_id!r} errored on "
-                f"trial item {item!r}: {first}"
+                f"trial item {pdir.name!r}: {text}"
             )
-    # 2. Item-level error_text mentioning the step node
-    for rec in item_records:
-        item_id = str(rec.get("id", "?"))
-        error_text = str(rec.get("error_text") or "")
-        if error_text and step_id in error_text:
-            if not any(item_id in r for r in reasons):
-                reasons.append(
-                    f"{TRIAL_AUDIT_CODE}: added step {step_id!r} errored on "
-                    f"trial item {item_id!r}: {error_text[:300]}"
-                )
-        # 3. missing_steps: a step that crashed left no output
-        missing = rec.get("missing_steps") or {}
-        if step_id in missing:
-            info = missing[step_id]
-            cause = str(info) if isinstance(info, str) else str(info.get("cause", "crashed"))
-            if not any(item_id in r for r in reasons):
-                reasons.append(
-                    f"{TRIAL_AUDIT_CODE}: added step {step_id!r} errored on "
-                    f"trial item {item_id!r}: {cause[:300]}"
-                )
     return reasons
 
 

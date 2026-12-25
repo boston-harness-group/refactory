@@ -1552,10 +1552,7 @@ class _EvaluateMixin:
                         exchanges.extend(data)
                 except (OSError, json.JSONDecodeError, UnicodeDecodeError):
                     pass
-        # Build item records from step visits in the sidecar. Also get the
-        # smoke run's item_records (which carry error_text) if still in memory.
-        smoke_record = self._smoke_verdicts.get(candidate.id) or {}
-        smoke_errors = smoke_record.get("errors") or []
+        # Build item records from step visits in the sidecar.
         item_records: list[dict[str, Any]] = []
         for pdir in pass_dirs:
             item_id = pdir.name
@@ -1594,9 +1591,8 @@ class _EvaluateMixin:
                     audit_pass_dirs = snapshot_collector.snapshot_pass_dirs(
                         step_id, pass_dirs, tmpdir)
 
-                # Pre-check: step errored
-                reasons = trial_audit.check_step_errored(
-                    step_id, item_records, smoke_errors=smoke_errors)
+                # Pre-check: step errored (reads step-error files from pass dirs)
+                reasons = trial_audit.check_step_errored(step_id, audit_pass_dirs)
                 all_reasons.extend(reasons)
 
                 # Pre-check: output missing or empty
