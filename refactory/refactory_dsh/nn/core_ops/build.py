@@ -8,7 +8,11 @@ from refactory_dsh.nn.graph import Graph, Node
 
 from ._common import NEUTRAL_STEP, STEP_KINDS, _IN_PROPOSAL, _Refused, _default_wired, _edits, verdict_rule
 from .state import _forks_naming, _fresh, _kind_of, _sealed, _text_of, _uses_tools
-from .visibility import _strip_unseen, _with_sections
+from .visibility import UNFILLED_FIX, _strip_unseen, _with_sections
+
+
+#: What to do about a slot inside a sentence of a prompt a new step copies.
+COPY_FIX = "add the source to 'sees', or give the new step its own 'text'"
 
 
 def _spec(raw: Any, *, default_kind: str = "agent", default_text: str = NEUTRAL_STEP) -> dict:
@@ -41,8 +45,10 @@ def _spec(raw: Any, *, default_kind: str = "agent", default_text: str = NEUTRAL_
             route = route_declaration(raw["route"])
         except ValueError as exc:
             raise _Refused(str(exc)) from exc
-    return {**raw, "kind": kind, "route": route, "text": text if text is not None else (
-        default_text if kind == "agent" else "")}
+    # ``_default_text``: the text is the default (a neutral line, or the prompt of the step
+    # it copies), not text the edit wrote.
+    return {**raw, "kind": kind, "route": route, "_default_text": text is None,
+            "text": text if text is not None else (default_text if kind == "agent" else "")}
 
 
 def _default_code(facts: Sequence[str], files: Sequence[str] = ()) -> str:
@@ -160,9 +166,15 @@ def _step_nodes(graph: Graph, state: Mapping[str, Any], spec: dict, node_id: str
     source = like or settings_from
     out: list[dict[str, Any]] = []
     if kind == "agent":
+        # A copy with no text of its own keeps the copied step's prompt: the sections of
+        # inputs the copy is not given go, as a rewire's do. Text the proposal wrote is
+        # refused for any slot the step will not receive.
+        kept = bool(spec.get("_default_text")) or (
+            like is not None and spec["text"] == _text_of(like, state))
         text = _strip_unseen(spec["text"] or NEUTRAL_STEP,
                              set(facts) | set(state.get("knobs") or {}),
-                             proposal=_IN_PROPOSAL.get(), step_id=node_id)
+                             proposal=_IN_PROPOSAL.get(), step_id=node_id, inherited=kept,
+                             fix=COPY_FIX if kept else UNFILLED_FIX)
         tools = spec.get("tools")
         if not tools and like is not None and _sealed(like):
             # A copy of a sealed tool step is sealed as it is: its files in its own

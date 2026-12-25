@@ -1488,3 +1488,51 @@ def test_a_removal_in_a_proposal_still_takes_out_the_section_an_operator_put_in(
     assert isinstance(out, dict), out
     assert out["knobs"]["review_task"]["value"] == \
         sf.seeds()["fuzz_draft_review"].state()["knobs"]["review_task"]["value"]
+
+
+# ── Round 8: a copy with no text of its own keeps the copied prompt ──────────────────
+
+
+@pytest.mark.parametrize("kind", [{}, {"kind": "agent"}], ids=["no kind", "kind named"])
+def test_a_copy_in_a_proposal_loses_the_sections_of_inputs_it_is_not_given(kind):
+    """An insert with no text copies its anchor's prompt. ``finalize``'s names each input
+    alone under its heading, so a copy that sees something else keeps the instruction and
+    loses those sections: nothing unfilled, no placeholder."""
+    state = sf.seeds()["fuzz_draft_review"].state()
+    assert state["knobs"]["finalize_task"]["value"] == \
+        "Write the final answer.\n\n## Draft\n{{draft}}\n\n## Review\n{{review}}"
+    out = _in_proposal({"op": "insert", "after": "finalize", **kind, "id": "again",
+                        "sees": ["final"], "takes_over": "finalize"}, state)
+    assert isinstance(out, dict), out
+    task = out["knobs"]["again__task"]["value"]
+    # The instruction, then the one input it is given (the taken-over step's, renamed).
+    assert task == "Write the final answer.\n\n## Final\n{{finalize}}"
+    from refactory_dsh.nn.validate import validate_state
+
+    assert validate_state(out) == []
+
+
+def test_a_copy_whose_prompt_names_an_ungiven_input_inside_a_sentence_is_refused():
+    state = sf.seeds()["fuzz_draft_review"].state()
+    assert state["knobs"]["draft_task"]["value"] == "Write a first answer to: {{brief}}"
+    edit = {"op": "insert", "after": "draft", "kind": "agent", "id": "again",
+            "sees": ["draft"], "takes_over": "draft"}
+    out = _in_proposal(edit, state)
+    assert isinstance(out, str), "the copy was accepted"
+    assert "the prompt of step 'again' names {{brief}}, " + _WILL_NOT_RECEIVE in out
+    assert "give the new step its own 'text'" in out
+    # Outside a proposal the copy is built as before.
+    task = nn_edits.apply(edit, state)["knobs"]["again__task"]["value"]
+    assert "{{brief}}" not in task and _NOT_GIVEN in task
+
+
+def test_text_the_proposal_wrote_is_refused_for_an_own_line_slot_too():
+    """The same section shape, but written by the proposal: it asked for an input the step
+    is not given, so it is refused, not quietly dropped."""
+    state = sf.seeds()["fuzz_draft_review"].state()
+    out = _in_proposal({"op": "insert", "after": "finalize", "kind": "agent", "id": "again",
+                        "sees": ["final"], "takes_over": "finalize",
+                        "text": "Write the final answer.\n\n## Draft\n{{draft}}"}, state)
+    assert isinstance(out, str), "the step was accepted"
+    assert "the prompt of step 'again' names {{draft}}, " + _WILL_NOT_RECEIVE in out
+    assert "remove the slot from the prompt" in out
