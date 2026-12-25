@@ -1294,10 +1294,13 @@ before it starts. The workspace holds:
 |---|---|
 | `pipeline/` | the pipeline as it is now: `view.txt` (an outline), `mode.py` (its `build()` and `declare()`, rendered as adopt renders a winner) and `state.json`; written for reading |
 | `edits.json` | the edits applied to the parent so far |
+| `reference.md` | the edit language, in the one-call request's own lines for the same parent (`ProposalContext.workspace_reference`): what the score measures, the wiring warnings, what the mode's author says, the operations, how steps compose (the format of a code step and of a code gate among them), every step in full with the step schema, and the validator's rules |
 | `items.json`, `parent/<item>/` | the train items, and the parent's result on each: the loop's own train record (score, the task's feedback, every step's exchange) and the files the item's steps read and wrote |
 | `facts.json` | what this run already tried: its candidates with their edits and train scores, and its refused proposals with why; empty lists at the start of a run |
 | `tries/<n>/` | each try: its summary, and per item the record and the files |
-| `bin/` | `refactory-graph-op`, `refactory-try`, `refactory-reset`, `refactory-submit`, run from the workspace |
+| `step_runs/<n>/` | each run of one added step alone: its summary, and per item what went in, and what the step returned and wrote or its error |
+| `refused.json` | in a reopened session only: the refused change it starts from and the run's reasons |
+| `bin/` | `refactory-graph-op`, `refactory-try`, `refactory-run-step`, `refactory-reset`, `refactory-submit`, run from the workspace |
 | `submission.json` | written by the agent: `edits`, `rationale`, `prediction`, and for a structural change `addresses` and `flow_change` |
 
 **The commands run nothing in the workspace.** Each leaves a request for the run, which
@@ -1317,15 +1320,36 @@ answers it in its own process:
   try of a session runs with one seed, so a try of the parent is the baseline a change is
   compared with; it counts as a try. A try that could not finish before the session ends
   (the parent's time on its slowest named item is the least it needs) does not start.
+- `refactory-run-step <step> [<item> ...]` runs one code step or code gate the session
+  added, alone, on up to 8 train items, in the sandbox and under the result rules of a
+  real run (`optim/step_run.py`). It shows and stores, per item, what went in, and what
+  the step returned and wrote or the error it raised. Nothing else of the pipeline
+  runs; it is no try, counts no rollout and refuses nothing. Agent steps and sealed
+  script steps are not run, and the reply says so. The inputs are the files and facts
+  as they were at the step's place in the parent's own train run: under this optimizer
+  that run keeps what every step read and wrote on each item (the walker's step
+  snapshots, `.refactory/step_snapshots` in the item's folder), and each name is taken
+  from the step before the place, from the item's folder when no later step writes the
+  file, or from the step after the place. Where the run does not say (a name another
+  added step makes, a file a later step rewrites with no copy from that place, an item
+  the run did not take that far, a run on the spine, which keeps no snapshots), the item
+  is reported unknown with the reason and the step is not run on it; a later file is
+  never used instead.
 - `refactory-reset` returns to the parent.
 - `refactory-submit` checks `submission.json` with the same checks, so a refused
   submission is fixed inside the session.
 
-**One session per proposal round.** When the session ends, the run checks the submission
-as it stands. One that is refused yields no proposal, recorded with the refusal; the loop
-does not ask again in that round, also when a later check of its own (the smoke check,
-the integrity judge) refuses the proposal. `proposal_drafts` above 1 is refused with
-this optimizer.
+**One session per proposal round, and a refused change goes back.** When the session
+ends, the submission as it stands goes to the loop, which checks it as any proposal. A
+session that ends with edits applied and no submission that can be read first gets one
+short last turn (at most 300 s of working time) to submit or to withdraw; no try runs in
+it, and nothing is ever submitted for it. The loop does not ask for another proposal in
+that round. A change it refuses for a reason a repair may fix (`repair.repairable`: its
+mechanics, the smoke check, the trial audit; not the integrity judge) goes back to the
+proposer: a reopened session in a fresh workspace with the refused edits applied and
+the exact reasons, half a session's working time and tries, within the limits every
+proposer's repair has (2 per proposal, 3 per epoch). `proposal_drafts` above 1 is
+refused with this optimizer.
 
 **Train items only.** The workspace holds no val or test item, no result of one, and
 nothing of the task or the grader beyond the feedback a train record already carries. A
@@ -1334,8 +1358,14 @@ journal, every candidate's run folder, the val and test results) out of the agen
 
 **Budgets** are the optimizer's options (`optimizer_options` in a profile, or
 `LoopConfig(optimizer_options={...})`): `session_s` (1800), `max_tries` (8) and
-`try_items` (4). When the wall clock ends, `submission.json` as it stands is the answer.
-A command waits for its answer no longer than the session lasts. The session's own
+`try_items` (4). `session_s` is the session's working time: the time a try or a step
+run takes is not counted against it. A wall over the whole session still bounds it:
+the working time plus `max_tries` × `try_items` × twice the parent's slowest item (the
+working time once more when the parent has no item times); the record has it as
+`budgets.wall_s`, and the seconds waited as `waited_s`. Once, when a fifth of the
+working time is left, the next command's reply says how much. When a clock ends,
+`submission.json` as it stands is the answer. A command waits for its answer no longer
+than the session lasts. The session's own
 tokens count toward the run's `max_tokens`, from its worker's receipt (`usage.tokens`,
 measured or estimated): while it works where the worker reports as it goes (the `dsh`
 backend), and at the check when it ends where the worker reports only then (the
