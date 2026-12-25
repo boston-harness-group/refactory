@@ -56,6 +56,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any, Iterator, Mapping
 
 from refactory_dsh import git_exe
+from refactory_dsh.attempt_guard import stash_refusal
 from refactory_dsh.emitted_paths import unprintable_refusal
 from refactory_dsh.nn.graph import workspace_declaration
 from refactory_dsh.seal import CLAUDE_CODE_TOOLS, SEALED_TOOLS
@@ -999,6 +1000,12 @@ def ask(workspace: Workspace, client: Any, prompt: str, *, workdir: Path, system
         kwargs["env"] = agent_env(workspace, route)
     if "confine" in parameters:
         kwargs["confine"] = bool(workspace.confine)
+    if workspace.kind == "clone" and "clone" in parameters:
+        # Its working tree is the node's answer: its shell may not set it aside (`attempt_guard`).
+        # Only a client that names ``clone`` is told, never one that passes ``**`` on to
+        # another that may not take it; without it the guard is not inserted, and `collect`
+        # still refuses a stash.
+        kwargs["clone"] = True
     if workspace.runner:
         if "seal" not in parameters:
             raise WorkspaceError(f"agent node {workspace.node!r} runs its tools sealed, and its "
@@ -1455,7 +1462,8 @@ def collect(workspace: Workspace, workdir: Path, writes: list[str], *,
     ``diff``: the answer file (the first write) is written from the clone's diff
     (`derive_emission`). A change it cannot carry leaves a refusal beside it that
     materialise sends back to the node with the reasons (`refusal_for`); the next
-    dispatch finds its workspace as it left it, so it can fix what was named. Any other
+    dispatch finds its workspace as it left it, so it can fix what was named. So does a
+    clone that holds stash entries, which may hold the attempt (`attempt_guard`). Any other
     write the node declares is its final response, unless the agent wrote it.
     ``files``: each declared write found in the workspace is copied to the run directory;
     one that is, or lies under, a link is refused, so nothing outside the workspace is
@@ -1510,7 +1518,12 @@ def collect(workspace: Workspace, workdir: Path, writes: list[str], *,
         answer.write_text(emission)
         record = workdir / REFUSAL
         reason = ""
-        if refused:
+        # A stash may hold the attempt: never collected as an empty or partial diff.
+        stashed = stash_refusal(workspace.path)
+        if stashed:
+            reason = stashed
+            summary["refused"] = ["stash"]
+        elif refused:
             reason = ("the workspace's change cannot be carried as text files, so nothing of it was applied: "
                       + "; ".join(refused) + ". The runtime commits text files only, without file modes; "
                       "remove these from your workspace or make them plain text, then stop")

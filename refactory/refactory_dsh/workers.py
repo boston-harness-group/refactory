@@ -756,6 +756,7 @@ def write_patch(path: Path, runtime_root: Path, route: dict[str, Any],
                 run_fence: Path | None = None,
                 run_shield: tuple[str, ...] | list[str] | None = None,
                 tools_cover: dict[str, Any] | None = None,
+                attempt_guard: Path | None = None,
                 dsh_home: str | Path | None = None) -> None:
     """Compose installed DSH services, never a parallel agent wire protocol.
 
@@ -780,6 +781,9 @@ def write_patch(path: Path, runtime_root: Path, route: dict[str, Any],
     commands (`run_confine.shield`): its own /tmp, no socket outside the run.
     ``tools_cover`` (`run_confine.tools_cover`) is the guard any other agent's file tools
     get: the person's credentials are refused to them (the same plugin, ``secretsOnly``).
+    ``attempt_guard`` is the prepared clone the agent works in, whose working tree is the
+    node's answer: on the dsh backend its shell may not set that tree aside, a ``git stash``
+    or a checkout of another ref (`attempt_guard`, ``attempt_guard_plugin.mjs``).
     """
     observer = Path(__file__).with_name('worker_observer.mjs')
     rows: list[dict[str, Any]] = [{'insert': [
@@ -841,6 +845,9 @@ def write_patch(path: Path, runtime_root: Path, route: dict[str, Any],
         plugin = Path(__file__).with_name('run_fence_plugin.mjs')
         rows.append({'insert': [{'id': 'refactory-run-fence', 'name': str(plugin),
                                  'config': dict(tools_cover)}]})
+    if attempt_guard is not None and route.get('worker_backend', 'dsh') == 'dsh':
+        from refactory_dsh.attempt_guard import plugin_row
+        rows.append(plugin_row(attempt_guard))
     # ── no-tools enforcement ─────────────────────────────────────────────
     if tool_policy == "none" and route.get('worker_backend', 'dsh') == 'dsh':
         plugin = Path(__file__).with_name('no_tools_plugin.mjs')

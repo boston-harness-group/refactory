@@ -10,6 +10,7 @@
     "refactory_dsh.adopt",
     "refactory_dsh.agent_delivery",
     "refactory_dsh.agent_json",
+    "refactory_dsh.attempt_guard",
     "refactory_dsh.attempt_processes",
     "refactory_dsh.budgets",
     "refactory_dsh.code_edits",
@@ -495,6 +496,11 @@
       "path": "refactory_dsh/run_fence_plugin.mjs",
       "classification": "core",
       "reason": "a built mode's run fence: no reads of other runs, no wider access, a log of its calls; used by workers"
+    },
+    {
+      "path": "refactory_dsh/attempt_guard_plugin.mjs",
+      "classification": "core",
+      "reason": "a clone builder's attempt guard: no git stash or checkout that sets its working tree aside; used by attempt_guard and workers"
     },
     {
       "path": "refactory_dsh/tools_plugin.mjs",

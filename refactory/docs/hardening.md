@@ -61,6 +61,27 @@ minutes and then spent 60 more running 48 test commands, four of them
 `refactory-targeted-tests` (`targeted_tests.py`, on the clone's PATH) is still there; the
 briefing no longer asks for it.
 
+The prompt alone did not stop a revert-and-rerun proof, and one can lose the attempt: a
+builder ran `git stash -u -q && uv run pytest ...` in its clone, then `git stash pop`, and
+while the tests ran the clone held no change and the whole attempt sat in `stash@{0}`; a
+session stopped then (its inactivity limit, a stop) leaves an empty diff. So the clone's
+working tree, the builder's answer, is kept where the run collects it (`attempt_guard.py`):
+
+- a builder's shell may not set it aside: `workspace.ask` tells the model client its
+  workspace is a clone, and `workers.write_patch` inserts `attempt_guard_plugin.mjs`, a DSH
+  tool guard that refuses, with the reason, a `bash` call that would run a `git stash`
+  that saves, a checkout or switch to another ref, `git reset --hard`, or a checkout,
+  restore or forced clean of the whole tree, a folder or a pattern. Reads (`git diff`,
+  `git status`, `git log`, `git show`, `git stash list`) and restoring a named file run
+  as before. The command is read as the shell splits it, `bash -c` and `eval` included;
+  it is a guard against a habit, not a security boundary, and on the dsh backend only
+  (an external worker runs its own tools);
+- `workspace.collect` refuses a clone that holds stash entries, naming them, rather than
+  collect an empty or partial diff: nothing of it is applied, the next dispatch keeps the
+  clone (the run's head did not move), stash and all, and the builder is sent back told to
+  `git stash pop` it. Restoring the stash at collection would be a repair the next
+  session could not attribute, and could conflict with what it changed after the stash.
+
 A shell command that prints nothing for the session's inactivity limit
 (`model.DEFAULT_INACTIVITY_S`, 10 minutes) is stopped, and the agent reads why in its
 output: DSH's bash tool runs each command of a node session under `quiet_guard.py` (the
