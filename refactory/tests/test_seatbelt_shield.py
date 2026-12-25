@@ -703,13 +703,17 @@ def test_seatbelt_arm_reads_no_key_by_another_name_or_through_a_launcher(tmp_pat
     (the data volume is case-insensitive), its path through the data volume's own name
     (``/System/Volumes/Data``, a firmlink) or a hard link the command makes to it. Nor
     through a program macOS starts outside the profile on the command's behalf: a launchd
-    job (``launchctl submit``) or LaunchServices (``open``: revealing a folder in Finder,
-    or opening a ``.command`` file, which Terminal would run with your access) is refused.
+    job (``launchctl submit``) or LaunchServices and Apple events (``open``, ``osascript``),
+    whose mach services, looked up by name, answer outside the shield and are refused
+    inside it; opening a ``.command`` file, which Terminal would run with your access, is
+    refused. ``open -R`` exits 0 whether or not the reveal is refused, so the services are
+    measured rather than its exit code.
 
     Mutation: drop `_any_name` from the cover → the key reads in another case or through
     the data volume; drop ``file-link`` → the hard link is made and reads; drop
-    `seatbelt.LAUNCHERS_CLOSED` → ``launchctl submit`` is taken; drop its mach-lookup rule
-    → ``open -R`` is taken."""
+    `seatbelt.LAUNCHERS_CLOSED` → ``launchctl submit`` is taken; drop its
+    ``(deny mach-lookup ...)`` rule → each `seatbelt.LAUNCH_SERVICES` lookup is answered
+    under the shield."""
     key = home / ".netrc"
     real = os.path.realpath(key)
     confinement = _built_run(tmp_path)
@@ -737,7 +741,20 @@ def test_seatbelt_arm_reads_no_key_by_another_name_or_through_a_launcher(tmp_pat
     try:
         submitted = _run(runner, confinement.run, ["/bin/launchctl", "submit", "-l", label, "--",
                                                    "/bin/sh", "-c", f"cat '{key}' > '{leak}'"], _env())
-        opened = _run(runner, confinement.run, ["/usr/bin/open", "-g", "-j", "-R", str(confinement.run)], _env())
+        lookup = tmp_path / "lookup.py"
+        lookup.write_text("import ctypes, json, sys\n"
+                          "libc = ctypes.CDLL(None)\n"
+                          "port = ctypes.c_uint.in_dll(libc, 'bootstrap_port').value\n"
+                          "out = {}\n"
+                          "for name in sys.argv[1:]:\n"
+                          "    got = ctypes.c_uint(0)\n"
+                          "    out[name] = libc.bootstrap_look_up(port, name.encode(), ctypes.byref(got))\n"
+                          "print(json.dumps(out))\n")
+        # Outside the shield every service answers: the lookup measures what it says.
+        free = subprocess.run([sys.executable, "-I", str(lookup), *seatbelt.LAUNCH_SERVICES],
+                              capture_output=True, text=True, timeout=60, env=_env())
+        looked_up = _run(runner, confinement.run, [sys.executable, "-I", str(lookup), *seatbelt.LAUNCH_SERVICES],
+                         _env())
         # Harmless were it run: it only says so in the run.
         script = confinement.run / "s25.command"
         script.write_text(f"#!/bin/sh\necho ran > '{confinement.run / 'ran'}'\n")
@@ -746,7 +763,12 @@ def test_seatbelt_arm_reads_no_key_by_another_name_or_through_a_launcher(tmp_pat
     finally:
         subprocess.run(["/bin/launchctl", "remove", label], capture_output=True)
     assert submitted.returncode != 0, (submitted.stdout, submitted.stderr)
-    assert opened.returncode != 0, (opened.stdout, opened.stderr)
+    assert free.returncode == 0, free.stderr[-3000:]
+    answered = json.loads(free.stdout.strip().splitlines()[-1])
+    assert answered == dict.fromkeys(seatbelt.LAUNCH_SERVICES, 0), answered
+    assert looked_up.returncode == 0, looked_up.stderr[-3000:]
+    refused = json.loads(looked_up.stdout.strip().splitlines()[-1])
+    assert set(refused) == set(seatbelt.LAUNCH_SERVICES) and 0 not in refused.values(), refused
     assert commanded.returncode != 0, (commanded.stdout, commanded.stderr)
     assert not leak.exists()
 
