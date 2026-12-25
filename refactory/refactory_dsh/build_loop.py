@@ -388,7 +388,8 @@ JUDGE_UNAVAILABLE = (
 )
 
 MUST_FIX_SHAPE = (
-    '{"finding_id": "<its id under Findings to account for, or empty>", '
+    '{"finding_id": "<its id under Findings to account for, several ids separated by '
+    'commas when they report one defect, or empty>", '
     '"source": "<the review it came from>", "where": "<path:line>", "what": "<the defect>", '
     '"why": "<the ask, correction or behaviour it breaks>", '
     '"kind": "ask" | "check" | "defect" | "test" | "docs" | "style", '
@@ -464,7 +465,8 @@ DISMISS_RULE = (
 #: in code (`judges.unaccounted`, `design_ops.gate_judges`).
 ACCOUNT_RULE = (
     "Account for every finding listed under `## Findings to account for` in "
-    "qa-synthesized.md, by its id: keep it in a must_fix item (`finding_id`), or set it "
+    "qa-synthesized.md, by its id: keep it in a must_fix item (`finding_id`; one item "
+    "names every id that reports its defect), or set it "
     "aside in a `dismissed` entry (`finding_id`) under the rule below. A finding you do not "
     "account for is sent back to the builder as must_fix.")
 
@@ -565,7 +567,8 @@ _OVERWATCH_DELTA_HEAD = (
 _OVERWATCH_TAIL = (
     ACCOUNT_RULE + " " + DISMISS_RULE + "\n\n"
     + JUDGE_RULE
-    + "Two reviewers reporting the same defect is one must_fix item.\n"
+    + "Two reviewers reporting the same defect is one must_fix item, naming both ids "
+    "(`\"finding_id\": \"R1, Q3\"`): never one item per id.\n"
     "Write `" + judges.OVERWATCH_VERDICT + "` in the run directory holding one JSON "
     "object and nothing else that is JSON:\n"
     '{"verdict": "pass" | "redo", "must_fix": [' + MUST_FIX_SHAPE + '], '

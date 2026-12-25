@@ -135,6 +135,36 @@ def test_a_finding_is_accounted_for_only_when_kept_or_set_aside_with_a_rerun(mus
     assert judges.unaccounted(judgment, ["R1", "R2", "Q1"]) == left
 
 
+@pytest.mark.parametrize("ids", ["R1, Q1", "R1 Q1", ["R1", "Q1"]])
+def test_one_item_naming_two_findings_accounts_for_both(ids):
+    """One defect two reviewers reported is one must_fix item naming both ids, in any of
+    the shapes a judge writes them."""
+    judgment = judges.parse(overwatch_judgment("redo", must_fix=[
+        {**_keep("R1"), "finding_id": ids}, _keep("R2")]),
+        judges.OVERWATCH_VERDICTS, name=judges.OVERWATCH_VERDICT)
+    assert judges.unaccounted(judgment, ["R1", "R2", "Q1"]) == []
+
+
+def test_a_defect_two_reviewers_reported_goes_back_to_the_builder_once(tmp_path):
+    """B's send-back listed one defect four times, each copy marked "one fix with R1": the
+    judge could not account for a duplicate finding without an item of its own. One item
+    naming both ids goes back once, and the repair budget still tracks each id."""
+    from refactory_dsh import repair_budget
+
+    ctx = _ctx(tmp_path, overwatch_judgment("redo", must_fix=[
+        {**_keep("R1", "divides by zero on an empty list"), "finding_id": "R1, Q1"},
+        _keep("R2", "ignores the --limit knob")]))
+    ctx.knobs["fix_rounds"] = 3  # a run that tracks its fix rounds records their ids
+    assert design_ops.read_overwatch(ctx) == "proceed", "no reread: every finding accounted for"
+    assert str(design_ops.gate_judges(ctx)) == "reloop"
+    sent = ctx.read_text("reviews/overwatch-gate.txt")
+    assert sent.count("divides by zero") == 1, sent
+    assert "did not account for" not in sent
+    assert "the output file is empty" not in sent, "Q1 is in the R1 item, not sent on its own"
+    tracked = [fid for ids in ctx.facts[repair_budget.OPEN_FINDINGS_FACT].values() for fid in ids]
+    assert sorted(tracked) == ["Q1", "R1", "R2"]
+
+
 # ── the reread, then must-fix ────────────────────────────────────────────────
 
 def test_a_verdict_that_leaves_a_finding_out_asks_the_judge_alone_again(tmp_path):
