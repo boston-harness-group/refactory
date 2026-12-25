@@ -24,7 +24,8 @@ TRIAL_VERDICT_CODE = "E-trial-verdict"
 
 
 def check_step_errored(
-    step_id: str, item_records: list[dict[str, Any]],
+    step_id: str, item_records: list[dict[str, Any]], *,
+    smoke_errors: list[dict[str, Any]] | None = None,
 ) -> list[str]:
     """Check if the added step errored on any trial item.
 
@@ -32,27 +33,45 @@ def check_step_errored(
     overall; this checks whether a *specific added step* errored (the item may
     pass while the step errors if the error is non-fatal).
 
+    Checks three sources:
+    1. ``smoke_errors`` — the ``pipeline_item_errors`` from ``_smoke_outcome``,
+       which carry ``{"kind", "node", "count", "item", "first"}``.
+    2. The item record's ``error_text`` mentioning the step (the ``<node>:
+       <Error>: <message>`` format ``_error_origin`` uses).
+    3. The item record's ``missing_steps`` dict listing steps that crashed and
+       left no output.
+
     Returns a list of ``E-trial-audit`` reason strings, or an empty list.
     """
     reasons: list[str] = []
+    # 1. Smoke errors that name this node
+    for err in smoke_errors or ():
+        if str(err.get("node", "")) == step_id:
+            first = str(err.get("first", ""))[:300]
+            item = str(err.get("item", "?"))
+            reasons.append(
+                f"{TRIAL_AUDIT_CODE}: added step {step_id!r} errored on "
+                f"trial item {item!r}: {first}"
+            )
+    # 2. Item-level error_text mentioning the step node
     for rec in item_records:
         item_id = str(rec.get("id", "?"))
-        # Check step visits for an error on this specific step
-        for visit in rec.get("steps", []):
-            if visit.get("node") != step_id:
-                continue
-            if visit.get("error_text"):
+        error_text = str(rec.get("error_text") or "")
+        if error_text and step_id in error_text:
+            if not any(item_id in r for r in reasons):
                 reasons.append(
                     f"{TRIAL_AUDIT_CODE}: added step {step_id!r} errored on "
-                    f"trial item {item_id!r}: {visit['error_text']}"
+                    f"trial item {item_id!r}: {error_text[:300]}"
                 )
-        # Also check item-level error that mentions this step
-        error_text = rec.get("error_text", "")
-        if error_text and step_id in str(error_text):
-            if not any(step_id in r for r in reasons):
+        # 3. missing_steps: a step that crashed left no output
+        missing = rec.get("missing_steps") or {}
+        if step_id in missing:
+            info = missing[step_id]
+            cause = str(info) if isinstance(info, str) else str(info.get("cause", "crashed"))
+            if not any(item_id in r for r in reasons):
                 reasons.append(
                     f"{TRIAL_AUDIT_CODE}: added step {step_id!r} errored on "
-                    f"trial item {item_id!r}: {error_text}"
+                    f"trial item {item_id!r}: {cause[:300]}"
                 )
     return reasons
 
@@ -166,11 +185,17 @@ def collect_snapshots(
     writes: tuple[str, ...],
     pass_dirs: list[Path],
     exchanges: list[dict[str, Any]],
+    *,
+    receiving_step_id: str | None = None,
 ) -> list[dict[str, Any]]:
     """Collect per-item snapshot data for the model audit.
 
     Returns a list of per-item dicts with file contents, exchanges, and
-    transcript excerpts.
+    the receiving step's full worker transcript session.
+
+    ``receiving_step_id`` is the step after the added step in the pipeline;
+    the brief says "give the audit … the receiving step's full session from
+    the worker transcript (tool calls and errors)".
     """
     snapshots: list[dict[str, Any]] = []
     for pdir in pass_dirs:
@@ -197,8 +222,11 @@ def collect_snapshots(
             for e in exchanges if e.get("node") == step_id
         ]
 
-        # Read worker transcripts
-        transcript_excerpt = _read_transcript(pdir, step_id)
+        # Read the receiving step's worker transcript (the step AFTER the added
+        # step), as the brief requires.
+        transcript_excerpt = ""
+        if receiving_step_id:
+            transcript_excerpt = _read_transcript(pdir, receiving_step_id)
 
         snapshots.append({
             "item_id": item_id,
@@ -210,8 +238,8 @@ def collect_snapshots(
     return snapshots
 
 
-def _read_transcript(pass_dir: Path, step_id: str) -> str:
-    """Read worker transcript excerpts for the given step from a pass directory."""
+def _read_transcript(pass_dir: Path, node_id: str) -> str:
+    """Read worker transcript excerpts for the given node from a pass directory."""
     transcript_dir = pass_dir / ".refactory" / "workers"
     if not transcript_dir.is_dir():
         return ""
@@ -225,7 +253,7 @@ def _read_transcript(pass_dir: Path, step_id: str) -> str:
                     entry = json.loads(line)
                 except json.JSONDecodeError:
                     continue
-                if str(entry.get("node", "")) == step_id:
+                if str(entry.get("node", "")) == node_id:
                     excerpts.append(line)
         except (OSError, UnicodeDecodeError):
             continue
@@ -349,9 +377,8 @@ After the verdict line, explain your reasoning briefly.
 """
 
 
-def audit_prompt(step_def: dict[str, Any], snapshots: list[dict[str, Any]]) -> str:
-    """Build the model audit prompt from the step definition and snapshots."""
-    # Format step definition
+def _format_step_definition(step_def: dict[str, Any]) -> str:
+    """Format the step definition for the audit prompt."""
     step_lines = [
         f"- Step ID: {step_def.get('id', '?')}",
         f"- Kind: {step_def.get('kind', '?')}",
@@ -362,9 +389,11 @@ def audit_prompt(step_def: dict[str, Any], snapshots: list[dict[str, Any]]) -> s
         step_lines.append(f"- Prompt template: {step_def['prompt_template'][:2000]}")
     if step_def.get("code"):
         step_lines.append(f"- Code:\n```\n{step_def['code'][:4000]}\n```")
-    step_definition = "\n".join(step_lines)
+    return "\n".join(step_lines)
 
-    # Format evidence
+
+def _format_evidence(snapshots: list[dict[str, Any]]) -> str:
+    """Format the evidence section from snapshots."""
     evidence_parts: list[str] = []
     for snap in snapshots:
         item_lines = [f"### Trial item: {snap['item_id']}"]
@@ -388,12 +417,23 @@ def audit_prompt(step_def: dict[str, Any], snapshots: list[dict[str, Any]]) -> s
                 f"**Worker transcript:**\n```\n{snap['transcript_excerpt'][:4000]}\n```"
             )
         evidence_parts.append("\n".join(item_lines))
+    return "\n\n".join(evidence_parts) if evidence_parts else "(no evidence)"
 
-    evidence = "\n\n".join(evidence_parts) if evidence_parts else "(no evidence)"
 
+def evidence_section(step_def: dict[str, Any], snapshots: list[dict[str, Any]]) -> str:
+    """The evidence text for citation validation: the step definition and the
+    formatted evidence (file snapshots, exchanges, transcripts), but NOT the
+    template instructions. A model citing boilerplate instructions cannot
+    satisfy ``_has_valid_citation``.
+    """
+    return _format_step_definition(step_def) + "\n\n" + _format_evidence(snapshots)
+
+
+def audit_prompt(step_def: dict[str, Any], snapshots: list[dict[str, Any]]) -> str:
+    """Build the model audit prompt from the step definition and snapshots."""
     return AUDIT_PROMPT_TEMPLATE.format(
-        step_definition=step_definition,
-        evidence=evidence,
+        step_definition=_format_step_definition(step_def),
+        evidence=_format_evidence(snapshots),
     )
 
 
@@ -440,7 +480,7 @@ def audit_verdict(
 def _has_valid_citation(reasoning: str, evidence_text: str) -> bool:
     """Check if the reasoning cites content that actually appears in the evidence.
 
-    A citation is valid when any quoted substring of 20+ characters from the
+    A citation is valid when any quoted substring of 10+ characters from the
     reasoning also appears in the evidence the audit provided.
     """
     if not reasoning.strip():
@@ -450,17 +490,15 @@ def _has_valid_citation(reasoning: str, evidence_text: str) -> bool:
     quoted_patterns = [
         re.compile(r'```\n?(.*?)\n?```', re.DOTALL),
         re.compile(r'`([^`]+)`'),
-        re.compile(r'"([^"]{20,})"'),
-        re.compile(r"'([^']{20,})'"),
+        re.compile(r'"([^"]{10,})"'),
+        re.compile(r"'([^']{10,})'"),
     ]
     for pattern in quoted_patterns:
         for m in pattern.finditer(reasoning):
             quoted = m.group(1).strip()
-            if len(quoted) >= 20 and quoted in evidence_text:
+            if len(quoted) >= 10 and quoted in evidence_text:
                 return True
 
-    # Also check for lines that look like file content references
-    # (a line that starts with a filename mentioned in evidence)
     return False
 
 
@@ -468,14 +506,64 @@ def _has_valid_citation(reasoning: str, evidence_text: str) -> bool:
 
 
 def added_step_ids(edits: list[dict[str, Any]]) -> list[str]:
-    """Extract step IDs of ``add_node`` edits from the candidate's own edits."""
+    """Extract step IDs of nodes added by edits from the candidate's own edits.
+
+    Recognises both the primitive ``add_node`` and every macro that creates a node:
+    ``insert_after``, ``insert_before``, ``wrap`` (single ``node`` field),
+    ``split`` (``into`` list), ``loop`` (``gate`` field), ``parallel`` (``branches``
+    list), and ``duplicate`` (``new_id`` field).
+    """
+    from refactory_dsh.nn.edits import is_macro
+
     ids: list[str] = []
     for edit in edits:
-        if edit.get("op") == "add_node" and edit.get("node"):
-            node_state = edit["node"]
-            nid = node_state.get("id", "")
-            if nid:
-                ids.append(nid)
+        op = edit.get("op", "")
+        # Primitive add_node
+        if op == "add_node":
+            node_state = edit.get("node")
+            if isinstance(node_state, dict):
+                nid = node_state.get("id", "")
+                if nid:
+                    ids.append(nid)
+            continue
+        # Macros that add one node via the "node" field
+        if op in ("insert_after", "insert_before", "wrap"):
+            node_state = edit.get("node")
+            if isinstance(node_state, dict):
+                nid = node_state.get("id", "")
+                if nid:
+                    ids.append(nid)
+            continue
+        # split: adds two nodes via "into"
+        if op == "split":
+            for node_state in edit.get("into") or ():
+                if isinstance(node_state, dict):
+                    nid = node_state.get("id", "")
+                    if nid:
+                        ids.append(nid)
+            continue
+        # loop: adds a gate node via "gate"
+        if op == "loop":
+            gate = edit.get("gate")
+            if isinstance(gate, dict):
+                nid = gate.get("id", "")
+                if nid:
+                    ids.append(nid)
+            continue
+        # parallel: adds nodes via "branches"
+        if op == "parallel":
+            for node_state in edit.get("branches") or ():
+                if isinstance(node_state, dict):
+                    nid = node_state.get("id", "")
+                    if nid:
+                        ids.append(nid)
+            continue
+        # duplicate: the new node id is target + suffix or new_id
+        if op == "duplicate":
+            new_id = edit.get("new_id", "")
+            if new_id:
+                ids.append(str(new_id))
+            continue
     return ids
 
 
@@ -484,10 +572,10 @@ def added_step_ids(edits: list[dict[str, Any]]) -> list[str]:
 class StepSnapshotCollector:
     """Captures each added step's read and written files right after it finishes.
 
-    Activated as a context variable before the trial run; the walker checks for
-    it after each step completes. A later step can overwrite a file (a take-over
-    rewrites the same output), so the snapshot preserves the added step's own
-    output before any overwrite.
+    Set as a module-level global before the trial run (``set_snapshot_collector``);
+    the walker checks for it after each step completes. A later step can overwrite
+    a file (a take-over rewrites the same output), so the snapshot preserves the
+    added step's own output before any overwrite.
     """
 
     def __init__(self, watched_steps: set[str]) -> None:

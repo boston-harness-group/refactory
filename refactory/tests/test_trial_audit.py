@@ -45,18 +45,45 @@ def _make_pass_dir(tmp: Path, item_id: str = "item_0",
 
 
 class TestPrecheckStepErrored:
-    def test_precheck_refuses_step_that_errored(self) -> None:
-        """A step visit with an error_text triggers an E-trial-audit refusal."""
+    def test_precheck_refuses_step_via_smoke_errors(self) -> None:
+        """A smoke error naming the added step's node triggers E-trial-audit.
+
+        smoke_errors carry ``{"kind", "node", "count", "item", "first"}`` from
+        ``pipeline_item_errors``; this is the runtime format, not a synthetic
+        ``error_text`` on a step visit.
+        """
+        smoke_errors = [
+            {"kind": "SnippetError", "node": "extract", "count": 1,
+             "item": "item_0", "first": "KeyError: 'missing_field'"},
+        ]
+        item_records = [{"id": "item_0", "steps": []}]
+        reasons = trial_audit.check_step_errored(
+            "extract", item_records, smoke_errors=smoke_errors)
+        assert reasons
+        assert all(r.startswith("E-trial-audit:") for r in reasons)
+        assert "extract" in reasons[0]
+        assert "KeyError" in reasons[0]
+
+    def test_precheck_refuses_step_via_item_error_text(self) -> None:
+        """An item whose error_text mentions the step node triggers E-trial-audit."""
         item_records = [
-            {"id": "item_0", "steps": [
-                {"node": "extract", "kind": "op", "error_text": "KeyError: 'missing_field'"},
-            ]},
+            {"id": "item_0", "steps": [],
+             "error_text": "extract: SnippetError: KeyError: 'missing_field'"},
         ]
         reasons = trial_audit.check_step_errored("extract", item_records)
         assert reasons
         assert all(r.startswith("E-trial-audit:") for r in reasons)
         assert "extract" in reasons[0]
-        assert "KeyError" in reasons[0]
+
+    def test_precheck_refuses_step_via_missing_steps(self) -> None:
+        """An item whose missing_steps names the added step triggers E-trial-audit."""
+        item_records = [
+            {"id": "item_0", "steps": [],
+             "missing_steps": {"extract": {"cause": "crash"}}},
+        ]
+        reasons = trial_audit.check_step_errored("extract", item_records)
+        assert reasons
+        assert all(r.startswith("E-trial-audit:") for r in reasons)
 
     def test_no_error_passes(self) -> None:
         item_records = [
@@ -286,6 +313,29 @@ class TestAuditVerdict:
         assert verdict == "inconclusive"
         assert reason is None
 
+    def test_refused_citing_template_boilerplate_is_inconclusive(self) -> None:
+        """A model citing template instructions — not evidence — is inconclusive.
+
+        evidence_text must be only the evidence section, not the full prompt with
+        its template instructions. Even if the full prompt were passed, text like
+        ``produce the output its definition says it should`` is boilerplate,
+        not evidence from the snapshots.
+        """
+        # The evidence_text is just the evidence portion (step def + snapshots),
+        # not the instructions. So citing instruction boilerplate cannot work.
+        evidence_only = (
+            "- Step ID: foo\n- Kind: op\n- Reads: []\n- Writes: []\n\n"
+            "### Trial item: item_0\n**Output files:**\n  `out.txt`:\n```\nhello\n```"
+        )
+        response = (
+            "VERDICT: refused\n"
+            "`produce the output its definition says it should`"
+        )
+        verdict, _reason = trial_audit.audit_verdict(response, evidence_only)
+        assert verdict == "inconclusive", (
+            "citing template boilerplate that is not in the evidence must be inconclusive"
+        )
+
 
 # ── audit prompt generality ──────────────────────────────────────────────
 
@@ -319,14 +369,31 @@ class TestAuditPrompt:
         marker_a = "## Evidence from the trial run"
         assert marker_a in prompt_a
         assert marker_a in prompt_b
-        before_a = prompt_a[:prompt_a.index(marker_a)]
-        before_b = prompt_b[:prompt_b.index(marker_a)]
-        # The header sections should be different (different step defs) but the
-        # instruction section should be identical
+        # The instruction section should be identical
         instructions_marker = "## Instructions"
         after_a = prompt_a[prompt_a.index(instructions_marker):]
         after_b = prompt_b[prompt_b.index(instructions_marker):]
         assert after_a == after_b
+
+
+# ── evidence_section excludes template boilerplate ───────────────────────
+
+
+class TestEvidenceSection:
+    def test_evidence_section_has_no_instructions(self) -> None:
+        """evidence_section returns step def + snapshots, not the instructions."""
+        step_def = {"id": "x", "kind": "op", "reads": ["a.txt"], "writes": ["b.txt"]}
+        snapshots = [{"item_id": "i0", "input_files": {"a.txt": "data"},
+                      "output_files": {"b.txt": "result"}, "exchanges": [],
+                      "transcript_excerpt": ""}]
+        ev = trial_audit.evidence_section(step_def, snapshots)
+        # The instructions section must NOT be in the evidence text
+        assert "VERDICT:" not in ev
+        assert "produce the output" not in ev
+        # But the actual evidence must be there
+        assert "Step ID: x" in ev
+        assert "data" in ev
+        assert "result" in ev
 
 
 # ── snapshot capture ─────────────────────────────────────────────────────
@@ -494,27 +561,37 @@ class TestAuditSkipped:
 
 class TestVerdictReachesProposer:
     def test_e_trial_verdict_reaches_proposer_with_reason(self) -> None:
-        """When E-trial-verdict goes to revision, the reason reaches the proposer.
+        """An E-trial-verdict refusal, once recorded as a Rejection, appears in
+        the next proposal request via ``refused_entries``.
 
-        Since E-trial-verdict is not in MECHANICS_CODES and not a V-rule, it is
-        not repairable, so it goes to revision. The revision includes the refusal
-        reasons, which contain the verdict text and the step name.
+        The correction says: 'show in a test that the proposer's next request
+        contains the verdict text and the step it names'.
         """
+        from refactory_dsh.optim import Rejection
+        from refactory_dsh.optim.refusals import refused_entries
+
         reason = (
             "E-trial-verdict: the added step 'summarise' copies the input "
             "verbatim instead of summarising it"
         )
-        # The reason is included in the rejection's reasons list, which the
-        # revision path sends to the proposer.
+        # E-trial-verdict is not repairable → goes to revision
         assert not repairable([reason])
-        # The reason contains the step name and the verdict text
-        assert "summarise" in reason
-        assert "copies the input" in reason
 
-        # Verify the reason format matches what the revision path expects:
-        # it starts with an E-code and contains the step name.
-        from refactory_dsh.optim.repair import _code
-        assert _code(reason) == "E-trial-verdict"
+        # When outerloop.py records a Rejection with these reasons, the
+        # proposer's next request includes them via refused_entries.
+        rejection = Rejection(
+            attempt=1,
+            edit={"op": "insert_after", "target": "solve",
+                  "node": {"id": "summarise", "kind": "agent"}},
+            reasons=[reason],
+            rationale="add a summariser",
+        )
+        entries = refused_entries([rejection])
+        # The entry must include the verdict text and the step name
+        assert len(entries) == 1
+        assert reason in entries[0]["reasons"]
+        assert "summarise" in entries[0]["reasons"][0]
+        assert "copies the input" in entries[0]["reasons"][0]
 
 
 # ── added step identification ────────────────────────────────────────────
@@ -533,3 +610,69 @@ class TestAddedStepIds:
     def test_no_add_node_returns_empty(self) -> None:
         edits = [{"op": "set_knob", "target": "existing"}]
         assert trial_audit.added_step_ids(edits) == []
+
+    def test_insert_after_recognized(self) -> None:
+        """insert_after macro adds a node — added_step_ids must find it."""
+        edits = [{"op": "insert_after", "target": "solve",
+                  "node": {"id": "new_summarise", "kind": "agent"}}]
+        ids = trial_audit.added_step_ids(edits)
+        assert ids == ["new_summarise"]
+
+    def test_insert_before_recognized(self) -> None:
+        edits = [{"op": "insert_before", "target": "solve",
+                  "node": {"id": "pre_step", "kind": "op"}}]
+        assert trial_audit.added_step_ids(edits) == ["pre_step"]
+
+    def test_wrap_recognized(self) -> None:
+        edits = [{"op": "wrap", "target": "solve",
+                  "node": {"id": "observer", "kind": "op"}}]
+        assert trial_audit.added_step_ids(edits) == ["observer"]
+
+    def test_split_recognized(self) -> None:
+        edits = [{"op": "split", "target": "solve",
+                  "into": [{"id": "step_a", "kind": "op"},
+                           {"id": "step_b", "kind": "agent"}]}]
+        assert trial_audit.added_step_ids(edits) == ["step_a", "step_b"]
+
+    def test_loop_recognized(self) -> None:
+        edits = [{"op": "loop", "target": "solve",
+                  "gate": {"id": "retry_gate", "kind": "gate"}}]
+        assert trial_audit.added_step_ids(edits) == ["retry_gate"]
+
+    def test_parallel_recognized(self) -> None:
+        edits = [{"op": "parallel", "target": "solve",
+                  "branches": [{"id": "branch_a", "kind": "agent"},
+                               {"id": "branch_b", "kind": "agent"}]}]
+        assert trial_audit.added_step_ids(edits) == ["branch_a", "branch_b"]
+
+    def test_duplicate_recognized(self) -> None:
+        edits = [{"op": "duplicate", "target": "solve", "new_id": "solve_copy"}]
+        assert trial_audit.added_step_ids(edits) == ["solve_copy"]
+
+
+# ── collect_snapshots reads the receiving step's transcript ──────────────
+
+
+class TestCollectSnapshotsReceivingStep:
+    def test_transcript_reads_receiving_step(self, tmp_path: Path) -> None:
+        """collect_snapshots reads the RECEIVING step's transcript, not the
+        added step's."""
+        pdir = _make_pass_dir(tmp_path, "item_0", writes={"out.txt": "result"})
+        # Create a worker transcript that has entries for both steps
+        workers_dir = pdir / ".refactory" / "workers"
+        workers_dir.mkdir(parents=True, exist_ok=True)
+        transcript = "\n".join([
+            json.dumps({"node": "added_step", "event": "tool_call", "data": "added data"}),
+            json.dumps({"node": "receiver", "event": "tool_call", "data": "receiver data"}),
+        ])
+        (workers_dir / "worker-1.transcript.jsonl").write_text(transcript)
+
+        snapshots = trial_audit.collect_snapshots(
+            "added_step", reads=(), writes=("out.txt",),
+            pass_dirs=[pdir], exchanges=[],
+            receiving_step_id="receiver")
+
+        assert len(snapshots) == 1
+        # The transcript should be the receiver's, not the added step's
+        assert "receiver data" in snapshots[0]["transcript_excerpt"]
+        assert "added data" not in snapshots[0]["transcript_excerpt"]

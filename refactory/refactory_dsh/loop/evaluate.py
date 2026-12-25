@@ -1552,7 +1552,10 @@ class _EvaluateMixin:
                         exchanges.extend(data)
                 except (OSError, json.JSONDecodeError, UnicodeDecodeError):
                     pass
-        # Build item records from step visits in the sidecar
+        # Build item records from step visits in the sidecar. Also get the
+        # smoke run's item_records (which carry error_text) if still in memory.
+        smoke_record = self._smoke_verdicts.get(candidate.id) or {}
+        smoke_errors = smoke_record.get("errors") or []
         item_records: list[dict[str, Any]] = []
         for pdir in pass_dirs:
             item_id = pdir.name
@@ -1592,7 +1595,8 @@ class _EvaluateMixin:
                         step_id, pass_dirs, tmpdir)
 
                 # Pre-check: step errored
-                reasons = trial_audit.check_step_errored(step_id, item_records)
+                reasons = trial_audit.check_step_errored(
+                    step_id, item_records, smoke_errors=smoke_errors)
                 all_reasons.extend(reasons)
 
                 # Pre-check: output missing or empty
@@ -1674,8 +1678,13 @@ class _EvaluateMixin:
                     audit_pass_dirs = snapshot_collector.snapshot_pass_dirs(
                         step_id, pass_dirs, tmpdir)
 
+                # Identify the receiving step (the step after the added one)
+                out = graph.out_edges(step_id)
+                receiving_id = out[0].target if out else None
+
                 snapshots = trial_audit.collect_snapshots(
-                    step_id, node.reads, node.writes, audit_pass_dirs, exchanges)
+                    step_id, node.reads, node.writes, audit_pass_dirs, exchanges,
+                    receiving_step_id=receiving_id)
 
                 step_def = {
                     "id": step_id,
@@ -1689,7 +1698,10 @@ class _EvaluateMixin:
                     step_def["code"] = str(node.code)
 
                 prompt = trial_audit.audit_prompt(step_def, snapshots)
-                evidence_text = prompt  # the whole prompt is what the audit was given
+                # evidence_text is only the evidence section — not the template
+                # instructions — so a model citing boilerplate text from the
+                # instructions cannot satisfy _has_valid_citation.
+                evidence_text = trial_audit.evidence_section(step_def, snapshots)
 
                 try:
                     found = self._judge("trial_audit", prompt,
