@@ -1,17 +1,23 @@
 """The audit of what a step a structural proposal adds did on its trial run
 (`Loop._trial_audit`, `optim.trial_audit`).
 
-Every test but the last two runs a real structure step on the walker: the proposal
-goes through ``Run.attempt``, its trial run is a real run of the candidate, and the
-audit reads what that run left. Only the model is scripted, where the run calls it
+Every test but the last two runs a real structure step: the proposal goes through
+``Run.attempt``, its trial run is a real run of the candidate, and the audit reads what
+that run left. Only the model is scripted, where the run calls it
 (``TrialModel.complete``): the proposer's answers, each step's reply, and the audit's
-reply. Each test fails when the behaviour it names is reverted.
+reply. They run on the walker, and the one marked [spine] on the TS spine through the
+lowering, its agent steps as dispatched workers of a scripted ``dsh``. Each test fails
+when the behaviour it names is reverted.
 """
 
 from __future__ import annotations
 
+import itertools
 import json
+import os
 import re
+import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -20,6 +26,10 @@ import pytest
 from refactory_dsh.loop import Loop, LoopConfig
 from refactory_dsh.model import CompletionFailed
 from refactory_dsh.optim import trial_audit
+
+from test_crashed_step_retry import (
+    DRAIN_AGENT, HERE, NODE, PYTHON_BIN, REPO_ROOT, WORKER_CRASH, Scripted, needs_spine,
+)
 
 AUDIT_HEAD = "# Audit of an added step"
 PASSED = "VERDICT: passed\nThe step wrote what its definition says."
@@ -38,6 +48,8 @@ class TrialModel:
         self.script = list(script)
         self.steps = dict(steps or {})
         self.audit = audit
+        #: A step's worker session (its tool calls' commands), left in its pass by id.
+        self.sessions: dict[str, list[str]] = {}
         self.requests: list[str] = []
         self.audits: list[str] = []
         self.node = ""
@@ -64,8 +76,10 @@ class TrialModel:
     def route(self) -> dict[str, Any]:
         return {"worker_backend": "dsh"}
 
-    def complete(self, prompt: str, *, system: str = "", **_: Any) -> str:
+    def complete(self, prompt: str, *, system: str = "", workdir: Any = None, **_: Any) -> str:
         root = getattr(self, "_root", self)
+        if self.node in root.sessions:  # the step's worker leaves its record, as a run's does
+            _worker(Path(workdir), self.node, root.sessions[self.node])
         if prompt.startswith("# Update request"):
             root.requests.append(prompt)
             return json.dumps({"diagnosis": "scripted",
@@ -85,6 +99,29 @@ class TrialModel:
         if asked:  # solve answers the item; polish writes the answer again
             return f"OK:{asked.group(2)}" + (" polished" if asked.group(1) == "Polish" else "")
         return "NO"  # any other step, and a repair request (no fix)
+
+
+def _worker(pass_dir: Path, step: str, commands: list[str]) -> None:
+    """A worker's record and plain transcript, laid out and shaped as a run's are
+    (``.refactory/workers/worker-<id>.json`` and ``.transcript.jsonl``, which
+    `items._step_worker` reads): one tool call and its result per command."""
+    workers = pass_dir / ".refactory" / "workers"
+    workers.mkdir(parents=True, exist_ok=True)
+    (workers / f"worker-{step}.json").write_text(json.dumps(
+        {"schema_version": 1, "worker_id": f"worker-{step}", "node_id": step, "role": "solver",
+         "started": "2026-01-01T00:00:00+00:00", "finished": "2026-01-01T00:00:05+00:00",
+         "state": "completed"}, indent=2))
+    events: list[dict[str, Any]] = [{"type": "system", "subtype": "init"}]
+    for number, command in enumerate(commands):
+        events += [
+            {"type": "assistant", "message": {"role": "assistant", "content": [
+                {"type": "tool_use", "id": f"toolu_{number}", "name": "Bash",
+                 "input": {"command": command}}]}},
+            {"type": "user", "message": {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": f"toolu_{number}", "is_error": True,
+                 "content": f"cat: {command}: No such file"}]}}]
+    (workers / f"worker-{step}.transcript.jsonl").write_text(
+        "".join(json.dumps(event) + "\n" for event in events))
 
 
 def _agent() -> dict[str, Any]:
@@ -266,8 +303,99 @@ def test_a_step_no_trial_item_reached_is_noted_and_not_judged(tmp_path):
     assert "rescue" in audit["steps"] and audit["verdict"] == "passed"
     assert audit["notes"] == [
         "not exercised: no trial item reached the added step 'rescue' (1 item(s) run)"]
-    assert not [prompt for prompt in model.audits if "`rescue` (agent)" in prompt]
+    assert not model.audits, "its gate only routes: nothing for the model to judge"
     assert _kept(loop) == [audit["id"]]
+
+
+# ── on the spine ───────────────────────────────────────────────────────────
+
+
+def _drain(tmp_path: Path, dsh: Scripted):  # type: ignore[no-untyped-def]
+    """``dsh_runtime.run_on_dsh`` through the real TS spine drain, as a run on DSH
+    lowers it: the state's declarations and graph in the run directory, each agent step
+    a dispatched worker (the scripted ``dsh``), the drain driven to the end, its facts
+    read back. Returns it and the run directories it ran."""
+    from refactory_dsh import lowering, workers
+    from refactory_dsh.dsh_runtime import FACTS, DshRun
+
+    runs: list[Path] = []
+    numbers = itertools.count(1)
+
+    def run_on_dsh(state, workdir, *, name="mode", timeout_s=900, **_kwargs):  # type: ignore[no-untyped-def]
+        workdir = Path(workdir)
+        workdir.mkdir(parents=True, exist_ok=True)
+        number = next(numbers)
+        runs.append(workdir)
+        lowering.write_declarations(state, workdir)
+
+        def dispatched(workflow: Any) -> Any:
+            return workers.lower_workflow(workflow, tmp_path / f"specs-{number}",
+                                          dsh.client().context(), lowering.node_declarations(state))
+
+        graph_path, _ = lowering.write_mode_graph(state, tmp_path / f"graphs-{number}",
+                                                  name="audit", transform=dispatched)
+        responses = tmp_path / f"responses-{number}.json"
+        responses.write_text("{}")
+        env = {key: value for key, value in os.environ.items() if key != "REFACTORY_WORKER_CONTEXT"}
+        env.update(REFACTORY_WORKDIR=str(workdir), PYTHONPATH=str(HERE),
+                   PATH=f"{PYTHON_BIN}:{env.get('PATH', '')}", **lowering.knob_environment(state))
+        done = subprocess.run(
+            [str(NODE), "--import", "tsx/esm", str(DRAIN_AGENT), str(graph_path), str(workdir),
+             f"{PYTHON_BIN}/python", "60000", str(responses)],
+            capture_output=True, text=True, cwd=str(REPO_ROOT), timeout=300, env=env)
+        facts_path = workdir / FACTS
+        facts = json.loads(facts_path.read_text()) if facts_path.exists() else {}
+        return DshRun(facts=facts, workdir=workdir, returncode=done.returncode,
+                      stdout=done.stdout, stderr=done.stderr)
+
+    return run_on_dsh, runs
+
+
+@needs_spine
+@pytest.mark.parametrize("check, verdict", [(WORKER_CRASH, "refused"), ("NO", "inconclusive")])
+def test_on_the_spine_a_crashed_added_step_is_refused_and_a_working_one_is_inconclusive(
+        tmp_path, monkeypatch, check, verdict):
+    """[spine] The same structure step with every run on the TS spine. An added agent
+    step whose every worker session crashes is recorded missing by the spine's worker
+    (``reviews/extra_check-missing.txt``), the item goes on and the trial passes: the
+    audit reads that record and refuses. An added step that answers: the spine keeps no
+    snapshot of its visit, so the audit is inconclusive and says so, and the model is
+    asked nothing."""
+    import trial_audit_mode
+    from refactory_dsh import dsh_runtime
+    from refactory_dsh.items import STEP_SNAPSHOTS, missing_steps
+
+    plan = {"Check ": [check],
+            **{f"Item {item}": [f"OK:{item}"] for item in ("t1", "t2")},
+            **{f"Polish {item}": [f"OK:{item} polished"] for item in ("t1", "t2")}}
+    drain, runs = _drain(tmp_path / "spine", Scripted(tmp_path / "dsh", plan))
+    monkeypatch.setattr(dsh_runtime, "run_on_dsh", drain)
+    # The spine evaluator names its run after a package mode's dotted module.
+    dotted = f"tests.{trial_audit_mode.__name__}"
+    monkeypatch.setitem(sys.modules, dotted, trial_audit_mode)
+    monkeypatch.setattr(trial_audit_mode.Polished, "__module__", dotted)
+    parts = tmp_path / "parts.json"
+    parts.write_text(json.dumps({"train": ["t1", "t2"], "val": ["v1"]}))
+    model = TrialModel([[_agent()]])
+    loop = _loop(tmp_path, model, evaluator="dsh", parts_manifest=str(parts))
+    audit = _audited(loop)
+    pass_dir = _pass_dir(loop, audit)
+    assert pass_dir.parents[2] in runs, "the trial went through the spine"
+    assert not (pass_dir / STEP_SNAPSHOTS).exists() and not model.audits
+    assert audit["verdict"] == verdict and audit["steps"] == ["extra_check"]
+    if verdict == "refused":
+        assert missing_steps(pass_dir)["extra_check"]["cause"] == "crash"
+        assert (pass_dir / "reviews" / "extra_check-missing.txt").is_file()
+        [reason] = audit["reasons"]
+        assert reason.startswith("E-trial-audit: the added step 'extra_check' failed on trial "
+                                 "item 't1' and the item went on without it (crash, ")
+        assert "the answer was empty" in reason and not _kept(loop)
+    else:
+        assert audit["notes"] == [
+            "the added step 'extra_check' was not audited: its visits left no snapshot of what "
+            "it read and wrote (this runtime keeps none), and the item's files afterwards may "
+            "be a later step's"]
+        assert _kept(loop) == [audit["id"]]
 
 
 # ── when the audit does not run, and when it cannot ────────────────────────
@@ -328,9 +456,143 @@ def test_an_audit_that_cannot_run_is_journaled_as_an_error(tmp_path):
     [call] = [c for c in calls if c.get("kind") == "trial_audit"]
     assert call["error"] == "RuntimeError: the model is down" and call["step"] == "extra_check"
     assert call["prompt"] == model.audits[0] and _kept(loop) == [audit["id"]]
+    [kept] = loop.strategy_state_dict()["kept"]
+    assert kept["unaudited"] == audit["errors"][0] and not audit.get("internal")
+    assert "The trial audit itself failed" not in (loop.root / "report.md").read_text()
+
+
+def test_a_fault_in_the_audit_itself_keeps_the_candidate_unaudited_and_opens_the_report(
+        tmp_path, monkeypatch):
+    """The audit's own code raises (a bug, here in how it writes the step's
+    definition): journaled ``error`` and ``internal``, the candidate is kept and marked
+    unaudited, and the report says so before anything else, and in its audit section."""
+    def broken(*args: Any, **kwargs: Any) -> Any:
+        raise KeyError("a fault in the audit")
+
+    monkeypatch.setattr(trial_audit, "definition", broken)
+    model = TrialModel([[_agent()]])
+    loop = _loop(tmp_path, model)
+    audit = _audited(loop)
+    error = "the audit itself failed: KeyError: 'a fault in the audit'"
+    assert (audit["verdict"], audit["internal"], audit["errors"]) == ("error", True, [error])
+    assert loop.strategy_state_dict()["kept"] == [
+        {"candidate": audit["id"], "kind": "agent", "anchor": "insert_after", "unaudited": error}]
+    title, _blank, alert, *_rest = (loop.root / "report.md").read_text().splitlines()
+    assert title.startswith("# Outer loop") and alert.startswith(
+        f"**The trial audit itself failed on 1 candidate(s)** (`{audit['id']}`), so the steps "
+        f"they add were not audited: {error}.")
+    section = (loop.root / "report.md").read_text().split("## Trial audit\n", 1)[1]
+    assert f"- `{audit['id']}` (added `extra_check`): error\n  - {error}\n" in section
+
+
+def test_a_candidate_whose_trial_was_skipped_is_journaled_and_kept_unaudited(tmp_path):
+    """Every item of the parent's train run ended in an error, so there is no item to
+    try a child on and its trial does not run: the audit is journaled ``not audited: no
+    trial``, with no model call, and the kept candidate is marked unaudited."""
+    model = TrialModel([[_agent()]], steps={"solve": RuntimeError("the step is broken")})
+    loop = _loop(tmp_path, model)
+    assert not _events(loop, "smoke") and not model.audits
+    [audit] = _events(loop, "trial_audit")
+    assert (audit["verdict"], audit["notes"], audit["steps"]) == (
+        "not audited", ["not audited: no trial"], ["extra_check"])
+    assert loop.strategy_state_dict()["kept"] == [
+        {"candidate": audit["id"], "kind": "agent", "anchor": "insert_after",
+         "unaudited": "not audited: no trial"}]
+    assert "1 not audited." in (loop.root / "report.md").read_text()
+
+
+# ── steps that only route or hand on ───────────────────────────────────────
+
+
+def test_a_loops_judge_is_judged_and_its_plumbing_is_not(tmp_path):
+    """``loop`` adds a judge (an agent), an op that hands it its files and a gate that
+    routes on its word: all three ran, and the model is asked about the judge only."""
+    edit = {"edit": {"op": "loop", "step": "solve", "text": "Is {{question}} answered?",
+                     "max_iterations": 2, "id": "judge"}, "rationale": "a judge"}
+    model = TrialModel([[edit]], steps={"judge_judge": "proceed"})
+    loop = _loop(tmp_path, model)
+    audit = _audited(loop)
+    assert sorted(audit["steps"]) == ["judge", "judge_judge", "judge_judge_inputs"]
+    assert audit["verdict"] == "passed" and not audit["notes"]
+    [prompt] = model.audits
+    assert "`judge_judge` (agent)" in _piece(prompt, "Step")
+    assert _kept(loop) == [audit["id"]]
+
+
+def test_a_fallback_that_ran_is_judged_and_its_gate_is_not(tmp_path):
+    """``solve`` fails on every item, so the fallback added for it answers the trial
+    item: the model is asked about the fallback step only, not the gate that sent the
+    item to it."""
+    edit = {"edit": {"op": "fallback", "step": "solve", "kind": "agent",
+                     "text": "Item {{question}}", "id": "rescue"}, "rationale": "a fallback"}
+    model = TrialModel([[edit]], steps={"solve": CompletionFailed(
+        "model completion failed (exit 1): boom", kind="worker")})
+    loop = _loop(tmp_path, model)
+    audit = _audited(loop)
+    assert sorted(audit["steps"]) == ["rescue", "solve_failed"] and audit["verdict"] == "passed"
+    [prompt] = model.audits
+    assert "`rescue` (agent)" in _piece(prompt, "Step")
+    assert _piece(prompt, "Item t1: `answer.txt` as the step left it") == "OK:t1"
+
+
+# ── the step after it: its worker's session ────────────────────────────────
+
+
+@pytest.mark.parametrize("calls", [3, 400])
+def test_the_audit_is_shown_the_receiving_steps_whole_session_up_to_a_cap(tmp_path, calls):
+    """The step after the added one left a worker record and transcript in the item's
+    pass. The audit's request shows that session whole (its tool calls and their
+    errors); one over `SESSION_CHARS` as its start and its end, with a line between
+    saying what was left out and where."""
+    model = TrialModel([[TAGGED]])
+    model.sessions["polish"] = [f"notes/{number}.txt" for number in range(calls)]
+    loop = _loop(tmp_path, model)
+    audit = _audited(loop)
+    whole = (_pass_dir(loop, audit) / ".refactory/workers/worker-polish.transcript.jsonl").read_text()
+    [prompt] = model.audits
+    shown = _piece(prompt, "Item t1: worker session of the step after it, `polish`")
+    if calls == 3:
+        assert len(whole) < trial_audit.SESSION_CHARS and shown == whole
+        assert '"command": "notes/2.txt"' in shown and "cat: notes/2.txt: No such file" in shown
+    else:
+        half = trial_audit.SESSION_CHARS // 2
+        assert len(whole) > trial_audit.SESSION_CHARS
+        assert shown == (
+            f"{whole[:half]}\n[session cut here: characters {half} to {len(whole) - half} of "
+            f"{len(whole)} are left out; the first and last {half} are shown]\n{whole[-half:]}"
+        )
+    assert audit["verdict"] == "passed"
 
 
 # ── the journal, a resume, the report ──────────────────────────────────────
+
+
+def test_a_resumed_run_audits_again_a_candidate_whose_audit_could_not_run(tmp_path, monkeypatch):
+    """The audit's model call failed, and the run was killed before the candidate was
+    journaled. The resumed run proposes the step again and audits it again, on the
+    trial already run: this time the call answers, and the kept candidate is not marked
+    unaudited."""
+    original = Loop._journal_candidate
+
+    def killed(self, candidate):  # type: ignore[no-untyped-def]
+        if candidate.parent:
+            raise KeyboardInterrupt("killed")
+        return original(self, candidate)
+
+    monkeypatch.setattr(Loop, "_journal_candidate", killed)
+    with pytest.raises(KeyboardInterrupt):
+        _loop(tmp_path, TrialModel([[_agent()]], audit=RuntimeError("the model is down")))
+    monkeypatch.setattr(Loop, "_journal_candidate", original)
+    again = TrialModel([[_agent()]])
+    loop = _loop(tmp_path, again, resume=True)
+    assert len(_events(loop, "smoke")) == 1 and len(again.audits) == 1
+    assert [e["verdict"] for e in _events(loop, "trial_audit")] == ["error", "passed"]
+    [kept] = loop.strategy_state_dict()["kept"]
+    assert "unaudited" not in kept
+    assert json.loads((loop.root / "report.json").read_text())["trial_audit"]["verdicts"] == {
+        "passed": 1, "refused": 0, "inconclusive": 0, "error": 0, "not audited": 0}
+
+
 
 
 @pytest.mark.parametrize("reply, killed_at", [(PASSED, "_journal_candidate"),
@@ -376,7 +638,7 @@ def test_the_report_shows_each_audit(tmp_path):
             f"  - {refused['reasons'][0]}\n") in section
     payload = json.loads((loop.root / "report.json").read_text())["trial_audit"]
     assert payload["audited"] == 2 and payload["verdicts"] == {
-        "passed": 0, "refused": 1, "inconclusive": 1, "error": 0}
+        "passed": 0, "refused": 1, "inconclusive": 1, "error": 0, "not audited": 0}
     assert payload["candidates"][0]["reasons"] == refused["reasons"]
 
 

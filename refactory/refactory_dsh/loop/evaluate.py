@@ -1501,10 +1501,13 @@ class _EvaluateMixin:
         definition says, quoting the trial's record).
 
         Journaled (``trial_audit``) with its verdict, reasons and notes, so a resumed
-        run audits no candidate twice and the report shows each. A trial that was
-        inconclusive, and an audit that could not run (``error``), are journaled too and
-        pass. Only a spent budget is raised. A candidate that adds no step, or that no
-        trial ran for, has nothing to audit."""
+        run audits no candidate twice and the report shows each. A candidate with no
+        passed trial to read (``not audited``: no trial ran, or it was inconclusive) and
+        an audit that could not run (``error``: a model call failed, or the audit's own
+        code did, ``internal``) are journaled too and pass, marked unaudited
+        (`_unaudited`); the next attempt of the same candidate, as after a resume, audits
+        it again. Only a spent budget is raised. A candidate that adds no step has
+        nothing to audit."""
         from refactory_dsh.budgets import BudgetExhausted
         from refactory_dsh.optim import trial_audit
         from refactory_dsh.optim.feedback import added_steps
@@ -1512,16 +1515,18 @@ class _EvaluateMixin:
         if not getattr(self, "structure_step", None):
             return candidate
         held = self._trial_audit_verdicts.get(candidate.id)
-        if held is None:
+        if held is None or held.get("verdict") in trial_audit.UNAUDITED:
+            # Not audited yet, or not to the end (a resumed run asks again).
             added = [step for step, _kind in added_steps(parent.state, candidate.state)]
-            smoke = self._smoke_verdicts.get(candidate.id)
-            if not added or smoke is None:
+            if not added:
                 return candidate
+            smoke = self._smoke_verdicts.get(candidate.id)
             try:
-                if smoke.get("outcome") != "passed":
+                if smoke is None or smoke.get("outcome") != "passed":
                     found: dict[str, Any] = {
-                        "verdict": "inconclusive", "reasons": [],
-                        "notes": [f"not audited: its trial run was {smoke.get('outcome')}"]}
+                        "verdict": "not audited", "reasons": [],
+                        "notes": ["not audited: " + (f"trial {smoke.get('outcome')}"
+                                                     if smoke is not None else "no trial")]}
                 else:
                     number = self._smoke_runs.get(candidate.id, 0)
                     found = trial_audit.audit(
@@ -1533,8 +1538,9 @@ class _EvaluateMixin:
             except BudgetExhausted:
                 raise
             except Exception as exc:  # noqa: BLE001 - an audit that cannot run is recorded
-                found = {"verdict": "error", "reasons": [], "notes": [],
-                         "errors": [f"the audit could not run: {type(exc).__name__}: {exc}"]}
+                # Not a model call that failed (`audit` records those): the audit's own code.
+                found = {"verdict": "error", "reasons": [], "notes": [], "internal": True,
+                         "errors": [f"the audit itself failed: {type(exc).__name__}: {exc}"]}
             held = {"id": candidate.id, "parent": parent.id, "epoch": self.epoch,
                     "steps": added, **found}
             with self._state_lock:
@@ -1543,6 +1549,17 @@ class _EvaluateMixin:
             self._progress("trial_audit", candidate=candidate.id, parent=parent.id,
                            verdict=held["verdict"])
         return list(held.get("reasons") or ()) if held.get("verdict") == "refused" else candidate
+
+    def _unaudited(self, candidate_id: str) -> str | None:
+        """Why a candidate that adds steps went on without an audit of them, or None:
+        the audit could not run (``error``), or it had no passed trial to read
+        (``not audited``). A structure step marks the candidates it keeps with it."""
+        from refactory_dsh.optim import trial_audit
+
+        held = self._trial_audit_verdicts.get(candidate_id) or {}
+        if held.get("verdict") not in trial_audit.UNAUDITED:
+            return None
+        return "; ".join([*(held.get("errors") or ()), *(held.get("notes") or ())]) or str(held["verdict"])
 
     def _trial_audit_call(self, prompt: str, **fields: Any) -> str:
         """One model call of the post-trial audit: the judge's client (`_judge_client`:
@@ -1578,9 +1595,9 @@ class _EvaluateMixin:
         return {
             "audited": len(held),
             "verdicts": {name: sum(1 for v in held if v.get("verdict") == name)
-                         for name in ("passed", "refused", "inconclusive", "error")},
+                         for name in ("passed", "refused", "inconclusive", "error", "not audited")},
             "candidates": [{key: v.get(key) for key in
-                            ("id", "steps", "verdict", "reasons", "notes", "errors")}
+                            ("id", "steps", "verdict", "reasons", "notes", "errors", "internal")}
                            for v in held],
         }
 

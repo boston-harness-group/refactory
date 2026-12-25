@@ -431,6 +431,21 @@ def _trial_audit_section(report: dict[str, Any] | None) -> list[str]:
     return lines
 
 
+def _trial_audit_alert(report: dict[str, Any] | None) -> list[str]:
+    """The report's opening warning when the trial audit's own code failed on a
+    candidate (``internal``): a bug in the audit, so the candidate's added steps went
+    unaudited."""
+    failed = [entry for entry in (report or {}).get("candidates") or () if entry.get("internal")]
+    if not failed:
+        return []
+    ids = ", ".join(f"`{entry.get('id')}`" for entry in failed)
+    said = "; ".join(str(error) for error in failed[0].get("errors") or ())
+    return [f"**The trial audit itself failed on {len(failed)} candidate(s)** ({ids}), so the "
+            f"steps they add were not audited: {said}. This is a fault in the audit, not in "
+            "the candidates; see \"Trial audit\" below.",
+            ""]
+
+
 def _holdout_sentence(audit: dict[str, Any]) -> str:
     """The audit as one paragraph for the report, saying both numbers and the gap, and
     which split it ran on."""
@@ -1205,6 +1220,7 @@ class _ReportMixin:
         lines = [
             f"# Outer loop — {payload['mode']}",
             "",
+            *_trial_audit_alert(payload.get("trial_audit")),
             _next_step(payload, self.root),
             "",
             f"Optimizer `{payload['optimizer']}`, {payload['epochs_completed']} epoch(s) "

@@ -15,6 +15,7 @@ passed (`Loop._trial_audit`), from what the runtime itself recorded:
   a failure refuses (``E-trial-audit``), a different result is a note;
 - one model call per step judges whether the step did what its definition says
   (``E-trial-verdict``). A refusal counts only when it quotes the evidence it was given.
+  A step a macro adds only to hand files on or to route (`plumbing`) gets no call.
 
 A step no trial item reached is noted "not exercised". A step whose visit left no
 snapshot (a run on the spine keeps none) is recorded inconclusive: the audit never
@@ -29,11 +30,15 @@ from typing import Any, Callable, Mapping, Sequence
 
 TRIAL_AUDIT_CODE = "E-trial-audit"
 TRIAL_VERDICT_CODE = "E-trial-verdict"
+#: The verdicts of a candidate that went on with its added steps not audited: the audit
+#: could not run, or there was no passed trial to read. Never reused: asked again.
+UNAUDITED = ("error", "not audited")
 
 #: The most characters of one file, prompt or reply the model audit is shown.
 EVIDENCE_CHARS = 4000
-#: The most lines of the receiving step's worker transcript it is shown.
-TRANSCRIPT_LINES = 50
+#: The most characters of the receiving step's worker session it is shown: the whole
+#: session up to this, else its start and its end with the cut marked between them.
+SESSION_CHARS = 20000
 #: A quote this long counts when the evidence holds it anywhere; a shorter one only
 #: when it is the whole of one piece of evidence (a file that holds ``NO``).
 QUOTE_CHARS = 10
@@ -91,16 +96,38 @@ def output_refusals(step: str, writes: Sequence[str], after: Path, item: str) ->
             for name in writes if not (after / name).exists() or _blank(after / name)]
 
 
-def _transcript(step: str, folder: Path) -> str:
+def session(step: str, folder: Path) -> str:
     """The plain transcript of ``step``'s latest worker session in ``folder``
-    (`items._step_worker`), its last `TRANSCRIPT_LINES` lines; empty when it has none."""
+    (`items._step_worker`: its tool calls and errors), whole up to `SESSION_CHARS`;
+    a longer one as its first and last halves of that, with a line between them saying
+    how much was left out and where. Empty when the step has no worker record or no
+    transcript beside it."""
     from refactory_dsh.items import _step_worker
 
     path, _record, _why = _step_worker(step, Path(folder) / ".refactory" / "workers")
-    if path is None:
+    transcript = path.with_name(path.stem + ".transcript.jsonl") if path is not None else None
+    if transcript is None or not transcript.is_file():
         return ""
-    transcript = path.with_name(path.stem + ".transcript.jsonl")
-    return "\n".join(_text(transcript).splitlines()[-TRANSCRIPT_LINES:]) if transcript.is_file() else ""
+    text = _text(transcript)
+    if len(text) <= SESSION_CHARS:
+        return text
+    half = SESSION_CHARS // 2
+    return (f"{text[:half]}\n[session cut here: characters {half} to {len(text) - half} of "
+            f"{len(text)} are left out; the first and last {half} are shown]\n{text[-half:]}")
+
+
+def plumbing(node: Any) -> bool:
+    """Whether a step only hands on or routes what other steps made, so there is
+    nothing of its own for the model audit to judge: a step that declares no reads and
+    no writes, an op with no effect on the score (a macro's ``_inputs`` collector), and
+    a gate that routes on another step's word or failure (`snippet.VERDICT`,
+    `graph.FALLBACK_GATE_CALL`)."""
+    from refactory_dsh.nn.graph import FALLBACK_GATE_CALL
+    from refactory_dsh.snippet import VERDICT
+
+    return ((not node.reads and not node.writes)
+            or (node.kind == "op" and node.score_effect == "none")
+            or (node.kind == "gate" and node.evaluator in (VERDICT, FALLBACK_GATE_CALL)))
 
 
 # ── the model audit ──────────────────────────────────────────────────────
@@ -167,7 +194,7 @@ def item_evidence(step: str, receiver: str | None, folder: Path, snapshot: Path,
                   reads: Sequence[str], writes: Sequence[str]) -> list[tuple[str, str]]:
     """What one trial item recorded of the step, as labelled pieces: the files it read
     and wrote (its visit's snapshot), its model calls and visits, and the step after
-    it: its model calls and its worker's transcript."""
+    it: its model calls and its worker's session (`session`)."""
     item = _item(folder)
     pieces = [(f"Item {item}: `{name}` as the step read it", _cut(text))
               for name, text in _files(snapshot / "before", reads).items()]
@@ -178,9 +205,8 @@ def item_evidence(step: str, receiver: str | None, folder: Path, snapshot: Path,
             for key in ("prompt", "response", "output", "verdict", "reason"):
                 if visit.get(key) not in (None, ""):
                     pieces.append((f"Item {item}: {key} of {label}", _cut(visit[key])))
-    if receiver and (said := _transcript(receiver, folder)):
-        pieces.append((f"Item {item}: worker transcript of the step after it, `{receiver}`",
-                       _cut(said)))
+    if receiver and (said := session(receiver, folder)):
+        pieces.append((f"Item {item}: worker session of the step after it, `{receiver}`", said))
     return pieces
 
 
@@ -318,6 +344,8 @@ def audit(state: Mapping[str, Any], steps: Sequence[str], run_dir: Path,
     if not reasons:
         for step, kept in exercised.items():
             node = graph.nodes[step]
+            if plumbing(node):
+                continue
             out = graph.out_edges(step)
             receiver = out[0].target if out else None
             defined = definition(step, graph, values)

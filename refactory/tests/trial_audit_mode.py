@@ -1,9 +1,10 @@
 """The toy mode of ``test_trial_audit``, in a module of its own (the outer loop reads a
 mode's own source file): ``test_search_combo``'s task and ops, with one more step, so a
-step added after ``solve`` has a step after it that rewrites the same file."""
+step added after ``solve`` has a step after it that rewrites the same file. The Task is
+named by its module, so the spine's own processes can load it."""
 from __future__ import annotations
 
-from combo_mode import SEED_PROMPT, TASK_REF
+from combo_mode import SEED_PROMPT
 
 from refactory_dsh import nn
 
@@ -17,7 +18,7 @@ class Polished(nn.Mode):
     def build(self) -> nn.Graph:
         graph = nn.Graph()
         graph.add(nn.Node("data", "data", subgraph_entry="prep", subgraph_exit="polish",
-                          task_ref=TASK_REF, writes=("current_item.json",),
+                          task_ref="combo_mode:ComboTask", writes=("current_item.json",),
                           produces=("item_scores",)))
         graph.add(nn.Node("prep", "op", call="combo_ops:prep", reads=("current_item.json",),
                           produces=("question",)))
