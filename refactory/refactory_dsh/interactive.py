@@ -370,6 +370,71 @@ def default_workdir(identifier: str) -> Path:
     return (base / DEFAULT_ROOT / identifier.replace("/", "-")).expanduser().resolve()
 
 
+def _sweep_run_end(workdir: Path) -> None:
+    """The spine run's end, once its DSH child has exited however the run ended (an
+    interrupt too): no builder probe's warm clone and no agent's workspace outlives it.
+    One left on disk is named."""
+    import logging
+
+    try:
+        from refactory_dsh.builder_probe import sweep_warm_clones
+        sweep_warm_clones(workdir)
+    except Exception as exc:
+        logging.getLogger(__name__).warning("run-end cleanup under %s: %s", workdir, exc)
+    try:
+        from refactory_dsh.workspace import sweep as sweep_workspaces
+        sweep_workspaces(workdir)
+    except Exception as exc:
+        logging.getLogger(__name__).warning("run-end cleanup under %s: %s", workdir, exc)
+
+
+class _Interrupted:
+    """A person's Ctrl-C that ends a run's ownership block, caught so the run still ends
+    as a run does. Without it the interrupt skipped the run's end: warm clones, workspaces
+    and a detached code graph build outlived the run, and nothing said that the run's
+    folder and worktree were kept or how to continue. Entered before ``ownership``, so
+    ownership is released first; ``end`` then returns the interrupt's exit status before
+    anything that could start the run again (inline supervision)."""
+
+    def __init__(self, workdir: Path) -> None:
+        self.workdir = workdir
+        self.caught = False
+
+    def __enter__(self) -> "_Interrupted":
+        return self
+
+    def __exit__(self, kind: Any, _value: Any, _traceback: Any) -> bool:
+        self.caught = kind is not None and issubclass(kind, KeyboardInterrupt)
+        return self.caught
+
+    def end(self) -> int:
+        """Clean up as any run's end does, stop a code graph build still going, and say
+        what was kept and the command that continues the run. 130, as an interrupt."""
+        import logging
+
+        _sweep_run_end(self.workdir)
+        lines = [f"refactory: stopped. The run's folder is kept: {self.workdir}"]
+        try:
+            from refactory_dsh.code_graph import stop_build
+            if stop_build(self.workdir):
+                lines.append("Its code graph build was stopped too.")
+        except Exception as exc:
+            logging.getLogger(__name__).warning("code graph build under %s: %s", self.workdir, exc)
+        try:
+            from refactory_dsh.worktree import recorded
+            tree = recorded(self.workdir)
+        except Exception:
+            tree = None
+        if tree is not None:
+            lines.append(f"Its worktree is kept: {tree.path} (branch {tree.branch})")
+        from refactory_dsh.recovery import next_resume_command
+        command = next_resume_command(self.workdir)
+        if command:
+            lines.append(f"Continue it: {command}")
+        print("\n".join(lines), file=sys.stderr)
+        return 130
+
+
 def _write_token_summary(workdir: Path) -> None:
     """Persist per-step token breakdown to run-summary.json at run end."""
     import json as _json
@@ -538,7 +603,8 @@ def run(
                 raise ModelChoiceError(refusal)
         if model_context.get("worker_backend") == "openshell":
             print(OPENSHELL_MODEL_NOTE, file=sys.stderr)
-    with ownership(workdir) as owner:
+    # Outermost, so a person's Ctrl-C is caught once ownership is released (`_Interrupted`).
+    with _Interrupted(workdir) as stop, ownership(workdir) as owner:
         if resume:
             if source or source_format not in ('', 'directory') or approve or knobs or intent or model_context or provider or model or bool(worker_backend) or effort or permission_mode or setting_sources or claude_executable or role_routes or node_routes or model_timeout_s is not None:
                 raise ValueError('resume retains saved inputs, knobs, instructions and routes; changes require explicit invalidation')
@@ -690,6 +756,8 @@ def run(
             summary_file.close()
             if budget is not None:
                 budget.pause()
+    if stop.caught:
+        return stop.end()
     # ── dm-94: ownership released; inline supervision runs outside ──
     try:
         _write_token_summary(workdir)
@@ -709,21 +777,7 @@ def run(
         from refactory_dsh.run_state import spine_status as _spine_status
         if _spine_status(workdir) == 'done':
             code = 0
-    # The spine run's end, once its DSH child has exited however the run ended:
-    # no builder probe's warm clone and no agent's workspace outlives it. One left on
-    # disk is named.
-    try:
-        from refactory_dsh.builder_probe import sweep_warm_clones
-        sweep_warm_clones(workdir)
-    except Exception as exc:
-        import logging
-        logging.getLogger(__name__).warning("run-end cleanup under %s: %s", workdir, exc)
-    try:
-        from refactory_dsh.workspace import sweep as sweep_workspaces
-        sweep_workspaces(workdir)
-    except Exception as exc:
-        import logging
-        logging.getLogger(__name__).warning("run-end cleanup under %s: %s", workdir, exc)
+    _sweep_run_end(workdir)
     # In headless mode, when the run stopped at a user gate, print the exact
     # command a person uses to answer it and resume. Printed once, only here.
     # The human-facing ending leads with the actionable lines; the gate's
