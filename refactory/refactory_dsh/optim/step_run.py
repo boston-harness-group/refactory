@@ -138,10 +138,17 @@ def _visits(snapshot: Path) -> str:
 
 def _needs(node: Any, knobs: Mapping[str, Any]) -> set[str] | None:
     """The files and facts a step is given: what it declares to read and what its
-    templates name. None for an agent with tools, which may open any file."""
+    templates name. None for a step that may open any file of the item's folder
+    whatever it declares: an agent with tools, and an op or a gate that calls code of
+    the package. A code step gets what it declares and no more (unsealed: ``inp``
+    alone; sealed: its declared reads laid in a folder of its own)."""
+    from refactory_dsh import snippet
     from refactory_dsh.nn.validate import template_names
 
     if node.kind == "agent" and node.tool_policy not in ("none", "refused"):
+        return None
+    if ((node.kind == "op" or (node.kind == "gate" and getattr(node, "evaluator", "")))
+            and not snippet.is_code_node(node)):
         return None
     names = {*node.reads, *node.inputs}
     for field in ("prompt_template", "system_prompt_template"):
@@ -201,6 +208,13 @@ def changed(parent_state: Mapping[str, Any], state: Mapping[str, Any], graph: An
             bad.add(n)
     knobs = {name: value(state, name) for name in (state.get("knobs") or {})}
     needs = {n: _needs(graph.nodes[n], knobs) for n in body}
+    # What a removed step made is not what the steps that came after it get now.
+    for removed in set(old_nodes) - set(new_nodes):
+        made = {*(old_nodes[removed].get("writes") or ()),
+                *(old_nodes[removed].get("produces") or ())}
+        for n in (_all(old_graph, removed, old_body, _targets) & body) - bad:
+            if made and (needs[n] is None or needs[n] & made):
+                bad.add(n)
     grown = True
     while grown:
         grown = False
@@ -301,8 +315,6 @@ def state_at(graph: Any, parent_ids: set[str], body: set[str], step: str, folder
         raise Unknown(f"the {what} {name!r} is made by {other[0]!r}, which this session "
                       "changed, or which runs after or is given what a new or changed step "
                       "makes: the parent's run does not say what it makes now")
-    if name in gone:
-        raise Unknown(f"the {what} {name!r} was made by a step this session removed")
     # Back along the one way in: each step there ran right before this place.
     at, seen = step, {step}
     while True:
@@ -319,9 +331,14 @@ def state_at(graph: Any, parent_ids: set[str], body: set[str], step: str, folder
         if makes(at):
             return (*_held(snapshot, "after", name, fact),
                     f"as {at!r} left it{_visits(snapshot)}")
+        if name in gone:
+            continue  # what a later step found may be the removed step's
         if takes(at):
             return (*_held(snapshot, "before", name, fact),
                     f"as {at!r} found it{_visits(snapshot)}")
+    if name in gone:
+        raise Unknown(f"the {what} {name!r} was made by a step this session removed, and "
+                      "no step right before this place makes it")
     later = sorted(n for n in _all(graph, step, body, _targets) - {step}
                    if n in parent_ids and makes(n))
     if not later and not fact:

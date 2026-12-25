@@ -88,15 +88,17 @@ CASES: list[tuple[str, list[tuple[str, dict[str, Any]]], tuple[str, str], str]] 
     ("where two ways that write the file meet",
      [("insert", {"after": "mid", "to": "polish", **echo("answer.txt")})],
      (RAN, RAN), ""),
-    ("inside a loop",
+    # The step's own file comes back around to ``work``, an op that may open any file.
+    ("inside a loop whose steps may read what the new step writes",
      [("insert", {"after": "work", "to": "draft", **echo("loop.txt", "n")})],
-     (RAN, RAN), ""),
+     (UNKNOWN, UNKNOWN), "the gate 'check' before this place is new or changed"),
     ("after a loop",
      [("insert", {"before": "prep", "to": "draft", **echo("g.txt", "loop.txt", "n")})],
      (RAN, RAN), ""),
-    ("first in the pass",
+    # The pass starts in a loop, so the new first step is in it too.
+    ("first in the pass, in a loop",
      [("insert", {"before": "work", "to": "draft", **echo("current_item.json")})],
-     (RAN, RAN), ""),
+     (UNKNOWN, UNKNOWN), "the gate 'check' before this place is new or changed"),
     ("before a fork",
      [("insert", {"before": "split", "to": "draft", **echo("question", "loop.txt")})],
      (RAN, RAN), ""),
@@ -108,7 +110,7 @@ CASES: list[tuple[str, list[tuple[str, dict[str, Any]]], tuple[str, str], str]] 
      (UNKNOWN, UNKNOWN), "'draft', which this session changed"),
     ("reading what an unchanged step makes from a changed step's file",
      [LOUD, ("insert", {"after": "mid", "to": "polish", **echo("mid.txt")})],
-     (UNKNOWN, UNKNOWN), "the file 'mid.txt' is made by 'mid'"),
+     (UNKNOWN, UNKNOWN), "the gate 'route' before this place is new or changed"),
     ("reading what an unchanged step makes",
      [("insert", {"after": "mid", "to": "polish", **echo("mid.txt")})],
      (RAN, RAN), ""),
@@ -190,9 +192,8 @@ def test_what_a_step_run_shows_is_what_a_real_run_gives_the_step(tmp_path):
             else:
                 assert real == shown["inputs"], (name, item)
     by_name = {row["name"]: row for row in seen}
-    # In a loop the visit shown is named.
-    assert by_name["inside a loop"]["t1"]["sources"] == {
-        "loop.txt": "as 'work' left it (visit 2 of 2)", "n": "as 'work' left it (visit 2 of 2)"}
+    # What a loop left is named by its visit.
+    assert by_name["after a loop"]["t1"]["sources"]["loop.txt"] == "as 'work' left it (visit 2 of 2)"
     # A file the item does not have is said to be absent, and is not in ``inp``.
     absent = by_name["after a fork's join, with a file only odd items have"]
     assert absent["t1"]["absent"] == [] and "odd.txt" in absent["t1"]["inputs"]["files"]
@@ -212,10 +213,142 @@ def test_a_place_after_a_gate_the_parents_run_says_nothing_of_is_unknown(tmp_pat
     graph = Graph.from_state(state["graph"])
     body = graph.data_body("data")
     ids = set(parent["graph"]["nodes"])
-    # The new step, and the step its output was handed to (its node reads one more file).
-    assert step_run.changed(parent, state, graph, body) == ({"echo", "polish"}, set())
+    # The new step, the step its output was handed to (its node reads one more file),
+    # and the op after it, which may open any file.
+    assert step_run.changed(parent, state, graph, body) == ({"echo", "mid", "polish"}, set())
     went, why = step_run.way(parent, graph, ids, body, "echo", tmp_path, {"route"})
     assert went == "unknown" and "the gate 'route' before this place is new or changed" in why
     found = step_run.inputs_at(graph, ids, body, "echo", tmp_path, bad={"route"},
                                parent_state=parent)
     assert set(found) == {"unknown"}
+
+
+def _line(tools: bool) -> dict[str, Any]:
+    """A straight line as a parent state: ``e`` writes f.txt, ``r`` rewrites it in
+    place, ``m`` (an op) does nothing, ``d`` reads f.txt and writes g.txt, ``u`` (an op
+    that declares no read) writes u.txt, ``last`` reads both."""
+    from refactory_dsh import nn
+
+    policy = {} if tools else {"tool_policy": "none"}
+    g = nn.Graph()
+    g.add(nn.Node("data", "data", subgraph_entry="e", subgraph_exit="last",
+                  task_ref="search_combo_task", writes=("current_item.json",),
+                  produces=("item_scores",)))
+    g.add(nn.Node("e", "agent", prompt_template="E", writes=("f.txt",), **policy))
+    g.add(nn.Node("r", "agent", prompt_template="R", system_prompt_template="You r.",
+                  reads=("f.txt",), writes=("f.txt",), **policy))
+    g.add(nn.Node("m", "op", call="step_places_ops:left"))
+    g.add(nn.Node("d", "agent", prompt_template="D", reads=("f.txt",), writes=("g.txt",),
+                  **policy))
+    g.add(nn.Node("u", "op", call="step_places_ops:mid", writes=("u.txt",)))
+    g.add(nn.Node("last", "agent", prompt_template="L", reads=("g.txt", "u.txt"),
+                  writes=("answer.txt",), **policy))
+    for source, target in (("e", "r"), ("r", "m"), ("m", "d"), ("d", "u"), ("u", "last")):
+        g.connect(source, target)
+    return {"graph": g.to_state(), "knobs": {}}
+
+
+def _unknown(parent: dict[str, Any], state: dict[str, Any], step: str, name: str,
+             folder: Path) -> str:
+    """Why ``name`` is unknown at ``step``'s place, or "" when the parent's run says it."""
+    from refactory_dsh.nn.graph import Graph
+
+    graph = Graph.from_state(state["graph"])
+    body = graph.data_body("data")
+    bad, gone = step_run.changed(parent, state, graph, body)
+    try:
+        step_run.state_at(graph, set(parent["graph"]["nodes"]), body, step, folder, name,
+                          bad=bad, gone=gone)
+    except step_run.Unknown as exc:
+        return str(exc)
+    return ""
+
+
+def _ran(folder: Path, *steps: str) -> Path:
+    from refactory_dsh.items import STEP_SNAPSHOTS
+
+    for step in steps:
+        for side in ("before", "after"):
+            (folder / STEP_SNAPSHOTS / step / side).mkdir(parents=True, exist_ok=True)
+    return folder
+
+
+def _insert(state: dict[str, Any], after: str, sees: str, to: str, name: str = "new") -> dict[str, Any]:
+    from refactory_dsh.nn import edits as nn_edits
+
+    return nn_edits.apply({"op": "insert", "after": after, "kind": "code", "id": name,
+                           "sees": [sees], "to": to, "produces": [name],
+                           "text": "def main(inp):\n    return {'facts': {'%s': 1}}\n" % name},
+                          state)
+
+
+def test_what_a_removed_step_made_reaches_the_steps_that_came_after_it(tmp_path):
+    """``r`` rewrote f.txt and is removed: ``d``, which read f.txt after it, now reads
+    another f.txt, so what ``d`` makes is unknown. Right after ``e``, which also makes
+    f.txt, the file is what ``e`` left."""
+    from refactory_dsh.nn import edits as nn_edits
+
+    parent = _line(tools=False)
+    folder = _ran(tmp_path / "t1_0", "e", "r", "m", "d", "u", "last")
+    removed = nn_edits.apply({"op": "remove", "step": "r"}, parent)
+    after_d = _insert(removed, "d", "g.txt", "last")
+    assert "is made by 'd'" in _unknown(parent, after_d, "new", "g.txt", folder)
+    after_e = _insert(removed, "e", "f.txt", "d")
+    assert _unknown(parent, after_e, "new", "f.txt", folder) == ""
+    # After ``d``, f.txt is what ``e`` left, never what ``d`` found in the parent's run
+    # (the removed step's).
+    from refactory_dsh.nn.graph import Graph
+
+    for side, text in (("e/after", "by e"), ("d/before", "by r")):
+        (folder / ".refactory/step_snapshots" / side / "f.txt").write_text(text)
+    state = _insert(removed, "d", "f.txt", "last")
+    graph = Graph.from_state(state["graph"])
+    body = graph.data_body("data")
+    bad, gone = step_run.changed(parent, state, graph, body)
+    assert gone == {"f.txt"}
+    _, path, where = step_run.state_at(graph, set(parent["graph"]["nodes"]), body, "new", folder,
+                                       "f.txt", bad=bad, gone=gone)
+    assert (Path(path).read_text(), where) == ("by e", "as 'e' left it")
+    # With nothing removed, the same place after ``d`` is known.
+    assert _unknown(parent, _insert(parent, "d", "g.txt", "last"), "new", "g.txt", folder) == ""
+
+
+def test_an_op_may_read_what_it_does_not_declare(tmp_path):
+    """``u`` is an op that declares no read, and an op may open any file of the item:
+    when a step before it changed, what ``u`` makes is unknown. A code step is given
+    only what it declares, so its declarations are trusted."""
+    parent = _line(tools=False)
+    folder = _ran(tmp_path / "t1_0", "e", "r", "m", "d", "u", "last")
+    changed = json.loads(json.dumps(parent))
+    changed["graph"]["nodes"]["r"]["system_prompt_template"] = "You r. LOUD"
+    after_u = _insert(changed, "u", "u.txt", "last")
+    assert "is made by 'u'" in _unknown(parent, after_u, "new", "u.txt", folder)
+    assert _unknown(parent, _insert(parent, "u", "u.txt", "last"), "new", "u.txt", folder) == ""
+    # A code step between the changed step and the place reads only what it declares.
+    from refactory_dsh.nn.graph import Graph
+
+    with_code = _insert(_insert(changed, "e", "f.txt", "r", name="first"), "u", "u.txt", "last")
+    graph = Graph.from_state(with_code["graph"])
+    assert step_run._needs(graph.nodes["first"], {}) == {"f.txt"}
+    assert step_run._needs(graph.nodes["u"], {}) is None
+    assert step_run._needs(graph.nodes["m"], {}) is None
+
+
+@pytest.mark.parametrize("tools", [True, False])
+def test_one_step_added_in_a_straight_line_is_shown_what_the_step_before_it_left(tmp_path, tools):
+    """The common case: one step added between two agents, with tools or without, and
+    nothing else changed. What the step before it left is known."""
+    parent = _line(tools=tools)
+    folder = _ran(tmp_path / "t1_0", "e", "r", "m", "d", "u", "last")
+    (folder / ".refactory/step_snapshots/d/after/g.txt").write_text("d saw r")
+    state = _insert(parent, "d", "g.txt", "last")
+    assert _unknown(parent, state, "new", "g.txt", folder) == ""
+    from refactory_dsh.nn.graph import Graph
+
+    graph = Graph.from_state(state["graph"])
+    body = graph.data_body("data")
+    bad, gone = step_run.changed(parent, state, graph, body)
+    assert not bad & {"e", "r", "m", "d"} and gone == set()
+    present, path, where = step_run.state_at(graph, set(parent["graph"]["nodes"]), body, "new",
+                                             folder, "g.txt", bad=bad, gone=gone)
+    assert present and Path(path).read_text() == "d saw r" and where == "as 'd' left it"
