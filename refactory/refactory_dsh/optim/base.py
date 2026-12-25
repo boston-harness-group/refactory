@@ -733,7 +733,36 @@ class Optimizer:
         has that edit checked here the same way (``check_hints``): when it would be
         refused too, the refusal says so instead of naming it. That check skips the code
         dry run (``dry_run_code``), a process per request, and the hint says so.
+
+        Every edit applied here is a proposal's, never an original-mode build
+        (`core_ops.proposal_scope`): this is the one place that says so, for the loop,
+        the request's facts, ``refactory graph-op``, the search strategies, a resumed
+        run and the agentic session alike.
         """
+        from refactory_dsh.nn.core_ops._common import proposal_scope
+
+        with proposal_scope(parent.state, proposal.steps):
+            return self._attempt(
+                proposal, parent, invariants, resolve_calls, frozen, seen,
+                seed_state=seed_state, protected=protected, graders=graders,
+                record=record, check_hints=check_hints, dry_run_code=dry_run_code)
+
+    def _attempt(
+        self,
+        proposal: Proposal,
+        parent: Candidate,
+        invariants: tuple[Invariant, ...],
+        resolve_calls: bool,
+        frozen: Sequence[str] | None = None,
+        seen: Sequence[str] | None = None,
+        seed_state: dict[str, Any] | None = None,
+        protected: Sequence[str] = (),
+        graders: Sequence[str] = (),
+        record: bool = True,
+        check_hints: bool = True,
+        dry_run_code: bool = True,
+    ) -> Candidate | list[str]:
+        """`attempt`, inside its proposal scope."""
         steps = proposal.steps
 
         def hinted(reason: str, before: Sequence[dict[str, Any]] = ()) -> str:

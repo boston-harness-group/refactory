@@ -5,7 +5,7 @@ from typing import Any, Mapping
 
 from refactory_dsh.nn.graph import Graph, Node
 
-from ._common import MAP_ELEMENT_PROMPT, MAP_ELEMENT_TOOLS_PROMPT, MAP_MAX, NEUTRAL_COMBINE, NEUTRAL_ELEMENT, _Refused, _default_wired, _edits
+from ._common import MAP_ELEMENT_PROMPT, MAP_ELEMENT_TOOLS_PROMPT, MAP_MAX, NEUTRAL_COMBINE, NEUTRAL_ELEMENT, _IN_PROPOSAL, _Refused, _default_wired, _edits
 from .state import _available, _consumed, _fresh, _outputs, _sole_out
 from .visibility import _heading, _readable, _seen, _strip_unseen, _with_sections
 from .build import _Steps, _add_chain, _add_detached, _anchor_instructions, _drop_orphans, _respec, _simulate, _spec, _step_nodes
@@ -100,7 +100,8 @@ def _expand_map(edit: dict, state: dict) -> list[dict]:
                                   notes=f"Hands {base}'s elements the files they see."))
         facts.append(gather)
     text = _with_sections(_strip_unseen(edit.get("text") or NEUTRAL_ELEMENT,
-                                        set(facts) | set(state.get("knobs") or {})), facts)
+                                        set(facts) | set(state.get("knobs") or {}),
+                                        proposal=_IN_PROPOSAL.get(), step_id=base), facts)
     task = f"{base}__task"
     copies = [_fresh(graph, f"{base}_{index}", taken) for index in range(1, cap + 1)]
     taken += copies

@@ -496,12 +496,56 @@ def proposal_refusal(proposal: Proposal, *, permitted: Sequence[str] | None = No
         if permitted is not None and step.get("op") not in permitted:
             return [_at("E-policy: operation is outside this run's permitted edits",
                         index, steps)]
+        private = _underscore_keys(step)
+        if private:
+            return [_at(f"E-op: {', '.join(map(repr, private))} is a field the edit layer "
+                        "keeps for itself (a name that starts with an underscore), never in "
+                        "a proposal; leave it out", index, steps)]
+        if _says_not_given(step):
+            from refactory_dsh.nn.core_ops._common import NOT_GIVEN
+
+            return [_at(f"E-op: the edit's text holds {NOT_GIVEN!r}, which is what the "
+                        "platform writes where a prompt names an input its step is not "
+                        "given; say what the step should do with what it is given",
+                        index, steps)]
         internal = _internal_node_fields(step)
         if internal:
             return [_at(f"E-node: {', '.join(map(repr, internal))} is set by the edit layer "
                         "(when an operator gives a code step's outputs new names), never in a "
                         "proposal; leave it out of the node", index, steps)]
     return []
+
+
+def _underscore_keys(step: Any, *, top: bool = True) -> list[str]:
+    """The keys of ``step`` that start with an underscore, in the edit itself and in every
+    step object it carries: the edit layer's own marks (a copy's source, a default text),
+    which decide how an edit is checked and so are never a proposal's to set. A knob's
+    value (``set_knob``'s 'value') is data, not an edit, and is not looked into."""
+    found: set[str] = set()
+    if isinstance(step, dict):
+        for key, value in step.items():
+            if isinstance(key, str) and key.startswith("_"):
+                found.add(key)
+            elif not (top and key == "value"):
+                found.update(_underscore_keys(value, top=False))
+    elif isinstance(step, (list, tuple)):
+        for value in step:
+            found.update(_underscore_keys(value, top=False))
+    return sorted(found)
+
+
+def _says_not_given(value: Any) -> bool:
+    """Whether any text an edit carries (a prompt, a knob's value, a patch) holds the
+    platform's own placeholder for an input a step is not given."""
+    from refactory_dsh.nn.core_ops._common import NOT_GIVEN
+
+    if isinstance(value, str):
+        return NOT_GIVEN in value
+    if isinstance(value, dict):
+        return any(_says_not_given(item) for item in value.values())
+    if isinstance(value, (list, tuple)):
+        return any(_says_not_given(item) for item in value)
+    return False
 
 
 def _internal_node_fields(step: dict[str, Any]) -> list[str]:

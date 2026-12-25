@@ -98,6 +98,14 @@ def _task_knob(node: Node) -> str | None:
 
 
 
+def _system_of(node: Node, state: Mapping[str, Any]) -> str:
+    """An agent's system prompt as it reads now (its knob's value when it is one)."""
+    try:
+        return str(node.bound("system_prompt_template", _knob_values(state)) or "")
+    except Exception:  # noqa: BLE001
+        return str(getattr(node, "system_prompt_template", "") or "")
+
+
 def _text_of(node: Node, state: Mapping[str, Any]) -> str:
     """What a step does, as text: an agent's task prompt, a code step's code."""
     values = _knob_values(state)

@@ -634,9 +634,13 @@ def test_merge_refuses_when_another_step_reads_what_the_first_makes():
 def test_rewire_replaces_the_collect_step_it_made_before():
     """A second rewire of a step that already has its collect step replaces that step: one
     collect step, reading only what the step now sees."""
-    applier, once = _ok("fuzz_dataflow", {"op": "rewire", "step": "summarise", "sees": ["clean"]})
+    # Its prompt names its inputs inside a sentence, so each rewire that takes one away
+    # gives it its own text (a proposal may not leave the sentence without its slot).
+    applier, once = _ok("fuzz_dataflow", {"op": "rewire", "step": "summarise", "sees": ["clean"],
+                                          "text": "Summarise what was cleaned."})
     assert _graph(once).nodes["summarise_inputs"].reads == ("clean.txt",)
-    _applier, twice = _ok("fuzz_dataflow", {"op": "rewire", "step": "summarise", "sees": ["load"]},
+    _applier, twice = _ok("fuzz_dataflow", {"op": "rewire", "step": "summarise", "sees": ["load"],
+                                            "text": "Summarise what was loaded."},
                           once.state)
     graph = _graph(twice)
     assert [n for n in graph.nodes if n.startswith("summarise_inputs")] == ["summarise_inputs"]
@@ -806,7 +810,7 @@ MUTATIONS = [
      [{"op": "insert", "after": "draft", "kind": "agent", "text": "Weak points."},
       {"op": "remove", "step": "draft_next"}],
      lambda c: "{{draft_next}}" not in _knob(c, "review_task")),
-    ("_strip_unseen", lambda text, keep: text, "fuzz_draft_review",
+    ("_strip_unseen", lambda text, keep, **_how: text, "fuzz_draft_review",
      {"op": "rewire", "step": "review", "sees": ["task"]},
      lambda c: "{{draft}}" not in _knob(c, "review_task")),
     ("_respec", lambda *a, **k: [], "fuzz_fork_join",
