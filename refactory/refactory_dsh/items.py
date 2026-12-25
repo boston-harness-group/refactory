@@ -1052,15 +1052,28 @@ def unfilled_slots(template: str, values: Mapping[str, Any],
 
 
 def require_filled_slots(run_dir: Path, steps: Iterable[str],
-                         fillers: Mapping[str, str]) -> None:
+                         fillers: Mapping[str, str], gates: Iterable[str] = ()) -> None:
     """Make the run in ``run_dir`` refuse an unfilled slot in the prompt of each of
-    ``steps`` (`STRICT_SLOTS`); nothing is written when there are none."""
-    named = sorted(set(steps))
-    if not named:
+    ``steps``, and a judge's answer that names no verdict for each of ``gates``
+    (`STRICT_SLOTS`, `strict_gate`); nothing is written when there are none."""
+    named, judged = sorted(set(steps)), sorted(set(gates))
+    if not named and not judged:
         return
     path = Path(run_dir) / STRICT_SLOTS
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps({"steps": named, "fillers": dict(fillers)}))
+    path.write_text(json.dumps({"steps": named, "fillers": dict(fillers), "gates": judged}))
+
+
+def strict_gate(workdir: Path, gate: str) -> bool:
+    """Whether the run holds ``gate`` to a verdict its judge names: a structure step's
+    trial, for a gate the proposal added (`require_filled_slots`). There a judge's answer
+    that names none, also when asked again, fails the gate; any other run takes the
+    gate's declared way on (`node_retry.settle_verdict`)."""
+    try:
+        found = json.loads((Path(run_roots(workdir)[0]) / STRICT_SLOTS).read_text())
+    except (OSError, ValueError):
+        return False
+    return isinstance(found, dict) and gate in (found.get("gates") or ())
 
 
 def unfilled_slots_refusal(workdir: Path, step: str, slots: Iterable[str]) -> str | None:

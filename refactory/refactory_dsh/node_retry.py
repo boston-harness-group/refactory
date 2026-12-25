@@ -874,11 +874,13 @@ def settle_verdict(workdir: Path, node: str, name: str, verdict: dict[str, Any],
     (`snippet.REASKED_NOTE`), above the answer, which stays the reason (``reasked``).
     When that names none either (or the call fails), the gate's declared way on is taken
     when it has one -- its ``proceed``, as when its loop cannot settle -- and the note says
-    so (`snippet.UNREADABLE_NOTE`, ``unreadable``); else the file is left as it is and the
+    so (`snippet.UNREADABLE_NOTE`, ``unreadable``); else, and on a structure step's trial
+    for a gate the proposal added (`items.strict_gate`), the file is left as it is and the
     gate fails as it did (``failed``). Never silent: each case but ``named`` is recorded as
     a `VERDICT_REASK_EVENT` event, and the re-ask as one of the item's model calls."""
     from refactory_dsh import snippet
     from refactory_dsh.agent_delivery import _path
+    from refactory_dsh.items import strict_gate
     from refactory_dsh.live import emit
 
     target = _path(workdir, name)
@@ -928,7 +930,7 @@ def settle_verdict(workdir: Path, node: str, name: str, verdict: dict[str, Any],
     if label is not None:
         note = snippet.REASKED_NOTE.format(node=node, label=label)
         outcome = "reasked"
-    elif verdict.get("unreadable"):
+    elif verdict.get("unreadable") and not strict_gate(workdir, gate):
         label = str(verdict["unreadable"])
         note = snippet.UNREADABLE_NOTE.format(node=node, why=why, gate=gate, label=label)
         outcome = "unreadable"

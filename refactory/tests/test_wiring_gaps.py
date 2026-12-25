@@ -88,3 +88,35 @@ def test_the_step_a_gate_judged_is_found_behind_its_judge():
     assert reason_receivers(graph, "polish_check", loop_edges(graph)) == {"reloop": "polish"}
     alone = nn_edits._graph(_edited(LOOP))
     assert reason_receivers(alone, "polish_check", loop_edges(alone)) == {}
+
+
+# ── a judge that names no verdict, on the trial of the gate it came with ──
+
+JUDGED = {"op": "loop", "step": "solve", "judge": "agent", "text": "Is it right?"}
+CODE_JUDGED = {"op": "loop", "step": "solve", "judge": "code",
+               "text": "def main(inp):\n    return {'verdict': 'proceed', 'reason': 'fine'}\n"}
+
+
+@pytest.mark.parametrize("runtime", RUNTIMES)
+def test_a_judge_that_names_no_verdict_fails_the_trial_and_is_repaired(
+        tmp_path, monkeypatch, runtime):
+    """[walker] / [spine] The added loop's judge answers neither ``proceed`` nor
+    ``reloop``, also when asked again. On the trial its gate fails with the gate's own
+    error instead of going on; the proposal is sent back once with it, and the repaired
+    one (a code judge) is tried again and kept."""
+    model = RepairingModel([_proposal(JUDGED)], [CODE_JUDGED])
+    loop = _trial(tmp_path, monkeypatch, runtime, model, {"Is it right?": ["maybe so"]})
+    refusal = next(r.reasons[0] for r in loop.rejections if r.reasons[0].startswith("E-smoke: "))
+    assert "verdict gate 'solve_check'" in refusal and "is one of its answers" in refusal, refusal
+    _sent_back_once_and_kept(loop, model, refusal.removeprefix("E-smoke: "))
+
+
+@pytest.mark.parametrize("runtime", RUNTIMES)
+def test_outside_a_trial_a_judge_that_names_no_verdict_takes_the_gates_way_on(tmp_path, runtime):
+    from test_strict_wiring import _run, _sent
+
+    plan = {"Is it right?": ["maybe so"], "Item ": ["OK:t1"], "Polish ": ["OK:t1 polished"]}
+    dsh, item, error = _run(runtime, _edited(JUDGED), tmp_path, plan)
+    assert error is None, error
+    assert len(_sent(dsh, "Item ")) == 1 and len(_sent(dsh, "Polish ")) == 1
+    assert (item / "answer.txt").read_text().strip() == "OK:t1 polished"

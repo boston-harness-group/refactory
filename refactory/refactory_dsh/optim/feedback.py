@@ -691,6 +691,15 @@ def touched_steps(parent_state: Mapping[str, Any] | None,
     return steps, fillers
 
 
+def added_gates(parent_state: Mapping[str, Any] | None,
+                child_state: Mapping[str, Any] | None) -> list[str]:
+    """The gates a proposal added: those of the child's graph the parent's has not."""
+    before = ((parent_state or {}).get("graph") or {}).get("nodes") or {}
+    after = ((child_state or {}).get("graph") or {}).get("nodes") or {}
+    return sorted(name for name, node in after.items() if name not in before
+                  and isinstance(node, Mapping) and node.get("kind") == "gate")
+
+
 def _final_output(record: Mapping[str, Any]) -> str | None:
     """The last recorded step output of an item, whitespace-normalised; ``None`` when
     the item recorded none."""

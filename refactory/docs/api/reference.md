@@ -1461,12 +1461,13 @@ The per-item half of a data node, from the command line.
 | function | `record_lock` | `(path: 'Path') -> 'Iterator[None]'` |
 | function | `record_visit` | `(workdir: 'Path', visit: 'dict[str, Any]', reloop: 'Mapping[str, Any] \| None' = None) -> 'None'` |
 | function | `refused_at_cap` | `(earlier: 'Sequence[Mapping[str, Any]]', visit: 'Mapping[str, Any]', reloop: 'Mapping[str, Any] \| None') -> 'bool'` |
-| function | `require_filled_slots` | `(run_dir: 'Path', steps: 'Iterable[str]', fillers: 'Mapping[str, str]') -> 'None'` |
+| function | `require_filled_slots` | `(run_dir: 'Path', steps: 'Iterable[str]', fillers: 'Mapping[str, str]', gates: 'Iterable[str]' = ()) -> 'None'` |
 | function | `run_roots` | `(workdir: 'Path') -> 'list[str]'` |
 | function | `sanitize_item_id` | `(item_id: 'str') -> 'str'` |
 | function | `score_component_tasks` | `(node: "'Node'", pass_dir: "'Path'", item: 'dict[str, Any]') -> 'dict[str, Any]'` |
 | function | `snapshot_step` | `(workdir: 'Path', step: 'str', names: 'Iterable[str]', side: 'str', facts: 'Mapping[str, Any] \| None' = None) -> 'None'` |
 | function | `source_override` | `(workdir: 'Path', node_id: 'str') -> 'dict[str, Any]'` |
+| function | `strict_gate` | `(workdir: 'Path', gate: 'str') -> 'bool'` |
 | function | `unfilled_slots` | `(template: 'str', values: 'Mapping[str, Any]', refilled: 'Iterable[str]' = ()) -> 'list[str]'` |
 | function | `unfilled_slots_refusal` | `(workdir: 'Path', step: 'str', slots: 'Iterable[str]') -> 'str \| None'` |
 | function | `update_record_file` | `(path: 'Path', change: 'Callable[[Any], Any]', empty: 'Callable[[], Any]') -> 'Any'` |
@@ -1515,6 +1516,7 @@ The per-item half of a data node, from the command line.
 - **`score_component_tasks`** — Score one item with each component task from the fused node's provenance.
 - **`snapshot_step`** — Copy the files and directories ``names`` of ``workdir`` into ``step``'s
 - **`source_override`** — What this run says the data node should read, or an empty answer.
+- **`strict_gate`** — Whether the run holds ``gate`` to a verdict its judge names: a structure step's
 - **`unfilled_slots`** — The slots of ``template`` that ``values`` (the knobs and facts a step is filled
 - **`unfilled_slots_refusal`** — Why ``step`` cannot run with the ``slots`` of its prompt unfilled, when the run
 - **`update_record_file`** — Read, change and rewrite the JSON record file ``path`` under an exclusive lock
