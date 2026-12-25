@@ -30,8 +30,8 @@ from refactory_dsh import playbook_render
 from refactory_dsh.changed_functions import changed_functions, git_stdout, parse_diff
 from refactory_dsh.playbook_anchors import parse_anchor, read_source, resolve, slugs
 from refactory_dsh.playbook_items import (
-    BANK_DIR, EVIDENCE_COMMIT, EVIDENCE_DOC, EVIDENCE_PR, ID_PATTERN, SKILLS_DIR, Lesson,
-    evidence_kind, l1_sources, lesson_path, load_bank, parse_lesson,
+    BANK_DIR, EVIDENCE_COMMIT, EVIDENCE_DOC, EVIDENCE_PR, ID_PATTERN, PR_TITLE, Lesson,
+    evidence_kind, frontmatter, l1_sources, lesson_path, load_bank, parse_lesson, skill_files,
 )
 
 #: The root guide's size bound: the size it had when the playbook began. Curate, do not grow.
@@ -74,9 +74,12 @@ def evidence_resolves(root: Path, entry: str, *, rev: str | None = None) -> bool
     kind = evidence_kind(entry)
     if kind == "pr":
         number = EVIDENCE_PR.match(entry).group("number")
+        # --grep searches the whole message, and a body may cite another PR as "(#N)":
+        # only a title ending in "(#N)" is that PR's merge.
         found = git_stdout(Path(root), "log", "--first-parent", "-F", "--grep", f"(#{number})",
-                           "--format=%H", at)
-        return bool((found or "").strip())
+                           "--format=%s", at) or ""
+        return any((match := PR_TITLE.search(subject)) and match.group("number") == number
+                   for subject in found.splitlines())
     if kind == "commit":
         sha = EVIDENCE_COMMIT.match(entry).group("sha")
         typed = git_stdout(Path(root), "cat-file", "-t", sha)
@@ -119,20 +122,6 @@ def _strip_fences(text: str) -> str:
     return _FENCE.sub("", text)
 
 
-def _frontmatter(text: str) -> dict[str, str] | None:
-    lines = text.splitlines()
-    if not lines or lines[0].strip() != "---":
-        return None
-    fields: dict[str, str] = {}
-    for line in lines[1:]:
-        if line.strip() == "---":
-            return fields
-        if ":" in line and not line.startswith((" ", "\t")):
-            key, value = line.split(":", 1)
-            fields[key.strip()] = value.strip().strip('"').strip("'")
-    return None
-
-
 def _check_links(root: Path, rel: str, text: str) -> list[str]:
     problems = []
     body = _strip_fences(text)
@@ -159,7 +148,7 @@ def _check_links(root: Path, rel: str, text: str) -> list[str]:
 
 def _check_skill(root: Path, rel: str, text: str) -> list[str]:
     folder = rel.split("/")[-2]
-    meta = _frontmatter(text)
+    meta = frontmatter(text)
     if meta is None:
         return [f"{rel}: a skill starts with a '---' frontmatter holding name and description"]
     problems = []
@@ -174,13 +163,6 @@ def _check_skill(root: Path, rel: str, text: str) -> list[str]:
     elif len(description) > 1024:
         problems.append(f"{rel}: description is longer than 1024 characters")
     return problems
-
-
-def _skills(root: Path) -> list[str]:
-    folder = root / SKILLS_DIR
-    if not folder.is_dir():
-        return []
-    return sorted(f"{SKILLS_DIR}/{path.parent.name}/SKILL.md" for path in folder.glob("*/SKILL.md"))
 
 
 def _legacy_block(text: str) -> str | None:
@@ -207,7 +189,7 @@ def check_layers(root: Path) -> tuple[list[str], int]:
         files.append("AGENTS.md")
     sources = l1_sources(root)
     files += sources
-    skills = _skills(root)
+    skills = skill_files(root)
     files += skills
     for rel in files:
         text = (root / rel).read_text(encoding="utf-8", errors="replace")

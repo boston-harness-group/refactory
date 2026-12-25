@@ -51,6 +51,8 @@ EVIDENCE_PR = re.compile(r"^PR #(?P<number>[1-9][0-9]*)$")
 EVIDENCE_COMMIT = re.compile(r"^commit (?P<sha>[0-9a-f]{7,40})$")
 EVIDENCE_DOC = re.compile(rf"^(?P<path>{_PATH}\.md)#(?P<slug>[A-Za-z0-9_-]+)$")
 EVIDENCE_URL = re.compile(r"^https://\S+$")
+#: A merged PR's commit title on the squash-merged main: it ends ``(#N)``.
+PR_TITLE = re.compile(r"\(#(?P<number>\d+)\)\s*$")
 #: A sentence boundary inside a claim: end punctuation followed by more text.
 _SENTENCE_BREAK = re.compile(r"[.!?]\s+\S")
 
@@ -291,3 +293,26 @@ def l1_sources(root: Path) -> list[str]:
         if path.endswith("/AGENTS.md") and (Path(root) / path).is_file():
             found.add(path)
     return sorted(found)
+
+
+def skill_files(root: Path) -> list[str]:
+    """The skills (L2): ``.agents/skills/<name>/SKILL.md``, repository-relative, sorted."""
+    folder = Path(root) / SKILLS_DIR
+    if not folder.is_dir():
+        return []
+    return sorted(f"{SKILLS_DIR}/{path.parent.name}/SKILL.md" for path in folder.glob("*/SKILL.md"))
+
+
+def frontmatter(text: str) -> dict[str, str] | None:
+    """A skill's ``---`` frontmatter as ``{key: value}``; None when it has none."""
+    lines = text.splitlines()
+    if not lines or lines[0].strip() != "---":
+        return None
+    fields: dict[str, str] = {}
+    for line in lines[1:]:
+        if line.strip() == "---":
+            return fields
+        if ":" in line and not line.startswith((" ", "\t")):
+            key, value = line.split(":", 1)
+            fields[key.strip()] = value.strip().strip('"').strip("'")
+    return None

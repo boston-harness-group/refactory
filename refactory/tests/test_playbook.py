@@ -254,6 +254,15 @@ def test_verify_fails_bad_evidence(tmp_path):
     assert verify(repo).failures == []
 
 
+def test_verify_pr_evidence_needs_its_title(tmp_path):
+    repo, first = make_repo(tmp_path)
+    commit(repo, "Tidy the guide (#3)\n\nFollows the still open PR (#7).")
+    put_lesson(repo, last_verified_sha=first, evidence=["PR #7"])
+    assert any("PR #7" in line for line in verify(repo).failures), "a body mention is not a merge"
+    put_lesson(repo, last_verified_sha=first, evidence=["PR #3"])
+    assert verify(repo).failures == []
+
+
 def test_verify_reports_stale_item(tmp_path, capsys):
     repo, first = make_repo(tmp_path)
     write(repo, "pkg/core.py", CORE.replace("            return 1\n        finally",
@@ -398,6 +407,35 @@ def test_query_folder_target(tmp_path, capsys):
     assert query(repo, ["web"]).hits == []
     code, out = run_cli(capsys, "playbook", "query", "pkg", "--root", str(repo))
     assert code == 0 and "Lessons (2 of 2 that apply)" in out
+
+
+def test_query_folder_lists_guides_under_it(tmp_path):
+    repo, _ = make_repo(tmp_path)
+    write(repo, "pkg/sub/AGENTS.md", "# sub\n")
+    write(repo, "pkg/sub/mod.py", "X = 1\n")
+    assert query(repo, ["pkg"]).l1 == ["pkg/AGENTS.md", "pkg/sub/AGENTS.md"]
+    assert query(repo, ["pkg/sub"]).l1 == ["pkg/AGENTS.md", "pkg/sub/AGENTS.md"]
+    assert query(repo, ["web"]).l1 == []
+
+
+def test_query_lists_skills(tmp_path):
+    repo, _ = make_repo(tmp_path)
+    assert query(repo, ["pkg/core.py"]).skills == []
+    assert "Procedures" not in format_result(query(repo, ["pkg/core.py"]))
+    write(repo, ".agents/skills/run-tests/SKILL.md",
+          "---\nname: run-tests\ndescription: Run the tests a change touches.\n---\n\n# Run\n")
+    result = query(repo, ["web/app.ts"])
+    assert result.skills == [(".agents/skills/run-tests/SKILL.md", "Run the tests a change touches.")]
+    assert ".agents/skills/run-tests/SKILL.md: Run the tests a change touches." in format_result(result)
+
+
+def test_query_changed_refuses_a_path_as_base(tmp_path, capsys):
+    repo, _ = make_repo(tmp_path)
+    assert cli.main(["playbook", "query", "--changed", "pkg/core.py", "--root", str(repo)]) == 2
+    assert "is not a commit here" in capsys.readouterr().err
+    git(repo, "branch", "-q", "base", "HEAD~1")
+    code, out = run_cli(capsys, "playbook", "query", "web/app.ts", "--changed", "base", "--root", str(repo))
+    assert code == 0 and "pkg/AGENTS.md" in out, "the paths changed since base are queried too"
 
 
 def test_query_scope_phase_limit(tmp_path):

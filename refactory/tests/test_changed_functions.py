@@ -246,3 +246,12 @@ def test_changes_merged_in_from_the_base_are_not_the_runs(tmp_path):
     compute_and_write(diff, repo, workdir, base)
     own = {e["function"] for e in json.loads((workdir / "changed-functions.json").read_text())}
     assert own == {"b.py::fb", "c.ts:20-20"}
+
+
+def test_parse_diff_dash_lines_inside_a_hunk():
+    """Inside a hunk a removed ``---`` and an added ``++x`` are changed lines, not headers."""
+    diff = ("diff --git a/doc.md b/doc.md\n--- a/doc.md\n+++ b/doc.md\n@@ -1,4 +1,4 @@\n"
+            " title\n----\n+++x\n a\n b\n\\ No newline at end of file\n"
+            "diff --git a/two.md b/two.md\n--- a/two.md\n+++ b/two.md\n@@ -3 +3 @@\n-old\n+new\n")
+    assert _parse_diff(diff) == {"doc.md": {"added": [2], "removed": [2]},
+                                 "two.md": {"added": [3], "removed": [3]}}

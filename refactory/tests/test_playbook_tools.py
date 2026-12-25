@@ -8,13 +8,14 @@ from __future__ import annotations
 
 import json
 import re
+import subprocess
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
 
-from refactory_dsh import cli, detached_worktree, playbook_eval, playbook_render
+from refactory_dsh import cli, detached_worktree, playbook_eval, playbook_feedback, playbook_render
 from refactory_dsh.playbook_eval import ReplayCase, format_summary, prepare, run_eval, select_cases
 from refactory_dsh.playbook_items import LessonError, parse_lesson
 from refactory_dsh.playbook_propose import NotAMergedPR, propose
@@ -54,6 +55,15 @@ def test_render_paths_match_query(tmp_path):
         source = re.search(r"render from (\S+);", text).group(1)
         for path in samples:
             assert match(glob, path) == (source in query(repo, [path]).l1), (name, path)
+
+
+def test_render_keeps_hand_written_rule(tmp_path):
+    repo, _ = make_repo(tmp_path)
+    hand = write(repo, ".claude/rules/generated-files.md",
+                 "# Generated files: do not edit them by hand\n\nRegenerate them instead.\n")
+    assert playbook_render.check(repo) == []
+    playbook_render.write(repo)
+    assert hand.is_file(), "only this tool's own copies are removed"
 
 
 def test_committed_rules_fresh():
@@ -326,6 +336,58 @@ def test_eval_unavailable_usage(tmp_path):
     assert "1 case(s) replayed with guides newer than their parent" in table
 
 
+def test_eval_restores_test_fixtures(tmp_path):
+    repo, _ = make_repo(tmp_path)
+    write(repo, "pkg/calc.py", "def double(x):\n    return x + x + 1\n")
+    commit(repo, "Add calc (#3)")
+    write(repo, "pkg/calc.py", "def double(x):\n    return x + x\n")
+    write(repo, "refactory/tests/data/expected.txt", "4\n")
+    write(repo, "refactory/tests/test_calc.py",
+          "from pathlib import Path\n\nfrom pkg.calc import double\n\n\n"
+          "def test_double():\n"
+          "    expected = (Path(__file__).parent / 'data' / 'expected.txt').read_text()\n"
+          "    assert double(2) == int(expected)\n")
+    sha = commit(repo, "Fix double (#4)")
+    runner = playbook_eval.pytest_runner(f"{sys.executable} -m pytest -q -p no:cacheprovider -p no:randomly")
+    cases = select_cases(repo, [sha], run_tests=runner)
+    assert [case.test_files for case in cases] == [("refactory/tests/data/expected.txt",
+                                                    "refactory/tests/test_calc.py")]
+
+    def agent(prompt: str, cwd: Path) -> dict:
+        (cwd / "pkg/calc.py").write_text("def double(x):\n    return 2 * x\n")
+        return {}
+
+    report = run_eval(repo, cases, conditions=("none",), seeds=1, agent_fn=agent, run_tests=runner,
+                      backend="stub")
+    assert report["summary"]["none"]["resolve_rate"] == 1.0, "the fixture reaches the oracle"
+
+
+def test_eval_trial_has_no_history_and_survives_errors(tmp_path):
+    repo, _ = make_repo(tmp_path)
+    sha = _touch_forget(repo, "Change forget (#3)")
+    case = _case(repo, sha, "Change forget")
+    seen = []
+
+    def agent(prompt: str, cwd: Path) -> dict:
+        def run(*args: str) -> subprocess.CompletedProcess:
+            return subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True)
+        seen.append((len(run("log", "--all", "--format=%H").stdout.split()),
+                     run("cat-file", "-e", f"{sha}^{{commit}}").returncode == 0,
+                     run("status", "--porcelain").stdout))
+        if len(seen) == 1:
+            raise RuntimeError("provider down")
+        return {}
+
+    report = run_eval(repo, [case], conditions=("none", "all"), seeds=1, agent_fn=agent,
+                      run_tests=lambda checkout, ids: True, backend="stub")
+    assert seen == [(1, False, ""), (1, False, "")], "one commit, no PR, nothing uncommitted"
+    assert [trial["error"] for trial in report["trials"]] == ["RuntimeError: provider down", None]
+    assert report["summary"]["none"]["errors"] == 1
+    assert report["summary"]["none"]["resolve_rate"] is None
+    assert report["summary"]["all"]["resolve_rate"] == 1.0
+    assert "1 trial(s) raised" in format_summary(report)
+
+
 def test_eval_refuses_home_guide(tmp_path, monkeypatch, capsys):
     repo, _ = make_repo(tmp_path)
     home = tmp_path / "dsh-home"
@@ -358,6 +420,27 @@ def test_cli_verify_exit_codes(tmp_path, capsys):
     write(repo, "pkg/core.py", CORE.replace("    def forget(self):", "    def renamed(self):"))
     code, out = run_cli(capsys, "playbook", "--root", str(repo), "verify")
     assert code == 1 and "FAIL lesson forget-in-finally" in out
+
+
+def test_detached_worktree_runs_no_hook(tmp_path):
+    repo, first = make_repo(tmp_path)
+    marker = tmp_path / "hook-ran"
+    hook = repo / ".git" / "hooks" / "post-checkout"
+    hook.parent.mkdir(parents=True, exist_ok=True)
+    hook.write_text(f"#!/bin/sh\ntouch '{marker}'\n")
+    hook.chmod(0o755)
+    with detached_worktree.detached(repo, first) as checkout:
+        assert (checkout / "pkg/core.py").is_file()
+    assert not marker.exists()
+
+
+def test_feedback_kept_in_main_checkout(tmp_path):
+    repo, _ = make_repo(tmp_path)
+    linked = tmp_path / "linked"
+    git(repo, "worktree", "add", "-q", "--detach", str(linked))
+    playbook_feedback.record(linked, "forget-in-finally", helpful=True)
+    assert playbook_feedback.tally(repo) == {"forget-in-finally": {"helpful": 1, "harmful": 0}}
+    assert not (linked / ".factory").exists()
 
 
 def test_detached_worktree_lift(tmp_path, monkeypatch):

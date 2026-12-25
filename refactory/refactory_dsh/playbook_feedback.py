@@ -3,21 +3,33 @@
 A vote is recorded where a person or an agent used a lesson; it lives in a declared
 ``project`` memory (`memory.MemoryStore`, unchanged) under the git-ignored ``.factory/``,
 so it never reaches a pull request by itself. It reaches the bank only as counter
-changes inside `playbook_propose`'s diff, which a person reviews.
+changes inside `playbook_propose`'s diff, which a person reviews. The tally belongs to the
+repository, not to one checkout: a vote cast in a linked worktree (an agent's) is kept in
+the main checkout's ``.factory/``, so it outlives the worktree and `propose` sees it.
 """
 from __future__ import annotations
 
 from pathlib import Path
 
+from refactory_dsh.changed_functions import git_stdout
 from refactory_dsh.memory import MemoryStore
 from refactory_dsh.nn.declarations import Memory
 
 NAMESPACE = "playbook.feedback"
 
 
+def shared_root(root: Path) -> Path:
+    """The main checkout of *root*'s repository (*root* itself when it is the main one)."""
+    common = git_stdout(Path(root), "rev-parse", "--path-format=absolute", "--git-common-dir")
+    common_dir = Path(common.strip()) if (common or "").strip() else None
+    if common_dir is not None and common_dir.name == ".git" and common_dir.parent.is_dir():
+        return common_dir.parent
+    return Path(root)
+
+
 def store(root: Path) -> MemoryStore:
-    """The tally's store: ``<root>/.factory/memory/playbook.feedback.json``."""
-    root = Path(root)
+    """The tally's store: ``<main checkout>/.factory/memory/playbook.feedback.json``."""
+    root = shared_root(root)
     declaration = Memory(NAMESPACE, kind="map", retention="project",
                          description="helpful/harmful votes per playbook lesson, folded by propose")
     return MemoryStore([declaration], run_root=root / ".factory" / "playbook",

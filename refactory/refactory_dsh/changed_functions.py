@@ -31,7 +31,6 @@ _TS_EXTENSIONS = frozenset(('.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs'))
 #: A generated source file says so in its first lines ("Generated … Do not edit"), as
 #: ``gen_discovery`` writes ``generated-help.ts``. Nobody reviews its callers by hand.
 GENERATED_MARK = re.compile(r'\bgenerated\b.*\bdo not edit\b', re.IGNORECASE)
-_GENERATED_MARK = GENERATED_MARK
 _GENERATED_HEAD_LINES = 5
 
 
@@ -74,6 +73,7 @@ def parse_diff(diff_text: str) -> dict[str, dict[str, list[int]]]:
     """
     result: dict[str, dict[str, list[int]]] = {}
     current_file: str | None = None
+    in_hunk = False
     old_line = 0
     new_line = 0
 
@@ -81,6 +81,7 @@ def parse_diff(diff_text: str) -> dict[str, dict[str, list[int]]]:
         header = _DIFF_HEADER.match(line)
         if header:
             current_file = header.group(2)
+            in_hunk = False
             if current_file not in result:
                 result[current_file] = {"added": [], "removed": []}
             continue
@@ -89,15 +90,19 @@ def parse_diff(diff_text: str) -> dict[str, dict[str, list[int]]]:
         if hunk:
             old_line = int(hunk.group(1))
             new_line = int(hunk.group(3))
+            in_hunk = True
             continue
 
-        if current_file is None:
+        # The ``---``/``+++`` file lines come before the first hunk. Inside a hunk a
+        # removed ``---`` (shown ``----``) or an added ``++x`` is a changed line, not a
+        # header, and ``\ No newline at end of file`` is neither side's line.
+        if current_file is None or not in_hunk or line.startswith('\\'):
             continue
 
-        if line.startswith('+') and not line.startswith('+++'):
+        if line.startswith('+'):
             result[current_file]["added"].append(new_line)
             new_line += 1
-        elif line.startswith('-') and not line.startswith('---'):
+        elif line.startswith('-'):
             result[current_file]["removed"].append(old_line)
             old_line += 1
         else:

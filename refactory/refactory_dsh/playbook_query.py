@@ -1,11 +1,12 @@
 """Answer "what should an agent read before changing these paths in this phase?".
 
 Given target or changed paths and an optional task phase, the query returns the area
-guides (L1) whose folder holds a path, and the 3 to 5 active lessons (L3) whose scope
-matches, as plain text any harness can read. Each returned lesson's anchors are
-re-resolved against the working tree (verify on read): one that no longer resolves is
-printed with a warning rather than trusted. Structure (L4) is never stored: with a code
-graph folder the query only points at ``refactory graph``.
+guides (L1) whose folder holds a path (or lies under a folder given), the procedure skills
+(L2) by path, for the agent to read the one that fits its task, and the 3 to 5 active
+lessons (L3) whose scope matches, as plain text any harness can read. Each returned
+lesson's anchors are re-resolved against the working tree (verify on read): one that no
+longer resolves is printed with a warning rather than trusted. Structure (L4) is never
+stored: with a code graph folder the query only points at ``refactory graph``.
 
 Lessons rank as `code_graph.query_graph` ranks nodes: the strongest match first (an exact
 file over a folder glob, a deeper folder over a shallower one), then the reviewed
@@ -20,7 +21,7 @@ from pathlib import Path
 
 from refactory_dsh.changed_functions import git_stdout
 from refactory_dsh.playbook_anchors import resolve
-from refactory_dsh.playbook_items import Lesson, l1_sources, load_bank
+from refactory_dsh.playbook_items import Lesson, frontmatter, l1_sources, load_bank, skill_files
 
 LIMITS = (3, 4, 5)
 _WILD = re.compile(r"[*?\[]")
@@ -96,6 +97,8 @@ class QueryResult:
     graph_hint: str | None
     applicable: int = 0
     problems: list[str] = field(default_factory=list)
+    #: The skills (L2): ``(path, description)``.
+    skills: list[tuple[str, str]] = field(default_factory=list)
 
 
 def _relative(root: Path, path: str) -> str:
@@ -139,9 +142,10 @@ def query(root: Path, paths: list[str], *, phase: str | None = None, limit: int 
     problems: list[str] = []
     if lessons is None:
         lessons, problems = load_bank(root)
-    l1 = [source for source in l1_sources(root) if any(_governs(source, path) for path in targets)]
-    # A folder target is every file under it, so its lessons agree with its area guides.
+    # A folder target is every file under it, so its area guides and its lessons both
+    # come from the same paths.
     covered = sorted({path for target in targets for path in _covered(root, target)})
+    l1 = [source for source in l1_sources(root) if any(_governs(source, path) for path in covered)]
     scored: list[tuple[int, Lesson]] = []
     for lesson in lessons:
         if lesson.status != "active":
@@ -157,11 +161,29 @@ def query(root: Path, paths: list[str], *, phase: str | None = None, limit: int 
                                      for anchor in lesson.anchors))
             for score, lesson in scored[:limit]]
     return QueryResult(l1=l1, hits=hits, graph_hint=_graph_hint(graph) if graph else None,
-                       applicable=len(scored), problems=problems)
+                       applicable=len(scored), problems=problems, skills=_skills(root))
+
+
+def _skills(root: Path) -> list[tuple[str, str]]:
+    found = []
+    for rel in skill_files(root):
+        try:
+            meta = frontmatter((root / rel).read_text(encoding="utf-8")) or {}
+        except (OSError, UnicodeDecodeError):
+            meta = {}
+        found.append((rel, meta.get("description", "")))
+    return found
 
 
 def changed_paths(root: Path, base: str) -> list[str]:
-    """The paths changed since *base*: committed (``base...HEAD``), staged, unstaged and new."""
+    """The paths changed since *base*: committed (``base...HEAD``), staged, unstaged and new.
+
+    Raises ``ValueError`` when *base* is not a commit (a path given after ``--changed`` is
+    read as its BASE), rather than quietly leaving the committed changes out.
+    """
+    if git_stdout(Path(root), "rev-parse", "--verify", "--quiet", f"{base}^{{commit}}") is None:
+        raise ValueError(f"{base!r} is not a commit here: --changed takes a BASE commit, so a "
+                         "path given after it is read as BASE; put the paths first")
     found: set[str] = set()
     for args in (("diff", "--name-only", f"{base}...HEAD"), ("diff", "--name-only", "HEAD"),
                  ("ls-files", "--others", "--exclude-standard")):
@@ -174,6 +196,10 @@ def format_result(result: QueryResult) -> str:
     """The answer as plain text."""
     lines = ["Area guides:"]
     lines += [f"  {source}" for source in result.l1] or ["  (none for these paths)"]
+    if result.skills:
+        lines.append("Procedures (skills; read the one that fits the task):")
+        lines += [f"  {path}" + (f": {description}" if description else "")
+                  for path, description in result.skills]
     if result.hits:
         lines.append(f"Lessons ({len(result.hits)} of {result.applicable} that apply):")
     else:

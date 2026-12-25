@@ -24,17 +24,15 @@ pull request a person writes.
 from __future__ import annotations
 
 import difflib
-import re
 from dataclasses import replace
 from pathlib import Path
 
 from refactory_dsh import detached_worktree, playbook_feedback
 from refactory_dsh.changed_functions import changed_functions, git_stdout, is_test_path, parse_diff
 from refactory_dsh.playbook_anchors import resolve
-from refactory_dsh.playbook_items import BANK_DIR, Lesson, Scope, load_bank
+from refactory_dsh.playbook_items import BANK_DIR, PR_TITLE, Lesson, Scope, load_bank
 from refactory_dsh.playbook_verify import anchor_touched, is_ancestor, stamped_at
 
-_PR_TITLE = re.compile(r"\(#(\d+)\)\s*$")
 MAX_DRAFT_ANCHORS = 5
 
 
@@ -47,7 +45,7 @@ def pr_number(root: Path, sha: str) -> int:
     subject = git_stdout(Path(root), "log", "-1", "--format=%s", sha)
     if subject is None:
         raise NotAMergedPR(f"{sha!r} is not a commit here")
-    match = _PR_TITLE.search(subject.strip())
+    match = PR_TITLE.search(subject.strip())
     if not match:
         raise NotAMergedPR(f"{sha[:12]} is not a merged pull request: its title "
                            f"{subject.strip()!r} carries no (#N)")

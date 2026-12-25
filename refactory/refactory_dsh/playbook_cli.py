@@ -27,7 +27,11 @@ def _query(args: argparse.Namespace, root: Path) -> int:
 
     paths = list(args.paths or [])
     if args.changed is not None:
-        paths += changed_paths(root, args.changed or default_base(root))
+        try:
+            paths += changed_paths(root, args.changed or default_base(root))
+        except ValueError as error:
+            print(f"refactory playbook query: {error}", file=sys.stderr)
+            return 2
     if not paths:
         if args.changed is not None:
             print("No changed paths; give the paths you are about to change.")

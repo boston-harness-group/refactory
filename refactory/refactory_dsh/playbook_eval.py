@@ -2,9 +2,13 @@
 
 Each case is a merged PR whose own new or changed tests fail at its parent (with the
 PR's test files applied) and pass at the PR: those tests are the oracle. Every trial
-starts a fresh detached worktree at the parent, strips every agent guide the parent
-had, overlays one condition from the playbook being measured, asks an agent to do the
-task (the PR's own message), then restores the PR's test files and runs its tests.
+starts from the parent's files alone (`git archive`, in a fresh repository of one
+commit, so no history or ref in the agent's checkout holds the PR it replays), strips
+every agent guide the parent had, overlays one condition from the playbook being
+measured, asks an agent to do the task (the PR's own message), then restores every test
+file the PR changed (fixtures and ``conftest.py`` too) and runs its tests. A trial that
+raises (a provider error, a failed restore) is recorded with its error and left out of
+the resolve rate; the other trials go on.
 
 Conditions: ``none`` (no guide at all), ``l0`` (the root guide), ``l0-l2`` (plus the area
 guides, their rule copies and the skills), ``all`` (plus the lessons, and the query's
@@ -35,18 +39,21 @@ import shlex
 import shutil
 import statistics
 import subprocess
+import tarfile
 import tempfile
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 from refactory_dsh import detached_worktree
-from refactory_dsh.changed_functions import changed_functions, git_stdout
+from refactory_dsh.changed_functions import changed_functions, git_stdout, is_test_path
+from refactory_dsh.git_hooks import NO_HOOKS
 from refactory_dsh.playbook_anchors import resolve
 from refactory_dsh.playbook_items import (
-    BANK_DIR, CONDITIONS, SKILLS_DIR, evidence_kind, l1_sources, load_bank,
+    BANK_DIR, CONDITIONS, PR_TITLE, SKILLS_DIR, evidence_kind, l1_sources, load_bank,
 )
 from refactory_dsh.playbook_propose import NotAMergedPR, pr_number
 from refactory_dsh.playbook_query import format_result, query
@@ -89,6 +96,8 @@ class Trial:
     tokens: int | None
     wall_s: float | None
     backend: str
+    #: Why the trial could not finish (``Type: message``); None when it did.
+    error: str | None = None
 
 
 def named_paths(root: Path, text: str, rev: str) -> tuple[str, ...]:
@@ -107,6 +116,61 @@ def named_paths(root: Path, text: str, rev: str) -> tuple[str, ...]:
         else:
             found.update(path for path in files if path.startswith(token.rstrip("/") + "/"))
     return tuple(sorted(found))
+
+
+def _test_paths(root: Path, parent: str, sha: str) -> tuple[str, ...]:
+    """Every test file the PR changed, added or removed (fixtures, ``conftest.py``, helpers)."""
+    listed = git_stdout(Path(root), "diff", "--name-only", "--no-renames", parent, sha) or ""
+    return tuple(sorted(path for path in (line.strip() for line in listed.splitlines())
+                        if path and (path.startswith(TESTS_DIR) or is_test_path(path))))
+
+
+def _apply_files(root: Path, sha: str, files: tuple[str, ...] | list[str], checkout: Path) -> None:
+    """Make each of *files* in *checkout* what it is at *sha*: written, or removed when absent."""
+    for rel in files:
+        target = Path(checkout) / rel
+        shown = subprocess.run(["git", "-C", str(root), "show", f"{sha}:{rel}"],
+                               capture_output=True, timeout=60)
+        if shown.returncode == 0:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(shown.stdout)
+        else:
+            target.unlink(missing_ok=True)
+
+
+@contextmanager
+def _isolated(root: Path, commit: str) -> Iterator[Path]:
+    """*commit*'s files in a new folder with an empty repository, removed after the block."""
+    parent = Path(tempfile.mkdtemp(prefix="refactory-playbook-trial-"))
+    checkout = parent / "checkout"
+    checkout.mkdir()
+    try:
+        archive = subprocess.Popen(["git", "-C", str(root), "archive", "--format=tar", commit],
+                                   stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        try:
+            with tarfile.open(fileobj=archive.stdout, mode="r|") as tar:
+                tar.extractall(checkout, **({"filter": "data"} if hasattr(tarfile, "data_filter") else {}))
+        finally:
+            archive.stdout.close()
+            if archive.wait(timeout=300) != 0:
+                raise RuntimeError(f"git archive {commit[:12]} failed")
+        _git_here(checkout, "init", "-q")
+        yield checkout
+    finally:
+        shutil.rmtree(parent, ignore_errors=True)
+
+
+def _git_here(checkout: Path, *args: str) -> None:
+    from refactory_dsh.worktree import COMMITTER
+
+    subprocess.run(["git", *NO_HOOKS, "-c", "commit.gpgsign=false", "-C", str(checkout), *args],
+                   check=True, capture_output=True, timeout=300, env={**os.environ, **COMMITTER})
+
+
+def _commit_start(checkout: Path) -> None:
+    """Commit the prepared files, so the agent's ``git diff`` shows only its own change."""
+    _git_here(checkout, "add", "-A")
+    _git_here(checkout, "commit", "-q", "--no-verify", "--allow-empty", "-m", "The task's starting point")
 
 
 def _test_id(function: str) -> str:
@@ -138,11 +202,10 @@ def select_cases(root: Path, shas: list[str], *, run_tests: TestRunner) -> list[
         if not tests:
             continue
         test_ids = tuple(_test_id(function) for function in tests)
-        test_files = tuple(sorted({function.split("::", 1)[0] for function in tests}))
+        test_files = _test_paths(root, parent, full)
         task = (git_stdout(root, "log", "-1", "--format=%B", full) or "").strip()
         with detached_worktree.detached(root, parent) as before:
-            if git_stdout(before, "checkout", full, "--", *test_files) is None:
-                continue
+            _apply_files(root, full, test_files, before)
             if run_tests(before, list(test_ids)):
                 continue
         with detached_worktree.detached(root, full) as after:
@@ -189,8 +252,13 @@ def _usable_at_parent(checkout: Path, lessons: list, parent: str) -> list:
     return usable
 
 
-def prepare(checkout: Path, condition: str, playbook_root: Path, case: ReplayCase) -> str:
-    """Make *checkout* hold exactly *condition*'s layers; the extra prompt text (``all``)."""
+def prepare(checkout: Path, condition: str, playbook_root: Path, case: ReplayCase, *,
+            history: Path | None = None) -> str:
+    """Make *checkout* hold exactly *condition*'s layers; the extra prompt text (``all``).
+
+    *history* is a repository holding the parent (default: *checkout* itself), where a
+    lesson's evidence and anchors are dated.
+    """
     if condition not in CONDITIONS:
         raise ValueError(f"unknown condition {condition!r}; known: {', '.join(CONDITIONS)}")
     checkout, playbook_root = Path(checkout), Path(playbook_root)
@@ -211,7 +279,7 @@ def prepare(checkout: Path, condition: str, playbook_root: Path, case: ReplayCas
     if condition == "l0-l2":
         return ""
     lessons, _problems = load_bank(playbook_root)
-    usable = _usable_at_parent(checkout, lessons, case.parent)
+    usable = _usable_at_parent(Path(history or checkout), lessons, case.parent)
     for lesson in usable:
         target = checkout / BANK_DIR / f"{lesson.id}.json"
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -282,9 +350,13 @@ def summarize(trials: list[Trial], conditions: tuple[str, ...]) -> dict[str, Any
     summary = {}
     for condition in conditions:
         rows = [trial for trial in trials if trial.condition == condition]
+        # A trial that raised did not measure anything: left out of the rate, as an
+        # unmeasured usage value is left out of its mean.
+        finished = [trial for trial in rows if trial.error is None]
         summary[condition] = {
             "n": len(rows),
-            "resolve_rate": (sum(trial.resolved for trial in rows) / len(rows)) if rows else None,
+            "errors": len(rows) - len(finished),
+            "resolve_rate": (sum(trial.resolved for trial in finished) / len(finished)) if finished else None,
             "turns": _stats([trial.turns for trial in rows]),
             "tokens": _stats([trial.tokens for trial in rows]),
             "wall_s": _stats([trial.wall_s for trial in rows]),
@@ -302,18 +374,22 @@ def run_eval(root: Path, cases: list[ReplayCase], *, conditions: tuple[str, ...]
     for case in cases:
         for condition in conditions:
             for seed in range(seeds):
-                with detached_worktree.detached(root, case.parent) as checkout:
-                    extra = prepare(checkout, condition, source, case)
-                    receipt = agent_fn(prompt_for(case, extra), checkout) or {}
-                    if case.test_files and git_stdout(checkout, "checkout", case.sha, "--",
-                                                      *case.test_files) is None:
-                        raise RuntimeError(f"cannot restore the tests of {case.sha[:12]} for the oracle")
-                    resolved = bool(run_tests(checkout, list(case.test_ids)))
+                receipt: dict[str, Any] = {}
+                resolved, error = False, None
+                try:
+                    with _isolated(root, case.parent) as checkout:
+                        extra = prepare(checkout, condition, source, case, history=root)
+                        _commit_start(checkout)
+                        receipt = agent_fn(prompt_for(case, extra), checkout) or {}
+                        _apply_files(root, case.sha, case.test_files, checkout)
+                        resolved = bool(run_tests(checkout, list(case.test_ids)))
+                except Exception as exc:  # one trial's failure is that trial's result
+                    error = f"{type(exc).__name__}: {exc}"
                 turns, tokens, wall = measures(receipt)
                 runtime = receipt.get("runtime") if isinstance(receipt.get("runtime"), dict) else {}
                 trials.append(Trial(sha=case.sha, condition=condition, seed=seed, resolved=resolved,
                                     turns=turns, tokens=tokens, wall_s=wall,
-                                    backend=str(runtime.get("backend") or backend)))
+                                    backend=str(runtime.get("backend") or backend), error=error))
     return {"backend": backend, "conditions": list(conditions), "seeds": seeds,
             "cases": [{**asdict(case), "guides_after_parent": guides_after_parent(source, case)}
                       for case in cases],
@@ -335,6 +411,10 @@ def format_summary(report: dict[str, Any]) -> str:
              f"{sum(1 for case in report['cases'] if case.get('guides_after_parent'))} case(s) "
              "replayed with guides newer than their parent (see guides_after_parent)",
              "condition | n | resolve rate | turns | tokens | wall s"]
+    errors = sum(row.get("errors", 0) for row in report["summary"].values())
+    if errors:
+        lines.insert(2, f"{errors} trial(s) raised and are left out of the resolve rate "
+                        "(see trials[].error)")
     for condition, row in report["summary"].items():
         rate = "unavailable" if row["resolve_rate"] is None else f"{row['resolve_rate']:.2f}"
         lines.append(f"{condition} | {row['n']} | {rate} | {_cell(row['turns'], 0)} | "
@@ -388,5 +468,5 @@ def recent_prs(root: Path, last: int) -> list[str]:
     listed = git_stdout(Path(root), "log", "--first-parent", "--format=%H %s", "-n",
                         str(max(last * 5, 50)), "HEAD") or ""
     shas = [line.split(" ", 1)[0] for line in listed.splitlines()
-            if re.search(r"\(#\d+\)\s*$", line)]
+            if PR_TITLE.search(line)]
     return shas[:last]
