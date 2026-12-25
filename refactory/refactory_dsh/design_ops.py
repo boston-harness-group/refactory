@@ -5180,8 +5180,8 @@ def _rule_disputes(ctx: Any, ow: Any) -> tuple[list[dict[str, str]], list[dict[s
     disputes = [item for item in _round_findings(ctx) if item.get("case")]
     if not disputes:
         return [], []
-    kept = {str(item.get("finding_id") or "").strip(): item
-            for item in (ow.must_fix if ow is not None else ()) if judges.blocks(item)}
+    kept = {fid: item for item in (ow.must_fix if ow is not None else ())
+            if judges.blocks(item) for fid in judges.finding_ids(item)}
     set_aside = {str(item.get("finding_id") or "").strip(): item
                  for item in (ow.dismissed if ow is not None else ())
                  if judges.sets_aside(item)}
@@ -5662,9 +5662,8 @@ def gate_judges(ctx: Any) -> Any:
         # Set delta-round facts so reviewers get their prior findings by ID.
         _set_delta_facts_full(ctx, blocking)
         from refactory_dsh import repair_budget as _rb
-        fids = [str(item.get("finding_id")
-                    or f"jdg:{_rb.content_id(str(item.get('where', '')) + ':' + str(item.get('what', '')))}")
-                for item in blocking]
+        fids = [fid for item in blocking for fid in (judges.finding_ids(item) or [
+            f"jdg:{_rb.content_id(str(item.get('where', '')) + ':' + str(item.get('what', '')))}"])]
         routed = _send_back(ctx, "reviews/qa-gate.txt", "qa_gate", reason,
                             finding_ids=fids)
         if str(routed) != "reloop":
