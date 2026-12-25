@@ -32,6 +32,9 @@ PROCESS_INFO_SELF = "(deny process-info*)\n(allow process-info* (target self))\n
 #: are closed by name as well, whatever the process-info rules cover: a key a command's
 #: runner drops is still in the environment that runner was started with.
 PROCARGS_HIDDEN = '(deny sysctl-read (sysctl-name-prefix "kern.procargs"))\n'
+#: What would start a program outside the profile on a command's behalf: a launchd job
+#: (``launchctl submit``), LaunchServices (``open``) and Apple events (``osascript``).
+LAUNCHERS_CLOSED = "(deny job-creation)\n(deny lsopen)\n(deny appleevent-send)\n"
 #: A command may signal what it started, and nothing else.
 SIGNAL_SAME_SANDBOX = "(allow signal (target same-sandbox))\n"
 
@@ -79,6 +82,38 @@ def _forms(paths: Iterable[str]) -> list[str]:
     return found
 
 
+#: Where macOS keeps what /Users, /private, /Library and the rest of the data volume
+#: hold; each is reached by that name too (a firmlink, not a symlink: ``realpath`` keeps
+#: the short name).
+DATA_VOLUME = "/System/Volumes/Data"
+#: What a regular expression in a profile reads as other than itself.
+_REGEX_SPECIAL = set(".^$*+?()[]{}|")
+
+
+def _any_name(path: str, folder: bool) -> str:
+    """A rule matching ``path`` however a command spells it: in any case of its letters
+    (the data volume is case-insensitive: ``~/.SSH`` is ``~/.ssh``), and through the data
+    volume's own name (`DATA_VOLUME`). A folder matches with everything under it."""
+    sbpl(path)
+    spelled = "".join(f"[{ch.lower()}{ch.upper()}]" if ch.isascii() and ch.isalpha()
+                      else f"\\{ch}" if ch in _REGEX_SPECIAL else ch for ch in path)
+    return f'(regex #"^({DATA_VOLUME})?{spelled}{"(/.*)?" if folder else ""}$")'
+
+
+def _covered(paths: Iterable[str]) -> list[str]:
+    """`_forms`, and each path and its real location by `_any_name` too."""
+    found = _forms(paths)
+    for path in paths:
+        if not path:
+            continue
+        real = os.path.realpath(path)
+        for name in dict.fromkeys((path.rstrip("/") or "/", real)):
+            form = _any_name(name, os.path.isdir(real))
+            if form not in found:
+                found.append(form)
+    return found
+
+
 def _folders(paths: Iterable[str]) -> list[str]:
     """Each folder by its real location, everything under it, whether or not it is there
     yet (a run's temporary folder is made when its agent first runs)."""
@@ -101,10 +136,16 @@ def shield_profile(*, cover: Iterable[str], kept: Iterable[str], writes: Iterabl
       same and outbound IP and the name service, but never the host's loopback
       (``localhost``) and nothing bound or accepted on IP; ``asis``, the same and IP as
       DSH leaves it;
-    - no read, write or socket connection of anything in ``cover`` (the person's
-      credentials and the socket files), by the name given and by where it leads;
+    - no read, write, hard link or socket connection of anything in ``cover`` (the
+      person's credentials and the socket files), by the name given and by where it
+      leads, in any case of its letters and through the data volume's own name
+      (`_any_name`);
     - no other process's information (nor any process's arguments by ``sysctl``) and no
-      signal but to what the command started.
+      signal but to what the command started;
+    - nothing started outside the profile on the command's behalf: no launchd job
+      (``launchctl submit``, ``launchctl load``), nothing opened through LaunchServices
+      (``open``) and no Apple event sent (``osascript``), each of which would run a program
+      that holds none of these rules.
 
     Raises `SeatbeltError` for a path a profile cannot name: the shield is refused rather
     than one of them left open."""
@@ -131,10 +172,13 @@ def shield_profile(*, cover: Iterable[str], kept: Iterable[str], writes: Iterabl
         if network == "outbound":
             lines += ["(allow network-outbound (remote ip))",
                       '(deny network-outbound (remote ip "localhost:*"))',
+                      '(deny network-outbound (remote ip6 "localhost:*"))',
                       f"(allow network-outbound (literal {sbpl(NAME_SERVICE)}))"]
-    covered = _forms(cover)
+    cover = list(cover)
+    covered = _covered(cover)
     if covered:
-        lines.append(f"(deny file-read* file-write* network-outbound {' '.join(covered)})")
+        lines.append(f"(deny file-read* file-write* file-link network-outbound {' '.join(covered)})")
+    lines += [LAUNCHERS_CLOSED.rstrip("\n")]
     return ("\n".join(lines) + "\n" + PROCARGS_HIDDEN + PROCESS_INFO_SELF
             # What the command itself started: a build tool that watches its own children.
             + "(allow process-info* (target same-sandbox))\n"

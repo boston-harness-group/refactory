@@ -1,0 +1,113 @@
+diff --git a/lib/index.js b/lib/index.js
+index 8820a6ddd83ea35c7df298b4a7e514a18aa9b121..e955aa71498ab0fac2490558b9de35db1cb3adaf 100644
+--- a/lib/index.js
++++ b/lib/index.js
+@@ -267,12 +267,14 @@ var LocalSandboxProvider = class extends SandboxProvider {
+ 	static Config = z.object({
+ 		runnerCommand: z.array(z.string()).default([]),
+ 		runnerFailureSignatures: z.array(z.string()).default([]),
++		runnerDenialSignatures: z.array(z.string()).default([]),
+ 		probeTimeoutMs: z.natural().default(5e3)
+ 	});
+ 	/** Test hook (mirrors the bash executors' `internals`). */
+ 	internals = {};
+ 	runnerCommand;
+ 	configuredRunnerFailureSignatures;
++	configuredRunnerDenialSignatures;
+ 	probeTimeoutMs;
+ 	/** Cached chain verdict; undefined until the first confined wrap needs it. */
+ 	selectedRunner;
+@@ -294,6 +296,10 @@ var LocalSandboxProvider = class extends SandboxProvider {
+ 		if (runnerFailureSignatures.some((signature) => signature.trim().length === 0 || /[\r\n]/u.test(signature))) throw new Error("sandbox-local: runnerFailureSignatures entries must be non-empty single-line strings");
+ 		this.runnerCommand = runner.length > 0 ? runner : void 0;
+ 		this.configuredRunnerFailureSignatures = runnerFailureSignatures;
++		const runnerDenialSignatures = config.runnerDenialSignatures ?? [];
++		if (runner.length === 0 && runnerDenialSignatures.length > 0) throw new Error("sandbox-local: runnerDenialSignatures requires runnerCommand");
++		if (runnerDenialSignatures.some((signature) => signature.trim().length === 0 || /[\r\n]/u.test(signature))) throw new Error("sandbox-local: runnerDenialSignatures entries must be non-empty single-line strings");
++		this.configuredRunnerDenialSignatures = runnerDenialSignatures;
+ 		this.probeTimeoutMs = config.probeTimeoutMs;
+ 		assertPositiveFinite("probeTimeoutMs", this.probeTimeoutMs);
+ 		/* v8 ignore next 3 -- Windows-only registration; the Linux coverage lane cannot take this branch */
+@@ -330,7 +336,7 @@ var LocalSandboxProvider = class extends SandboxProvider {
+ 				...argv
+ 			],
+ 			enforcement: "full",
+-			denialSignatures: DENIAL_SIGNATURES.runnerCommand,
++			denialSignatures: [...DENIAL_SIGNATURES.runnerCommand, ...this.configuredRunnerDenialSignatures],
+ 			runnerFailureRules: [{ fatalSignatures: this.configuredRunnerFailureSignatures }]
+ 		});
+ 		const selected = this.selectRunner(policy.mode);
+diff --git a/lib/types/index.d.ts b/lib/types/index.d.ts
+index fd9b5b2b29314ef84890919fd2f4b8c48603b05e..383554bd32e29fc7393eeea317f7c7b00e08c703 100644
+--- a/lib/types/index.d.ts
++++ b/lib/types/index.d.ts
+@@ -44,6 +44,12 @@ export interface Config {
+      * covering the executable runner's own failure dialect.
+      */
+     runnerFailureSignatures?: string[];
++    /**
++     * Case-insensitive stderr substrings a denied file effect produces under a configured
++     * {@link runnerCommand}, besides the bubblewrap and Landlock ones it always carries
++     * (a Seatbelt runner's "operation not permitted"). Rejected without `runnerCommand`.
++     */
++    runnerDenialSignatures?: string[];
+     /** Positive timeout for each functional probe; zero would mean unbounded to Node. */
+     probeTimeoutMs?: number;
+ }
+diff --git a/src/index.ts b/src/index.ts
+index af8dae004f3639134b8182075783a54f11cc241e..87d51ab7da641fe0e449832cd8764f11ca3c1107 100644
+--- a/src/index.ts
++++ b/src/index.ts
+@@ -79,6 +79,12 @@ export interface Config {
+    * covering the executable runner's own failure dialect.
+    */
+   runnerFailureSignatures?: string[]
++  /**
++   * Case-insensitive stderr substrings a denied file effect produces under a configured
++   * {@link runnerCommand}, besides the bubblewrap and Landlock ones it always carries
++   * (a Seatbelt runner's "operation not permitted"). Rejected without `runnerCommand`.
++   */
++  runnerDenialSignatures?: string[]
+   /** Positive timeout for each functional probe; zero would mean unbounded to Node. */
+   probeTimeoutMs?: number
+ }
+@@ -272,6 +278,7 @@ export class LocalSandboxProvider extends SandboxProvider {
+   static Config: z<Config> = z.object({
+     runnerCommand: z.array(z.string()).default([]),
+     runnerFailureSignatures: z.array(z.string()).default([]),
++    runnerDenialSignatures: z.array(z.string()).default([]),
+     probeTimeoutMs: z.natural().default(5_000),
+   })
+ 
+@@ -280,6 +287,7 @@ export class LocalSandboxProvider extends SandboxProvider {
+ 
+   private readonly runnerCommand: string[] | undefined
+   private readonly configuredRunnerFailureSignatures: string[]
++  private readonly configuredRunnerDenialSignatures: string[]
+   private readonly probeTimeoutMs: number
+   /** Cached chain verdict; undefined until the first confined wrap needs it. */
+   private selectedRunner: SelectedRunner | 'unavailable' | undefined
+@@ -311,6 +319,14 @@ export class LocalSandboxProvider extends SandboxProvider {
+     }
+     this.runnerCommand = runner.length > 0 ? runner : undefined
+     this.configuredRunnerFailureSignatures = runnerFailureSignatures
++    const runnerDenialSignatures = (config.runnerDenialSignatures ?? []) as string[]
++    if (runner.length === 0 && runnerDenialSignatures.length > 0) {
++      throw new Error('sandbox-local: runnerDenialSignatures requires runnerCommand')
++    }
++    if (runnerDenialSignatures.some(signature => signature.trim().length === 0 || /[\r\n]/u.test(signature))) {
++      throw new Error('sandbox-local: runnerDenialSignatures entries must be non-empty single-line strings')
++    }
++    this.configuredRunnerDenialSignatures = runnerDenialSignatures
+     this.probeTimeoutMs = config.probeTimeoutMs as number
+     assertPositiveFinite('probeTimeoutMs', this.probeTimeoutMs)
+     // An operator-supplied runner does not use the ACL backend. The registry
+@@ -347,7 +363,7 @@ export class LocalSandboxProvider extends SandboxProvider {
+       return Promise.resolve<ConfinedArgv>({
+         argv: [...this.runnerCommand, ...bwrapProfileArgs(policy), '--', ...argv],
+         enforcement: 'full',
+-        denialSignatures: DENIAL_SIGNATURES.runnerCommand,
++        denialSignatures: [...DENIAL_SIGNATURES.runnerCommand, ...this.configuredRunnerDenialSignatures],
+         runnerFailureRules: [{ fatalSignatures: this.configuredRunnerFailureSignatures }],
+       })
+     }

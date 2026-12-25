@@ -1330,7 +1330,7 @@ def _seatbelt_shield(confinement: Confinement, root: Path, *, known: list[str], 
     else:
         own = confinement.run / ".refactory"
         kept = [str(own)] if keep_record and own.is_dir() and (own == root or root in own.parents) else []
-        kept += [path for path in also_keep if ":" not in path]
+        kept += list(also_keep)
         word = "outbound" if network else "none"
         # Named whether or not it is there yet: the agent's environment makes it
         # (`Confinement.environment`), and the profile names where it will be.
@@ -1343,7 +1343,7 @@ def _seatbelt_shield(confinement: Confinement, root: Path, *, known: list[str], 
     script = Path(__file__).with_name("run_shield.sh")
     return ("/bin/bash", str(script), "refactory-shield", "seatbelt", profile, str(os.getuid()),
             str(os.getgid()), ":".join(path for path in cover if ":" not in path),
-            ":".join(kept), word, names), ""
+            ":".join(path for path in kept if ":" not in path), word, names), ""
 
 
 def private_tmp(runner: tuple[str, ...]) -> bool:
@@ -1352,6 +1352,19 @@ def private_tmp(runner: tuple[str, ...]) -> bool:
     socket's. Not under the Landlock-only arm, which keeps the run's, nor under Seatbelt,
     whose arm gives package code a short folder of its own (`run_shield.sh`)."""
     return runner[runner.index("refactory-shield") + 1] not in ("landlock-restrict", "seatbelt")
+
+
+def denial_signatures(runner: tuple[str, ...]) -> list[str]:
+    """What DSH reads, in a failed command's errors, as the runner ``runner`` denying it a
+    file effect, besides what it reads so for every runner of its own (bubblewrap's
+    "read-only file system", Landlock's "permission denied"): Seatbelt's "operation not
+    permitted", under the ``seatbelt`` arm. DSH's sandbox provider takes them as
+    ``runnerDenialSignatures`` (refactory's patch of ``@deepseek-ai/dsh-sandbox-local``),
+    so a denial under Seatbelt is still marked as the sandbox's (``[sandbox: file access
+    denied ...]``) and recorded by the run's fence."""
+    if "refactory-shield" in runner and runner[runner.index("refactory-shield") + 1] == "seatbelt":
+        return ["operation not permitted"]
+    return []
 
 
 def failure_signatures(runner: tuple[str, ...]) -> list[str]:

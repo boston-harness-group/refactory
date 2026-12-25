@@ -52,8 +52,24 @@ do in the meantime.
     command has a loopback of its own (a network namespace, `--unshare-net`), so the
     same test passes.
   - *Network on.* With `NETWORK = True` or `--network` the host's loopback stays
-    closed, but a service on your machine that listens on every address is
-    reachable at your machine's own network address, as from your local network.
+    closed (`127.0.0.1` and `::1`), but a service on your machine that listens on
+    every address is reachable at your machine's own network address, as from your
+    local network.
+  - *Programs macOS starts for a command.* A walled-off command cannot submit a
+    launchd job (`launchctl submit`), open anything through LaunchServices (`open`)
+    or send an Apple event (`osascript` telling another app), each of which would
+    run a program outside the wall. Other services macOS runs on request stay
+    reachable over their own channels (mach ports, which the socket rule does not
+    cover); one that reads or runs what a command hands it does so with your access.
+  - *Other names for a key.* A key is refused by its name, where it leads, its name
+    in any case of its (ASCII) letters and its path through
+    `/System/Volumes/Data`, and a command cannot hard-link it. A hard link to a key
+    that already exists elsewhere on your disk, made before the run, is not
+    covered.
+  - *Denials in agents' output.* A file effect Seatbelt denies says "Operation not
+    permitted". DSH marks such a failure as the sandbox's (`[sandbox: file access
+    denied ...]`, "do not retry another way") through refactory's patch of its
+    sandbox provider, as it marks bubblewrap's and Landlock's on Linux.
   *Meanwhile:* keep the keychain items you would not hand a model's code behind a
   prompt, and run refactory outside other sandboxes.
 - **`--permission-mode default` drops the agents' key cover.** Refactory's wall

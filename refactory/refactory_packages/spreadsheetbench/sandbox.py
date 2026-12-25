@@ -166,23 +166,18 @@ def _release_copies(extra: list[str]) -> list[str]:
     return found
 
 
-def _sbpl(path: str) -> str:
-    return seatbelt.sbpl(path, SandboxError)
-
-
 def seatbelt_profile(writable: Iterable[str], hidden: Iterable[str]) -> str:
-    """The macOS profile: allow by default; deny the network, every read and write of a
-    hidden path, and every write but to ``writable`` and ``/dev/null``."""
-    real = lambda p: os.path.realpath(p)  # noqa: E731 - Seatbelt matches resolved paths
-    hide = " ".join(f"(subpath {_sbpl(real(p))})" if os.path.isdir(p)
-                    else f"(literal {_sbpl(real(p))})" for p in hidden)
-    allow = " ".join(f"(subpath {_sbpl(real(p))})" for p in writable)
-    return ("(version 1)\n"
-            "(allow default)\n"
-            "(deny network*)\n"
-            "(deny file-write*)\n"
-            f'(allow file-write* (literal "/dev/null") {allow})\n'
-            + (f"(deny file-read* file-write* {hide})\n" if hide else ""))
+    """The macOS profile, the shield's own (`seatbelt.shield_profile`, one allow-by-default
+    builder for both): allow by default; deny the network (unix sockets but in the code's
+    own folders), every read and write of a hidden path, by its name and where it leads,
+    every write but to ``writable`` and ``/dev/null``, and other processes. It is applied
+    with the folder the code writes as ``WORK`` and its temporary folder as ``TMP`` and
+    ``SOCKETS`` (`wrapper`). A path a profile cannot name is a `SandboxError`."""
+    try:
+        return seatbelt.shield_profile(cover=list(hidden), kept=(), writes=list(writable),
+                                       network="none", sockets=())
+    except seatbelt.SeatbeltError as exc:
+        raise SandboxError(str(exc)) from None
 
 
 def wrapper(hidden: Iterable[str], visible: Iterable[str] = ()):
@@ -202,7 +197,10 @@ def wrapper(hidden: Iterable[str], visible: Iterable[str] = ()):
                 if os.path.realpath(needed).startswith(inside):
                     raise SandboxError(f"{needed} is inside the hidden {path}")
         if sys.platform == "darwin":
-            return [SANDBOX_EXEC, "-p", seatbelt_profile(writable, hidden), *command]
+            profile = seatbelt_profile(writable, hidden)
+            work, temp = (os.path.realpath(path) for path in writable)
+            return [SANDBOX_EXEC, "-D", f"WORK={work}", "-D", f"TMP={temp}", "-D", f"SOCKETS={temp}",
+                    "-p", profile, *command]
         links = {p: os.readlink(p) for p in SYSTEM_DIRS if os.path.islink(p)}
         read_only = _distinct([*(p for p in SYSTEM_DIRS if p not in links),
                                *interpreter_dirs(command[0]), *visible])

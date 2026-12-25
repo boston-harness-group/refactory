@@ -1265,24 +1265,38 @@ def test_an_agents_commands_never_see_the_key_its_worker_calls_the_model_with(
                              api_key_env="MYGW" if variable == "MYGW" else None)
     assert call.runner and call.env[variable] == mark, "the worker itself is given the key"
     worker = {**os.environ, **{name: value for name, value in call.env.items() if value is not None}}
+    holder = None
     if sys.platform.startswith("linux"):
         started = f'tr "\\0" "\\n" < /proc/self/environ | grep -c {mark}; '
         others = ('for f in /proc/[0-9]*/environ; do '
                   f'if tr "\\0" "\\n" < "$f" 2>/dev/null | grep -q {mark}; then echo "READ $f"; fi; done; ')
     else:
-        # macOS has no /proc: what a process was started with is what ``ps -E`` shows
-        # (KERN_PROCARGS2) -- this one's, its parent's (the shield's) and every one it
-        # can list.
-        started = f"ps -E -ww -o command= -p $$ | grep -c {mark}; "
-        others = (f"for p in $PPID $(ps -ax -o pid= 2>/dev/null); do "
+        # macOS has no /proc. What a fresh process is started with is what ``env`` prints.
+        # What another process was started with is what ``ps -E`` shows (KERN_PROCARGS2):
+        # a process outside the shield that holds the key, the shield's runner and every
+        # one the command can list. The same ``ps -E`` of the holder, run here outside the
+        # shield, shows the key: the scan measures what it says, and is not passed only
+        # because ``ps`` prints nothing (S7 holds the same under the bare runner).
+        started = f"/usr/bin/env | grep -c {mark}; "
+        holder = subprocess.Popen([sys.executable, "-c", "import sys; sys.stdin.read()"],
+                                  stdin=subprocess.PIPE, env={**os.environ, variable: mark})
+        free = subprocess.run(["/bin/ps", "-E", "-ww", "-o", "command=", "-p", str(holder.pid)],
+                              capture_output=True, text=True, timeout=60)
+        assert mark in free.stdout, f"ps -E outside the shield does not show the holder's key: {free}"
+        others = (f"for p in {holder.pid} $PPID $(ps -ax -o pid= 2>/dev/null); do "
                   f"if ps -E -ww -o command= -p $p 2>/dev/null | grep -q {mark}; then echo \"READ $p\"; fi; done; ")
     commands = [
         f'echo "in env: ${{{variable}:-none}}"; env | grep -c {mark}; ' + started + others + 'echo scanned']
     request = tmp_path / "request.json"
     request.write_text(json.dumps({"run": str(run), "commands": commands, "runner": list(call.runner),
                                    "env": {variable: mark}}))
-    done = subprocess.run([str(NODE), str(HERE / "run_fence_test.mjs"), str(ROOT), str(request), "provider"],
-                          env=worker, capture_output=True, text=True, timeout=300)
+    try:
+        done = subprocess.run([str(NODE), str(HERE / "run_fence_test.mjs"), str(ROOT), str(request), "provider"],
+                              env=worker, capture_output=True, text=True, timeout=300)
+    finally:
+        if holder is not None:
+            holder.stdin.close()
+            holder.wait(timeout=30)
     assert done.returncode == 0, done.stderr[-3000:]
     result = json.loads(done.stdout.strip().splitlines()[-1])["results"][0]
     assert result["stdout"].split("\n")[:3] == ["in env: none", "0", "0"], result

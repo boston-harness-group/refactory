@@ -289,7 +289,7 @@ def test_what_a_shielded_task_command_leaves_running_is_stopped_with_its_runner(
               f"ls \"{watch / activity.PROCESSES}\" > \"{recorded}\" 2>/dev/null; "
               f"[ -s \"{recorded}\" ] && break; /bin/sleep 0.1; done; "
               f"/bin/sleep 300 </dev/null >/dev/null 2>&1 & echo $! > \"{pidfile}\"; "
-              "if kill -0 -- \"-$$\" 2>/dev/null; then trap '' TERM; kill -TERM -- \"-$$\"; fi; exit 0",
+              "if kill -0 \"-$$\" 2>/dev/null; then trap '' TERM; kill -TERM \"-$$\"; fi; exit 0",
               "refactory-shield")
     try:
         assert items._run_shielded((runner, {}), run, "data", ["list", "--node", "data"]) == 0

@@ -435,6 +435,7 @@ jobs:
           refactory/tests/test_shield_grants.py
           refactory/tests/test_sandbox.py
           refactory/tests/test_ops_credentials.py
+          refactory/tests/test_safe_by_default.py
           refactory/tests/test_task_shield.py
           refactory/tests/test_smoke_own_task.py
           refactory/tests/test_create_own_task.py

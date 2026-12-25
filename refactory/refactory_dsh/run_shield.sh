@@ -103,6 +103,10 @@ fi
 # The names are kept in colon-separated lists and never used as a subscript: macOS's
 # bash 3.2 has no associative arrays, and reads a subscript as arithmetic. The same rule
 # is written in Python (`sandbox.is_credential_name`), kept equal by test_ops_credentials.
+# A name in the environment need not be a shell identifier (``A[1]``, ``X_TOKEN[1]``):
+# bash 3.2 lists one, reads ``${!name}`` of it as an element of an unset array (which
+# ``set -u`` makes fatal) and cannot unset it, yet hands it on to what it starts. Its
+# value is asked of printenv, and `scrub` takes it out with ``env -u``.
 dropped() {
     local name value _ga _granted="${1:-}" _kept=":" _named=":"
     if [ -n "$_granted" ]; then
@@ -115,7 +119,8 @@ dropped() {
             esac
         done
     fi
-    for name in $(compgen -e); do
+    while IFS= read -r name; do
+        [ -n "$name" ] || continue
         case "$_named" in *":$name:"*) echo "$name"; continue ;; esac
         case "$_kept" in *":$name:"*) continue ;; esac
         case "$name" in
@@ -126,12 +131,31 @@ dropped() {
             GH_*|GITHUB_*|HF_TOKEN|HUGGING_FACE_*|ANTHROPIC_*|OPENAI_*|NETRC|KRB5*)
                 echo "$name" ;;
             *)
-                value="${!name}"
+                case "$name" in
+                    *[!A-Za-z0-9_]*|[0-9]*) value="$(printenv -- "$name" 2>/dev/null)" || value="" ;;
+                    *) value="${!name-}" ;;
+                esac
                 if [[ "$value" =~ ://[^/:@]+:[^/@]+@ ]]; then
                     echo "$name"
                 fi ;;
         esac
-    done
+    done < <(compgen -e)
+}
+
+# Take out what `dropped` names (and ``$2``..., always): each identifier is unset here, and
+# each other name, which bash cannot unset, is left in ``strip`` as ``-u NAME`` for the
+# ``env`` that starts the command.
+scrub() {
+    local name _granted="${1:-}"
+    shift
+    strip=()
+    while IFS= read -r name; do
+        [ -n "$name" ] || continue
+        case "$name" in
+            *[!A-Za-z0-9_]*|[0-9]*) strip+=(-u "$name") ;;
+            *) unset "$name" ;;
+        esac
+    done < <(dropped "$_granted"; for name in "$@"; do echo "$name"; done)
 }
 
 if [ "${1:-}" = refactory-shield-inner ]; then
@@ -262,7 +286,7 @@ if [ "$kind" = seatbelt ]; then
     work="$(cd "$root" 2>/dev/null && pwd -P)" || fail "cannot enter $root"
     # Only package code's prefix (`run_confine.code_shield`) names what it may write.
     package_code=""; [ -n "${REFACTORY_SHIELD_WRITES+set}" ] && package_code=1
-    for name in $(dropped "$granted") REFACTORY_SHIELD_READS REFACTORY_SHIELD_WRITES; do unset "$name"; done
+    scrub "$granted" REFACTORY_SHIELD_READS REFACTORY_SHIELD_WRITES
     if [ "$network" != asis ]; then
         # Package code and a built mode's agent: a folder of this runner's own, short
         # (under /private/tmp), mode 700, removed when the command ends. The profile does
@@ -320,6 +344,9 @@ MKTEMP
         printf -v socks '%s/rfs-%08x' "$tmp" "$h"
         [ -d "$socks" ] || /bin/mkdir -m 700 "$socks" 2>/dev/null || [ -d "$socks" ] \
             || fail "cannot make the command's own folder in $tmp"
+        # A name anyone could make first in a shared folder: it is used only when it is a
+        # folder of this account's own, not a link.
+        { [ ! -L "$socks" ] && [ -O "$socks" ]; } || fail "$socks is not this account's own folder"
         export TMPDIR="$socks" TMP="$socks" TEMP="$socks"
     else
         # A built mode's agent keeps the run's own temporary folder, which DSH hands it
@@ -331,8 +358,8 @@ MKTEMP
     # reaches it. bash starts a background job with INT and QUIT ignored, and bash 3.2
     # cannot give them back: zsh, which every Mac has, does, then runs sandbox-exec.
     reset=(); [ -x /bin/zsh ] && reset=(/bin/zsh -fc 'trap - INT QUIT; exec "$@"' refactory-shield)
-    ${reset[@]+"${reset[@]}"} /usr/bin/sandbox-exec -D WORK="$work" -D TMP="$tmp" -D SOCKETS="$socks" \
-        -p "$landlock" "$@" <&0 &
+    /usr/bin/env ${strip[@]+"${strip[@]}"} ${reset[@]+"${reset[@]}"} \
+        /usr/bin/sandbox-exec -D WORK="$work" -D TMP="$tmp" -D SOCKETS="$socks" -p "$landlock" "$@" <&0 &
     pid=$!
     trap 'kill -TERM $pid 2>/dev/null' TERM
     trap 'kill -INT $pid 2>/dev/null' INT

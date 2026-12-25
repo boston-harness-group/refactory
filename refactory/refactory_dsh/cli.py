@@ -1334,7 +1334,7 @@ def _card_from_path_shielded(
 def _card_from_path_in_process(
     pkg_dir: Path, pkg_name: str, project: Path, as_json: bool,
 ) -> int:
-    """Load the package in process (opted out or not on Linux)."""
+    """Load the package in process (opted out, or on a platform with no shield)."""
     from refactory_dsh.nn.package import Package
     from refactory_dsh import registry
 
