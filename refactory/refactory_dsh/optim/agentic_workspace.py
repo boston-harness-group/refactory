@@ -111,6 +111,8 @@ MAX_REQUEST_BYTES = 1024 * 1024
 MAX_ARGUMENTS = 64
 #: The share of a session's working time at which it is told, once, how much is left.
 NEARLY_OVER = 0.2
+#: The most the wall over a whole session is, in working times (`Session.overall_s`).
+MOST_WALL = 3
 
 _STUB = """#!/bin/sh
 # Written by refactory (optim/agentic_workspace.py). It runs nothing here: it asks the
@@ -278,11 +280,16 @@ class Session:
         the same time, so a try takes as long as its slowest item; where the pipeline
         works on fewer items at once than a try may name (`at_once`), a try takes that
         many rounds of them. With no item time of the parent's, the tries get the
-        working time once more."""
+        working time once more. Never more than `MOST_WALL` times the working time,
+        whatever the item times are; in the last turn, where no try runs, the working
+        time alone."""
         think = float(self.think_s or 0.0)
+        if self.last_turn:
+            return think
         slowest = max(self.durations.values(), default=0.0)
         rounds = -(-self.try_items // self.at_once) if self.at_once > 0 else 1
-        return think + (self.max_tries * rounds * 2 * slowest if slowest > 0 else think)
+        tries = self.max_tries * rounds * 2 * slowest if slowest > 0 else think
+        return min(think + tries, MOST_WALL * think)
 
     def begin(self, think_s: float) -> None:
         """Start the clocks of one turn of ``think_s`` seconds of working time."""
@@ -636,6 +643,10 @@ propose nothing.
         if not argv or any(argument.startswith("-") for argument in argv):
             return USAGE, "", (f"usage: {RUN_STEP} <step> [<item> ...] (a step your edits "
                                "added; ids from items.json)\n")
+        if self.ends_at is not None and time.monotonic() >= self.ends_at:
+            self.budget_hits.append("wall")
+            return BUDGET, "", (f"{RUN_STEP}: not started: this session's time is over; write "
+                                f"{SUBMISSION} with the change you propose\n")
         step, items = argv[0], list(dict.fromkeys(argv[1:]))
         train = [str(item) for item in self.bench.train_ids()]
         outside = [item for item in items if item not in train]
@@ -649,7 +660,8 @@ propose nothing.
         work = self.bench.step_run_dir()
         try:
             return self._step_ran(step, step_run.run_step(
-                self.parent.state, self._state(), step, self.folders, items, work=work))
+                self.parent.state, self._state(), step, self.folders, items, work=work,
+                until=self.ends_at))
         except step_run.StepRunRefused as exc:
             return USAGE, "", f"{RUN_STEP}: {exc}; nothing ran\n"
         finally:

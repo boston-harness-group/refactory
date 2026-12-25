@@ -263,7 +263,7 @@ class AgenticOptimizer(Optimizer):
         if not parents:
             return []
         parent = next((p for p in parents if p.id == ctx.parent), parents[0])
-        self._contexts[parent.id] = ctx
+        self._contexts = {**dict(list(self._contexts.items())[-7:]), parent.id: ctx}
         return [self._run(ctx, parent)]
 
     def repair(self, ctx: ProposalContext, proposal: Proposal, reasons: Sequence[str],
@@ -276,10 +276,12 @@ class AgenticOptimizer(Optimizer):
         if self.workbench is None:
             return None
         try:
-            return self._run(self._contexts.get(parent.id, ctx), parent,
-                             reopened=(proposal, [str(reason) for reason in reasons]))
+            answer = self._run(self._contexts.get(parent.id, ctx), parent,
+                               reopened=(proposal, [str(reason) for reason in reasons]))
         except SessionFailed:
             return None
+        # The refused change again is no fix: it would only be refused again.
+        return None if _same(answer.steps, proposal.steps) else answer
 
     def _run(self, ctx: ProposalContext, parent: Candidate,
              reopened: tuple[Proposal, list[str]] | None = None) -> Proposal:
@@ -464,7 +466,9 @@ class AgenticOptimizer(Optimizer):
         ended, error, spent = turn["ended"], turn["error"], turn["spent"]
         waited = session.waited
         last: dict[str, Any] | None = None
-        if spent is None and ended in ("done", "wall") and not turn["alive"] and session.edits:
+        if (spent is None and ended in ("done", "wall") and not turn["alive"] and session.edits
+                # A reopened session that left the refused change as it was has withdrawn.
+                and not (reopened is not None and _same(session.edits, reopened[0].steps))):
             try:
                 session.submission()
             except SubmissionError as exc:
@@ -537,6 +541,12 @@ class AgenticOptimizer(Optimizer):
         elif ended == "wall":
             record["reason"] = "its wall clock ended; the submission as it stood was taken"
         return proposal
+
+
+def _same(one: Sequence[Any], other: Sequence[Any]) -> bool:
+    """Whether two lists of edits are the same edits in the same order."""
+    return (json.dumps(list(one), sort_keys=True, default=str)
+            == json.dumps(list(other), sort_keys=True, default=str))
 
 
 def _timed_out(error: BaseException) -> bool:

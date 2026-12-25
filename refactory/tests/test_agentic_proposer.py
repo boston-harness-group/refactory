@@ -9,6 +9,7 @@ ones. No model is called.
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import re
 import subprocess
@@ -741,7 +742,8 @@ def test_a_refused_submission_is_fixed_inside_the_session(tmp_path):
 def test_a_submission_the_last_check_refuses_goes_to_the_loop_and_back_to_the_proposer(tmp_path):
     """A submission the session's own last check refuses is handed to the loop as it is:
     the loop refuses it and records it as any proposal, and, the refusal being one a
-    repair may fix, sends it back to the proposer: a reopened session, at most twice."""
+    repair may fix, sends it back to the proposer: a reopened session. It answers the
+    same refused change, which is no repair, so it is not sent back again."""
     def leaves_it(shell: Shell) -> str:
         assert shell.run(GRAPH_OP, MODE, "set_knob", "--args", json.dumps(FIX)).returncode == OK
         (shell.cwd / SUBMISSION).write_text(json.dumps(UNKNOWN))
@@ -749,8 +751,8 @@ def test_a_submission_the_last_check_refuses_goes_to_the_loop_and_back_to_the_pr
 
     loop, model = _loop(tmp_path, leaves_it, attempts=3)
     _session_ok(model)
-    assert len(model.sessions) == 1 + REPAIR_CALLS_PER_PROPOSAL and len(loop.population) == 1
-    first, again, _last = _journal(loop, "agentic_session")
+    assert len(model.sessions) == 2 and len(loop.population) == 1
+    first, again = _journal(loop, "agentic_session")
     assert first["outcome"] == "proposal" and first["submitted_is_applied"] is False
     assert first["refused"] and "no_such_operator" in first["refused"][0]
     assert first["reason"] == ("the session ended and the session's last check refused its "
@@ -847,10 +849,18 @@ def test_a_change_refused_after_its_session_goes_back_to_the_proposer(tmp_path, 
 
 
 def test_a_reopened_session_is_bounded_per_proposal_and_per_epoch(tmp_path, monkeypatch):
-    """A proposer that hands the same refused change back is reopened twice for it, and
-    three times in an epoch over all its proposals: the existing repair limits."""
+    """A proposer whose every answer is another change the loop refuses is reopened
+    twice for one proposal, and three times in an epoch over all its proposals: the
+    existing repair limits."""
+    answers: list[int] = []
+
+    def another(shell: Shell) -> str:
+        answers.append(1)
+        return _submits({**FIX, "patch": [{"kind": "append",
+                                           "content": f" fix:c2 again {len(answers)}"}]})(shell)
+
     _sealable()
-    loop, model = _loop(tmp_path, _submits(FIX), run=False, attempts=3)
+    loop, model = _loop(tmp_path, another, run=False, attempts=3)
     _smoke_refuses(monkeypatch, loop, "E-smoke: scripted refusal")
     with _patch_mode(Combo):
         loop.run()
@@ -1223,7 +1233,8 @@ def test_the_workspace_holds_the_edit_language_the_one_call_request_holds(tmp_pa
     is told of the edit language cannot drift from what the one-call proposer is told."""
     from refactory_dsh import snippet
     from refactory_dsh.optim.agentic_workspace import REFERENCE
-    from refactory_dsh.optim.request.objective import objective_lines
+    from refactory_dsh.optim.request.context import _summary_section
+    from refactory_dsh.optim.request.objective import generalisation_lines, objective_lines
 
     seen: dict[str, Any] = {}
     propose = AgenticOptimizer.propose
@@ -1245,7 +1256,21 @@ def test_the_workspace_holds_the_edit_language_the_one_call_request_holds(tmp_pa
     request = ctx.render()
     assert ctx.code_nodes, "the run offers code steps, so the request describes them"
     parts = [ctx.reference_lines(), ctx.about_lines(),
-             objective_lines(ctx.objective, gated=ctx.selection, limits=ctx.objective_limits)]
+             objective_lines(ctx.objective, gated=ctx.selection, limits=ctx.objective_limits),
+             generalisation_lines(gated=ctx.selection)]
+    assert "Never quote or closely paraphrase item inputs or expected answers in an edit" in held
+    # The run's computed summary (noise, item stability), when the run has one.
+    summary = "\n".join(_summary_section(ctx.summary))
+    assert summary in request and summary in held
+    from refactory_dsh.optim import request_summary
+
+    monkeypatch.setattr(request_summary, "section_lines",
+                        lambda summary: ["## Computed summary", "spread of a rescore: 0.1"])
+    assert "## Computed summary\nspread of a rescore: 0.1" in dataclasses.replace(
+        ctx, summary={"noise": {}}).workspace_reference()
+    monkeypatch.undo()
+    # Nothing in it points at a place a session does not have.
+    assert "view above" not in held and "later answer" not in held
     for lines in parts:
         text = "\n".join(lines)
         assert text.strip() and text in request and text in held
@@ -1312,8 +1337,8 @@ def test_the_time_a_try_takes_is_not_the_sessions_working_time(tmp_path, monkeyp
     assert slowest >= SlowModel.STEP_S
     # The toy pipeline works on one item at a time, so a try of four takes four rounds.
     assert loop.optimizer.workbench.items_at_once(loop.population[0]) == 1
-    assert session["budgets"]["wall_s"] == pytest.approx(
-        4.0 + agentic.MAX_TRIES * agentic.TRY_ITEMS * 2 * slowest, abs=0.2)
+    assert 4.0 + agentic.MAX_TRIES * agentic.TRY_ITEMS * 2 * slowest > 3 * 4.0
+    assert session["budgets"]["wall_s"] == pytest.approx(3 * 4.0)  # capped at three times
     assert "minutes of working time; the time a try or a step run takes" in model.sessions[0]["prompt"]
 
 
@@ -1349,22 +1374,90 @@ def test_the_wall_over_the_whole_session_ends_one_that_waits_too_long(tmp_path, 
 
 def test_the_wall_is_made_from_the_budgets_and_the_parents_item_times(tmp_path):
     timed = _bare_session(tmp_path, think_s=100.0, max_tries=2, try_items=3,
-                          durations={"a": 10.0, "b": 30.0})
+                          durations={"a": 10.0, "b": 20.0})
     # A try's items run at the same time: each try may take twice the slowest item.
-    assert timed.overall_s() == 100.0 + 2 * 2 * 30.0
+    assert timed.overall_s() == 100.0 + 2 * 2 * 20.0
     timed.at_once = 8
-    assert timed.overall_s() == 100.0 + 2 * 2 * 30.0
+    assert timed.overall_s() == 100.0 + 2 * 2 * 20.0
     # A pipeline that works on two items at once runs a try of three in two rounds.
     timed.at_once = 2
-    assert timed.overall_s() == 100.0 + 2 * 2 * 2 * 30.0
+    assert timed.overall_s() == 100.0 + 2 * 2 * 2 * 20.0
     # The defaults, for a parent whose slowest item took 300 s and 450 s.
     usual = _bare_session(tmp_path / "usual", think_s=agentic.SESSION_S, at_once=8,
-                          durations={"a": 300.0})
-    assert usual.overall_s() == 6600.0
-    usual.durations = {"a": 450.0}
-    assert usual.overall_s() == 9000.0
+                          durations={"a": 100.0})
+    assert usual.overall_s() == 1800.0 + 8 * 2 * 100.0
+    # Never more than three working times, however slow the parent's items are.
+    for slowest in (300.0, 450.0, 86400.0):
+        usual.durations = {"a": slowest}
+        assert usual.overall_s() == 3 * 1800.0
+    # The last turn runs no try: its wall is its own working time.
+    usual.last_turn = True
+    assert usual.overall_s() == 1800.0
     timed.durations = {}
     assert timed.overall_s() == 200.0  # no item time: the tries get the working time again
+
+
+class _TrainBench:
+    """A bench that names train items and whose step run must not be reached."""
+
+    def train_ids(self) -> list[str]:
+        return [f"t{n}" for n in range(1, 13)]
+
+    def step_run_dir(self) -> Path:
+        raise AssertionError("the step run started")
+
+
+def test_a_step_run_takes_at_most_eight_items_and_does_not_start_after_the_wall(tmp_path):
+    session = _bare_session(tmp_path, ends_at=time.monotonic() + 60.0)
+    session.bench = _TrainBench()
+    code, out, err = session._run_step(["check", *[f"t{n}" for n in range(1, 10)]])
+    assert code == USAGE and "at most 8 items per call, got 9; nothing ran" in err
+    # Eight are taken: it goes on to run (and here reaches the bench).
+    with pytest.raises(AssertionError, match="the step run started"):
+        session._run_step(["check", *[f"t{n}" for n in range(1, 9)]])
+    # Once the session's time is over it does not start, as a try does not.
+    session.ends_at = time.monotonic() - 1.0
+    code, out, err = session._run_step(["check", "t1"])
+    assert code == BUDGET and "not started: this session's time is over" in err
+    assert session.budget_hits == ["wall"] and session.step_runs == []
+
+
+@pytest.mark.parametrize("answer", ["withdraws", "same again"])
+def test_a_refused_change_is_never_handed_back_unchanged(tmp_path, monkeypatch, answer):
+    """A reopened session that leaves the refused edits as they are has withdrawn: it
+    gets no last turn. One that submits them again unchanged has fixed nothing: its
+    answer is no repair, and the loop is not handed the refused change a second time."""
+    calls: list[str] = []
+    refused = [{"op": "set_knob", **FIX}]
+
+    def reopened(shell: Shell) -> str:
+        assert shell.json(EDITS) == refused  # the refused edits are applied, and stay
+        calls.append(answer)
+        if answer == "same again":
+            shell.submit()
+        return "It cannot be fixed."
+
+    scripts = [_submits(FIX), reopened]
+
+    def turn(shell: Shell) -> str:
+        if scripts:
+            return scripts.pop(0)(shell)
+        calls.append("one more turn")
+        return "nothing to add"
+
+    _sealable()
+    loop, model = _loop(tmp_path, turn, run=False, attempts=1,
+                        options={"session_s": 600, "max_tries": 6})
+    _smoke_refuses(monkeypatch, loop, "E-smoke: scripted refusal")
+    with _patch_mode(Combo):
+        loop.run()
+    _session_ok(model)
+    assert calls == [answer], calls  # no last turn, and no session after it
+    first, again = _journal(loop, "agentic_session")
+    assert "reopened" in again and "last_turn" not in again
+    assert len(loop.population) == 1  # the refused change never became a candidate
+    (rejection,) = loop.rejections  # refused once, not once more for the same answer
+    assert rejection.reasons == ["E-smoke: scripted refusal"] and not rejection.repaired
 
 
 def _ask(session: Session, name: str, command: str) -> str:
@@ -1471,8 +1564,18 @@ def test_an_empty_slot_does_not_end_the_structure_steps_phase(tmp_path):
 
 
 def test_a_proposer_that_never_proposes_is_asked_once_per_wanted_slot(tmp_path):
-    loop, model = _loop(tmp_path, lambda shell: "nothing to add",
-                        strategy="structure_step", batch_size=4,
+    class AskedTooOften(BaseException):
+        """Ends the run at once: a loop that asks without end must fail, not hang."""
+
+    asked: list[int] = []
+
+    def declines(shell: Shell) -> str:
+        asked.append(1)
+        if len(asked) > 4:
+            raise AskedTooOften(f"session {len(asked)} for 2 wanted slots")
+        return "nothing to add"
+
+    loop, model = _loop(tmp_path, declines, strategy="structure_step", batch_size=4,
                         strategy_options={"variants": 2, "removals": 0})
     _session_ok(model)
     assert len(model.sessions) == 2  # as many as wanted, and no more

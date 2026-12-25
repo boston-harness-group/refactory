@@ -131,7 +131,7 @@ def test_a_settings_only_run_says_so_and_the_rules_are_introduced_as_fixable():
     assert "This run permits changes to the steps' settings only" in _section(
         text, "The pipeline you may edit")
     rules = _section(text, "The rules the validator checks")
-    assert "so it can be fixed in a later answer" in rules
+    assert "so it can be fixed and proposed again" in rules
     assert "A proposal that breaks one of these is refused" not in text
     assert "`V4`" in rules
 

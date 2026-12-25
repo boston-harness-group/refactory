@@ -754,7 +754,7 @@ class ProposalContext:
             REFERENCE_HEADING,
             "Everything an edit is written from, each said once: the operations, how nodes "
             "compose, what each node has before it runs, each node in full with the node "
-            "schema, and the rules the validator checks (the pipeline view above is the "
+            "schema, and the rules the validator checks (the pipeline view is the "
             "graph's steps and edges).",
             "",
             "### The operations you may use",
@@ -794,7 +794,7 @@ class ProposalContext:
             "### The rules the validator checks",
             "Every proposal is checked against these rules before anything runs; they are "
             "the validator's own, generated from it. One that breaks a rule comes back with "
-            "the rule's code and the reason, so it can be fixed in a later answer, and it "
+            "the rule's code and the reason, so it can be fixed and proposed again, and it "
             "costs nothing but the answer.",
             _rules_text(),
         ]
@@ -802,12 +802,16 @@ class ProposalContext:
     def workspace_reference(self) -> str:
         """What a proposer that works in a workspace is given in place of the request's
         own text (`optim.agentic_workspace`, ``reference.md``): what the score measures,
-        the pipeline's wiring warnings, what its author says, and the reference
-        (`reference_lines`). Each part is the request's own lines, made by the same call."""
-        from .objective import objective_lines
+        how a change is selected and the rule against item text in an edit, the run's
+        computed summary (noise, item stability), the pipeline's wiring warnings, what
+        its author says, and the reference (`reference_lines`). Each part is the
+        request's own lines, made by the same call."""
+        from .objective import generalisation_lines, objective_lines
         return "\n".join([
             *objective_lines(self.objective, gated=self.selection,
                              limits=self.objective_limits),
+            *generalisation_lines(gated=self.selection),
+            *_summary_section(self.summary),
             *self.wiring_lines(), *([""] if self.wiring_warnings else []),
             *self.about_lines(), "", *self.reference_lines()]) + "\n"
 
