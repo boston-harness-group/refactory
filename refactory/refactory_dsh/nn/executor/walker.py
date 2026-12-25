@@ -1387,6 +1387,16 @@ class Executor:
             raise
         self._outcome = "completed"
         self._next_after_completion = result[0]
+        # Step-time snapshot: capture the files the step reads and writes right
+        # after it finishes, before a later step can overwrite them.
+        if node.kind in ("op", "agent"):
+            from refactory_dsh.optim.trial_audit import get_snapshot_collector
+            collector = get_snapshot_collector()
+            if collector is not None:
+                try:
+                    collector.capture(node.id, self.ctx.workdir, node.reads, node.writes)
+                except Exception:  # noqa: BLE001 - snapshot capture is best-effort
+                    pass
         if node.kind in ("op", "agent"):
             from refactory_dsh.node_retry import clear_spent
 

@@ -1,4 +1,3 @@
-
 from __future__ import annotations
 
 import dataclasses
@@ -406,6 +405,32 @@ def _integrity_section(report: dict[str, Any] | None) -> list[str]:
     from refactory_dsh.optim.integrity import report_lines
 
     return report_lines(report)
+
+def _trial_audit_section(report: dict[str, Any] | None) -> list[str]:
+    """The report's "Trial audit" section; nothing when no candidates were audited."""
+    if not report:
+        return []
+    audited = report.get("audited", 0)
+    verdicts = report.get("verdicts", {})
+    passed = verdicts.get("passed", 0)
+    refused = verdicts.get("refused", 0)
+    lines = [
+        "## Trial audit",
+        "",
+        f"{audited} structural candidate(s) audited: {passed} passed, {refused} refused.",
+        "",
+    ]
+    for entry in report.get("candidates", []):
+        cid = entry.get("id", "?")
+        verdict = entry.get("verdict", "?")
+        lines.append(f"- **{cid}**: {verdict}")
+        for reason in entry.get("reasons") or []:
+            lines.append(f"  - {reason}")
+        for note in entry.get("notes") or []:
+            lines.append(f"  - _{note}_")
+    lines.append("")
+    return lines
+
 
 def _holdout_sentence(audit: dict[str, Any]) -> str:
     """The audit as one paragraph for the report, saying both numbers and the gap, and
@@ -865,6 +890,8 @@ class _ReportMixin:
                           "produce a different value for it",
             },
             "proposal_outcomes": self._proposal_outcomes(),
+            **({"trial_audit": self._trial_audit_report()}
+               if self._trial_audit_verdicts else {}),
             "epochs_summary": [asdict(summary) for summary in self.epochs],
             "proposer": proposer,
             "holdout": audit,
@@ -1204,6 +1231,7 @@ class _ReportMixin:
             *memory_report_lines(payload.get("optimizer_memory")),
             *_selection_section(payload.get("selection") or {}),
             *_integrity_section(payload.get("integrity")),
+            *_trial_audit_section(payload.get("trial_audit")),
             "## Leaderboard",
             "",
             _md_table(

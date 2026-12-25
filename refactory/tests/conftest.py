@@ -162,6 +162,16 @@ def no_smoke(monkeypatch: pytest.MonkeyPatch) -> None:
                         lambda self, parent, candidate, **kw: candidate)
 
 
+@pytest.fixture
+def no_audit(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The post-trial audit (`Loop._trial_audit`) left out, for a test whose
+    synthetic proposals would fail the audit."""
+    from refactory_dsh.loop import Loop
+
+    monkeypatch.setattr(Loop, "_trial_audit",
+                        lambda self, parent, candidate: candidate)
+
+
 @pytest.fixture(autouse=True)
 def _isolate_package_path(monkeypatch: pytest.MonkeyPatch) -> None:
     """A test that calls `install_workspace` extends `refactory_packages.__path__` with a

@@ -174,7 +174,34 @@ class Run:
             outcome = check(proposal, parent, outcome)
         smoke = getattr(self._loop, "_smoke_check", None)
         if not isinstance(outcome, list) and callable(smoke):
-            outcome = smoke(parent, outcome)
+            # Set up step-time snapshot collector for structural proposals before
+            # the smoke run, so the walker captures each added step's files right
+            # after it finishes (before a later step can overwrite them).
+            _collector = None
+            audit = getattr(self._loop, "_trial_audit", None)
+            if callable(audit) and not isinstance(outcome, list):
+                structure_mode = getattr(self._loop, "structure_step", None)
+                if structure_mode and isinstance(outcome, Candidate):
+                    from refactory_dsh.optim.trial_audit import (
+                        StepSnapshotCollector, added_step_ids,
+                        set_snapshot_collector,
+                    )
+                    watched = set(added_step_ids(outcome.own_edits()))
+                    if watched:
+                        _collector = StepSnapshotCollector(watched)
+                        set_snapshot_collector(_collector)
+            try:
+                outcome = smoke(parent, outcome)
+            finally:
+                if _collector is not None:
+                    # Keep the collector for the audit, clear the global
+                    set_snapshot_collector(None)
+                    self._loop._last_snapshot_collector = _collector  # noqa: SLF001
+        audit = getattr(self._loop, "_trial_audit", None)
+        if not isinstance(outcome, list) and callable(audit):
+            outcome = audit(parent, outcome)
+            # Clean up the collector reference
+            self._loop.__dict__.pop("_last_snapshot_collector", None)
         if isinstance(outcome, list) and record:
             self._loop.rejections.append(
                 Rejection(attempt=1, edit=proposal.edit, reasons=outcome,

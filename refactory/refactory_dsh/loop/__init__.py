@@ -725,6 +725,9 @@ class Loop(_ResumeMixin, _PartsMixin, _ForwardMixin, _EvaluateMixin, _IncidentsM
         #: replayed), so no graph is smoked twice, and how many smoke runs each had.
         self._smoke_verdicts: dict[str, dict[str, Any]] = {}
         self._smoke_runs: dict[str, int] = {}
+        #: The post-trial audit's verdict on each structural candidate it audited
+        #: (``trial_audit`` events, live and replayed), so no candidate is audited twice.
+        self._trial_audit_verdicts: dict[str, dict[str, Any]] = {}
         #: The wiring review of each candidate whose edit added wiring warnings
         #: (``wiring_review`` events, live and replayed; `_wiring_check`), by the id of
         #: the candidate reviewed and of the one it became, so none is asked twice.

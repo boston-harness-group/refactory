@@ -1,4 +1,3 @@
-
 from __future__ import annotations
 
 import dataclasses
@@ -852,6 +851,12 @@ class _ResumeMixin:
                 rescore_measurements += int((record.get("measurements") or {}).get("count", 0))
                 self._smoke_verdicts[cid] = {k: v for k, v in record.items() if k != "event"}
                 self._smoke_runs[cid] = self._smoke_runs.get(cid, 0) + 1
+            elif event == "trial_audit":
+                # The post-trial audit's verdict, kept so a resumed run does not
+                # audit the same candidate again.
+                cid = str(record.get("id"))
+                self._trial_audit_verdicts[cid] = {
+                    k: v for k, v in record.items() if k != "event"}
             elif event == "wiring_review":
                 # Kept so a resumed run does not ask about the same edit's wiring again.
                 held = {k: v for k, v in record.items() if k != "event"}
