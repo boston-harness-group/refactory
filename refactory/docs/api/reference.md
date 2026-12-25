@@ -1464,7 +1464,7 @@ The per-item half of a data node, from the command line.
 | function | `run_roots` | `(workdir: 'Path') -> 'list[str]'` |
 | function | `sanitize_item_id` | `(item_id: 'str') -> 'str'` |
 | function | `score_component_tasks` | `(node: "'Node'", pass_dir: "'Path'", item: 'dict[str, Any]') -> 'dict[str, Any]'` |
-| function | `snapshot_step` | `(workdir: 'Path', step: 'str', names: 'Iterable[str]', side: 'str') -> 'None'` |
+| function | `snapshot_step` | `(workdir: 'Path', step: 'str', names: 'Iterable[str]', side: 'str', facts: 'Mapping[str, Any] \| None' = None) -> 'None'` |
 | function | `source_override` | `(workdir: 'Path', node_id: 'str') -> 'dict[str, Any]'` |
 | function | `update_record_file` | `(path: 'Path', change: 'Callable[[Any], Any]', empty: 'Callable[[], Any]') -> 'Any'` |
 | function | `watching_steps` | `(run_dir: 'Path', steps: 'Iterable[str]') -> 'Iterator[None]'` |

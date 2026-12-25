@@ -1025,12 +1025,14 @@ def watching_steps(run_dir: Path, steps: Iterable[str]) -> Iterator[None]:
         _WATCHED.pop(key, None)
 
 
-def snapshot_step(workdir: Path, step: str, names: Iterable[str], side: str) -> None:
+def snapshot_step(workdir: Path, step: str, names: Iterable[str], side: str,
+                  facts: Mapping[str, Any] | None = None) -> None:
     """Copy the files and directories ``names`` of ``workdir`` into ``step``'s
-    ``before`` or ``after`` snapshot (``side``), when the run ``workdir`` belongs to
-    watches the step (`watching_steps`). ``before`` starts the visit's snapshot afresh.
-    A copy that fails leaves no ``side`` at all: a reader finds no snapshot, never half
-    of one."""
+    ``before`` or ``after`` snapshot (``side``), and ``facts`` (the facts it reads, or
+    the ones it produced) beside it as ``<side>_facts.json``, when the run ``workdir``
+    belongs to watches the step (`watching_steps`). ``before`` starts the visit's
+    snapshot afresh. A copy that fails leaves no ``side`` at all: a reader finds no
+    snapshot, never half of one."""
     if not _WATCHED or step not in _WATCHED.get(run_roots(workdir)[0], ()):
         return
     home = Path(workdir) / STEP_SNAPSHOTS / step
@@ -1048,6 +1050,7 @@ def snapshot_step(workdir: Path, step: str, names: Iterable[str], side: str) -> 
             elif source.is_file():
                 (target / str(name)).parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(source, target / str(name))
+        (home / f"{side}_facts.json").write_text(json.dumps(dict(facts or {}), default=str))
     except OSError:
         shutil.rmtree(target, ignore_errors=True)
 

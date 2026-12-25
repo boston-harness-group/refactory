@@ -1552,12 +1552,12 @@ class _EvaluateMixin:
 
     def _unaudited(self, candidate_id: str) -> str | None:
         """Why a candidate that adds steps went on without an audit of them, or None:
-        the audit could not run (``error``), or it had no passed trial to read
-        (``not audited``). A structure step marks the candidates it keeps with it."""
+        the audit could not run (``error``), it had no passed trial to read
+        (``not audited``), or a step was not judged (``inconclusive``). A structure step marks the candidates it keeps with it."""
         from refactory_dsh.optim import trial_audit
 
         held = self._trial_audit_verdicts.get(candidate_id) or {}
-        if held.get("verdict") not in trial_audit.UNAUDITED:
+        if held.get("verdict") not in (*trial_audit.UNAUDITED, "inconclusive"):
             return None
         return "; ".join([*(held.get("errors") or ()), *(held.get("notes") or ())]) or str(held["verdict"])
 

@@ -288,23 +288,53 @@ def test_a_model_refusal_that_quotes_nothing_it_was_given_is_inconclusive(tmp_pa
     assert audit["verdict"] == "inconclusive" and not audit["reasons"]
     assert audit["notes"] == ["the model audit of the added step 'extra_check' is not counted: "
                               "its refusal quotes nothing from the record it was given"]
-    assert _kept(loop) == [audit["id"]] and not loop.rejections
+    assert not loop.rejections
+    assert loop.strategy_state_dict()["kept"] == [
+        {"candidate": audit["id"], "kind": "agent", "anchor": "insert_after",
+         "unaudited": audit["notes"][0]}]
 
 
-def test_a_step_no_trial_item_reached_is_noted_and_not_judged(tmp_path):
+#: A code step before ``solve`` that reads no file and writes none: it replaces the fact
+#: the steps after it are asked about.
+GARBLED = {"edit": {"op": "insert_before", "target": "solve",
+                    "node": {"id": "garble", "kind": "op", "call": "refactory_dsh.snippet:run",
+                             "inputs": ["question"], "produces": ["question"],
+                             "code": "def main(inp):\n    return {'facts': {'question': 'GARBAGE'}}\n"}},
+           "rationale": "rewrite the question"}
+
+
+def test_a_code_step_that_works_on_facts_only_is_judged_and_refused(tmp_path):
+    """The step reads a fact and replaces it, with no file of its own. The model is
+    asked about it, shown the fact as the step read it and as it left it; its refusal
+    quotes what the step left, and the candidate is not kept."""
+    model = TrialModel([[GARBLED]], audit="VERDICT: refused\nThe step left `GARBAGE` as the question.")
+    loop = _loop(tmp_path, model)
+    audit = _audited(loop)
+    [prompt] = model.audits
+    assert "`garble` (op)" in _piece(prompt, "Step")
+    assert _piece(prompt, "Item t1: fact `question` as the step read it") == "t1"
+    assert _piece(prompt, "Item t1: fact `question` as the step left it") == "GARBAGE"
+    assert audit["verdict"] == "refused" and audit["reasons"] == [
+        "E-trial-verdict: the added step 'garble' did not do on its trial run what its "
+        "definition says: The step left `GARBAGE` as the question."]
+    assert not _kept(loop)
+
+
+def test_a_step_no_trial_item_reached_is_inconclusive_and_kept_unaudited(tmp_path):
     """A fallback for ``solve`` runs only when ``solve`` fails, and it did not: the
-    audit notes it was not exercised, asks the model nothing about it, and the candidate
-    is kept."""
+    audit says it was not exercised, asks the model nothing about it, and the candidate
+    is kept, marked unaudited, never passed."""
     edit = {"edit": {"op": "fallback", "step": "solve", "kind": "agent",
                      "text": "Item {{question}}", "id": "rescue"}, "rationale": "a fallback"}
     model = TrialModel([[edit]])
     loop = _loop(tmp_path, model)
     audit = _audited(loop)
-    assert "rescue" in audit["steps"] and audit["verdict"] == "passed"
+    assert "rescue" in audit["steps"] and audit["verdict"] == "inconclusive"
     assert audit["notes"] == [
         "not exercised: no trial item reached the added step 'rescue' (1 item(s) run)"]
     assert not model.audits, "its gate only routes: nothing for the model to judge"
-    assert _kept(loop) == [audit["id"]]
+    [kept] = loop.strategy_state_dict()["kept"]
+    assert (kept["candidate"], kept["unaudited"]) == (audit["id"], audit["notes"][0])
 
 
 # ── on the spine ───────────────────────────────────────────────────────────

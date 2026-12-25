@@ -24,6 +24,7 @@ reads the item's current files in their place.
 
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
@@ -78,6 +79,16 @@ def _text(path: Path) -> str:
         return f"<not text: {type(exc).__name__}>"
 
 
+def _facts(snapshot: Path, side: str) -> dict[str, str]:
+    """The facts the step's visit read (``before``) or produced (``after``), as text."""
+    try:
+        held = json.loads((snapshot / f"{side}_facts.json").read_text())
+    except (OSError, ValueError):
+        return {}
+    return {str(name): value if isinstance(value, str) else json.dumps(value)
+            for name, value in held.items()} if isinstance(held, dict) else {}
+
+
 def _files(folder: Path, names: Sequence[str]) -> dict[str, str]:
     return {name: _text(folder / name) for name in names if (folder / name).is_file()}
 
@@ -118,15 +129,13 @@ def session(step: str, folder: Path) -> str:
 
 def plumbing(node: Any) -> bool:
     """Whether a step only hands on or routes what other steps made, so there is
-    nothing of its own for the model audit to judge: a step that declares no reads and
-    no writes, an op with no effect on the score (a macro's ``_inputs`` collector), and
-    a gate that routes on another step's word or failure (`snippet.VERDICT`,
-    `graph.FALLBACK_GATE_CALL`)."""
+    nothing of its own for the model audit to judge: an op with no effect on the score
+    (a macro's ``_inputs`` collector), and a gate that routes on another step's word or
+    failure (`snippet.VERDICT`, `graph.FALLBACK_GATE_CALL`)."""
     from refactory_dsh.nn.graph import FALLBACK_GATE_CALL
     from refactory_dsh.snippet import VERDICT
 
-    return ((not node.reads and not node.writes)
-            or (node.kind == "op" and node.score_effect == "none")
+    return ((node.kind == "op" and node.score_effect == "none")
             or (node.kind == "gate" and node.evaluator in (VERDICT, FALLBACK_GATE_CALL)))
 
 
@@ -192,14 +201,18 @@ def definition(step: str, graph: Any, values: Mapping[str, Any]) -> list[tuple[s
 
 def item_evidence(step: str, receiver: str | None, folder: Path, snapshot: Path,
                   reads: Sequence[str], writes: Sequence[str]) -> list[tuple[str, str]]:
-    """What one trial item recorded of the step, as labelled pieces: the files it read
-    and wrote (its visit's snapshot), its model calls and visits, and the step after
+    """What one trial item recorded of the step, as labelled pieces: the files and the
+    facts it read and made (its visit's snapshot), its model calls and visits, and the step after
     it: its model calls and its worker's session (`session`)."""
     item = _item(folder)
     pieces = [(f"Item {item}: `{name}` as the step read it", _cut(text))
               for name, text in _files(snapshot / "before", reads).items()]
+    pieces += [(f"Item {item}: fact `{name}` as the step read it", _cut(text))
+               for name, text in _facts(snapshot, "before").items()]
     pieces += [(f"Item {item}: `{name}` as the step left it", _cut(text))
                for name, text in _files(snapshot / "after", writes).items()]
+    pieces += [(f"Item {item}: fact `{name}` as the step left it", _cut(text))
+               for name, text in _facts(snapshot, "after").items()]
     for who, label in ((step, "the step"), (receiver, f"the step after it, `{receiver}`")):
         for visit in _visits(who, folder) if who else ():
             for key in ("prompt", "response", "output", "verdict", "reason"):
@@ -260,7 +273,8 @@ def audit(state: Mapping[str, Any], steps: Sequence[str], run_dir: Path,
     """Audit the added ``steps`` of ``state`` on its trial run in ``run_dir``:
     ``{"verdict", "reasons", "notes", "errors"}``. ``verdict`` is ``refused`` (with
     ``reasons``), else ``error`` (a model call failed: ``errors``), else ``inconclusive``
-    (a step had no snapshot, or a refusal quoted nothing), else ``passed``.
+    (a step that is not `plumbing` was not judged: no trial item reached it, it had no
+    snapshot, or the reply did not count), else ``passed``.
     ``ask(prompt, step)`` is the model call; what it raises is recorded, not raised,
     but a spent budget."""
     from refactory_dsh import snippet
@@ -301,8 +315,9 @@ def audit(state: Mapping[str, Any], steps: Sequence[str], run_dir: Path,
                 ran.append(folder)
         if not ran:
             if not failed:
-                notes.append(f"not exercised: no trial item reached the added step {step!r} "
-                             f"({len(folders)} item(s) run)")
+                (notes if plumbing(node) else unsure).append(
+                    f"not exercised: no trial item reached the added step {step!r} "
+                    f"({len(folders)} item(s) run)")
             continue
         kept = [(folder, found) for folder in ran if (found := _snapshot(step, folder))]
         if not kept:
