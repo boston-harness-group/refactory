@@ -1252,7 +1252,7 @@ def _should_shield_folder(pkg_dir: Path) -> bool:
     from refactory_dsh import run_confine
     import os
 
-    if not run_confine._linux():
+    if not run_confine._shielded_platform():
         return False
     if os.environ.get(run_confine.SHIELDED_ENV) == "1":
         return False
@@ -1334,7 +1334,7 @@ def _card_from_path_shielded(
 def _card_from_path_in_process(
     pkg_dir: Path, pkg_name: str, project: Path, as_json: bool,
 ) -> int:
-    """Load the package in process (opted out or not on Linux)."""
+    """Load the package in process (opted out, or on a platform with no shield)."""
     from refactory_dsh.nn.package import Package
     from refactory_dsh import registry
 

@@ -156,6 +156,7 @@
     "refactory_dsh.seal",
     "refactory_dsh.seal_cgroup",
     "refactory_dsh.seal_reaper",
+    "refactory_dsh.seatbelt",
     "refactory_dsh.seed_cache",
     "refactory_dsh.snippet",
     "refactory_dsh.spawn_count",

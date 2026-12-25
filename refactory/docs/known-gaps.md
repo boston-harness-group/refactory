@@ -6,16 +6,78 @@ do in the meantime.
 
 ## Safety
 
-- **macOS has no credential shield yet.** On Linux, code a model wrote (a package
-  create or edit built) and agents' shell commands run walled off from your keys
-  ([Safe by default](getting-started.md#safe-by-default-model-written-code-is-kept-from-the-usual-key-locations)).
-  On macOS, credential variables are dropped from their environment, but key
-  files on disk (`~/.ssh`, `~/.aws`, a `.env`, ...) are not hidden from them.
-  *Meanwhile:* run model-built packages on Linux, or on macOS only when you have
-  read their code.
+- **macOS's wall is Seatbelt, which differs from Linux's in a few places.** On
+  both platforms code a model wrote (a package create or edit built) and agents'
+  shell commands run walled off from your keys
+  ([Safe by default](getting-started.md#safe-by-default-model-written-code-is-kept-from-the-usual-key-locations)):
+  on Linux with bubblewrap or Landlock, on macOS with Seatbelt (`sandbox-exec`).
+  On macOS the same key locations are refused (an error, where Linux shows an
+  empty folder), and so are your keychain files (`~/Library/Keychains`);
+  credential variables are dropped; unix sockets outside the run (a running
+  ssh-agent, Docker's socket) cannot be reached; and the network is off unless
+  the package declares it. What differs:
+  - *Temporary files.* A built mode's agents and a built package's code get a
+    temporary folder of their own and cannot write the shared `/tmp`: package code
+    a fresh one for each process, an agent the run's own, kept between its
+    commands. On macOS they cannot write your account's temporary folder
+    (`/var/folders/.../T`) either, where other programs keep what they later read
+    or run. macOS's own `mktemp` makes what it is given no template for there,
+    whatever `TMPDIR` says, so the wall puts a `mktemp` of its own first on their
+    `PATH` that makes it in `TMPDIR`; a program that calls `/usr/bin/mktemp` by its
+    path without a template, or asks macOS for that folder itself, is refused with
+    "Operation not permitted". The agents of create, design and
+    edit (hand-written modes) keep the shared `/tmp` and DSH's temporary folder
+    writable, as DSH's own sandbox lets them, with their keys still covered; their
+    `TMPDIR` names a folder of their own inside DSH's, kept between commands, where
+    their own unix sockets go, and every other unix socket (another program's in the
+    shared temporary folders, ssh-agent's, Docker's) is closed to them. On Linux they
+    get a `/tmp` of their own. Files in the shared `/tmp` stay readable on macOS.
+  - *The keychain service.* Seatbelt refuses the keychain files, but not macOS's
+    keychain service, which secure web connections need: an item your unlocked
+    login keychain hands out without asking can still be read through it.
+  - *Other processes.* macOS has no process isolation like Linux's: a walled-off
+    command still sees that other processes exist, but not their arguments or
+    environment, and cannot signal them. What it leaves running in its process
+    group is stopped with it (asked to stop, then killed two seconds later if it
+    has not), and a stop of the command (DSH's, or refactory's) reaches the whole
+    group; a process that starts a session of its own can outlive it, still inside
+    the same wall.
+  - *Inside another sandbox.* Seatbelt cannot be applied inside another sandbox
+    (another tool's, or a CI's). There refactory refuses to run model-written code,
+    says why, and names the `REFACTORY_WORKSPACE_SANDBOX=unconfined` opt-out, as it
+    does on a Linux machine without bubblewrap.
+  - *Network off.* On macOS a walled-off command without `NETWORK = True` or
+    `--network` has no loopback either: a test that starts a server on `localhost`
+    and connects to it fails there with "Operation not permitted". On Linux such a
+    command has a loopback of its own (a network namespace, `--unshare-net`), so the
+    same test passes.
+  - *Network on.* With `NETWORK = True` or `--network` the host's loopback stays
+    closed (`127.0.0.1` and `::1`: Seatbelt names only `localhost`, so each address
+    family is denied by its own rule), but a service on your machine that listens on
+    every address is reachable at your machine's own network address, or at another
+    loopback address (`127.0.0.2`), as from your local network.
+  - *Programs macOS starts for a command.* A walled-off command cannot submit a
+    launchd job (`launchctl submit`), open anything through LaunchServices (`open`,
+    whose `lsopen` check alone does not hold `open -R`, so LaunchServices' and Apple
+    events' own services are closed to it by name) or send an Apple event (`osascript`
+    telling another app), each of which would run a program outside the wall. Other
+    services macOS runs on request stay reachable over their own channels (mach ports,
+    which the socket rule does not cover); one that reads or runs what a command hands
+    it does so with your access.
+  - *Other names for a key.* A key is refused by its name, where it leads, its name
+    in any case of its (ASCII) letters and its path through
+    `/System/Volumes/Data`, and a command cannot hard-link it. A hard link to a key
+    that already exists elsewhere on your disk, made before the run, is not
+    covered.
+  - *Denials in agents' output.* A file effect Seatbelt denies says "Operation not
+    permitted". DSH marks such a failure as the sandbox's (`[sandbox: file access
+    denied ...]`, "do not retry another way") through refactory's patch of its
+    sandbox provider, as it marks bubblewrap's and Landlock's on Linux.
+  *Meanwhile:* keep the keychain items you would not hand a model's code behind a
+  prompt, and run refactory outside other sandboxes.
 - **`--permission-mode default` drops the agents' key cover.** Refactory's wall
-  around create, design and edit agents' shell commands on Linux applies only in
-  the standard mode (`skip`, the default, on DSH). With
+  around create, design and edit agents' shell commands on Linux and macOS applies
+  only in the standard mode (`skip`, the default, on DSH). With
   `--permission-mode default` the agents do not get it and can read the listed
   key locations. *Meanwhile:* use `default` only in an environment that holds no
   secrets.

@@ -54,6 +54,45 @@ def test_reaching_a_sealed_home_is_refused(tmp_path, monkeypatch):
     conftest._SEAL["touched"].clear()
 
 
+def test_the_shields_own_cover_and_seatbelt_profile_do_not_break_the_seal(tmp_path, monkeypatch):
+    """The shield names the DSH homes to keep a command out of them: in its cover list,
+    and under Seatbelt in its profile too (the argument in the launcher's place, as
+    `run_confine.shield` builds it). Those two, found by their place in `run_shield.sh`'s
+    arguments, are not a use of the home; the same home anywhere else still is, and so is
+    a non-Seatbelt runner's launcher argument that names it.
+
+    Mutation: exempt only the cover list → every real Seatbelt spawn is refused."""
+    stand_in = tmp_path / "stand-in-home"
+    stand_in.mkdir()
+    monkeypatch.setattr(conftest, "_REAL_DSH_HOMES", (str(stand_in),))
+    monkeypatch.setattr(conftest, "_REAL_DSH_HOME_IN_TEXT",
+                        conftest.re.compile(conftest.re.escape(str(stand_in)) + r"(?![\w.-])"))
+    profile = f'(version 1)\n(allow default)\n(deny file-read* (subpath "{stand_in}"))\n'
+
+    def runner(kind: str, launcher: str, kept: str = "") -> list[str]:
+        # /bin/sh -c true ignores the rest: the shield's arguments as `run_shield.sh` takes them.
+        return ["/bin/sh", "-c", "true", "refactory-shield", kind, launcher, "501", "20", str(stand_in),
+                kept, "none", ""]
+
+    assert subprocess.run(runner("seatbelt", profile)).returncode == 0
+    with pytest.raises(conftest.SealBroken):
+        subprocess.run(runner("seatbelt", profile, kept=str(stand_in)))
+    with pytest.raises(conftest.SealBroken):
+        subprocess.run(runner("bwrap", str(stand_in)))
+    # The same profile handed to the system's sandbox-exec directly, by its place after
+    # ``-p``: not a use of the home (sandbox-exec is not there off macOS, and here it may
+    # refuse to apply it; only the seal is asked). The home in the command still is.
+    direct = ["/usr/bin/sandbox-exec", "-D", f"WORK={tmp_path}", "-p", profile, "/usr/bin/true"]
+    try:
+        subprocess.run(direct, capture_output=True)
+    except OSError:
+        pass
+    with pytest.raises(conftest.SealBroken):
+        subprocess.run([*direct[:-1], "/bin/ls", str(stand_in)], capture_output=True)
+    # Refused as intended: this test is not the one that broke the seal.
+    conftest._SEAL["touched"].clear()
+
+
 def test_the_gh_on_path_is_the_refusing_stand_in():
     found = shutil.which("gh")
     assert found is not None and Path(found).parent != Path(conftest._REAL_GH or "/nonexistent").parent

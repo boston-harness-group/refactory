@@ -78,10 +78,11 @@ def _provider_routes_unasked(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.fixture(scope="session")
 def _machine_shields() -> bool:
     """Whether this machine can shield a built package's code (`run_confine.code_shield`):
-    bubblewrap or DSH's Landlock launcher on Linux. Probed once."""
-    import sys
+    bubblewrap or DSH's Landlock launcher on Linux, a Seatbelt profile that applies on
+    macOS (not inside another sandbox). Probed once."""
+    from refactory_dsh import run_confine
 
-    if not sys.platform.startswith("linux"):
+    if not run_confine._shielded_platform():
         return True  # nothing is refused elsewhere
     from refactory_dsh.paths import dsh_root
     from refactory_dsh.workspace import _sandbox_runner
@@ -319,13 +320,28 @@ def _spawned(event: str, args: tuple[Any, ...]) -> tuple[list[Any], Any, dict[st
 
 def _less_shield_cover(argv: list[Any]) -> list[Any]:
     """``argv`` less the shield's list of paths to cover (`run_confine.shield`, the fifth
-    argument after ``refactory-shield``): naming the person's DSH home there is what keeps
-    the command out of it, not a use of it."""
+    argument after ``refactory-shield``) and, for the ``seatbelt`` runner, its Seatbelt
+    profile (the second, in the launcher's place), which denies the same paths: naming
+    the person's DSH home there is what keeps the command out of it, not a use of it.
+    Both are found by their place in `run_shield.sh`'s arguments, never by their text.
+    The same profile handed to the system's ``sandbox-exec`` directly (``-p <profile>``,
+    before the command) is left out by its place too."""
     texts = [_as_text(part) for part in argv]
+    if texts and texts[0] == "/usr/bin/sandbox-exec":
+        skipped: set[int] = set()
+        index = 1
+        while index < len(texts) and (texts[index] or "").startswith("-"):
+            if texts[index] == "-p":
+                skipped.add(index + 1)
+            index += 1 if texts[index] not in ("-p", "-f", "-n", "-D") else 2
+        return [part for index, part in enumerate(argv) if index not in skipped]
     if "refactory-shield" not in texts:
         return argv
-    cover = texts.index("refactory-shield") + 5
-    return [part for index, part in enumerate(argv) if index != cover]
+    at = texts.index("refactory-shield")
+    skipped = {at + 5}
+    if at + 1 < len(texts) and texts[at + 1] == "seatbelt":
+        skipped.add(at + 2)
+    return [part for index, part in enumerate(argv) if index not in skipped]
 
 
 def _runs_real_gh(argv: list[Any], env: dict[str, str] | None) -> bool:

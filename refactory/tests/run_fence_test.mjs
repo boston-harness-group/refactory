@@ -23,16 +23,36 @@ const packagePath = (prefix, packageName) => {
 }
 
 if (mode === 'provider') {
-  const lib = join(packagePath('@deepseek-ai+dsh-sandbox-local@', '@deepseek-ai/dsh-sandbox-local'), 'lib/index.js')
+  // The provider DSH itself loads (its base resolves the plugin), not whichever copy of it
+  // the virtual store lists first: a stale, unpatched one may sit beside it.
+  const project = createRequire(join(root, 'package.json'))
+  const installed = createRequire(project.resolve('@deepseek-ai/dsh/package.json'))
+  const lib = createRequire(installed.resolve('@deepseek-ai/dsh-base/package.json')).resolve('@deepseek-ai/dsh-sandbox-local')
   const { Context } = createRequire(lib)('@deepseek-ai/cordis')
   const { LocalSandboxProvider } = await import(pathToFileURL(lib).href)
-  const provider = new LocalSandboxProvider(new Context(), {
+  // `config`: the sandbox row refactory writes for DSH (`workers.write_patch`), as is.
+  // DSH's loader applies the provider's own schema (its defaults) to a row's config.
+  const provider = new LocalSandboxProvider(new Context(), request.config ? LocalSandboxProvider.Config(request.config) : {
     runnerCommand: request.runner ?? [],
     runnerFailureSignatures: request.runner ? ['refactory-shield:'] : [], probeTimeoutMs: 5000 })
   const results = []
   for (const command of request.commands) {
     const wrapped = await provider.confine(['bash', '-c', command],
       { mode: 'workspace-write', workspaceRoot: request.run })
+    // A row that names denial words the installed provider drops is refactory's patch of
+    // it not applied: said, never left to read as no denial at all.
+    const asked = request.config?.runnerDenialSignatures ?? []
+    const missing = asked.filter(signature => !wrapped.denialSignatures.includes(signature))
+    if (missing.length > 0) {
+      throw new Error(`the DSH sandbox provider at ${lib} drops runnerDenialSignatures (${missing.join(', ')}): ` +
+        'refactory\'s patch of @deepseek-ai/dsh-sandbox-local is not applied; reinstall with `pnpm install --force`')
+    }
+    if (request.dry) {
+      // What DSH reads a failed command's errors by, without running it.
+      results.push({ command, denialSignatures: wrapped.denialSignatures,
+        failureSignatures: wrapped.runnerFailureRules.flatMap(rule => rule.fatalSignatures ?? []) })
+      continue
+    }
     const done = spawnSync(wrapped.argv[0], wrapped.argv.slice(1),
       { cwd: request.run, encoding: 'utf8', env: Object.fromEntries(Object.entries(
         { ...process.env, ...request.env }).filter(([, value]) => value !== null && value !== undefined)) })

@@ -144,7 +144,7 @@ def project(tmp_path, monkeypatch) -> Path:
     monkeypatch.delenv(workspace.UNCONFINED_OPT_IN[0], raising=False)
     monkeypatch.delenv(run_confine.SHIELDED_ENV, raising=False)
     monkeypatch.delenv("REFACTORY_WORKER_CONTEXT", raising=False)
-    monkeypatch.setattr(run_confine, "_linux", lambda: True)
+    monkeypatch.setattr(run_confine, "_shielded_platform", lambda: True)
     monkeypatch.setattr(run_confine, "code_shield", lambda confinement, **kw: (STAND_IN, ""))
     project = tmp_path / "project"
     project.mkdir()

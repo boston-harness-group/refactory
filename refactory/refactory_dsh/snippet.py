@@ -187,6 +187,7 @@ out.flush()
 """
 
 
+from refactory_dsh import seatbelt  # noqa: E402
 from refactory_dsh.incidents import HarnessIncident  # noqa: E402
 
 
@@ -386,8 +387,8 @@ def _kill_group(proc: subprocess.Popen) -> None:
 
 # ── macOS: Seatbelt ───────────────────────────────────────────────────────
 
-#: The Seatbelt runner: the system's own, never one found on PATH.
-SANDBOX_EXEC = "/usr/bin/sandbox-exec"
+#: The Seatbelt runner: the system's own, never one found on PATH (`seatbelt`).
+SANDBOX_EXEC = seatbelt.SANDBOX_EXEC
 #: How often the watchdog reads the code's memory footprint, in seconds.
 MEMORY_POLL_S = 0.02
 #: The most the macOS scratch directory may hold, in bytes and in entries: Linux's hidden
@@ -442,20 +443,13 @@ def _mac_libraries() -> tuple[str, ...]:
 
 
 def _sbpl(path: str) -> str:
-    """``path`` as a Seatbelt string literal; a path a literal cannot hold plainly is refused."""
-    if any(ch in path for ch in ('"', "\\")) or not path.isprintable() or not path.startswith("/"):
-        raise SnippetError(f"the sandbox cannot name the path {path!r}")
-    return f'"{path}"'
+    """``path`` as a Seatbelt string literal (`seatbelt.sbpl`); a path a literal cannot
+    hold plainly is refused."""
+    return seatbelt.sbpl(path, SnippetError)
 
 
-def _ancestors(path: str) -> list[str]:
-    """Every directory above ``path``, ``/`` excluded."""
-    found = []
-    parent = os.path.dirname(path)
-    while parent not in ("/", ""):
-        found.append(parent)
-        parent = os.path.dirname(parent)
-    return found
+#: Every directory above a path, ``/`` excluded.
+_ancestors = seatbelt.ancestors
 
 
 def _seatbelt_profile(python: str, stdlib: str, scratch: str) -> str:
@@ -481,11 +475,10 @@ def _seatbelt_profile(python: str, stdlib: str, scratch: str) -> str:
             "(deny default)\n"
             # Other processes are not the default's: without this, KERN_PROCARGS2 read the
             # parent's environment and proc_listallpids listed every process.
-            "(deny process-info*)\n"
-            "(allow process-info* (target self))\n"
+            + seatbelt.PROCESS_INFO_SELF
             # The IOKit registry holds hardware identifiers (the serial number, for one).
-            "(deny iokit-get-properties)\n"
-            f"(allow process-exec (literal {_sbpl(python)}))\n"
+            + "(deny iokit-get-properties)\n"
+            + f"(allow process-exec (literal {_sbpl(python)}))\n"
             f'(allow file-read* (literal "/") (literal "/dev/null") {reads})\n'
             f"(allow file-read-metadata {metadata})\n"
             f'(allow file-write* (literal "/dev/null") (subpath {_sbpl(scratch)}))\n')

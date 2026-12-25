@@ -732,12 +732,44 @@ def _shield_for_this_node(target: str) -> tuple[tuple[str, ...], dict[str, str]]
                                    reads=run_confine.named_paths(_knobs()), target=target)
 
 
-def _run_shielded(shielded: tuple[tuple[str, ...], dict[str, str]], arguments: list[str]) -> int:
-    """Run this node again behind the shield and answer with its exit code: its output is
-    this process's, and a signal that ends this process ends it."""
+def wait_behind_shield(argv: list[str], env: dict[str, str]) -> int:
+    """Start a node command again behind the shield (``argv`` starts with the shield's
+    runner) and answer its exit status, its input and output being this process's.
+
+    The runner leads a process group of its own, as `op_child.start_shielded` starts it:
+    on macOS the command is the runner's background job, and what it leaves running is
+    stopped with that group (`run_shield.sh`). A signal that ends this process is passed
+    to the whole group, and a watched run records the group too, so it can end it even
+    when this process is killed outright (`activity.end_recorded`). Shared by the node
+    runner (`_run_shielded`) and a data node's item command (`items._run_shielded`)."""
     import signal
     import subprocess
 
+    from refactory_dsh import activity
+
+    proc = subprocess.Popen(argv, env=env, start_new_session=True)
+    record = activity.record_process(pid=proc.pid)
+
+    def passed_on(signum: int, frame: Any) -> None:
+        try:
+            os.killpg(proc.pid, signum)
+        except OSError:
+            proc.send_signal(signum)
+
+    try:
+        for signum in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+            signal.signal(signum, passed_on)
+    except ValueError:  # not the main thread (a caller of `main` in its own process)
+        pass
+    try:
+        return proc.wait()
+    finally:
+        activity.forget_process(record)
+
+
+def _run_shielded(shielded: tuple[tuple[str, ...], dict[str, str]], arguments: list[str]) -> int:
+    """Run this node again behind the shield and answer with its exit code: its output is
+    this process's, and a signal that ends this process ends it (`wait_behind_shield`)."""
     from refactory_dsh import run_confine
     from refactory_dsh.paths import project_for_nodes
 
@@ -746,15 +778,8 @@ def _run_shielded(shielded: tuple[tuple[str, ...], dict[str, str]], arguments: l
     found = run_confine.find(directory)
     run_folder = found.run if found is not None else directory.resolve()
     before = run_confine.records_before(run_folder)
-    proc = subprocess.Popen([*runner, sys.executable, "-m", "refactory_dsh.run", *arguments],
-                            env={**os.environ, **env})
-
-    def passed_on(signum: int, frame: Any) -> None:
-        proc.send_signal(signum)
-
-    for signum in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
-        signal.signal(signum, passed_on)
-    code = proc.wait()
+    code = wait_behind_shield([*runner, sys.executable, "-m", "refactory_dsh.run", *arguments],
+                              {**os.environ, **env})
     changed = run_confine.records_restored(run_folder, before)
     if changed:
         message = run_confine.tampered(arguments[-1] if "--node" in arguments else arguments[0], changed)

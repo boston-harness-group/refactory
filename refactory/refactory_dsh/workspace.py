@@ -435,9 +435,13 @@ def prepare(workdir: Path, node: str, declaration: Any, *, knobs: dict[str, Any]
     if not confine and _needs_confinement(route) and not _opted_in(UNCONFINED_OPT_IN):
         # Its shell would run with full access to the person's files and DSH home while the
         # prompt asks it to install and run things: refused, unless the person chose that.
+        from refactory_dsh.run_confine import _remedy
+
+        remedy = (_remedy(unconfined) if sys.platform == "darwin"
+                  else "Install bubblewrap, or run where Landlock is enabled")
         raise WorkspaceError(
             f"agent node {node!r} works in a workspace with a shell, and nothing on this machine "
-            f"can confine it ({unconfined}). Install bubblewrap, or run where Landlock is enabled; "
+            f"can confine it ({unconfined}). {remedy}; "
             f"or set {UNCONFINED_OPT_IN[0]}={UNCONFINED_OPT_IN[1]} to let it run with full access")
     if declared["kind"] == "scratch":
         workspace = _prepare_scratch(root, node, declared)
@@ -935,9 +939,14 @@ def confinement(route: dict[str, Any] | None, runtime_root: Path | None = None) 
 
 @functools.lru_cache(maxsize=8)
 def _sandbox_runner(runtime_root: str) -> tuple[str, str]:
-    """The first runner of DSH's chain that works on this machine, probed once per process."""
+    """The first runner of DSH's chain that works on this machine, probed once per process.
+    On macOS Seatbelt, when a real profile applies here (`seatbelt.probe`): it cannot be
+    applied inside another sandbox, which is then said rather than failing each command."""
     if sys.platform == "darwin":
-        return ("seatbelt", "") if shutil.which("sandbox-exec") else ("", "sandbox-exec is not available")
+        from refactory_dsh import seatbelt
+
+        ok, why = seatbelt.probe()
+        return ("seatbelt", "") if ok else ("", why)
     if not sys.platform.startswith("linux"):
         return "", f"DSH has no local sandbox runner for {sys.platform} here"
     bwrap = shutil.which("bwrap")

@@ -17,9 +17,11 @@ from __future__ import annotations
 
 import os
 import select
+import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -27,6 +29,23 @@ import pytest
 from refactory_dsh import run_confine
 
 _SCRIPT = Path(run_confine.__file__).with_name("run_shield.sh")
+
+
+@pytest.fixture
+def shield_tmp():
+    """A fresh folder directly under /tmp, not pytest's ``tmp_path``.
+
+    This arm lists every entry of each folder leading to the covered path
+    (`shield_grants.py`), and refuses when the list passes ``GRANT_BYTES``. Under pytest's
+    base temp, that list grows by one folder per test the worker ran before this one (and
+    by every entry of macOS's per-user ``$TMPDIR``), so after a few hundred tests the
+    shield could not start a command at all, and these tests failed only in a busy worker.
+    """
+    path = Path(tempfile.mkdtemp(prefix="rsg-", dir="/tmp")).resolve()
+    try:
+        yield path
+    finally:
+        shutil.rmtree(path, ignore_errors=True)
 
 
 def _shield_cmd(launcher: Path, covered: Path, run: Path, home: Path, *command: str):
@@ -43,12 +62,12 @@ def _env():
     return {"PATH": os.environ["PATH"]}
 
 
-def _make_dirs(tmp_path):
-    run = tmp_path / "run"
+def _make_dirs(shield_tmp):
+    run = shield_tmp / "run"
     run.mkdir()
-    covered = tmp_path / "covered"
+    covered = shield_tmp / "covered"
     covered.mkdir()
-    home = tmp_path / "home"
+    home = shield_tmp / "home"
     return run, covered, home
 
 
@@ -56,21 +75,21 @@ def _make_dirs(tmp_path):
 # 1. Launcher fails once, then the command runs exactly once.
 # ---------------------------------------------------------------------------
 
-def test_the_shield_starts_the_command_once_when_the_launcher_fails_first(tmp_path):
+def test_the_shield_starts_the_command_once_when_the_launcher_fails_first(shield_tmp):
     """The launcher fails on call 1 (exit 125, as if a listed path vanished) and
     succeeds on call 2+.  The command must run exactly once, and the launcher must
     be called exactly twice (one failed attempt + one that starts the command)."""
-    calls = tmp_path / "calls"
-    launcher = tmp_path / "landlock-run"
+    calls = shield_tmp / "calls"
+    launcher = shield_tmp / "landlock-run"
     launcher.write_text(
         "#!/bin/bash\n"
         f"echo x >> {calls}\n"
-        f"[ \"$(wc -l < {calls})\" = 1 ] && "
+        f"[ \"$(wc -l < {calls})\" -eq 1 ] && "
         "{ echo 'landlock-run: cannot open rule path' >&2; exit 125; }\n"
         "while [ \"$1\" != -- ]; do shift; done; shift\n"
         "exec \"$@\"\n")
     launcher.chmod(0o755)
-    run, covered, home = _make_dirs(tmp_path)
+    run, covered, home = _make_dirs(shield_tmp)
     done = subprocess.run(
         _shield_cmd(launcher, covered, run, home, "/bin/echo", "ran"),
         capture_output=True, text=True, timeout=120, env=_env())
@@ -83,7 +102,7 @@ def test_the_shield_starts_the_command_once_when_the_launcher_fails_first(tmp_pa
 # 1b. The race itself: a rule path vanishes after a dry run would have passed.
 # ---------------------------------------------------------------------------
 
-def test_a_rule_path_that_vanishes_before_the_real_start_does_not_fail_the_command(tmp_path):
+def test_a_rule_path_that_vanishes_before_the_real_start_does_not_fail_the_command(shield_tmp):
     """The flake's own shape: the launcher takes a do-nothing command (``/bin/true``)
     but refuses the first real start (exit 125, nothing started), as when a listed
     temporary folder is deleted between a dry run and the start. The command must still
@@ -91,19 +110,19 @@ def test_a_rule_path_that_vanishes_before_the_real_start_does_not_fail_the_comma
 
     Fails before the fix: the dry run passes, the real start is refused, and the shield
     returns 125 without running the command."""
-    starts = tmp_path / "starts"
-    ran = tmp_path / "ran"
-    launcher = tmp_path / "landlock-run"
+    starts = shield_tmp / "starts"
+    ran = shield_tmp / "ran"
+    launcher = shield_tmp / "landlock-run"
     launcher.write_text(
         "#!/bin/bash\n"
         "args=(\"$@\"); while [ \"$1\" != -- ]; do shift; done; shift\n"
         "[ \"$1\" = /bin/true ] && exec \"$@\"\n"
         f"echo x >> {starts}\n"
-        f"[ \"$(wc -l < {starts})\" = 1 ] && "
+        f"[ \"$(wc -l < {starts})\" -eq 1 ] && "
         "{ echo 'landlock-run: cannot open rule path: /tmp/gone: No such file' >&2; exit 125; }\n"
         "exec \"$@\"\n")
     launcher.chmod(0o755)
-    run, covered, home = _make_dirs(tmp_path)
+    run, covered, home = _make_dirs(shield_tmp)
     done = subprocess.run(
         _shield_cmd(launcher, covered, run, home, "/bin/sh", "-c", f"echo r >> {ran}; echo ran"),
         capture_output=True, text=True, timeout=120, env=_env())
@@ -116,18 +135,18 @@ def test_a_rule_path_that_vanishes_before_the_real_start_does_not_fail_the_comma
 # 2. A command that itself exits 125 is not retried.
 # ---------------------------------------------------------------------------
 
-def test_a_command_that_exits_125_under_the_shield_is_not_retried(tmp_path):
+def test_a_command_that_exits_125_under_the_shield_is_not_retried(shield_tmp):
     """The launcher succeeds (starts the command), and the command itself exits 125.
     The shield must return 125 without retrying: the marker proves the command ran."""
-    calls = tmp_path / "calls"
-    launcher = tmp_path / "landlock-run"
+    calls = shield_tmp / "calls"
+    launcher = shield_tmp / "landlock-run"
     launcher.write_text(
         "#!/bin/bash\n"
         f"echo x >> {calls}\n"
         "while [ \"$1\" != -- ]; do shift; done; shift\n"
         "exec \"$@\"\n")
     launcher.chmod(0o755)
-    run, covered, home = _make_dirs(tmp_path)
+    run, covered, home = _make_dirs(shield_tmp)
     done = subprocess.run(
         _shield_cmd(launcher, covered, run, home, "/bin/sh", "-c", "exit 125"),
         capture_output=True, text=True, timeout=120, env=_env())
@@ -139,17 +158,17 @@ def test_a_command_that_exits_125_under_the_shield_is_not_retried(tmp_path):
 # 3. TERM sent to the shield reaches the command.
 # ---------------------------------------------------------------------------
 
-def test_term_sent_to_the_shield_reaches_the_command(tmp_path):
+def test_term_sent_to_the_shield_reaches_the_command(shield_tmp):
     """The command traps TERM and writes a marker file, then sleeps.  TERM sent to
     the shield process must reach the command through the signal-forwarding traps."""
-    got_term = tmp_path / "got-term"
-    launcher = tmp_path / "landlock-run"
+    got_term = shield_tmp / "got-term"
+    launcher = shield_tmp / "landlock-run"
     launcher.write_text(
         "#!/bin/bash\n"
         "while [ \"$1\" != -- ]; do shift; done; shift\n"
         "exec \"$@\"\n")
     launcher.chmod(0o755)
-    run, covered, home = _make_dirs(tmp_path)
+    run, covered, home = _make_dirs(shield_tmp)
     # sleep runs in the background + wait: TERM interrupts wait and fires the trap
     # immediately (wait is a shell builtin, unlike a foreground sleep which defers).
     # sleep's stdout/stderr are redirected so the orphaned sleep does not hold the
@@ -175,16 +194,16 @@ def test_term_sent_to_the_shield_reaches_the_command(tmp_path):
 # 4. stdin reaches the command.
 # ---------------------------------------------------------------------------
 
-def test_stdin_reaches_the_command(tmp_path):
+def test_stdin_reaches_the_command(shield_tmp):
     """stdin piped to the shield must reach the command: the background-launch
     mechanism passes stdin explicitly with <&0."""
-    launcher = tmp_path / "landlock-run"
+    launcher = shield_tmp / "landlock-run"
     launcher.write_text(
         "#!/bin/bash\n"
         "while [ \"$1\" != -- ]; do shift; done; shift\n"
         "exec \"$@\"\n")
     launcher.chmod(0o755)
-    run, covered, home = _make_dirs(tmp_path)
+    run, covered, home = _make_dirs(shield_tmp)
     done = subprocess.run(
         _shield_cmd(launcher, covered, run, home, "cat"),
         input="hi\n", capture_output=True, text=True, timeout=120, env=_env())
@@ -196,16 +215,16 @@ def test_stdin_reaches_the_command(tmp_path):
 # 5. INT sent to the shield stops the command.
 # ---------------------------------------------------------------------------
 
-def test_int_sent_to_the_shield_stops_the_command(tmp_path):
+def test_int_sent_to_the_shield_stops_the_command(shield_tmp):
     """bash starts background jobs with INT ignored; the shield must give INT back to
     the command so an interrupt (run.py forwards INT to the shield) still stops it."""
-    launcher = tmp_path / "landlock-run"
+    launcher = shield_tmp / "landlock-run"
     launcher.write_text(
         "#!/bin/bash\n"
         "while [ \"$1\" != -- ]; do shift; done; shift\n"
         "exec \"$@\"\n")
     launcher.chmod(0o755)
-    run, covered, home = _make_dirs(tmp_path)
+    run, covered, home = _make_dirs(shield_tmp)
     code = "import time; print('ready', flush=True); time.sleep(60)"
     proc = subprocess.Popen(
         _shield_cmd(launcher, covered, run, home, sys.executable, "-c", code),
@@ -231,21 +250,21 @@ def test_int_sent_to_the_shield_stops_the_command(tmp_path):
 # 6. A command that empties its temporary folder is not run again.
 # ---------------------------------------------------------------------------
 
-def test_a_command_that_empties_its_temporary_folder_runs_once(tmp_path):
+def test_a_command_that_empties_its_temporary_folder_runs_once(shield_tmp):
     """The marker must not depend on a file the command can delete: a command that
     clears $TMPDIR and fails is still known to have started, and runs once."""
-    calls = tmp_path / "calls"
-    ran = tmp_path / "ran"
-    tmp = tmp_path / "tmp"
+    calls = shield_tmp / "calls"
+    ran = shield_tmp / "ran"
+    tmp = shield_tmp / "tmp"
     tmp.mkdir()
-    launcher = tmp_path / "landlock-run"
+    launcher = shield_tmp / "landlock-run"
     launcher.write_text(
         "#!/bin/bash\n"
         f"echo x >> {calls}\n"
         "while [ \"$1\" != -- ]; do shift; done; shift\n"
         "exec \"$@\"\n")
     launcher.chmod(0o755)
-    run, covered, home = _make_dirs(tmp_path)
+    run, covered, home = _make_dirs(shield_tmp)
     cmd = f'echo x >> {ran}; rm -f "$TMPDIR"/*; exit 3'
     done = subprocess.run(
         _shield_cmd(launcher, covered, run, home, "/bin/sh", "-c", cmd),

@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from shield_support import REQUIRED, need
 
 from refactory_dsh import items, lowering, nn, registry, run_confine
 from test_safe_by_default import CONFINED, OPT_OUT, project  # noqa: F401
@@ -192,6 +193,15 @@ class _Planted:
         return sorted((entry["id"], entry["score"]) for entry in facts["item_scores"])
 
 
+def _shield_required(machine_shields: bool) -> None:
+    """Where the shield must work on this Mac (CI's macOS job, `shield_support.REQUIRED`),
+    a Seatbelt that does not load fails the test instead of taking the refusal branch.
+    Elsewhere the test takes whichever branch this machine has: behind the real shield
+    (bubblewrap or Landlock on Linux, Seatbelt on macOS), or refused."""
+    if sys.platform == "darwin" and REQUIRED:
+        need(machine_shields, "Seatbelt must shield a built package's Task on this Mac")
+
+
 def test_a_model_written_packages_task_runs_behind_the_shield_or_not_at_all(
         project, tmp_path, _machine_shields):
     """``python -m refactory_dsh.items`` for a data node whose Task is in a package a
@@ -203,8 +213,7 @@ def test_a_model_written_packages_task_runs_behind_the_shield_or_not_at_all(
     Mutation: drop the `_task_shield` call in `items.main` → the Task is refused by the
     import guard (list fails); drop the guard there as well → it runs unshielded and its
     records land outside the run."""
-    if not sys.platform.startswith("linux"):
-        pytest.skip("the shield is Linux's")
+    _shield_required(_machine_shields)
     name = _package(project, CONFINED)
     planted = _Planted(tmp_path, project, name, confined=True)
     done = planted.passes()
@@ -232,8 +241,7 @@ def test_a_model_written_packages_task_is_shielded_in_a_run_nobody_marked(
         project, tmp_path, _machine_shields):
     """The Task's package decides, not the run's record: in a run folder that carries no
     confinement record the Task still runs behind the shield, or is refused."""
-    if not sys.platform.startswith("linux"):
-        pytest.skip("the shield is Linux's")
+    _shield_required(_machine_shields)
     name = _package(project, {"draft": True, "commit": "abc"})
     planted = _Planted(tmp_path, project, name, confined=False)
     listed = planted.command("list", "--node", "data")
@@ -260,6 +268,42 @@ def test_a_task_a_person_put_there_runs_in_the_item_command_as_before(project, t
     assert planted.scores() == [("i0", 0.75), ("i1", 0.75)]
 
 
+def test_what_a_shielded_task_command_leaves_running_is_stopped_with_its_runner(tmp_path, monkeypatch):
+    """`items._run_shielded` starts the shield's runner leading a process group of its own,
+    as the node runner does (`run.wait_behind_shield`): on macOS `run_shield.sh` stops
+    what a command left running only where the runner leads the group. The stand-in runner
+    here leaves a process behind and then stops its group as that arm does, if it leads
+    one; a watched run records the runner, so it can end the group from outside.
+
+    Mutation: start the runner with a plain ``Popen`` in the item command's own group
+    again → the stand-in leads no group, and what it left keeps running."""
+    from refactory_dsh import activity, attempt_processes
+
+    run, watch, pidfile = tmp_path / "run", tmp_path / "watch", tmp_path / "left.pid"
+    run.mkdir()
+    monkeypatch.setenv(activity.WATCH_ENV, str(watch))
+    recorded = tmp_path / "recorded"
+    runner = ("/bin/sh", "-c",
+              # The record is written just after the runner starts.
+              f"for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do "
+              f"ls \"{watch / activity.PROCESSES}\" > \"{recorded}\" 2>/dev/null; "
+              f"[ -s \"{recorded}\" ] && break; /bin/sleep 0.1; done; "
+              f"/bin/sleep 300 </dev/null >/dev/null 2>&1 & echo $! > \"{pidfile}\"; "
+              "if kill -0 \"-$$\" 2>/dev/null; then trap '' TERM; kill -TERM \"-$$\"; fi; exit 0",
+              "refactory-shield")
+    try:
+        assert items._run_shielded((runner, {}), run, "data", ["list", "--node", "data"]) == 0
+        left = int(pidfile.read_text())
+        assert attempt_processes._wait([left], 10) == [], "what the command left kept running"
+    finally:
+        try:
+            os.kill(int(pidfile.read_text()), 9)
+        except (OSError, ValueError):
+            pass
+    assert recorded.exists() and recorded.read_text().strip(), "the watched run had no record of the runner"
+    assert not list((watch / activity.PROCESSES).glob("*.json")), "the record outlived the runner"
+
+
 def test_a_task_reference_imports_no_model_written_package_in_a_process_that_never_asked_the_registry(
         project, tmp_path):
     """`task.load_task` puts the import guard in place itself: a process that never loaded
@@ -268,8 +312,6 @@ def test_a_task_reference_imports_no_model_written_package_in_a_process_that_nev
 
     Mutation: drop `install_guard` from `task.load_task` → the module is imported and its
     record is written."""
-    if not sys.platform.startswith("linux"):
-        pytest.skip("the shield is Linux's")
     name = _package(project, CONFINED)
     planted = _Planted(tmp_path, project, name, confined=False)
     code = ("import sys\n"
@@ -294,7 +336,7 @@ def test_which_tasks_are_a_model_written_packages_code(project, tmp_path, monkey
     one, a card elsewhere, a name, and wherever nothing loads behind the shield."""
     monkeypatch.delenv(OPT_OUT[0], raising=False)
     monkeypatch.delenv(run_confine.SHIELDED_ENV, raising=False)
-    monkeypatch.setattr(run_confine, "_linux", lambda: True)
+    monkeypatch.setattr(run_confine, "_shielded_platform", lambda: True)
     built, plain = _package(project, CONFINED), _package(project, None)
     registry.install_workspace(project)
     folder = registry.workspace_root(project) / built
@@ -357,8 +399,6 @@ def test_a_task_card_in_a_model_written_package_is_not_loaded_outside_the_shield
 
     Mutation: drop the `_model_written` check from `load_task`'s card branch → the
     scorer runs here and leaves its record."""
-    if not sys.platform.startswith("linux"):
-        pytest.skip("the shield is Linux's")
     name, own = _package(project, CONFINED), _package(project, None)
     planted = _Planted(tmp_path, project, name, confined=False)
     load = ("from refactory_dsh.task import TaskError, load_task\n"
@@ -389,8 +429,6 @@ def test_what_a_model_written_task_declares_is_unknown_here_and_its_module_is_ne
 
     Mutation: drop the `_model_written` checks and `_guard()` from those helpers → the
     module is imported here and leaves its record."""
-    if not sys.platform.startswith("linux"):
-        pytest.skip("the shield is Linux's")
     name, own = _package(project, CONFINED), _package(project, None)
     planted = _Planted(tmp_path, project, name, confined=False)
     read = ("from refactory_dsh import task\n"
@@ -427,8 +465,6 @@ def test_a_sealed_step_takes_no_tool_environment_from_a_model_written_task(proje
     in the step's own process). A Task of a package a model wrote is not imported there to
     find out: the step runs with none declared, rather than failing every item or running
     the Task's module unshielded."""
-    if not sys.platform.startswith("linux"):
-        pytest.skip("the shield is Linux's")
     name = _package(project, CONFINED)
     planted = _Planted(tmp_path, project, name, confined=True)
     pass_dir = items.prepare_pass_dir(planted.run, "data", "i0", 0,

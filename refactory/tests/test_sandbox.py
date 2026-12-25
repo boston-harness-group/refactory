@@ -64,6 +64,16 @@ GOOD = {
 }
 
 
+def _need_the_spine() -> None:
+    """A smoke with a model runs on the spine (`dsh_runtime.run_on_dsh`), which needs this
+    checkout's spine built (`paths.require_build`): skipped, saying so, where it is not."""
+    from refactory_dsh.paths import SOURCE_CLI_ENTRY, SPINE_LIB, dsh_root
+
+    root = Path(dsh_root())
+    if not (root / SOURCE_CLI_ENTRY).exists() and not (root / SPINE_LIB).exists():
+        pytest.skip(f"the spine is not built in this checkout ({root / SPINE_LIB}): run `pnpm run build`")
+
+
 def _stage(tmp_path: Path, files: dict[str, str], name: str = NAME) -> Path:
     root = registry.workspace_root(tmp_path) / name
     root.mkdir(parents=True, exist_ok=True)
@@ -161,6 +171,50 @@ def test_a_run_that_exceeds_its_time_limit_is_killed(tmp_path):
     )
     assert not result.ok and result.timed_out
     assert "time limit" in result.problem()
+
+
+def test_a_shielded_run_that_times_out_is_ended_with_its_whole_group(tmp_path, monkeypatch):
+    """On macOS the shield's runner starts the code as its background job (`run_shield.sh`'s
+    ``seatbelt`` arm), so a timeout that kills only the runner (``subprocess.run``'s) left
+    the code running and the runner's own clean-up undone. `run_sandboxed` (verify,
+    describe) starts the runner leading a session of its own and ends the whole group on a
+    timeout: the stand-in runner here starts its command the same way, and is told to
+    clean up on TERM.
+
+    Mutation: run it with ``subprocess.run(timeout=)`` again → the code outlives the
+    timeout and the runner is never told to clean up."""
+    import select
+
+    from refactory_dsh import activity
+
+    held, pidfile, cleaned = tmp_path / "held", tmp_path / "command.pid", tmp_path / "cleaned"
+    os.mkfifo(held)
+    runner = ("/bin/sh", "-c",
+              f"trap 'echo yes > \"{cleaned}\"; exit 143' TERM; "
+              f"\"$@\" & echo $! > \"{pidfile}\"; wait",
+              "refactory-shield")
+    code = f"import time\nheld = open({str(held)!r}, 'w')\nheld.write('up\\n'); held.flush()\ntime.sleep(300)\n"
+    monkeypatch.setattr(activity, "GROUP_STOP_GRACE_S", 0.5)
+    reader = os.open(held, os.O_RDONLY | os.O_NONBLOCK)
+    try:
+        result = sandbox.run_sandboxed(code, workdir=tmp_path / "run", timeout_s=2, runner=runner)
+        assert result.timed_out and not result.ok
+        said, ended = b"", False
+        while select.select([reader], [], [], 10)[0]:
+            chunk = os.read(reader, 64)
+            if not chunk:
+                ended = True
+                break
+            said += chunk
+        assert said == b"up\n", said
+        assert ended, "the shielded code kept running after the timeout"
+        assert cleaned.read_text().strip() == "yes", "the runner was not given TERM to clean up"
+    finally:
+        os.close(reader)
+        try:
+            os.kill(int(pidfile.read_text()), 9)
+        except (OSError, ValueError):
+            pass
 
 
 def test_a_sandboxed_run_keeps_its_wall_clock_unless_it_asks_for_inactivity(tmp_path):
@@ -679,6 +733,8 @@ def test_a_smoke_carries_the_environment_a_declared_toolchain_needs(tmp_path, mo
         "    (ctx.workdir / '.refactory' / 'jdk.json').write_text(json.dumps({name: os.environ.get(name)"
         " for name in ('JAVA_HOME', 'JDK17_HOME', 'NOT_DECLARED_HOME')}))\n"))
     _stage(tmp_path, files)
+    if model:
+        _need_the_spine()
     context = DshModelClient(attempts=1).context() if model else None
     result = sandbox.smoke(f"{NAME}/counter", tmp_path / "run", project=tmp_path, model=model,
                            model_context=context)
@@ -717,6 +773,7 @@ def test_a_smoke_with_a_model_starts_its_dsh_worker(tmp_path, graph_profile_home
     from refactory_dsh.model import DshModelClient
     from tests_support import model_home_with_a_key
 
+    _need_the_spine()
     requests: list[str] = []
 
     class Refuse(BaseHTTPRequestHandler):
@@ -1383,6 +1440,7 @@ def _smoke(tmp_path: Path, mode: str, runtime: str) -> sandbox.SandboxResult:
     if runtime == "walker":
         return sandbox.smoke(f"{NAME}/{mode}", tmp_path / "run", project=tmp_path, model=False,
                              smoke_items=3, timeout_s=_LIMITS[runtime])
+    _need_the_spine()
     launcher = graph_owner_launcher(tmp_path / "dsh")
     if launcher is None:
         pytest.skip("the spine owner needs Node and the installed workspace (pnpm install)")
@@ -1408,29 +1466,51 @@ def test_a_smoke_that_keeps_working_outlives_its_inactivity_limit(
     assert result.elapsed_s is not None and result.elapsed_s > _RUN_LIMIT_S[runtime]
 
 
+def test_a_recorded_process_is_told_apart_on_macos_without_starting_a_program(monkeypatch):
+    """An op behind the shield records itself (`activity.record_process`) so that what it
+    leaves is ended from outside (`activity.end_recorded`), which checks the process is
+    still the one recorded by when it started. Behind the shield's Seatbelt profile a
+    started ``ps`` cannot report it, so the record held no start and the outside check
+    skipped the op's group, leaving it running: macOS's start time is asked in process.
+
+    Mutation: ask ``ps`` again → no start time here, and the record cannot be matched."""
+    import subprocess
+
+    from refactory_dsh import activity
+
+    if sys.platform != "darwin":
+        pytest.skip("libproc is macOS's; Linux reads /proc/<pid>/stat")
+
+    def no_program(*args: Any, **kwargs: Any) -> Any:
+        raise OSError("no program may be started here")
+
+    monkeypatch.setattr(activity.subprocess, "run", no_program)
+    child = subprocess.Popen([sys.executable, "-c", "import sys; sys.stdin.read()"],
+                             stdin=subprocess.PIPE)
+    try:
+        own, other = activity.start_time(os.getpid()), activity.start_time(child.pid)
+        assert own is not None and other is not None and own != other
+        assert activity.start_time(os.getpid()) == own
+    finally:
+        child.communicate(b"")
+
+
 @pytest.mark.parametrize("runtime", ["spine", "walker"])
 def test_a_smoke_whose_op_goes_quiet_is_stopped_and_leaves_no_op_running(
         tmp_path, graph_profile_home, runtime):
     """An op that does nothing is stopped at the limit, and the stop ends the op's own
     process too -- on the spine, though the op runs in a process group of its own:
     nothing the run started is left running without a parent."""
+    from refactory_dsh import attempt_processes
+
     result = _smoke(tmp_path, "silent", runtime)
     run = (tmp_path / "run").resolve()
 
     def working_there() -> list[int]:
-        """The processes of this user working in the run folder. The pid the op wrote is
-        its own namespace's when it ran behind the shield, so it names nothing here."""
-        found = []
-        for entry in Path("/proc").iterdir():
-            if not entry.name.isdigit() or int(entry.name) == os.getpid():
-                continue
-            try:
-                where = Path(os.readlink(entry / "cwd"))
-            except OSError:
-                continue
-            if where == run or run in where.parents:
-                found.append(int(entry.name))
-        return found
+        """The live processes working in the run folder (`attempt_processes.find`, on
+        Linux and macOS). The pid the op wrote is its own namespace's when it ran behind
+        the shield, so it names nothing here."""
+        return attempt_processes.find(run)
 
     assert (run / "op.pid").is_file(), "the op never started"
     try:

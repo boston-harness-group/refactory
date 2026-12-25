@@ -23,6 +23,7 @@ from pathlib import Path
 import pytest
 import structure_fuzz as sf
 from conftest import seed_candidate
+from shield_support import REQUIRED
 from refactory_dsh import lowering, seal, seal_reaper, workers, workspace
 from refactory_dsh.model import NODE_PATCH, DshModelClient
 from refactory_dsh.nn import Graph, Node, pipeline_view
@@ -31,9 +32,8 @@ from refactory_dsh.nn.executor import Executor, RunContext
 from refactory_dsh.optim import base as base_mod
 
 #: CI runs the seal on both platforms (Linux with user namespaces allowed, macOS with
-#: Seatbelt): there a seal that cannot run fails these tests instead of skipping them.
-REQUIRED = (os.environ.get("REFACTORY_REQUIRE_CODE_SANDBOX") == "1"
-            or os.environ.get("GITHUB_ACTIONS") == "true")
+#: Seatbelt): there a seal that cannot run fails these tests instead of skipping them
+#: (`shield_support.REQUIRED`, the one switch the sandboxes' tests share).
 ROOT = Path(__file__).resolve().parents[2]
 
 

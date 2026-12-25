@@ -42,6 +42,31 @@
 # profile for bubblewrap (``--ro-bind``, ``--bind``), and in REFACTORY_SHIELD_READS and
 # REFACTORY_SHIELD_WRITES (colon-separated) for Landlock, which holds each open and puts
 # it back over the new /tmp. The command never sees those two variables.
+#
+# On macOS the runner is ``seatbelt`` and the third argument, in the launcher's place, is
+# the Seatbelt profile refactory wrote (`seatbelt.shield_profile`); the cover, kept and
+# network arguments are the same as above, and are already in the profile. The command
+# runs under sandbox-exec, with the variables dropped by the same rule: the credentials
+# read and connect to nothing; it writes only the folder it works in (the last --bind),
+# its temporary folder and what the profile names; unix sockets outside those are closed,
+# and so is the network but for NETWORK's outbound (never the host's loopback); other
+# processes' arguments and environment are hidden and cannot be signalled; and what it
+# leaves running in its process group is stopped with it, TERM and then KILL after a
+# grace (one that made a session of its own is not, and stays inside the profile). Its
+# temporary folder: package code gets one of its own, made for this process and removed
+# after it; a built mode's agent keeps the run's (TMPDIR as DSH hands it), so what one
+# command leaves there the next finds; and the cover alone (``asis``) keeps what DSH's
+# own profile lets it write -- its workspace, the shared /tmp and DSH's temporary folder
+# -- with TMPDIR a folder of its own inside DSH's, where its own unix sockets go: every
+# other unix socket is closed. Neither package code nor a built mode's agent may write
+# the account's shared temporary folder (/private/var/folders/.../T), where macOS's own
+# mktemp makes what it is given no template for whatever TMPDIR says: a ``mktemp`` first
+# on their PATH, in a folder of this runner's own that they cannot write, makes it in
+# TMPDIR instead, as GNU mktemp does.
+#
+# Written for bash 3.2, macOS's /bin/bash: no associative arrays, and every array that may
+# be empty expanded as ${a[@]+"${a[@]}"} (under set -u, 3.2 calls an empty one unbound).
+# The Linux-only arm inside the namespaces (refactory-shield-inner) runs bash 4 or later.
 set -u
 fail() { echo "refactory-shield: $1" >&2; exit 97; }
 
@@ -75,36 +100,62 @@ fi
 # $1 is the granted names (colon-separated), which are kept even if they match. A name
 # written !NAME there is dropped whatever it is called: a provider's own key variable,
 # which the run's settings name and no pattern would know.
+# The names are kept in colon-separated lists and never used as a subscript: macOS's
+# bash 3.2 has no associative arrays, and reads a subscript as arithmetic. The same rule
+# is written in Python (`sandbox.is_credential_name`), kept equal by test_ops_credentials.
+# A name in the environment need not be a shell identifier (``A[1]``, ``X_TOKEN[1]``):
+# bash 3.2 lists one, reads ``${!name}`` of it as an element of an unset array (which
+# ``set -u`` makes fatal) and cannot unset it, yet hands it on to what it starts. Its
+# value is asked of printenv, and `scrub` takes it out with ``env -u``.
 dropped() {
-    local name value _granted="${1:-}"
-    declare -A _kept=() _named=()
+    local name value _ga _granted="${1:-}" _kept=":" _named=":"
     if [ -n "$_granted" ]; then
         IFS=: read -r -a _ga <<< "$_granted"
-        for name in "${_ga[@]}"; do
+        for name in ${_ga[@]+"${_ga[@]}"}; do
             case "$name" in
                 "") ;;
-                !*) _named[${name#!}]=1 ;;
-                *) _kept[$name]=1 ;;
+                !*) _named="$_named${name#!}:" ;;
+                *) _kept="$_kept$name:" ;;
             esac
         done
     fi
-    for name in $(compgen -e); do
-        [ -n "${_named[$name]:-}" ] && { echo "$name"; continue; }
-        [ -n "${_kept[$name]:-}" ] && continue
+    while IFS= read -r name; do
+        [ -n "$name" ] || continue
+        case "$_named" in *":$name:"*) printf '%s\n' "$name"; continue ;; esac
+        case "$_kept" in *":$name:"*) continue ;; esac
         case "$name" in
             SSH_*|*_ASKPASS|*ASKPASS*|GIT_SSH*|GIT_ASKPASS|GIT_CONFIG_PARAMETERS|*TOKEN*|*SECRET*|\
             *PASSWORD*|*PASSWD*|*CREDENTIAL*|*API_KEY*|*APIKEY*|*_AUTH|*_AUTH_*|AWS_*|AZURE_*|\
             GOOGLE_APPLICATION_CREDENTIALS|CLOUDSDK_*|KUBECONFIG|DOCKER_*|CONTAINER_HOST|TMUX*|\
             DBUS_*|XDG_RUNTIME_DIR|GPG_*|DISPLAY|WAYLAND_*|DSH_HOME|REFACTORY_MODEL_DSH_HOME|\
             GH_*|GITHUB_*|HF_TOKEN|HUGGING_FACE_*|ANTHROPIC_*|OPENAI_*|NETRC|KRB5*)
-                echo "$name" ;;
+                printf '%s\n' "$name" ;;
             *)
-                value="${!name}"
+                case "$name" in
+                    *[!A-Za-z0-9_]*|[0-9]*) value="$(printenv -- "$name" 2>/dev/null)" || value="" ;;
+                    *) value="${!name-}" ;;
+                esac
                 if [[ "$value" =~ ://[^/:@]+:[^/@]+@ ]]; then
-                    echo "$name"
+                    printf '%s\n' "$name"
                 fi ;;
         esac
-    done
+    done < <(compgen -e)
+}
+
+# Take out what `dropped` names (and ``$2``..., always): each identifier is unset here, and
+# each other name, which bash cannot unset, is left in ``strip`` as ``-u NAME`` for the
+# ``env`` that starts the command.
+scrub() {
+    local name _granted="${1:-}"
+    shift
+    strip=()
+    while IFS= read -r name; do
+        [ -n "$name" ] || continue
+        case "$name" in
+            *[!A-Za-z0-9_]*|[0-9]*) strip+=(-u "$name") ;;
+            *) unset "$name" ;;
+        esac
+    done < <(dropped "$_granted"; for name in "$@"; do echo "$name"; done)
 }
 
 if [ "${1:-}" = refactory-shield-inner ]; then
@@ -223,6 +274,111 @@ for ((i = 0; i + 1 < ${#profile[@]}; i++)); do
     [ "${profile[$i]}" = --bind ] && { root="${profile[$((i + 1))]}"; binds+=("$root"); }
 done
 [ -n "$root" ] || fail "no folder to write in the profile"
+if [ "$kind" = seatbelt ]; then
+    # macOS: the command runs under sandbox-exec with the profile refactory wrote
+    # (`seatbelt.shield_profile`, the third argument), given the folder it works in
+    # (WORK: the last --bind), its temporary folder (TMP) and the folder its own unix
+    # sockets go in (SOCKETS) as parameters. Nothing of DSH's profile arguments is used
+    # but that folder.
+    case "$network" in none|outbound|asis) ;; *) fail "unknown network $network" ;; esac
+    [ -x /usr/bin/sandbox-exec ] || fail "no sandbox-exec at /usr/bin/sandbox-exec"
+    case "$landlock" in "(version 1)"*) ;; *) fail "no Seatbelt profile" ;; esac
+    work="$(cd "$root" 2>/dev/null && pwd -P)" || fail "cannot enter $root"
+    # Only package code's prefix (`run_confine.code_shield`) names what it may write.
+    package_code=""; [ -n "${REFACTORY_SHIELD_WRITES+set}" ] && package_code=1
+    scrub "$granted" REFACTORY_SHIELD_READS REFACTORY_SHIELD_WRITES
+    if [ "$network" != asis ]; then
+        # Package code and a built mode's agent: a folder of this runner's own, short
+        # (under /private/tmp), mode 700, removed when the command ends. The profile does
+        # not let the command write it. Its ``bin`` holds the mktemp they find first on
+        # their PATH: the account's shared temporary folder, where macOS's own makes what
+        # it is given no template for, is not theirs to write.
+        held="$(/usr/bin/mktemp -d /private/tmp/rfs.XXXXXX)" || fail "cannot make the command's own folder"
+        trap '/bin/rm -rf "$held"' EXIT
+        /bin/mkdir "$held/bin" || fail "cannot make the command's own folder"
+        /bin/cat > "$held/bin/mktemp" <<'MKTEMP' || fail "cannot make the command's mktemp"
+#!/bin/sh
+# refactory's shield (run_shield.sh): macOS's mktemp makes what it is given no template
+# for in the account's shared temporary folder, whatever TMPDIR says, and the shield lets
+# no command write there. This makes it in TMPDIR, as GNU mktemp does. Given a template,
+# or an option it does not know, it is macOS's own mktemp.
+for a do case $a in --?*) exec /usr/bin/mktemp "$@" ;; esac; done
+templates() {
+    OPTIND=1
+    while getopts dqut:p: o; do
+        case $o in d) d=-d ;; q) q=-q ;; u) u=-u ;; t) t=$OPTARG ;; p) p=$OPTARG ;; *) return 1 ;; esac
+    done
+    shift $((OPTIND - 1))
+    [ $# -eq 0 ]
+}
+d= q= u= t= p=
+if templates "$@" 2>/dev/null; then
+    dir=${TMPDIR:-${p:-/tmp}}
+    exec /usr/bin/mktemp $d $q $u "${dir%/}/${t:-tmp}.XXXXXXXXXX"
+fi
+exec /usr/bin/mktemp "$@"
+MKTEMP
+        /bin/chmod 500 "$held/bin/mktemp" || fail "cannot make the command's mktemp"
+        export PATH="$held/bin:${PATH:-/usr/bin:/bin}"
+    fi
+    if [ -n "$package_code" ]; then
+        # Package code: a temporary folder of its own for this one process, short enough
+        # for a socket's path (macOS takes 104 bytes), removed with the runner's folder.
+        own="$held/t"
+        /bin/mkdir -m 700 "$own" || fail "cannot make the command's temporary folder"
+        export TMPDIR="$own" TMP="$own" TEMP="$own"
+        tmp="$own"; socks="$own"
+    elif [ "$network" = asis ]; then
+        # A hand-written mode's agent keeps what DSH's own profile lets it write: its
+        # workspace, the shared /tmp (named in the profile) and DSH's temporary folder,
+        # found as Node's os.tmpdir() finds it. Unix sockets there are other programs'
+        # and stay closed; its own go in a folder of its own inside DSH's, the same for
+        # every command in this workspace, which TMPDIR names (so multiprocessing's do).
+        tmp="${TMPDIR:-${TMP:-${TEMP:-/tmp}}}"
+        tmp="$(cd "$tmp" 2>/dev/null && pwd -P)" || fail "no temporary folder at ${TMPDIR:-${TMP:-${TEMP:-/tmp}}}"
+        h=5381; i=0
+        while [ "$i" -lt "${#work}" ]; do
+            printf -v c '%d' "'${work:$i:1}"
+            h=$(( (h * 33 + c) % 4294967296 )); i=$((i + 1))
+        done
+        printf -v socks '%s/rfs-%08x' "$tmp" "$h"
+        [ -d "$socks" ] || /bin/mkdir -m 700 "$socks" 2>/dev/null || [ -d "$socks" ] \
+            || fail "cannot make the command's own folder in $tmp"
+        # A name anyone could make first in a shared folder: it is used only when it is a
+        # folder of this account's own, not a link.
+        { [ ! -L "$socks" ] && [ -O "$socks" ]; } || fail "$socks is not this account's own folder"
+        export TMPDIR="$socks" TMP="$socks" TEMP="$socks"
+    else
+        # A built mode's agent keeps the run's own temporary folder, which DSH hands it
+        # (TMPDIR) and the profile lets it write: what one command leaves there the next
+        # finds. Nothing else is writable.
+        tmp="$work"; socks="$work"
+    fi
+    # The command stays in this runner's process group, so a stop DSH sends the group
+    # reaches it. bash starts a background job with INT and QUIT ignored, and bash 3.2
+    # cannot give them back: zsh, which every Mac has, does, then runs sandbox-exec.
+    reset=(); [ -x /bin/zsh ] && reset=(/bin/zsh -fc 'trap - INT QUIT; exec "$@"' refactory-shield)
+    /usr/bin/env ${strip[@]+"${strip[@]}"} ${reset[@]+"${reset[@]}"} \
+        /usr/bin/sandbox-exec -D WORK="$work" -D TMP="$tmp" -D SOCKETS="$socks" -p "$landlock" "$@" <&0 &
+    pid=$!
+    trap 'kill -TERM $pid 2>/dev/null' TERM
+    trap 'kill -INT $pid 2>/dev/null' INT
+    trap 'kill -HUP $pid 2>/dev/null' HUP
+    wait $pid 2>/dev/null; rc=$?
+    while kill -0 $pid 2>/dev/null; do wait $pid 2>/dev/null; rc=$?; done
+    # What it left running in the group is stopped with it, where this runner leads the
+    # group, as DSH and refactory start it (a process that made a session of its own
+    # is not reached, and stays inside the profile): TERM, and KILL after a grace of two
+    # seconds for one that ignores TERM. The KILL is sent by a process of the group that
+    # outlives this runner, holding none of the command's output, so the command's exit
+    # code is answered at once; it ends with the group it kills.
+    if kill -0 -- "-$$" 2>/dev/null; then
+        trap '' TERM
+        kill -TERM -- "-$$" 2>/dev/null
+        ( /bin/sleep 2; kill -KILL -- "-$$" ) </dev/null >/dev/null 2>&1 &
+    fi
+    exit "$rc"
+fi
 # Outbound access for a package that declares NETWORK: its own network namespace through
 # pasta, with no mapping of the host's loopback or gateway, and no port forwarded.
 outbound=(); forwarded=""
@@ -257,7 +413,7 @@ case "$kind" in
         # and interpreter, when they are kept under /tmp -- and then every folder the
         # profile lets the command write that lies inside one of them, the one it works
         # in among them.
-        for k in "${kept[@]}"; do
+        for k in ${kept[@]+"${kept[@]}"}; do
             case "$k" in +*) ;; *) continue ;; esac
             k="${k#+}"; [ -e "$k" ] || continue
             extra+=(--ro-bind "$k" "$k")
@@ -274,40 +430,40 @@ case "$kind" in
         IFS=: read -r -a covered <<< "$cover"
         # bubblewrap resolves a destination's symlinks inside the new root, where an absolute
         # one (Ubuntu's /var/run -> /run) leads nowhere: each path is resolved here first.
-        for c in "${covered[@]}"; do
+        for c in ${covered[@]+"${covered[@]}"}; do
             [ -n "$c" ] && [ -e "$c" ] || continue
             c="$(readlink -f -- "$c")"
             if [ -d "$c" ]; then extra+=(--tmpfs "$c"); else extra+=(--ro-bind /dev/null "$c"); fi
         done
-        for k in "${kept[@]}"; do
+        for k in ${kept[@]+"${kept[@]}"}; do
             case "$k" in +*) continue ;; esac
             [ -n "$k" ] && [ -e "$k" ] || continue
             k="$(readlink -f -- "$k")"
             extra+=(--ro-bind "$k" "$k")
         done
-        declare -A _dropped=()
+        _dropped=":"; _unset=()
         for name in $(dropped "$granted") REFACTORY_SHIELD_READS REFACTORY_SHIELD_WRITES; do
-            extra+=(--unsetenv "$name"); _dropped[$name]=1
+            extra+=(--unsetenv "$name"); _dropped="$_dropped$name:"; _unset+=("$name")
         done
         for name in TMPDIR TMP TEMP XDG_CACHE_HOME UV_CACHE_DIR PIP_CACHE_DIR npm_config_cache npm_config_store_dir; do
-            [ -n "${_dropped[$name]:-}" ] && continue
+            case "$_dropped" in *":$name:"*) continue ;; esac
             [ -n "${!name:-}" ] && extra+=(--setenv "$name" "${!name}")
         done
         # bubblewrap itself starts without them too: it stays as process 1 of the command's
         # PID namespace, and /proc/1/environ there shows what it was started with.
-        for name in "${!_dropped[@]}"; do unset "$name"; done
+        for name in ${_unset[@]+"${_unset[@]}"}; do unset "$name"; done
         if [ -n "$forwarded" ]; then
-            exec "${outbound[@]}" /bin/bash "$0" refactory-shield-resolv bwrap "${profile[@]}" "${extra[@]}" \
+            exec ${outbound[@]+"${outbound[@]}"} /bin/bash "$0" refactory-shield-resolv bwrap "${profile[@]}" ${extra[@]+"${extra[@]}"} \
                 --ro-bind-data 9 "$(readlink -f -- /etc/resolv.conf)" -- "$@"
         fi
-        exec "${outbound[@]}" bwrap "${profile[@]}" "${extra[@]}" -- "$@"
+        exec ${outbound[@]+"${outbound[@]}"} bwrap "${profile[@]}" ${extra[@]+"${extra[@]}"} -- "$@"
         fail "cannot start bubblewrap" ;;
     landlock)
         [ -x "$landlock" ] || fail "no Landlock launcher at $landlock"
         namespaces=(--user --map-root-user --mount)
         [ "$network" != asis ] && namespaces+=(--pid --fork --mount-proc)
         [ "$network" = none ] && namespaces+=(--net)
-        exec "${outbound[@]}" unshare "${namespaces[@]}" -- \
+        exec ${outbound[@]+"${outbound[@]}"} unshare "${namespaces[@]}" -- \
             bash "$0" refactory-shield-inner "$landlock" "$uid" "$gid" "$cover" "$keep" "$network" "$granted" "$root" "$@"
         fail "cannot make the command's namespaces" ;;
     landlock-restrict)
@@ -325,7 +481,7 @@ case "$kind" in
         for name in $(dropped "$granted"); do unset "$name"; done
         IFS=: read -r -a writes <<< "${REFACTORY_SHIELD_WRITES:-}"
         unset REFACTORY_SHIELD_READS REFACTORY_SHIELD_WRITES
-        for w in "${writes[@]}"; do [ -n "$w" ] && [ -e "$w" ] && ll_args+=(--rw "$w"); done
+        for w in ${writes[@]+"${writes[@]}"}; do [ -n "$w" ] && [ -e "$w" ] && ll_args+=(--rw "$w"); done
         if [ "$cover" = ":" ] || [ -z "$cover" ]; then
             ll_args+=(--ro /)
         else
@@ -344,14 +500,18 @@ case "$kind" in
             exec 9>"$marker" 8<"$marker" || fail "cannot open the marker file"
             rm -f "$marker"
             # bash starts a background job with INT and QUIT ignored; give them back to
-            # the command so an interrupt still stops it.
-            sigreset=()
+            # the command so an interrupt still stops it: GNU env does it, and where env
+            # cannot (BSD env, on macOS), the interpreter that lists what may be read.
+            sigreset=(env --default-signal=INT --default-signal=QUIT)
             env --default-signal=INT --default-signal=QUIT true 2>/dev/null \
-                && sigreset=(env --default-signal=INT --default-signal=QUIT)
+                || sigreset=("${asks[0]}" -I -c 'import os, signal, sys
+signal.signal(signal.SIGINT, signal.SIG_DFL)
+signal.signal(signal.SIGQUIT, signal.SIG_DFL)
+os.execv(sys.argv[1], sys.argv[1:])')
             base=("${ll_args[@]}")
             for attempt in 1 2 3 4; do
                 ll_args=("${base[@]}")
-                listed="$("${asks[0]}" -I "$(dirname "$0")/shield_grants.py" "$cover" "${asks[@]:1}")" \
+                listed="$("${asks[0]}" -I "$(dirname "$0")/shield_grants.py" "$cover" ${asks[1]+"${asks[@]:1}"})" \
                     || fail "cannot list what may be read around the covered paths"
                 while IFS= read -r g; do
                     [ -n "$g" ] && [ -e "$g" ] && ll_args+=(--ro "$g")

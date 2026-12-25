@@ -1185,7 +1185,7 @@ def _built_edit(tmp_path: Path, project: Path, plates: Path, monkeypatch, *, ori
         (root / registry.ORIGIN).write_text(json.dumps(CONFINED))
     if not real_shield:
         monkeypatch.delenv(run_confine.SHIELDED_ENV, raising=False)
-        monkeypatch.setattr(run_confine, "_linux", lambda: True)
+        monkeypatch.setattr(run_confine, "_shielded_platform", lambda: True)
         monkeypatch.setattr(run_confine, "_opted_out", lambda: False)
         monkeypatch.setattr(run_confine, "code_shield", lambda confinement, **kw: (STAND_IN, ""))
     return ctx

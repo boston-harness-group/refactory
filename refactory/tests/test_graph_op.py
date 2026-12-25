@@ -154,7 +154,7 @@ def _shieldless(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.delenv(workspace.UNCONFINED_OPT_IN[0], raising=False)
     monkeypatch.delenv(run_confine.SHIELDED_ENV, raising=False)
-    monkeypatch.setattr(run_confine, "_linux", lambda: True)
+    monkeypatch.setattr(run_confine, "_shielded_platform", lambda: True)
     monkeypatch.setattr(workspace, "_sandbox_runner", lambda root: ("", "no runner here"))
 
 
@@ -173,7 +173,7 @@ def test_a_model_written_package_is_changed_with_its_code_run_behind_the_shield(
 
     monkeypatch.delenv(workspace.UNCONFINED_OPT_IN[0], raising=False)
     monkeypatch.delenv(run_confine.SHIELDED_ENV, raising=False)
-    monkeypatch.setattr(run_confine, "_linux", lambda: True)
+    monkeypatch.setattr(run_confine, "_shielded_platform", lambda: True)
     monkeypatch.setattr(run_confine, "code_shield", lambda confinement, **kw: (STAND_IN, ""))
     root = project_package(tmp_path, origin=origin)
     seen = tmp_path / "imported-in"
@@ -240,7 +240,7 @@ def test_a_model_written_chain_is_still_refused_and_is_read_behind_the_shield(
 
     monkeypatch.delenv(workspace.UNCONFINED_OPT_IN[0], raising=False)
     monkeypatch.delenv(run_confine.SHIELDED_ENV, raising=False)
-    monkeypatch.setattr(run_confine, "_linux", lambda: True)
+    monkeypatch.setattr(run_confine, "_shielded_platform", lambda: True)
     monkeypatch.setattr(run_confine, "code_shield", lambda confinement, **kw: (STAND_IN, ""))
     root = tmp_path / "project" / ".factory" / "packages" / "gopchain"
     root.mkdir(parents=True)

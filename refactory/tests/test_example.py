@@ -186,7 +186,7 @@ def test_the_created_package_can_be_optimized_too(tmp_path, monkeypatch):
         _create_config(name=CREATED, brief="count", workdir=tmp_path / "create"),
         client=FakeModel(create_answers(CREATED, good_files(CREATED))),
     )
-    if run_confine._linux():
+    if run_confine._shielded_platform():
         monkeypatch.delenv(UNCONFINED_OPT_IN[0], raising=False)
         with pytest.raises(LoopError) as refused:
             _optimize(f"{CREATED}/counter", tmp_path / "refused")

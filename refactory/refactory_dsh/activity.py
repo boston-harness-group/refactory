@@ -167,6 +167,15 @@ def start_time(pid: int) -> str | None:
             return None
         fields = raw.rsplit(")", 1)[-1].split()
         return fields[19] if len(fields) > 19 else None
+    if sys.platform == "darwin":
+        # Asked of the system in this process (libproc), not of ``ps``: the same answer
+        # behind the shield's Seatbelt profile, which shows a process only itself and what
+        # it started, as outside it, and no program started for it.
+        from refactory_dsh.attempt_processes import started_at
+
+        started = started_at(pid)
+        if started is not None:
+            return started
     try:
         out = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], capture_output=True,
                              text=True, timeout=5, check=False)
@@ -258,6 +267,27 @@ def end_groups(groups: list[int]) -> None:
             time.sleep(0.05)
     for group in live:
         _signal(group, signal.SIGKILL)
+
+
+def end_started(proc: subprocess.Popen) -> tuple[Any, Any]:
+    """End ``proc``, started leading a session of its own, with its whole process group
+    (`end_groups`), and answer what is left to read of its output (``communicate``'s
+    pair; ``(None, None)`` when a process that left the group still holds the pipes,
+    which are then closed unread).
+
+    For a runner that starts its command as a background job (the shield's ``seatbelt``
+    arm, `run_shield.sh`): killing the runner alone leaves that command running and the
+    runner's own clean-up undone, where TERM to the group stops both."""
+    end_groups([proc.pid])
+    try:
+        return proc.communicate(timeout=GROUP_STOP_GRACE_S)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        for stream in (proc.stdout, proc.stderr):
+            if stream is not None:
+                stream.close()
+        proc.wait()
+        return None, None
 
 
 def end_recorded(directory: Path | None) -> list[int]:
