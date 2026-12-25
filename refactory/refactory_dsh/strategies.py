@@ -911,14 +911,17 @@ class StructureStep(Loop):
     def _fill(self, run: Run, seed: Candidate, phase: str, wanted: int,
               kept_kinds: set[str]) -> list[Candidate]:
         """Up to ``wanted`` candidates of one phase, one slot at a time. Each slot is one
-        ``install`` (its own bounded retries and repairs); a slot that yields nothing
-        ends the phase, so a stubborn proposer cannot spend the other phase's calls."""
+        ``install`` (its own bounded retries and repairs). A slot that yields nothing is
+        left empty and the next one is asked; at most ``wanted`` slots are asked in all,
+        so a stubborn proposer cannot loop, nor spend the other phase's calls."""
         from refactory_dsh.loop.propose import record_refusals
         from refactory_dsh.optim.structure_check import candidate_kind
 
         self.structure_step = phase
         kept: list[Candidate] = []
-        while len(kept) < wanted and run.budget_left() > 0:
+        asked = 0
+        while asked < wanted and run.budget_left() > 0:
+            asked += 1
             self.kept_kinds = kept_kinds if phase == "addition" else None
             # The parent named, so the request shows its train items (and analysts).
             self.strategy_decision = {"parent": seed.id, "purpose": (
@@ -929,7 +932,7 @@ class StructureStep(Loop):
             got = self.install(run, self.propose(run, [seed], 1), [seed])
             record_refusals(self, before)
             if not got:
-                break
+                continue  # an empty slot: the phase goes on with the next one
             candidate = got[0]
             kept.append(candidate)
             kept_kinds.add(candidate_kind(candidate.own_edits(), seed.state,

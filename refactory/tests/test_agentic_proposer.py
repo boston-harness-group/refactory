@@ -1432,3 +1432,34 @@ def test_a_session_with_no_edit_applied_gets_no_last_turn(tmp_path):
     _session_ok(model)
     assert len(model.sessions) == 1
     assert "last_turn" not in _no_proposal(loop)
+
+
+# ── the structure step: an empty slot does not end the phase ───────────────
+
+def _adds_a_step(shell: Shell) -> str:
+    assert shell.run(GRAPH_OP, MODE, "insert", "--args", json.dumps(NEW_STEP)).returncode == OK
+    shell.submit(addresses="scripted", flow_change="a check after solve",
+                 prediction="no item breaks")
+    return "one addition"
+
+
+def test_an_empty_slot_does_not_end_the_structure_steps_phase(tmp_path):
+    """The first slot's session proposes nothing; the phase asks the next slot, whose
+    session adds a step, and keeps it. Two slots were wanted, so two are asked."""
+    loop, model = _loop(tmp_path, _turns(lambda shell: "nothing to add", _adds_a_step),
+                        strategy="structure_step", batch_size=4,
+                        strategy_options={"variants": 2, "removals": 0})
+    _session_ok(model)
+    assert len(model.sessions) == 2
+    state = loop.strategy_state_dict()
+    assert (state["additions_wanted"], state["additions_kept"]) == (2, 1), state
+    assert [s["outcome"] for s in _journal(loop, "agentic_session")] == ["none", "proposal"]
+
+
+def test_a_proposer_that_never_proposes_is_asked_once_per_wanted_slot(tmp_path):
+    loop, model = _loop(tmp_path, lambda shell: "nothing to add",
+                        strategy="structure_step", batch_size=4,
+                        strategy_options={"variants": 2, "removals": 0})
+    _session_ok(model)
+    assert len(model.sessions) == 2  # as many as wanted, and no more
+    assert loop.strategy_state_dict()["additions_kept"] == 0
