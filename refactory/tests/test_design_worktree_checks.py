@@ -670,3 +670,47 @@ def test_guardedness_record_shows_new_test_failing_on_base(tmp_path):
         r["file"] == "test_tool.py" and r.get("file_level") == "cannot_run_on_base"
         for r in guardedness["results"]
     ), f"test_tool.py should be guarding or cannot_run_on_base but got: {guardedness}"
+
+
+def test_a_run_with_no_generate_step_on_a_repo_that_checks_its_generated_files_is_warned(
+        repo, tmp_path, capsys, monkeypatch):
+    """Findings #31: a run without `--generate` on a repository whose `docs:check` checks
+    what `docs:generate` writes shipped stale generated docs, and a fresh install failed at
+    `docs:check`. Prepare says so, and names the command; a run given one is not told."""
+    from refactory_dsh import target_guard
+
+    monkeypatch.delenv(target_guard.TOLD_ENV, raising=False)
+    _commit(repo, "package.json", json.dumps({"scripts": {"docs:generate": "node gen.js",
+                                                         "docs:check": "node gen.js --check"}}))
+    _commit(repo, "pnpm-lock.yaml", "lockfileVersion: '9.0'\n")
+    monkeypatch.setattr(worktree, "_installs", lambda found: [])
+    emit = render({"tool.py": "print('built')\n"})
+    result = _design(tmp_path / "run", FakeModel(_answers(emit)), target=str(repo))
+    assert result.exit_ok, result.error
+    warned = capsys.readouterr().err
+    assert ("the target's package.json has `docs:generate` and `docs:check`, and this run has no generate "
+            "step") in warned
+    assert 'start the run with --generate "pnpm run docs:generate".' in warned
+    monkeypatch.delenv(target_guard.TOLD_ENV, raising=False)
+    result = _design(tmp_path / "given", FakeModel(_answers(emit)), _mode(generate="true"), target=str(repo))
+    assert result.exit_ok, result.error
+    assert "has no generate step" not in capsys.readouterr().err
+
+
+def test_only_a_generate_script_with_its_own_check_is_a_pair(tmp_path):
+    from refactory_dsh.repo_change import generate_unset
+
+    def said(scripts, *lockfiles):
+        path = tmp_path / str(len(list(tmp_path.iterdir())))
+        path.mkdir()
+        (path / "package.json").write_text(json.dumps({"scripts": scripts}))
+        for name in lockfiles:
+            (path / name).write_text("")
+        return generate_unset(path)
+
+    assert "--generate \"npm run api:generate\"" in said({"api:generate": "x", "api:check": "y"})
+    assert "--generate \"yarn run api:generate\"" in said({"api:generate": "x", "api:check": "y"}, "yarn.lock")
+    assert said({"generate": "x", "check": "y"}) == "", "a project's `check` is not a check of its generator"
+    assert said({"docs:generate": "x", "test": "y"}) == ""
+    assert said({"docs:generate": "x", "api:check": "y"}) == ""
+    assert said("not a mapping") == "" and generate_unset(tmp_path / "missing") == ""

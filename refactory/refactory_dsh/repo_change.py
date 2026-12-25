@@ -189,6 +189,25 @@ def knobs(*, clone_option: bool = True) -> dict[str, Knob]:
     }
 
 
+def generate_unset(path: Path) -> str:
+    """What a run with no generate step is told when ``path``'s package.json pairs a
+    `<x>:generate` script with an `<x>:check`: an attempt that changes what the generator
+    writes fails that check until the files are regenerated, and nothing in the run does it
+    (a PR shipped stale generated docs that way). "" when there is no such pair."""
+    scripts = worktree._json(path / "package.json").get("scripts")
+    if not isinstance(scripts, dict):
+        return ""
+    for name in sorted(scripts):
+        prefix = name[:-len("generate")]
+        if name.endswith(":generate") and f"{prefix}check" in scripts:
+            command = f"{worktree._node_manager(path)} run {name}"
+            return (f"the target's package.json has `{name}` and `{prefix}check`, and this run has no "
+                    f"generate step: an attempt that changes what `{name}` writes fails `{prefix}check` "
+                    f"until the files are regenerated. To regenerate them in every attempt, start the "
+                    f"run with --generate \"{command}\".")
+    return ""
+
+
 def knob_names(*, clone_option: bool = True) -> tuple[str, ...]:
     """The knobs `knobs` declares, for the prepare node's ``knobs``."""
     return tuple(knobs(clone_option=clone_option))
@@ -583,6 +602,10 @@ def locate(ctx: Any, name: str, task: dict[str, Any], *, in_worktree: bool | Non
     # Resolved once, as create resolves its own inputs: the check reads the fact.
     setup = str(task.get("setup") or ctx.knob("setup", "") or "").strip()
     generate = str(task.get("generate") or ctx.knob("generate", "") or "").strip()
+    if in_worktree and not generate and located.get("worktree") not in (None, NO_WORKTREE):
+        unset = generate_unset(Path(str(located["worktree"])))
+        if unset:
+            target_guard.warn_once(f"generate-unset:{located.get('target')}", unset)
     # Probe instruction: available only when there is a worktree
     if in_worktree and located.get("worktree") and located["worktree"] != NO_WORKTREE:
         python = sys.executable
