@@ -244,6 +244,30 @@ def _process_alive(pid: int) -> bool:
     return bool(stat) and not stat.startswith("Z")
 
 
+def stop_build(run_dir: Path) -> bool:
+    """End the code graph build of the run at ``run_dir`` when it is still going, with its
+    process group (the build leads its own, `build_code_graph`), and record why. A run a
+    person stopped leaves no build behind: detached, it outlived the run. True when one
+    was stopped."""
+    status_path = Path(run_dir) / GRAPH_SUBDIR / "status.json"
+    try:
+        status = json.loads(status_path.read_text())
+    except (OSError, ValueError):
+        return False
+    pid = status.get("pid") if isinstance(status, dict) else None
+    if status.get("status") != "building" or not isinstance(pid, int) or pid <= 0 \
+            or not _process_alive(pid):
+        return False
+    try:
+        if os.getpgid(pid) != pid:
+            return False  # not the group the build started: the pid was reused
+        os.killpg(pid, signal.SIGTERM)
+    except OSError:
+        return False
+    _write_status(status_path, {**status, "status": "failed: stopped with its run"})
+    return True
+
+
 def _building_state(status: dict[str, Any]) -> str:
     """``building``, or why a build that says so has in fact ended without a status."""
     pid = status.get("pid")
