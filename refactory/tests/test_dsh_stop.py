@@ -21,6 +21,7 @@ from pathlib import Path
 import pytest
 
 from refactory_dsh import activity
+from test_sandbox import _running
 
 #: The fake DSH child: it ignores SIGTERM, prints on and on (so it is never inactive),
 #: and starts a descendant that ignores SIGTERM too and holds the child's stdout and
@@ -51,17 +52,6 @@ _FAKE_DSH = textwrap.dedent("""
 
 #: How long the child gets to stop by itself, in these tests.
 GRACE_S = 1
-
-
-def _alive(pid: int) -> bool:
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    try:  # a zombie is gone
-        return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] != "Z"
-    except OSError:
-        return False
 
 
 def _fake_dsh(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, how: str) -> Path:
@@ -134,12 +124,12 @@ def test_a_timed_out_run_whose_child_ignores_sigterm_and_holds_its_pipes_stops_i
     bound = 1 + GRACE_S + activity.GROUP_STOP_GRACE_S + dsh_runtime.READERS_GRACE_S + 5
     assert took < bound, f"the stop took {took:.1f}s"
     if how == "escaped":
-        assert _alive(holders[0]), "escaped child should still be running"
+        assert _running(holders[0]), "escaped child should still be running"
     else:
         deadline = time.monotonic() + 2.0
-        while _alive(holders[0]) and time.monotonic() < deadline:
+        while _running(holders[0]) and time.monotonic() < deadline:
             time.sleep(0.05)
-        assert not _alive(holders[0]), f"{how} child should be dead"
+        assert not _running(holders[0]), f"{how} child should be dead"
 
 
 def test_a_run_at_its_backstop_says_how_long_the_backstop_was(tmp_path, monkeypatch, holders):
