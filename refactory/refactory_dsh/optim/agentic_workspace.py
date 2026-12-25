@@ -194,6 +194,8 @@ class Session:
     grace_s: float = 0.0
     #: Whether the agent was told how much working time is left (`_handle`: once).
     told_left: bool = False
+    #: Whether this is the session's last turn (`optim.agentic.LAST_TURN`): no try starts.
+    last_turn: bool = False
     #: The parent's recorded seconds on each train item, for what a try needs at least.
     durations: dict[str, float] = field(default_factory=dict)
     #: How many times the agent had its submission checked, and the last check's refusal.
@@ -539,6 +541,9 @@ propose nothing.
         items = list(dict.fromkeys(argv))
         if not items or any(item.startswith("-") for item in items):
             return USAGE, "", f"usage: {TRY} <item> [<item> ...] (ids from items.json)\n"
+        if self.last_turn:
+            return BUDGET, "", (f"{TRY}: no try runs in the session's last turn; write "
+                                f"{SUBMISSION} and run bin/{SUBMIT}, or withdraw\n")
         if len(self.tries) >= self.max_tries:
             self.budget_hits.append("max_tries")
             return BUDGET, "", (f"{TRY}: this session's {self.max_tries} tries are spent; "

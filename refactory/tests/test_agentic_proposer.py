@@ -434,13 +434,16 @@ def test_the_try_budget_ends_trying_and_a_session_that_submits_nothing_proposes_
         assert not (shell.cwd / "tries/3").exists()
         return "gave up"
 
-    loop, model = _loop(tmp_path, greedy, options={"max_tries": 2, "try_items": 2})
+    loop, model = _loop(tmp_path, _turns(greedy, lambda shell: "I withdraw"),
+                        options={"max_tries": 2, "try_items": 2})
     _session_ok(model)
     session = _no_proposal(loop)
     assert session["ended"] == "done" and session["tries"] == 2
     assert session["budget_hit"] == ["max_tries"]
+    # Its edit was applied and nothing submitted, so it was given a last turn.
     assert session["reason"] == (f"the session ended and it wrote no {SUBMISSION} "
-                                 "(its 2 tries were spent)")
+                                 "(its 2 tries were spent); given a last turn to submit or "
+                                 "withdraw, it submitted nothing")
     assert [entry["items"] for entry in _journal(loop, "try")] == [["t1"], ["t2"]]
     assert loop.rollouts == len(TRAIN + VAL + TEST) + 2  # the seed's train run, and two tries
 
@@ -455,11 +458,13 @@ def test_the_wall_clock_ends_a_session_that_does_not_submit(tmp_path, monkeypatc
         late["command"] = shell.run(TRY, "t2")  # after its time: answered, not run
         return "too late"
 
-    loop, model = _loop(tmp_path, slow, options={"session_s": 0.5})
+    loop, model = _loop(tmp_path, _turns(slow, lambda shell: "I withdraw"), options={"session_s": 0.5})
     _session_ok(model)
     session = _no_proposal(loop)
     assert session["ended"] == "wall" and session["budget_hit"] == ["session_s"]
-    assert session["reason"] == f"its wall clock ended and it wrote no {SUBMISSION}"
+    assert session["reason"] == (f"its wall clock ended and it wrote no {SUBMISSION}; given a "
+                                 "last turn to submit or withdraw, it submitted nothing")
+    assert session["last_turn"]["ended"] == "done"
     assert session["edits_applied"] == [{"op": "set_knob", **FIX}]
     assert late["command"].returncode == BUDGET and "seconds are over" in late["command"].stderr
     assert _journal(loop, "try") == []
@@ -639,7 +644,7 @@ def test_a_link_the_agent_plants_is_never_followed_by_the_run(tmp_path):
         assert not (shell.cwd / ".commands/request-planted").exists()
         return ""
 
-    loop, model = _loop(tmp_path, plants)
+    loop, model = _loop(tmp_path, _turns(plants, lambda shell: "I withdraw"))
     _session_ok(model)
     assert sorted(path.name for path in victim.iterdir()) == [
         "command", "edits-target.json", "mode.py", "submission.json"]
@@ -1278,3 +1283,60 @@ def test_the_session_is_told_once_when_little_working_time_is_left(tmp_path):
     assert "note: about 15 seconds of this session's working time are left" in told
     assert f"write {SUBMISSION} and run bin/{SUBMIT}" in told
     assert "note:" not in _ask(session, "c", RESET)  # once
+
+
+# ── edits applied and nothing submitted: one last turn ─────────────────────
+
+def _turns(*scripts: Script) -> Script:
+    """A scripted agent whose first completion runs the first script, its next the next."""
+    left = list(scripts)
+    return lambda shell: left.pop(0)(shell)
+
+
+def _edits_and_stops(shell: Shell) -> str:
+    assert shell.run(GRAPH_OP, MODE, "set_knob", "--args", json.dumps(FIX)).returncode == OK
+    return "ran out of things to say"
+
+
+def test_a_session_that_left_edits_and_no_submission_gets_one_turn_to_submit(tmp_path):
+    """Edits applied and no submission: the same workspace gets one short turn, with no
+    try, in which the agent itself submits; the change becomes the candidate."""
+    seen: dict[str, Any] = {}
+
+    def submits(shell: Shell) -> str:
+        assert shell.json(EDITS) == [{"op": "set_knob", **FIX}]  # its edits are still applied
+        seen["try"] = shell.run(TRY, "t2")
+        shell.submit(prediction="t2 passes")
+        assert shell.run(SUBMIT).returncode == OK
+        return "submitted"
+
+    loop, model = _loop(tmp_path, _turns(_edits_and_stops, submits))
+    _session_ok(model)
+    assert len(model.sessions) == 2
+    asked = model.sessions[1]["prompt"]
+    assert asked.startswith("# Improve a pipeline: the last turn")
+    assert f"It left\n1 edit(s) applied (`{EDITS}`) and submitted no change: it wrote no {SUBMISSION}" in asked
+    assert "Nothing is submitted for you" in asked
+    assert seen["try"].returncode == BUDGET and "no try runs in the session's last turn" in seen["try"].stderr
+    (session,) = _journal(loop, "agentic_session")
+    assert session["outcome"] == "proposal" and session["tries"] == 0
+    assert session["last_turn"] == {"why": f"it wrote no {SUBMISSION}", "ended": "done"}
+    assert len(loop.population) == 2 and _journal(loop, "try") == []
+
+
+def test_a_last_turn_that_withdraws_proposes_nothing_and_nothing_is_submitted_for_it(tmp_path):
+    loop, model = _loop(tmp_path, _turns(_edits_and_stops, lambda shell: "I withdraw"))
+    _session_ok(model)
+    assert len(model.sessions) == 2
+    session = _no_proposal(loop)
+    assert session["edits_applied"] == [{"op": "set_knob", **FIX}]
+    assert session["reason"] == (f"the session ended and it wrote no {SUBMISSION}; given a last "
+                                 "turn to submit or withdraw, it submitted nothing")
+    assert not (loop.root / session["session"] / SUBMISSION).exists()
+
+
+def test_a_session_with_no_edit_applied_gets_no_last_turn(tmp_path):
+    loop, model = _loop(tmp_path, lambda shell: "nothing to change")
+    _session_ok(model)
+    assert len(model.sessions) == 1
+    assert "last_turn" not in _no_proposal(loop)

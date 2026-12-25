@@ -27,6 +27,10 @@ whole session still bounds it, made from those budgets and the parent's own item
 (`Session.overall_s`). Once, when little working time is left, a command's reply says
 how much. When a clock ends, the submission file as it stands is the answer.
 
+A session that ends with edits applied and no submission that can be read gets one short
+last turn (`LAST_TURN`, `LAST_TURN_S`) to submit or to withdraw. No try runs in it, and
+nothing is ever submitted for it.
+
 Nothing falls back silently. A session that fails, submits nothing, or submits a file
 that cannot be read yields no proposal and raises `SessionFailed` with the reason (the
 loop records a failed proposal round); a budget that ended a session is named in the
@@ -46,7 +50,8 @@ from typing import Any, Sequence
 from refactory_dsh.budgets import BudgetExhausted
 
 from .agentic_workspace import (
-    GRAPH_OP, REFERENCE, RESET, RUN_STEP, SUBMISSION, SUBMIT, TRY, Session, SubmissionError)
+    EDITS, GRAPH_OP, REFERENCE, RESET, RUN_STEP, SUBMISSION, SUBMIT, TRY, Session,
+    SubmissionError)
 from .base import Optimizer
 from .request.context import ProposalContext
 from .types import Candidate, Proposal
@@ -126,6 +131,26 @@ it again. Write it as soon as you have a change worth judging, and rewrite it wh
 find a better one: the file as it stands when the session ends is your answer. Without
 it, or with one the check refuses, you propose nothing; nobody asks again. Then stop,
 with one short line saying what you submitted.
+"""
+
+
+#: The most working time of a session's last turn, in seconds (never more than its own).
+LAST_TURN_S = 300.0
+
+#: What a session that left edits applied and submitted nothing is asked, once.
+LAST_TURN = """# Improve a pipeline: the last turn
+
+Your session on the pipeline `{mode}` in this workspace is over ({how}). It left
+{count} edit(s) applied (`{edits}`) and submitted no change: {why}.
+
+You have one short turn, {minutes} minute(s) of working time, for one of two things:
+
+- submit: write `{submission}` (its form is in `README.md`) with the change you
+  propose, and run `bin/{submit}` to have it checked;
+- withdraw: write no `{submission}`, and say in one line that you withdraw.
+
+No try runs in this turn. Nothing is submitted for you: without `{submission}`, or
+with one the check refuses, you propose nothing.
 """
 
 
@@ -366,8 +391,31 @@ class AgenticOptimizer(Optimizer):
         started = time.monotonic()
         turn = self._turn(session, place, client, prompt, folder, self.session_s, tokens)
         ended, error, spent = turn["ended"], turn["error"], turn["spent"]
-        used, seen = tokens["used"], tokens["seen"]
         waited = session.waited
+        last: dict[str, Any] | None = None
+        if spent is None and ended in ("done", "wall") and not turn["alive"] and session.edits:
+            try:
+                session.submission()
+            except SubmissionError as exc:
+                # Edits applied and nothing submitted: one short turn to submit or to
+                # withdraw. Its tries are over, and nothing is submitted for it.
+                session.last_turn = True
+                asked = LAST_TURN.format(
+                    mode=ctx.mode_name, count=len(session.edits), edits=EDITS, why=exc,
+                    how="its working time ended" if ended == "wall" else "it ended",
+                    minutes=max(1, round(min(self.session_s, LAST_TURN_S) / 60)),
+                    submission=SUBMISSION, submit=SUBMIT)
+                (folder / "last_turn_prompt.md").write_text(asked)
+                last = self._turn(session, place, client, asked, folder,
+                                  min(self.session_s, LAST_TURN_S), tokens)
+                waited += session.waited
+                spent = last["spent"]
+                (folder / "last_turn_reply.md").write_text(str(last["reply"] or ""))
+                record["last_turn"] = {
+                    "why": str(exc), "ended": last["ended"],
+                    **({"error": f"{type(last['error']).__name__}: {last['error']}"}
+                       if last["error"] is not None else {})}
+        used, seen = tokens["used"], tokens["seen"]
         record.update(
             ended=ended, seconds=round(time.monotonic() - started, 1),
             # Of those, the seconds it waited for a try or a step run: not its working time.
@@ -381,7 +429,7 @@ class AgenticOptimizer(Optimizer):
                                *(["run budget"] if ended == "budget" else []),
                                *session.budget_hits}),
             **({"command_failures": list(session.failures)} if session.failures else {}),
-            **({"left_running": True} if turn["alive"] else {}))
+            **({"left_running": True} if turn["alive"] or (last or {}).get("alive") else {}))
         (folder / "reply.md").write_text(str(turn["reply"] or ""))
         record["kept"] = session.keep(folder)
         if spent is not None:
@@ -390,13 +438,20 @@ class AgenticOptimizer(Optimizer):
             if isinstance(error, BudgetExhausted) or not isinstance(error, Exception):
                 raise error  # the run's own budget, or a person's stop: the loop's to handle
             raise SessionFailed(f"the session failed: {type(error).__name__}: {error}")
+        stopped = (last or {}).get("error")
+        if stopped is not None and (isinstance(stopped, BudgetExhausted)
+                                    or not isinstance(stopped, Exception)):
+            raise stopped  # the same, in its last turn
         how = "its wall clock ended" if ended == "wall" else "the session ended"
         used = (f" (its {self.max_tries} tries were spent)"
                 if "max_tries" in session.budget_hits else "")
         try:
             proposal = session.submission()
         except SubmissionError as exc:
-            raise SessionFailed(f"{how} and {exc}{used}") from None
+            raise SessionFailed(
+                f"{how} and {exc}{used}"
+                + ("; given a last turn to submit or withdraw, it submitted nothing"
+                   if last is not None else "")) from None
         # The run's own checks, here, where a refusal ends this round with its reason
         # instead of starting another session.
         refused = session.refusal(proposal)
