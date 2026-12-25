@@ -352,12 +352,16 @@ def _new_files(nodes: Sequence[dict[str, Any]]) -> list[str]:
     and (2) the step's standard first output file ``<id>.txt`` (already carried through
     the step's fact or its edge).  Only additional files like ``audit_report.md`` need
     explicit wiring."""
+    from refactory_dsh import snippet
+
     if not nodes:
         return []
     step = nodes[-1]
     writes = list(step.get("writes") or ())
     facts = set(step.get("produces") or ())
     step_id = str(step.get("id") or "")
-    standard = {f"{step_id}.txt"} if step_id else set()
+    # A code step that makes no fact hands on every file it writes, its ``<id>.txt`` too.
+    code_only = not facts and step.get("call") == snippet.RUN
+    standard = {f"{step_id}.txt"} if step_id and not code_only else set()
     return [f for f in writes
             if f not in standard and f.rsplit(".", 1)[0] not in facts]

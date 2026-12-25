@@ -516,3 +516,21 @@ def test_only_a_routes_ways_hand_their_reason_on():
     graph = Graph.from_state(looped["graph"])
     gate = next(n.id for n in graph.nodes.values() if n.kind == "gate")
     assert reason_receivers(graph, gate) == {}
+
+
+@pytest.mark.parametrize("runtime", RUNTIMES)
+def test_a_code_step_that_declares_only_its_reply_file_makes_no_fact(tmp_path, runtime):
+    """[walker] / [spine] A code step whose one declared write is ``<id>.txt`` and that
+    declares no fact gets no default fact: it returns the file, runs, and the step after
+    it reads the file."""
+    state = nn_edits.apply({"op": "insert", "after": "solve", "kind": "code", "id": "notes",
+                            "text": "def main(inp):\n    return {'files': {'notes.txt': 'MARK-notes'}}\n",
+                            "writes": ["notes.txt"], "to": "polish"}, _seed())
+    node = _nodes(state)["notes"]
+    assert not node.produces and list(node.writes) == ["notes.txt"]
+    assert "notes.txt" in _nodes(state)["polish"].reads
+    dsh, _item, error = _run(runtime, state, tmp_path, {
+        "Item ": ["OK:t1"], "Polish ": ["OK:t1 polished"]})
+    assert error is None, error
+    [polish] = _sent(dsh, "Polish ")
+    assert "MARK-notes" in polish and "Read the file `notes.txt`, written by the step `notes`." in polish

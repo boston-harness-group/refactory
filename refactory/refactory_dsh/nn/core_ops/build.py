@@ -164,16 +164,19 @@ def _anchor_instructions(anchor: Node, state: Mapping[str, Any]
 
 
 def _default_facts(spec: Mapping[str, Any], node_id: str, writes: Sequence[str] | None,
-                   produces: Sequence[str] | None) -> list[str]:
+                   produces: Sequence[str] | None, *, code: bool = False) -> list[str]:
     """The facts a new step makes: those given (``produces``, a step it takes over) or
-    declared (``spec``); else none when it declares a file of its own to write (its work
-    reaches the next step as that file, `placement._wire_files`), and one named after the
-    step when it declares neither, or only its reply's file ``<id>.txt``."""
+    declared (``spec``); else none when it declares a file to write (its work reaches the
+    next step as that file, `placement._wire_files`), and one named after the step when
+    it declares none. An agent's reply file ``<id>.txt`` alone is no such file (its reply
+    is its fact); a code step's is (``code``): it returns what it declares, and a fact it
+    never declared is one it does not return."""
     if produces is not None:
         return list(produces)
     if spec.get("produces"):
         return list(spec["produces"])
-    own = [name for name in (writes or spec.get("writes") or ()) if name != f"{node_id}.txt"]
+    own = [name for name in (writes or spec.get("writes") or ())
+           if code or name != f"{node_id}.txt"]
     return [] if own else [node_id]
 
 
@@ -286,7 +289,7 @@ def _step_nodes(graph: Graph, state: Mapping[str, Any], spec: dict, node_id: str
         out.append(node)
         return out
     if kind == "code":
-        made = _default_facts(spec, node_id, writes, produces)
+        made = _default_facts(spec, node_id, writes, produces, code=True)
         if writes is None:
             writes = spec.get("writes")
         code = spec["text"] or _default_code(made, list(writes or ()))
