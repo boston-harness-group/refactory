@@ -20,9 +20,12 @@ loop lends its checks and its train evaluation through `loop.workbench.Workbench
 module never evaluates anything itself.
 
 Budgets, each a constructor option with a default (``LoopConfig.optimizer_options``):
-``session_s`` (wall clock per session), ``max_tries`` (tries per session) and
-``try_items`` (items per try). When the wall clock ends, the submission file as it
-stands is the answer.
+``session_s`` (working time per session), ``max_tries`` (tries per session) and
+``try_items`` (items per try). The time a try or a step run takes is the run's, not the
+agent's: the session waits for it without spending its working time. A wall over the
+whole session still bounds it, made from those budgets and the parent's own item times
+(`Session.overall_s`). Once, when little working time is left, a command's reply says
+how much. When a clock ends, the submission file as it stands is the answer.
 
 Nothing falls back silently. A session that fails, submits nothing, or submits a file
 that cannot be read yields no proposal and raises `SessionFailed` with the reason (the
@@ -111,8 +114,9 @@ the workspace; work only there.
 
 ## Budgets
 
-This session ends after {minutes} minutes. You have {max_tries} tries, each on at most
-{try_items} items. When a budget ends, stop exploring and submit.
+This session has {minutes} minutes of working time; the time a try or a step run takes
+is not counted. You have {max_tries} tries, each on at most {try_items} items. When a
+budget ends, stop exploring and submit.
 
 ## Submitting
 
@@ -242,11 +246,6 @@ class AgenticOptimizer(Optimizer):
         route = client.route() if callable(getattr(client, "route", None)) else {}
         context = client.context() if callable(getattr(client, "context", None)) else {}
         runtime_root = (context or {}).get("runtime_root")
-        if callable(getattr(client, "with_wall", None)):
-            client = client.with_wall(max(1, int(self.session_s)))
-        cancel = threading.Event()
-        if callable(getattr(client, "with_cancellation", None)):
-            client = client.with_cancellation(cancel)
         prompt = INSTRUCTIONS.format(
             task=str((ctx.strategy or {}).get("purpose") or DEFAULT_TASK),
             mode=ctx.mode_name, reference=REFERENCE, graph_op=GRAPH_OP, try_=TRY,
@@ -259,7 +258,7 @@ class AgenticOptimizer(Optimizer):
                     folder, NODE, "scratch", route=route, tools=tools,
                     runtime_root=Path(runtime_root) if runtime_root else None) as place:
                 try:
-                    return self._work(ctx, parent, folder, record, place, client, cancel, prompt)
+                    return self._work(ctx, parent, folder, record, place, client, prompt)
                 finally:
                     if not record.get("left_running"):
                         # What the run keeps is in ``folder``; the workspace itself goes.
@@ -268,22 +267,23 @@ class AgenticOptimizer(Optimizer):
             record["ended"] = "failed"
             raise SessionFailed(f"its workspace could not be prepared: {exc}") from exc
 
-    def _work(self, ctx: ProposalContext, parent: Candidate, folder: Path,
-              record: dict[str, Any], place: Any, client: Any, cancel: threading.Event,
-              prompt: str) -> Proposal:
-        """The session in its prepared workspace ``place``: fill it, run the agent while
-        answering its commands, keep what the run keeps, and read the submission."""
+    def _turn(self, session: Session, place: Any, client: Any, prompt: str, folder: Path,
+              think_s: float, tokens: dict[str, Any]) -> dict[str, Any]:
+        """One completion in the workspace ``place`` while the session's commands are
+        answered: how it ``ended`` (``done``, ``wall``, ``budget``, ``failed``), which
+        clock was ``over`` (``session_s``: its ``think_s`` of working time, the waits for
+        a try or a step run not counted; ``wall``: the wall over the whole turn), its
+        ``reply`` or ``error``, the run's budget when that was ``spent``, and whether
+        its worker is still ``alive``. ``tokens`` is counted toward the run's budget as
+        it goes (``used``, and when they were first ``seen``)."""
         from refactory_dsh import workspace as workspaces
 
-        session = Session(
-            place.path, bench=self.workbench, parent=parent, mode_id=ctx.mode_name,
-            catalogue=list(ctx.catalogue), reference=ctx.workspace_reference(),
-            protected=tuple(ctx.protected),
-            graders=tuple(ctx.graders), frozen=tuple(ctx.frozen),
-            max_tries=self.max_tries, try_items=self.try_items,
-            wait_s=int(self.session_s + GRACE_S) + 1)
-        session.build()
-        record["sandbox"] = place.describe()["sandbox"]
+        session.begin(think_s)
+        cancel = threading.Event()
+        if callable(getattr(client, "with_wall", None)):
+            client = client.with_wall(max(1, int(session.overall_s()) + 1))
+        if callable(getattr(client, "with_cancellation", None)):
+            client = client.with_cancellation(cancel)
         answer: dict[str, Any] = {}
 
         def run() -> None:
@@ -292,26 +292,25 @@ class AgenticOptimizer(Optimizer):
             except BaseException as exc:  # noqa: BLE001 - judged by the caller below
                 answer["error"] = exc
 
-        started = time.monotonic()
-        session.ends_at = started + self.session_s
         worker = threading.Thread(target=run, name="agentic-session", daemon=True)
         worker.start()
-        ended = "done"
-        counted = started
+        ended, over = "done", ""
+        counted = time.monotonic()
         spent: BaseException | None = None
-        used: dict[str, Any] = {"tokens": None, "status": "unavailable"}
-        seen = "never: its worker reported none"
         try:
             while worker.is_alive():
-                if time.monotonic() - started >= self.session_s:
-                    ended = "wall"
+                if session.left() <= 0:
+                    ended, over = "wall", "session_s"
+                    break
+                if time.monotonic() >= session.ends_at:
+                    ended, over = "wall", "wall"
                     break
                 if time.monotonic() - counted >= ACCOUNT_S:
                     # The session's own tokens count toward the run's budget as it goes.
                     counted = time.monotonic()
-                    used = self.workbench.account(folder, check=False)
-                    if used["tokens"] is not None:
-                        seen = "during the session"
+                    tokens["used"] = self.workbench.account(folder, check=False)
+                    if tokens["used"]["tokens"] is not None:
+                        tokens["seen"] = "during the session"
                     self.workbench.account(folder)
                 session.serve()
                 worker.join(POLL_S)
@@ -322,8 +321,10 @@ class AgenticOptimizer(Optimizer):
                 # Its time is over, the run's budget is spent, or the run is stopping: no
                 # more commands, and the completion is told to stop.
                 cancel.set()
-                session.closed = (f"the run's budget is spent ({spent})" if spent is not None
-                                  else f"this session's {self.session_s:g} seconds are over")
+                session.closed = (
+                    f"the run's budget is spent ({spent})" if spent is not None else
+                    f"this session's {think_s:g} working seconds are over" if over == "session_s"
+                    else f"this session's {session.overall_s():g} seconds are over")
                 until = time.monotonic() + GRACE_S
                 while worker.is_alive() and time.monotonic() < until:
                     session.serve()  # each is answered that its time is over
@@ -333,29 +334,55 @@ class AgenticOptimizer(Optimizer):
             # its end (a native backend's estimate) is counted here, and a budget it
             # passed ends the run at this check.
             last = self.workbench.account(folder, check=False)
-            if last["tokens"] is not None and used["tokens"] is None:
-                seen = "at its end only"
-            used = last
+            if last["tokens"] is not None and tokens["used"]["tokens"] is None:
+                tokens["seen"] = "at its end only"
+            tokens["used"] = last
             try:
                 self.workbench.account(folder)
             except BudgetExhausted as exc:
                 ended, spent = "budget", exc
         error = answer.get("error")
         if ended == "done" and error is not None:
-            ended = "wall" if _timed_out(error) else "failed"
+            ended, over = ("wall", "wall") if _timed_out(error) else ("failed", "")
+        return {"ended": ended, "over": over, "reply": answer.get("reply"), "error": error,
+                "spent": spent, "alive": worker.is_alive()}
+
+    def _work(self, ctx: ProposalContext, parent: Candidate, folder: Path,
+              record: dict[str, Any], place: Any, client: Any, prompt: str) -> Proposal:
+        """The session in its prepared workspace ``place``: fill it, run the agent while
+        answering its commands, keep what the run keeps, and read the submission."""
+        session = Session(
+            place.path, bench=self.workbench, parent=parent, mode_id=ctx.mode_name,
+            catalogue=list(ctx.catalogue), reference=ctx.workspace_reference(),
+            protected=tuple(ctx.protected),
+            graders=tuple(ctx.graders), frozen=tuple(ctx.frozen),
+            max_tries=self.max_tries, try_items=self.try_items,
+            think_s=self.session_s, grace_s=GRACE_S)
+        session.build()
+        record["sandbox"] = place.describe()["sandbox"]
+        record["budgets"]["wall_s"] = round(session.overall_s(), 1)
+        tokens: dict[str, Any] = {"used": {"tokens": None, "status": "unavailable"},
+                                  "seen": "never: its worker reported none"}
+        started = time.monotonic()
+        turn = self._turn(session, place, client, prompt, folder, self.session_s, tokens)
+        ended, error, spent = turn["ended"], turn["error"], turn["spent"]
+        used, seen = tokens["used"], tokens["seen"]
+        waited = session.waited
         record.update(
             ended=ended, seconds=round(time.monotonic() - started, 1),
+            # Of those, the seconds it waited for a try or a step run: not its working time.
+            waited_s=round(waited, 1),
             tries=len(session.tries), step_runs=len(session.step_runs),
             edits_applied=list(session.edits),
             # The session's own tokens as its worker reported them, and when the run
             # could first count them toward its budget.
             tokens=used["tokens"], token_status=used["status"], tokens_counted=seen,
-            budget_hit=sorted({*(["session_s"] if ended == "wall" else []),
+            budget_hit=sorted({*([turn["over"]] if ended == "wall" else []),
                                *(["run budget"] if ended == "budget" else []),
                                *session.budget_hits}),
             **({"command_failures": list(session.failures)} if session.failures else {}),
-            **({"left_running": True} if worker.is_alive() else {}))
-        (folder / "reply.md").write_text(str(answer.get("reply") or ""))
+            **({"left_running": True} if turn["alive"] else {}))
+        (folder / "reply.md").write_text(str(turn["reply"] or ""))
         record["kept"] = session.keep(folder)
         if spent is not None:
             raise spent  # the run's own budget: the loop ends the run on it

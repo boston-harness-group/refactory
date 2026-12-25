@@ -105,6 +105,8 @@ MAX_ITEM_BYTES = 20 * 1024 * 1024
 #: The most a request or a submission may hold: both are written by the agent.
 MAX_REQUEST_BYTES = 1024 * 1024
 MAX_ARGUMENTS = 64
+#: The share of a session's working time at which it is told, once, how much is left.
+NEARLY_OVER = 0.2
 
 _STUB = """#!/bin/sh
 # Written by refactory (optim/agentic_workspace.py). It runs nothing here: it asks the
@@ -176,11 +178,22 @@ class Session:
     #: run could not answer or handle, each with its reason.
     budget_hits: list[str] = field(default_factory=list)
     failures: list[str] = field(default_factory=list)
-    #: When the session's wall clock ends (``time.monotonic()``): a try that would run
-    #: past it does not start. ``None`` sets no end.
+    #: When the wall over the whole session ends (``time.monotonic()``): a try that would
+    #: run past it does not start. ``None`` sets no end.
     ends_at: float | None = None
     #: How long a command waits for its answer before it gives up, in seconds.
     wait_s: int = 3600
+    #: The session's working time in seconds (``None``: no clock), when its clock started
+    #: (`begin`), and the seconds since then it waited for a try or a step run: the
+    #: run's time, not counted against its working time (`left`).
+    think_s: float | None = None
+    started: float | None = None
+    waited: float = 0.0
+    #: How long a session whose time is over is given to stop: a command may wait that
+    #: much longer than the wall for its answer.
+    grace_s: float = 0.0
+    #: Whether the agent was told how much working time is left (`_handle`: once).
+    told_left: bool = False
     #: The parent's recorded seconds on each train item, for what a try needs at least.
     durations: dict[str, float] = field(default_factory=dict)
     #: How many times the agent had its submission checked, and the last check's refusal.
@@ -197,10 +210,6 @@ class Session:
         under the parent, this run's facts and the README."""
         for name in ("bin", BOX, "parent", "tries", "step_runs", "pipeline"):
             (self.path / name).mkdir(parents=True, exist_ok=True)
-        for name in (GRAPH_OP, TRY, RUN_STEP, RESET, SUBMIT):
-            self.files.write(f"bin/{name}", _STUB.format(
-                name=name, box=BOX, failed=FAILED, wait=int(self.wait_s),
-                ticks=int(self.wait_s) * 5), mode=0o755)
         self._write_pipeline()
         records, folders = self.bench.results(self.parent)
         self.folders = {str(item): Path(folder) for item, folder in folders.items()}
@@ -216,6 +225,13 @@ class Session:
             index.append({"id": item, "folder": folder,
                           "parent_score": record.get("score"),
                           "parent_passed": record.get("passed")})
+        if self.think_s is not None:
+            # A command waits as long as the whole session may last, and its end's grace.
+            self.wait_s = int(self.overall_s() + self.grace_s) + 1
+        for name in (GRAPH_OP, TRY, RUN_STEP, RESET, SUBMIT):
+            self.files.write(f"bin/{name}", _STUB.format(
+                name=name, box=BOX, failed=FAILED, wait=int(self.wait_s),
+                ticks=int(self.wait_s) * 5), mode=0o755)
         known = {entry["id"] for entry in index}
         index += [{"id": item, "folder": None, "parent_score": None, "parent_passed": None}
                   for item in self.bench.train_ids() if item not in known]
@@ -228,6 +244,29 @@ class Session:
     @property
     def files(self) -> "_Beneath":
         return _Beneath(self.path)
+
+    # ── the session's clocks ───────────────────────────────────────────────
+    def overall_s(self) -> float:
+        """The wall over the whole session, in seconds: its working time and the most
+        its tries may take, each of its `max_tries` tries on `try_items` items at twice
+        the parent's slowest item (a changed pipeline may be slower than its parent).
+        With no item time of the parent's, the tries get the working time once more."""
+        think = float(self.think_s or 0.0)
+        slowest = max(self.durations.values(), default=0.0)
+        return think + (self.max_tries * self.try_items * 2 * slowest if slowest > 0 else think)
+
+    def begin(self, think_s: float) -> None:
+        """Start the clocks of one turn of ``think_s`` seconds of working time."""
+        self.think_s, self.started, self.waited = float(think_s), time.monotonic(), 0.0
+        self.told_left, self.closed = False, ""
+        self.ends_at = self.started + self.overall_s()
+
+    def left(self) -> float:
+        """The working time left, in seconds: the waits for a try or a step run are
+        not counted. Infinite when no clock runs."""
+        if self.think_s is None or self.started is None:
+            return float("inf")
+        return self.think_s - (time.monotonic() - self.started - self.waited)
 
     def _state(self) -> dict[str, Any]:
         return (self.candidate or self.parent).state
@@ -302,8 +341,8 @@ reads and writes this folder only, and has no network.
   writes `tries/<n>/`. With no edit applied it runs the parent: every try of this
   session runs under the same conditions (one seed), so a try of the parent is the baseline to
   compare a change with (`parent/` holds an earlier run of it). It takes as long as the
-  pipeline takes on those items, and does not start when the session would end before
-  it could finish. If your shell stops waiting first, the try still runs to its end:
+  pipeline takes on those items; that time is not counted as your working time. It
+  does not start when the session would end before it could finish. If your shell stops waiting first, the try still runs to its end:
   `tries/<n>/summary.json` appears when it is done.
 - `bin/{RUN_STEP} <step> [<item> ...]` runs one code step or code gate your edits added,
   alone, on training items (at most {step_run.MAX_ITEMS}; with none named, the first
@@ -367,6 +406,15 @@ propose nothing.
             files.remove(f"{BOX}/{request}")
             return 0
         code, out, err = self._answer(f"{BOX}/{request}")
+        left = self.left()
+        if (not self.told_left and not self.closed and self.think_s
+                and 0 < left <= NEARLY_OVER * self.think_s):
+            # Said once, with whatever command it runs next, while it can still submit.
+            self.told_left = True
+            much = f"{left / 60:.0f} minute(s)" if left >= 90 else f"{left:.0f} seconds"
+            out += (f"note: about {much} of this session's working time are left (waiting for "
+                    f"a try is not counted); write {SUBMISSION} and run bin/{SUBMIT} before "
+                    "they end\n")
         files.remove(f"{BOX}/{request}")
         files.remove(f"{BOX}/answering-{name}")
         for part, text in (("stdout", out), ("stderr", err), ("code", str(code))):
@@ -393,6 +441,7 @@ propose nothing.
             return BUDGET, "", f"{command}: {self.closed}\n"
         from refactory_dsh.budgets import BudgetExhausted
 
+        began = time.monotonic()
         try:
             return handler(argv)
         except BudgetExhausted:
@@ -401,6 +450,10 @@ propose nothing.
             detail = f"{command} could not be answered: {type(exc).__name__}: {exc}"
             self.failures.append(detail)
             return FAILED, "", f"refactory: {detail}\n"
+        finally:
+            if command in (TRY, RUN_STEP):
+                # The run's time, not the agent's: not counted as its working time.
+                self.waited += time.monotonic() - began
 
     def _operators(self) -> str:
         """The operators this run permits, each with its fields, as the catalogue has them."""
@@ -498,7 +551,7 @@ propose nothing.
             needs = max((self.durations.get(item, 0.0) for item in items), default=0.0)
             left = self.ends_at - time.monotonic()
             if left <= needs:
-                self.budget_hits.append("session_s")
+                self.budget_hits.append("wall")
                 return BUDGET, "", (
                     f"{TRY}: not started: the session ends in {max(0.0, left):.0f} seconds, and "
                     f"this try needs at least {needs:.0f} (the parent's time on its slowest "

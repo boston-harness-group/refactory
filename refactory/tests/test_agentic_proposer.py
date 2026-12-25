@@ -360,7 +360,8 @@ def test_the_session_is_sealed_in_its_workspace_and_told_generically(tmp_path):
     (session,) = _journal(loop, "agentic_session")
     assert session["sandbox"] == "sealed: its files only, no network"
     assert agentic.DEFAULT_TASK in prompt
-    assert "after 10 minutes" in prompt and "5 tries, each on at most\n2 items" in prompt
+    assert "has 10 minutes of working time" in prompt
+    assert "You have 5 tries, each on at most 2 items" in prompt
     # Generic: no item id, step id, knob or task of the fixture is in the instructions.
     for word in (*TRAIN, "solve", "prep", "finish", "search_combo_task", "fix:"):
         assert not re.search(rf"\b{re.escape(word)}\b", prompt), word
@@ -880,7 +881,7 @@ def _bare_session(tmp_path: Path, **fields: Any) -> Session:
 def test_a_try_that_would_overrun_the_session_does_not_start(tmp_path):
     session = _bare_session(tmp_path, ends_at=time.monotonic() + 2.0, durations={"t1": 30.0})
     code, out, err = session._try(["t1"])
-    assert code == BUDGET and session.tries == [] and session.budget_hits == ["session_s"]
+    assert code == BUDGET and session.tries == [] and session.budget_hits == ["wall"]
     assert "not started: the session ends in" in err and "needs at least 30" in err
     # With time for it, it starts (and here reaches the bench).
     session.ends_at = time.monotonic() + 60.0
@@ -1159,3 +1160,121 @@ def test_the_workspace_holds_the_edit_language_the_one_call_request_holds(tmp_pa
         assert said in request and said in held, said
     assert held == ctx.workspace_reference()
     assert f"`{REFERENCE}`" in seen["readme"] and f"`{REFERENCE}`" in model.sessions[0]["prompt"]
+
+
+# ── working time, the waits that are not counted, and the wall over both ───
+
+class SlowModel(AgentModel):
+    """`AgentModel` whose ``solve`` step takes a while, so an item has a duration."""
+
+    STEP_S = 0.3
+
+    def for_node(self, node_id: str, role: str | None = None) -> "SlowModel":
+        view = object.__new__(SlowModel)
+        view.__dict__ = self.__dict__.copy()
+        view.node = node_id
+        view._root = getattr(self, "_root", self)
+        return view
+
+    def complete(self, prompt: str, *, system: str = "", **kwargs: Any) -> str:
+        if prompt.startswith("Item "):
+            time.sleep(self.STEP_S)
+        return super().complete(prompt, system=system, **kwargs)
+
+
+def test_the_time_a_try_takes_is_not_the_sessions_working_time(tmp_path, monkeypatch):
+    """Four tries take longer than the session's whole working time; the session still
+    works on after them, submits, and ends by itself: only its own time is counted."""
+    real = Workbench.try_items
+
+    def slow(self, candidate, parent, items):  # type: ignore[no-untyped-def]
+        time.sleep(1.5)
+        return real(self, candidate, parent, items)
+
+    monkeypatch.setattr(Workbench, "try_items", slow)
+
+    def tries_then_submits(shell: Shell) -> str:
+        assert shell.run(GRAPH_OP, MODE, "set_knob", "--args", json.dumps(FIX)).returncode == OK
+        for _ in range(4):
+            tried = shell.run(TRY, "t2")
+            assert tried.returncode == OK, tried.stderr
+        shell.submit()
+        checked = shell.run(SUBMIT)
+        assert checked.returncode == OK, checked.stderr
+        return "submitted"
+
+    loop, model = _loop(tmp_path, tries_then_submits, model_class=SlowModel,
+                        options={"session_s": 4.0})
+    _session_ok(model)
+    (session,) = _journal(loop, "agentic_session")
+    assert session["waited_s"] >= 4 * 1.5 > session["budgets"]["session_s"]
+    assert session["ended"] == "done" and session["budget_hit"] == [] and session["tries"] == 4
+    assert session["outcome"] == "proposal" and session["submission_checks"] == 1
+    # The wall over the whole session: its working time and its tries at the parent's pace.
+    slowest = max(r["duration_s"] for r in loop._train_item_records[loop.population[0].id])
+    assert slowest >= SlowModel.STEP_S
+    assert session["budgets"]["wall_s"] == pytest.approx(
+        4.0 + agentic.MAX_TRIES * agentic.TRY_ITEMS * 2 * slowest, abs=0.2)
+    assert "minutes of working time; the time a try or a step run takes" in model.sessions[0]["prompt"]
+
+
+def test_the_wall_over_the_whole_session_ends_one_that_waits_too_long(tmp_path, monkeypatch):
+    """A wait that outlasts what the session's tries may take ends it at the wall,
+    though working time is left: the submission as it stood is taken, and the record
+    names the wall, not the working time."""
+    monkeypatch.setattr(agentic, "GRACE_S", 20.0)
+    real = Workbench.try_items
+
+    def stuck(self, candidate, parent, items):  # type: ignore[no-untyped-def]
+        time.sleep(3.0)
+        return real(self, candidate, parent, items)
+
+    monkeypatch.setattr(Workbench, "try_items", stuck)
+    late: dict[str, Any] = {}
+
+    def waits(shell: Shell) -> str:
+        assert shell.run(GRAPH_OP, MODE, "set_knob", "--args", json.dumps(FIX)).returncode == OK
+        shell.submit()
+        assert shell.run(TRY, "t2").returncode == OK
+        late["command"] = shell.run(RESET)
+        return "lingered"
+
+    loop, model = _loop(tmp_path, waits, options={"session_s": 1.0, "max_tries": 1, "try_items": 1})
+    _session_ok(model)
+    (session,) = _journal(loop, "agentic_session")
+    assert session["budgets"]["wall_s"] < 3.0 < session["waited_s"]
+    assert session["ended"] == "wall" and session["budget_hit"] == ["wall"]
+    assert session["outcome"] == "proposal"
+    assert late["command"].returncode == BUDGET and "seconds are over" in late["command"].stderr
+
+
+def test_the_wall_is_made_from_the_budgets_and_the_parents_item_times(tmp_path):
+    timed = _bare_session(tmp_path, think_s=100.0, max_tries=2, try_items=3,
+                          durations={"a": 10.0, "b": 30.0})
+    assert timed.overall_s() == 100.0 + 2 * 3 * 2 * 30.0
+    timed.durations = {}
+    assert timed.overall_s() == 200.0  # no item time: the tries get the working time again
+
+
+def _ask(session: Session, name: str, command: str) -> str:
+    """Leave a request as a command's stub does, have it answered; the answer's stdout."""
+    from refactory_dsh.optim import agentic_workspace as ws
+
+    box = session.path / ws.BOX / f"request-{name}"
+    box.mkdir(parents=True)
+    (box / "command").write_text(command)
+    assert session.serve() == 1
+    return (session.path / ws.BOX / f"answer-{name}" / "stdout").read_text()
+
+
+def test_the_session_is_told_once_when_little_working_time_is_left(tmp_path):
+    session = _bare_session(tmp_path, think_s=100.0)
+    (session.path / "pipeline").mkdir()
+    session.begin(100.0)
+    assert "note:" not in _ask(session, "a", RESET)  # most of its time is left
+    session.started -= 95.0
+    session.waited = 10.0  # ten of those seconds were a try's: 15 are left, not 5
+    told = _ask(session, "b", RESET)
+    assert "note: about 15 seconds of this session's working time are left" in told
+    assert f"write {SUBMISSION} and run bin/{SUBMIT}" in told
+    assert "note:" not in _ask(session, "c", RESET)  # once
