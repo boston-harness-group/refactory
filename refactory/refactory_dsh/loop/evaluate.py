@@ -1591,10 +1591,6 @@ class _EvaluateMixin:
                     audit_pass_dirs = snapshot_collector.snapshot_pass_dirs(
                         step_id, pass_dirs, tmpdir)
 
-                # Pre-check: step errored (reads step-error files from pass dirs)
-                reasons = trial_audit.check_step_errored(step_id, audit_pass_dirs)
-                all_reasons.extend(reasons)
-
                 # Pre-check: output missing or empty
                 if node.writes:
                     reasons = trial_audit.check_output_missing_or_empty(

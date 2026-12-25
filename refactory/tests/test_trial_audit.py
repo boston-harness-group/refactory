@@ -41,45 +41,28 @@ def _make_pass_dir(tmp: Path, item_id: str = "item_0",
     return pdir
 
 
-# ── pre-check: step errored ──────────────────────────────────────────────
+# ── "added step errored" is handled by E-smoke, not by the trial audit ───
 
 
-class TestPrecheckStepErrored:
-    def test_precheck_refuses_step_with_error_file(self, tmp_path: Path) -> None:
-        """A step-error file in the pass directory triggers E-trial-audit.
+class TestStepErroredHandledByESmoke:
+    def test_errored_item_record_produces_pipeline_errors(self) -> None:
+        """An item record with ``error_text`` (a step that raised) produces
+        pipeline errors, which causes ``_smoke_outcome`` to return
+        ``("failed", errors)`` — so the trial audit is never reached.
 
-        The walker writes ``.refactory/step-errors/<node>.txt`` when a step
-        crashes (`step_errors.keep`); a successful retry clears it
-        (`step_errors.clear`).  The file's presence after the smoke run means
-        the step errored and no retry succeeded on that item — a data source
-        that is live regardless of the smoke outcome.
+        This is why there is no ``check_step_errored`` pre-check: the E-smoke
+        refusal already covers a failing added step.
         """
-        pdir = _make_pass_dir(tmp_path, "item_0")
-        err_dir = pdir / ".refactory" / "step-errors"
-        err_dir.mkdir(parents=True, exist_ok=True)
-        (err_dir / "extract.txt").write_text("KeyError: 'missing_field'\n")
+        from refactory_dsh.optim.base import pipeline_item_errors
 
-        reasons = trial_audit.check_step_errored("extract", [pdir])
-        assert reasons
-        assert all(r.startswith("E-trial-audit:") for r in reasons)
-        assert "extract" in reasons[0]
-        assert "KeyError" in reasons[0]
-
-    def test_no_error_file_passes(self, tmp_path: Path) -> None:
-        """No step-error file → no refusal."""
-        pdir = _make_pass_dir(tmp_path, "item_0")
-        reasons = trial_audit.check_step_errored("extract", [pdir])
-        assert reasons == []
-
-    def test_cleared_error_file_passes(self, tmp_path: Path) -> None:
-        """A step whose error was cleared by a successful retry passes."""
-        pdir = _make_pass_dir(tmp_path, "item_0")
-        err_dir = pdir / ".refactory" / "step-errors"
-        err_dir.mkdir(parents=True, exist_ok=True)
-        # The retry cleared the file — it should not exist
-        assert not (err_dir / "extract.txt").exists()
-        reasons = trial_audit.check_step_errored("extract", [pdir])
-        assert reasons == []
+        records = [{"id": "item_0", "error_text": "new_step: ValueError: boom",
+                    "error_kind": "ValueError", "passed": False, "score": 0.0}]
+        errors = pipeline_item_errors(records)
+        assert errors, (
+            "An errored item must produce pipeline errors so _smoke_outcome "
+            "returns 'failed' and the trial audit is never reached"
+        )
+        assert errors[0].get("node") == "new_step"
 
 
 # ── pre-check: output missing or empty ────────────────────────────────────

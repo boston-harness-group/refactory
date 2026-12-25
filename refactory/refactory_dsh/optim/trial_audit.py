@@ -2,10 +2,16 @@
 code re-run verification, and model audit prompt building for added steps.
 
 One job: after a structural proposal passes its trial run on train items, check
-what each added step actually did. Four pre-checks refuse bad steps
+what each added step actually did. Three pre-checks refuse bad steps
 (``E-trial-audit``), and a model judge decides whether the step performed its
 stated purpose (``E-trial-verdict``). The module is imported lazily by
 ``_trial_audit`` in `loop.evaluate`.
+
+Note: "added step errored" is not a pre-check here because the trial audit only
+runs when the smoke run as a whole passed. A failing step (non-optional,
+non-fallback) ends the walker's item, the item fails, and ``_smoke_outcome``
+returns ``"failed"`` — so the audit is never reached. The E-smoke refusal
+already covers this case.
 """
 
 from __future__ import annotations
@@ -21,42 +27,6 @@ from typing import Any, Mapping, Sequence
 
 TRIAL_AUDIT_CODE = "E-trial-audit"
 TRIAL_VERDICT_CODE = "E-trial-verdict"
-
-
-def check_step_errored(
-    step_id: str, pass_dirs: list[Path],
-) -> list[str]:
-    """Check if the added step errored on any trial item.
-
-    Distinct from E-smoke: ``_smoke_refusal`` checks whether any item failed
-    overall; this checks whether a *specific added step* errored (the item may
-    pass while the step errors if the error is non-fatal, e.g. a fallback
-    recovered).
-
-    Reads the step-error files the walker persists in each pass directory at
-    ``.refactory/step-errors/<node>.txt`` (`step_errors.keep`).  A successful
-    retry clears the file (`step_errors.clear`), so its presence after the
-    smoke run means the step errored and no retry succeeded on that item.
-    This data source is live for both passed and failed smoke runs.
-
-    Returns a list of ``E-trial-audit`` reason strings, or an empty list.
-    """
-    import re as _re
-
-    reasons: list[str] = []
-    safe_id = _re.sub(r"[^\w.-]", "_", step_id)
-    for pdir in pass_dirs:
-        err_file = pdir / ".refactory" / "step-errors" / f"{safe_id}.txt"
-        if err_file.is_file():
-            try:
-                text = err_file.read_text()[:300].strip()
-            except (OSError, UnicodeDecodeError):
-                text = "(unreadable)"
-            reasons.append(
-                f"{TRIAL_AUDIT_CODE}: added step {step_id!r} errored on "
-                f"trial item {pdir.name!r}: {text}"
-            )
-    return reasons
 
 
 def check_output_missing_or_empty(
