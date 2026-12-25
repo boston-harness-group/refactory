@@ -713,60 +713,17 @@ class ProposalContext:
             room -= over
         return text
 
-    def _render_request(self) -> str:
-        """`render`'s request at the context's ``shown_items_room``."""
-        from .composition import REFERENCE_HEADING, REFERENCE_POINTER, _blocks_section, _fit_state, _item_count, composition_section, operation_lines, pipeline_view_lines
-        from .edits import _available_section
-        from .items import _item_evidence, _trajectories
-        from .objective import _rules_text, _table, answer_instructions, bundle_instructions, fmt_score, generalisation_lines, objective_lines
-        self.omissions.clear()
-        self.fit_sizes.clear()
-        sections = [
-            f"# Update request — generation {self.generation}, epoch {self.epoch}",
-            "",
-            f"Mode: `{self.mode_name}`. "
-            + (f"Best score so far: {fmt_score(self.best_score)}. " if not self.selection else
-               # Under checkpoint the current candidate's: which one is best on val only
-               # picks the winner, and is never said.
-               f"Train score of the current candidate, the one being trained: "
-               f"{fmt_score(self.best_score)}. " if self.selection == "checkpoint" else
-               f"Train score of the candidate the validation gate ranks first: "
-               f"{fmt_score(self.best_score)}. ")
-            + (f"Mean over the {self.mean_over} candidate(s) scored so far: "
-               f"{fmt_score(self.mean_score)}."
-             if self.mean_over else f"Mean score so far: {fmt_score(self.mean_score)}."),
-            "",
-            *objective_lines(self.objective, gated=self.selection,
-                             limits=self.objective_limits),
-            *generalisation_lines(gated=self.selection),
-            *([self.steering, ""] if self.steering.strip() else []),
-            *_summary_section(self.summary),
-            *_strategy_section(self.strategy, self.strategy_name),
-            # 1-2: the score (above), then the pipeline once, in the view's lines.
-            "## The pipeline you may edit",
-            _levers_line(self.catalogue),
-            *([f"Note: {self.graph_note}"] if self.graph_note else []),
-            *([f"Protected nodes: {', '.join(f'`{n}`' for n in self.protected)}. An edit may "
-               "not remove them, change their declarations or out-edges, move a knob they "
-               "read, or let a run finish without them; a new node may go in front of one."]
-              if self.protected else []),
-            *pipeline_view_lines(self.node_states, self.edges, self.knobs, self.protected,
-                                 self.graders),
-            *(["Wiring warnings (the graph runs, but likely not as meant; not refusals):",
-                *(f"- {w}" for w in self.wiring_warnings)] if self.wiring_warnings else []),
-            REFERENCE_POINTER,
-            "",
-            # 3: what this run has tried, and how each attempt did.
-            *self._tried_lines(),
-        ]
-        # 4: what the analysts found, failures and successes.
-        if self.analysis is not None:
-            from ..analysts import section_lines
-            sections += ["", *section_lines(self.analysis, self.proposal_targets)]
-        # 5: the steps' settings, what the author says, the blocks it may insert.
-        sections += [
-            "",
-            *_settings_lines(self.knobs),
+    def wiring_lines(self) -> list[str]:
+        """The wiring warnings of the pipeline being edited, as the request says them;
+        none without a warning."""
+        return (["Wiring warnings (the graph runs, but likely not as meant; not refusals):",
+                 *(f"- {w}" for w in self.wiring_warnings)] if self.wiring_warnings else [])
+
+    def about_lines(self) -> list[str]:
+        """"About this mode": what its author says, the operations the author suggests,
+        and the blocks an edit may insert."""
+        from .composition import _blocks_section, _fit_state
+        return [
             "## About this mode",
             self.guidance or "(the mode's author offered no guidance)",
             (
@@ -782,25 +739,18 @@ class ProposalContext:
             *_blocks_section(self.insertable, self.catalogue,
                              _fit_state(self.node_states, self.edges, self.knobs)),
         ]
-        # 6: the items themselves, chosen rather than clipped. When analysts ran, inline
-        # traces are omitted: the proposer may ask for specific items' traces via
-        # ``need_traces`` in its reply.
-        if self.item_records:
-            sections += ["", *_item_evidence(self.item_records)]
-            sections += ["", *_trajectories(
-                self.item_records, budget=self.evidence_budget,
-                findings=self.reader_findings, failures=self.reader_failures,
-                analysed=(None if self.analysis is None
-                          else list(self.analysis.get("findings") or ())),
-                omissions=self.omissions, settled=self._settled(),
-                shown_room=self.shown_items_room, sizes=self.fit_sizes,
-                inline_traces=self.analysis is None)]
-        if self.prior_proposals:
-            sections += ["", *_prior_proposals_lines(self.prior_proposals)]
-        # 7: the reference, last and once: the operations, how nodes compose, what each
-        # node has before it runs, each node in full with the schemas, the rules.
-        sections += [
-            "",
+
+    def reference_lines(self) -> list[str]:
+        """The reference every proposer writes its edits from, each part said once: the
+        operations, how nodes compose (the format of a code step and a code gate among
+        them), what each node has before it runs, each node in full with the node schema,
+        and the validator's rules. The one-call request ends with it (`render`), and the
+        agentic proposer's workspace holds it as a file (`optim.agentic`): one text, so
+        the two proposers are told the same."""
+        from .composition import REFERENCE_HEADING, _fit_state, composition_section, operation_lines
+        from .edits import _available_section
+        from .objective import _rules_text, _table
+        return [
             REFERENCE_HEADING,
             "Everything an edit is written from, each said once: the operations, how nodes "
             "compose, what each node has before it runs, each node in full with the node "
@@ -847,6 +797,94 @@ class ProposalContext:
             "the rule's code and the reason, so it can be fixed in a later answer, and it "
             "costs nothing but the answer.",
             _rules_text(),
+        ]
+
+    def workspace_reference(self) -> str:
+        """What a proposer that works in a workspace is given in place of the request's
+        own text (`optim.agentic_workspace`, ``reference.md``): what the score measures,
+        the pipeline's wiring warnings, what its author says, and the reference
+        (`reference_lines`). Each part is the request's own lines, made by the same call."""
+        from .objective import objective_lines
+        return "\n".join([
+            *objective_lines(self.objective, gated=self.selection,
+                             limits=self.objective_limits),
+            *self.wiring_lines(), *([""] if self.wiring_warnings else []),
+            *self.about_lines(), "", *self.reference_lines()]) + "\n"
+
+    def _render_request(self) -> str:
+        """`render`'s request at the context's ``shown_items_room``."""
+        from .composition import REFERENCE_POINTER, _item_count, pipeline_view_lines
+        from .items import _item_evidence, _trajectories
+        from .objective import answer_instructions, bundle_instructions, fmt_score, generalisation_lines, objective_lines
+        self.omissions.clear()
+        self.fit_sizes.clear()
+        sections = [
+            f"# Update request — generation {self.generation}, epoch {self.epoch}",
+            "",
+            f"Mode: `{self.mode_name}`. "
+            + (f"Best score so far: {fmt_score(self.best_score)}. " if not self.selection else
+               # Under checkpoint the current candidate's: which one is best on val only
+               # picks the winner, and is never said.
+               f"Train score of the current candidate, the one being trained: "
+               f"{fmt_score(self.best_score)}. " if self.selection == "checkpoint" else
+               f"Train score of the candidate the validation gate ranks first: "
+               f"{fmt_score(self.best_score)}. ")
+            + (f"Mean over the {self.mean_over} candidate(s) scored so far: "
+               f"{fmt_score(self.mean_score)}."
+             if self.mean_over else f"Mean score so far: {fmt_score(self.mean_score)}."),
+            "",
+            *objective_lines(self.objective, gated=self.selection,
+                             limits=self.objective_limits),
+            *generalisation_lines(gated=self.selection),
+            *([self.steering, ""] if self.steering.strip() else []),
+            *_summary_section(self.summary),
+            *_strategy_section(self.strategy, self.strategy_name),
+            # 1-2: the score (above), then the pipeline once, in the view's lines.
+            "## The pipeline you may edit",
+            _levers_line(self.catalogue),
+            *([f"Note: {self.graph_note}"] if self.graph_note else []),
+            *([f"Protected nodes: {', '.join(f'`{n}`' for n in self.protected)}. An edit may "
+               "not remove them, change their declarations or out-edges, move a knob they "
+               "read, or let a run finish without them; a new node may go in front of one."]
+              if self.protected else []),
+            *pipeline_view_lines(self.node_states, self.edges, self.knobs, self.protected,
+                                 self.graders),
+            *self.wiring_lines(),
+            REFERENCE_POINTER,
+            "",
+            # 3: what this run has tried, and how each attempt did.
+            *self._tried_lines(),
+        ]
+        # 4: what the analysts found, failures and successes.
+        if self.analysis is not None:
+            from ..analysts import section_lines
+            sections += ["", *section_lines(self.analysis, self.proposal_targets)]
+        # 5: the steps' settings, what the author says, the blocks it may insert.
+        sections += [
+            "",
+            *_settings_lines(self.knobs),
+            *self.about_lines(),
+        ]
+        # 6: the items themselves, chosen rather than clipped. When analysts ran, inline
+        # traces are omitted: the proposer may ask for specific items' traces via
+        # ``need_traces`` in its reply.
+        if self.item_records:
+            sections += ["", *_item_evidence(self.item_records)]
+            sections += ["", *_trajectories(
+                self.item_records, budget=self.evidence_budget,
+                findings=self.reader_findings, failures=self.reader_failures,
+                analysed=(None if self.analysis is None
+                          else list(self.analysis.get("findings") or ())),
+                omissions=self.omissions, settled=self._settled(),
+                shown_room=self.shown_items_room, sizes=self.fit_sizes,
+                inline_traces=self.analysis is None)]
+        if self.prior_proposals:
+            sections += ["", *_prior_proposals_lines(self.prior_proposals)]
+        # 7: the reference, last and once: the operations, how nodes compose, what each
+        # node has before it runs, each node in full with the schemas, the rules.
+        sections += [
+            "",
+            *self.reference_lines(),
         ]
         sections += ["", "## Answer", answer_instructions(
             self.catalogue, parsimony=self.parsimony,

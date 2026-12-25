@@ -1114,3 +1114,48 @@ def test_an_unread_step_a_session_returns_is_refused_by_the_loop_itself(tmp_path
     assert len(model.sessions) == 1 and len(loop.population) == 1
     assert [r.reasons for r in loop.rejections] == [expected]
     assert any(reason.startswith(UNREAD_REASON) for reason in loop.rejections[0].reasons)
+
+
+# ── the edit language: the one-call request's own text, in the workspace ───
+
+def test_the_workspace_holds_the_edit_language_the_one_call_request_holds(tmp_path, monkeypatch):
+    """``reference.md`` is the one-call request's own lines for the same context: what
+    the score measures, what the author says and the whole reference, the format of a
+    code step and of a code gate among them. Made by the same calls, so what a session
+    is told of the edit language cannot drift from what the one-call proposer is told."""
+    from refactory_dsh import snippet
+    from refactory_dsh.optim.agentic_workspace import REFERENCE
+    from refactory_dsh.optim.request.objective import objective_lines
+
+    seen: dict[str, Any] = {}
+    propose = AgenticOptimizer.propose
+
+    def kept(self, ctx, n, parents):  # type: ignore[no-untyped-def]
+        seen["ctx"] = ctx
+        return propose(self, ctx, n, parents)
+
+    monkeypatch.setattr(AgenticOptimizer, "propose", kept)
+
+    def reads(shell: Shell) -> str:
+        seen["reference"] = (shell.cwd / REFERENCE).read_text()
+        seen["readme"] = (shell.cwd / "README.md").read_text()
+        return "read"
+
+    _loop_, model = _loop(tmp_path, reads)
+    _session_ok(model)
+    ctx, held = seen["ctx"], seen["reference"]
+    request = ctx.render()
+    assert ctx.code_nodes, "the run offers code steps, so the request describes them"
+    parts = [ctx.reference_lines(), ctx.about_lines(),
+             objective_lines(ctx.objective, gated=ctx.selection, limits=ctx.objective_limits)]
+    for lines in parts:
+        text = "\n".join(lines)
+        assert text.strip() and text in request and text in held
+    # The format of a code step and a code gate, as the request words it.
+    for said in (f'`"call": "{snippet.RUN}"` with `code`, Python that defines `main(inp)`',
+                 '`main` returns `{"facts": {...}, "files": {...}}`',
+                 f'With `"evaluator": "{snippet.GATE}"` and `code`, `main(inp)` returns',
+                 "### The rules the validator checks"):
+        assert said in request and said in held, said
+    assert held == ctx.workspace_reference()
+    assert f"`{REFERENCE}`" in seen["readme"] and f"`{REFERENCE}`" in model.sessions[0]["prompt"]

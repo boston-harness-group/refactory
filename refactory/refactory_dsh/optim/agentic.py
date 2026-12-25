@@ -43,7 +43,7 @@ from typing import Any, Sequence
 from refactory_dsh.budgets import BudgetExhausted
 
 from .agentic_workspace import (
-    GRAPH_OP, RESET, SUBMISSION, SUBMIT, TRY, Session, SubmissionError)
+    GRAPH_OP, REFERENCE, RESET, SUBMISSION, SUBMIT, TRY, Session, SubmissionError)
 from .base import Optimizer
 from .request.context import ProposalContext
 from .types import Candidate, Proposal
@@ -88,7 +88,8 @@ INSTRUCTIONS = """# Improve a pipeline
 Your working directory is a workspace made for this session. It holds one pipeline
 (`{mode}`, "the parent"), the parent's results on the training items, what this run
 already tried, and commands to change the pipeline and to try it. `README.md` there
-describes every file, command and operator: read it first. Everything you need is in
+describes every file, command and operator: read it first. `{reference}` there is the
+edit language: the operations, how steps compose, and the format of a code step. Everything you need is in
 the workspace; work only there.
 
 ## How to work
@@ -246,7 +247,7 @@ class AgenticOptimizer(Optimizer):
             client = client.with_cancellation(cancel)
         prompt = INSTRUCTIONS.format(
             task=str((ctx.strategy or {}).get("purpose") or DEFAULT_TASK),
-            mode=ctx.mode_name, graph_op=GRAPH_OP, try_=TRY, reset=RESET,
+            mode=ctx.mode_name, reference=REFERENCE, graph_op=GRAPH_OP, try_=TRY, reset=RESET,
             submission=SUBMISSION, submit=SUBMIT, minutes=max(1, round(self.session_s / 60)),
             max_tries=self.max_tries, try_items=self.try_items)
         (folder / "prompt.md").write_text(prompt)
@@ -273,7 +274,8 @@ class AgenticOptimizer(Optimizer):
 
         session = Session(
             place.path, bench=self.workbench, parent=parent, mode_id=ctx.mode_name,
-            catalogue=list(ctx.catalogue), protected=tuple(ctx.protected),
+            catalogue=list(ctx.catalogue), reference=ctx.workspace_reference(),
+            protected=tuple(ctx.protected),
             graders=tuple(ctx.graders), frozen=tuple(ctx.frozen),
             max_tries=self.max_tries, try_items=self.try_items,
             wait_s=int(self.session_s + GRACE_S) + 1)

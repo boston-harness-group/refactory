@@ -5,6 +5,11 @@ sealed scratch workspace (`refactory_dsh.workspace`, `refactory_dsh.seal`). This
 commands the agent runs in it, and reads the change it submits:
 
     README.md            the commands and the operators this run permits
+    reference.md         the edit language as the run tells every proposer: what the
+                         score measures, what the mode's author says, the operations,
+                         how steps compose (the format of a code step and a code gate),
+                         every step in full, the validator's rules: the one-call
+                         request's own lines (`ProposalContext.workspace_reference`)
     pipeline/            the pipeline as it is now: view.txt, mode.py (its build() and
                          declare(), rendered as adopt renders a winner), state.json
     edits.json           the edits applied to the parent so far
@@ -74,6 +79,8 @@ SUBMIT = "refactory-submit"
 #: The file the agent writes its change to, and the edits applied so far.
 SUBMISSION = "submission.json"
 EDITS = "edits.json"
+#: The file that holds the edit language, in the one-call request's own lines.
+REFERENCE = "reference.md"
 
 #: Where a command leaves its request and finds its answer.
 BOX = ".commands"
@@ -140,6 +147,9 @@ class Session:
     mode_id: str
     #: The operators this run permits (`ProposalContext.catalogue`), for the README.
     catalogue: Sequence[dict[str, Any]] = ()
+    #: The edit language as the run tells every proposer
+    #: (`ProposalContext.workspace_reference`), written to `REFERENCE`.
+    reference: str = ""
     protected: Sequence[str] = ()
     graders: Sequence[str] = ()
     frozen: Sequence[str] = ()
@@ -200,6 +210,8 @@ class Session:
                   for item in self.bench.train_ids() if item not in known]
         self.files.write("items.json", _json(index))
         self.files.write("facts.json", _json(self.bench.facts()))
+        if self.reference:
+            self.files.write(REFERENCE, self.reference)
         self.files.write("README.md", self._readme())
 
     @property
@@ -237,6 +249,13 @@ class Session:
             if self.protected else "",
             f"knobs held fixed: {', '.join(self.frozen)}" if self.frozen else "") if part)
         held = f"\n{held[0].upper()}{held[1:]}.\n" if held else ""
+        reference = f"""- `{REFERENCE}`: the edit language of this run, written for the parent pipeline: what the
+  score measures, what the pipeline's author says, every operation, how steps compose
+  (the format of a code step and of a code gate: what its code is called with and what
+  it returns, and its limits), every step in full with the step schema, and the rules
+  every edit is checked against. An edit there is the JSON object `bin/{GRAPH_OP}` takes
+  as its operator and `--args`; where it says "above", see `pipeline/view.txt`.
+""" if self.reference else ""
         return f"""# This workspace
 
 It holds one pipeline (`{self.mode_id}`, "the parent"), the parent's results on the
@@ -249,7 +268,7 @@ reads and writes this folder only, and has no network.
   now, as an outline, as code and as data. They are written for reading: editing them
   changes nothing. Only the commands below change the pipeline.
 - `edits.json`: the edits applied to the parent so far, in order.
-- `items.json`: the training items, with the parent's score on each.
+{reference}- `items.json`: the training items, with the parent's score on each.
 - `parent/<item>/record.json`: the parent's result on that item (score, the task's
   feedback, each step's exchange); `parent/<item>/files/`: what the item's steps read and
   wrote, the item's input among them.
