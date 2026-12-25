@@ -353,7 +353,7 @@ def test_seatbelt_arm_cannot_read_another_processes_environment_or_signal_it(
     runner, why = run_confine.shield("seatbelt", ROOT, confinement, confinement.run)
     assert runner is not None, why
     script = tmp_path / "procargs.py"
-    script.write_text("import ctypes, json, os, sys\n"
+    script.write_text("import ctypes, json, os, signal, sys\n"
                       "libc = ctypes.CDLL(None, use_errno=True)\n"
                       "out = {}\n"
                       "for name, pid in (('holder', int(sys.argv[1])), ('runner', os.getppid())):\n"
@@ -363,7 +363,9 @@ def test_seatbelt_arm_cannot_read_another_processes_environment_or_signal_it(
                       "    read = got == 0 and size.value > 0\n"
                       f"    key = read and {MARK!r}.encode() in buf.raw[:size.value]\n"
                       "    try:\n"
-                      "        os.kill(pid, 18); signalled = 'yes'\n"  # SIGCONT: harmless if it lands
+                      "        os.kill(pid, signal.SIGCONT); signalled = 'yes'\n"  # harmless if it lands;
+                      # by name: 18 is SIGCONT on Linux but SIGTSTP on macOS, which stopped the
+                      # probe's own parent (the test process) when it ran outside the shield
                       "    except OSError as exc:\n"
                       "        signalled = exc.errno\n"
                       "    out[name] = {'read': read, 'key': key, 'signalled': signalled}\n"
