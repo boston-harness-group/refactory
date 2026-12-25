@@ -1451,6 +1451,12 @@ class _EvaluateMixin:
                 candidate, workdir, task_module.TRAIN, seed=seed, items=items, repeats=1,
                 traces=False, **measure_kw)
         outcome, errors = self._smoke_outcome(result, measurements)
+        if outcome == "failed" and not errors:
+            # The run ended before it gathered its items' records (the spine, every item
+            # failed): the steps' own errors say what failed and where.
+            from refactory_dsh import step_errors
+
+            errors = step_errors.failures(workdir)
         rolled = ((len(result.item_records or ()) or 1)
                   if measurements.get("count") and not measurements.get("cached_from") else 0)
         record = {"id": candidate.id, "parent": parent.id, "epoch": self.epoch,

@@ -130,3 +130,25 @@ def test_outside_a_trial_a_judge_that_names_no_verdict_takes_the_gates_way_on(tm
     assert error is None, error
     assert len(_sent(dsh, "Item ")) == 1 and len(_sent(dsh, "Polish ")) == 1
     assert (item / "answer.txt").read_text().strip() == "OK:t1 polished"
+
+
+@pytest.mark.parametrize("runtime", RUNTIMES)
+@pytest.mark.parametrize("held", ["solve_check", "another_gate"])
+def test_only_a_gate_the_proposal_added_is_held_to_a_verdict(tmp_path, runtime, held):
+    """[walker] / [spine] A run held as a trial is (`items.hold_trial`), its judge naming
+    no verdict: the gate the mark lists fails the item with the gate's own error; with
+    another gate listed, this one (a gate the parent already had) takes its way on."""
+    from refactory_dsh.items import hold_trial
+    from test_strict_wiring import _run, _sent
+
+    hold_trial(tmp_path / runtime, {"gates": [held]})
+    plan = {"Is it right?": ["maybe so"], "Item ": ["OK:t1"], "Polish ": ["OK:t1 polished"]}
+    dsh, item, error = _run(runtime, _edited(JUDGED), tmp_path, plan)
+    if held == "solve_check":
+        # The spine's item record carries no error text; its step error does.
+        said = error or "".join(path.read_text() for path in item.glob(".refactory/step-errors/*.txt"))
+        assert "verdict gate 'solve_check'" in said, said
+        assert not _sent(dsh, "Polish ")
+    else:
+        assert error is None, error
+        assert (item / "answer.txt").read_text().strip() == "OK:t1 polished"

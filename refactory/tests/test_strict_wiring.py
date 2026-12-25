@@ -30,6 +30,7 @@ from typing import Any
 import pytest
 
 from refactory_dsh import snippet
+from refactory_dsh.items import STRICT_SLOTS
 from refactory_dsh import task as task_module
 from refactory_dsh.nn import ExecutionError, execute
 from refactory_dsh.nn import edits as nn_edits
@@ -85,9 +86,10 @@ def _sent(dsh: Scripted, key: str) -> list[str]:
 
 
 def _trial(tmp_path: Path, monkeypatch: Any, runtime: str, model: TrialModel,
-           answers: dict[str, list[str]] | None = None) -> Any:
+           answers: dict[str, list[str]] | None = None, train: tuple[str, ...] = ("t1", "t2")) -> Any:
     """One structure step on the toy mode on ``runtime``, as ``test_trial_audit`` runs it
-    (``answers``: more of the spine's scripted replies, by a piece of the prompt)."""
+    (``answers``: more of the spine's scripted replies, by a piece of the prompt;
+    ``train``: the spine run's train items)."""
     if runtime == "walker":
         return _loop(tmp_path, model)
     import trial_audit_mode
@@ -101,7 +103,7 @@ def _trial(tmp_path: Path, monkeypatch: Any, runtime: str, model: TrialModel,
     monkeypatch.setitem(sys.modules, dotted, trial_audit_mode)
     monkeypatch.setattr(trial_audit_mode.Polished, "__module__", dotted)
     parts = tmp_path / "parts.json"
-    parts.write_text(json.dumps({"train": ["t1", "t2"], "val": ["v1"]}))
+    parts.write_text(json.dumps({"train": list(train), "val": ["v1"]}))
     return _loop(tmp_path, model, evaluator="dsh", parts_manifest=str(parts))
 
 
@@ -179,6 +181,18 @@ def test_a_declared_fact_not_returned_fails_the_trial_and_is_repaired(
     fixed = _maker("    return {'facts': {'note': inp['facts']['question']}}\n")["edit"]
     model = RepairingModel([[_maker("    return {'facts': {}}\n")]], [fixed])
     loop = _trial(tmp_path, monkeypatch, runtime, model)
+    _sent_back_once_and_kept(
+        loop, model, "ExecutionError at node maker (item t1): code op 'maker' declares the "
+                     "fact(s) ['note'] and did not return them; returned facts: []")
+
+
+@needs_spine
+def test_on_the_spine_a_trial_whose_one_item_fails_still_says_what_failed(tmp_path, monkeypatch):
+    """[spine] With one train item the run ends before it gathers its items' records; the
+    refusal still carries the step's own error, read from the item's step errors."""
+    fixed = _maker("    return {'facts': {'note': inp['facts']['question']}}\n")["edit"]
+    model = RepairingModel([[_maker("    return {'facts': {}}\n")]], [fixed])
+    loop = _trial(tmp_path, monkeypatch, "spine", model, train=("t1",))
     _sent_back_once_and_kept(
         loop, model, "ExecutionError at node maker (item t1): code op 'maker' declares the "
                      "fact(s) ['note'] and did not return them; returned facts: []")
@@ -345,6 +359,32 @@ def test_a_slot_inside_a_condition_that_is_not_met_is_not_unfilled():
     assert unfilled_slots(template, {"q": "x"}) == ["missing", "bare"]
     assert unfilled_slots(template, {"q": "x"}, ["bare"]) == ["missing"]
     assert unfilled_slots(template, {"q": "x", "way": "w", "missing": 1, "bare": 2}) == []
+
+
+def test_the_delivery_bridge_refuses_a_slot_the_proposal_put_there(tmp_path, monkeypatch, capsys):
+    """The spine's delivery bridge (``agent_delivery`` ``begin``) holds a trial the same
+    way: a step's unfilled slot the trial's mark lists is refused, with no delivery begun;
+    with no mark the step is begun and the slot reported as before."""
+    import io
+
+    from refactory_dsh import agent_delivery
+    from refactory_dsh.items import hold_trial
+    from refactory_dsh.steering import Ledger
+
+    (tmp_path / "facts.json").write_text(json.dumps({"question": "t1"}))
+    Ledger.seed(tmp_path, "test")
+    payload = json.dumps({"action": "begin", "node": "checker", "writes": ["out.txt"], "reads": [],
+                          "prompt": "Check {{question}} against {{hint}}"})
+    monkeypatch.chdir(tmp_path)
+    hold_trial(tmp_path, {"slots": {"checker": ["hint"]}, "fillers": {"hint": "hinter"}})
+    monkeypatch.setattr("sys.stdin", io.StringIO(payload))
+    assert agent_delivery.main() != 0
+    assert SLOT_ERROR in "".join(capsys.readouterr())
+    assert not list((tmp_path / ".refactory/agent-delivery/pending").glob("*.json"))
+    (tmp_path / STRICT_SLOTS).unlink()
+    monkeypatch.setattr("sys.stdin", io.StringIO(payload))
+    assert agent_delivery.main() == 0
+    assert json.loads(capsys.readouterr().out)["unresolved_keys"] == ["hint"]
 
 
 def test_only_a_slot_the_proposal_put_there_is_refused_on_the_trial(tmp_path):
