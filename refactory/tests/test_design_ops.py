@@ -978,6 +978,68 @@ def test_a_verdict_without_resume_still_says_how_to_continue(tmp_path, monkeypat
     assert "Resumed the run" not in out
 
 
+def test_a_verdict_a_live_run_waiting_at_the_gate_reads_says_nothing_to_resume(tmp_path, capsys):
+    """A live run waiting at the gate reads `steer --verdict` itself within a second, so
+    telling the person to resume it sends them to a command the run does not need."""
+    import json as _json
+    import os
+
+    from refactory_dsh import console
+
+    run = _graph_run(tmp_path)
+    (run / ".refactory/spine-status.json").write_text(_json.dumps(
+        {"status": "waiting_user", "nodes": ["gate_strategy"], "owner_pid": os.getpid()}))
+    capsys.readouterr()
+    assert console.main(["steer", "--run", str(run), "--verdict", "gate_strategy=proceed"]) == 0
+    payload = _json.loads(capsys.readouterr().out)
+    assert payload["read_by_run"] is True
+    assert "reads the answer itself; nothing to resume" in payload["text"]
+    assert "Continue the run" not in payload["text"]
+
+
+def _gate_graph(run: Path) -> None:
+    """The run's lowered graph: one `user` gate routing reloop or proceed."""
+    import json as _json
+
+    (run / "graphs").mkdir(exist_ok=True)
+    (run / "graphs/design.graph.json").write_text(_json.dumps({
+        "nodes": {"gate_strategy": {"_type": "GateNode", "evaluator_type": "user", "gate_prompt": "approve?"},
+                  "redo": {"_type": "OpNode"}, "build": {"_type": "OpNode"}},
+        "edges": [{"source": "gate_strategy", "target": "redo", "condition": "reloop"},
+                  {"source": "gate_strategy", "target": "build", "condition": "proceed"}],
+    }))
+
+
+def test_steer_gates_names_the_waiting_gate_and_the_command_that_answers_it(tmp_path, capsys):
+    """`steer --gates` printed only the ledger's size: the gate list was in the JSON alone."""
+    import json as _json
+
+    from refactory_dsh import console
+
+    run = _graph_run(tmp_path)
+    _gate_graph(run)
+    capsys.readouterr()
+    assert console.main(["steer", "--run", str(run), "--gates"]) == 0
+    payload = _json.loads(capsys.readouterr().out)
+    assert [gate["id"] for gate in payload["gates"]] == ["gate_strategy"]
+    assert "Waiting for your answer at gate_strategy (verdicts: reloop, proceed)." in payload["text"]
+    assert (f'refactory steer --run {run} --verdict gate_strategy=<reloop|proceed> [--note "..."]'
+            in payload["text"])
+
+
+def test_steer_gates_says_when_no_gate_waits(tmp_path, capsys):
+    import json as _json
+
+    from refactory_dsh import console
+
+    run = _graph_run(tmp_path)
+    _gate_graph(run)
+    (run / ".refactory/spine-status.json").write_text(_json.dumps({"status": "executing", "nodes": ["build"]}))
+    capsys.readouterr()
+    assert console.main(["steer", "--run", str(run), "--gates"]) == 0
+    assert "No gate is waiting for your answer." in _json.loads(capsys.readouterr().out)["text"]
+
+
 def _bridge(run: Path, monkeypatch, capsys, **request) -> dict:
     """One call of the gate bridge the spine (GUI, panel, terminal) answers through."""
     import io

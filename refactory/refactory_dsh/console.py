@@ -1036,6 +1036,11 @@ def _steer(
     if verdicts and source == "ceo":
         # A question a person owns is answered only by them: the CEO's word is a note.
         raise ConsoleError("Only the person can answer a question; the CEO's words cannot carry a verdict")
+    # Read before the verdict is written: a live run waiting at the gate reads it within
+    # a second and moves on, and then has nothing to resume (`run_state.asking`).
+    from refactory_dsh.run_state import asking as _asking
+
+    asked_live = bool(verdicts) and _asking(run_root)
     for pair in verdicts:
         gate, _, value = str(pair).partition("=")
         entry = ledger.verdict(gate, value)
@@ -1073,6 +1078,8 @@ def _steer(
         "deliveries": deliveries,
         "finished": search_finished(run_root),
         "control": latest_receipt(run_root),
+        # The run was asking when the verdict was given, so it reads the verdict itself.
+        "read_by_run": asked_live,
     }
     payload["_effective_kind"] = _effective_kind
     from refactory_dsh import delegation

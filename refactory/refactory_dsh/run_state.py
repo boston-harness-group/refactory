@@ -111,6 +111,21 @@ def owner_pid(root: Path) -> int | None:
     return pid if isinstance(pid, int) and not isinstance(pid, bool) else None
 
 
+def owner_alive(root: Path) -> bool:
+    """Whether the process the status file names as the run's owner is running."""
+    pid = owner_pid(root)
+    return pid is not None and is_alive(pid)
+
+
+def asking(root: Path, status: str | None = None) -> bool:
+    """Whether the run is asking a person now: its live owner waits at a `user` gate and
+    reads an answer given from outside it (`steer --verdict`, words, the panel) by
+    itself, so there is nothing to resume. ``status`` is the caller's own reading of the
+    run's status, taken before it acted -- a live run moves on within a second of an
+    answer -- and the status file's when it has none."""
+    return (spine_status(root) if status is None else status) == 'waiting_user' and owner_alive(root)
+
+
 #: What a verification gate leaves when the verifier did not pass the run's result
 #: (`verification.gate_verification_generic`): the run is then done, unverified (C60).
 VERIFICATION_RESULT_FILE = 'reviews/verification-result.json'
