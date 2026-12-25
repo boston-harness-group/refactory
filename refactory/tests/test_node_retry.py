@@ -54,6 +54,7 @@ if step.get("fresh"):
 if step.get("kept"):
     assert pathlib.Path("stale.txt").exists(), "previous attempt's edits were lost"
     assert "Your workspace holds the previous attempt" in prompt, "missing keep_workspace note"
+    assert "git stash list" in prompt, "the note does not say where a stopped stash is"
 if step.get("fresh") or step.get("not_kept"):
     assert "Your workspace holds the previous attempt" not in prompt, "note on a fresh workspace"
 if step.get("check_child_gone"):
