@@ -109,6 +109,10 @@ def _expand_merge(edit: dict, state: dict) -> list[dict]:
     tools = _merge_tools(edit, a, b) if kind == "agent" else []
     spec = _spec({**{k: v for k, v in edit.items() if k not in ("op", "steps")},
                   "kind": kind, "text": text, **({"tools": tools} if tools else {})})
+    if kind == "agent" and not edit.get("text"):
+        # Its text is the two steps' own prompts joined (`_merge_text`), not text the edit
+        # wrote: the prompts it keeps, for what a proposal may take out of them.
+        spec["_kept_parts"] = [_text_of(n, state) for n in (a, b) if n.kind == "agent"]
     node_id = spec.get("id") or _fresh(graph, f"{a.id}_{b.id}")
     mg_anchor_node = a if a.kind == "agent" else (b if b.kind == "agent" else None)
     mg_anchor = (mg_anchor_node if mg_anchor_node is not None
