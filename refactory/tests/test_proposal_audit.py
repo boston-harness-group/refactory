@@ -1316,3 +1316,175 @@ def test_multi_field_group_tables():
     elif isinstance(result, dict):
         # Single field detected
         assert result["field"] in ("category", "difficulty")
+
+
+# ── Round 7: a proposal's structural edit never leaves a slot unfilled ───────────────
+
+
+def _in_proposal(edit: dict, state: dict) -> dict | str:
+    """``edit`` applied as the install path applies a proposal's: the new state, or the
+    refusal."""
+    from refactory_dsh.nn.core_ops._common import _IN_PROPOSAL
+
+    token = _IN_PROPOSAL.set(True)
+    try:
+        return nn_edits.apply(edit, state)
+    except nn_edits.EditError as exc:
+        return str(exc)
+    finally:
+        _IN_PROPOSAL.reset(token)
+
+
+_WILL_NOT_RECEIVE = "which the step will not receive (not in its reads or available facts)"
+_NOT_GIVEN = "(not given to this step)"
+
+
+def _map_state() -> dict:
+    from refactory_dsh import registry
+
+    state = registry.resolve(Path("."), "livemath/skill_graph")[1]().state_dict()
+    code = ("import json\n"
+            "def main(inp):\n"
+            "    item = json.loads(inp['files']['current_item.json'])\n"
+            "    return {'facts': {'options': json.dumps([c['label'] for c in item['choices']])}}\n")
+    return nn_edits.apply({"op": "insert", "before": "compare", "kind": "code", "id": "options",
+                           "sees": ["current_item.json"], "text": code}, state)
+
+
+_MAP = {"op": "map", "after": "options", "over": "options", "to": "decide_task",
+        "text": "Weigh the element against {{ghost_notes}}."}
+
+
+def test_a_map_whose_text_names_a_slot_its_runs_are_not_given_is_refused_in_a_proposal():
+    out = _in_proposal(_MAP, _map_state())
+    assert isinstance(out, str), "the map was accepted"
+    assert "the prompt of step 'options_map' names {{ghost_notes}}, " + _WILL_NOT_RECEIVE in out
+    # The same map with text that names nothing unseen is a proposal like any other.
+    fine = _in_proposal({**_MAP, "text": "Weigh the element."}, _map_state())
+    assert isinstance(fine, dict), fine
+
+
+def test_a_map_built_outside_a_proposal_still_takes_the_slot_out():
+    state = nn_edits.apply(_MAP, _map_state())
+    task = state["knobs"]["options_map__task"]["value"]
+    assert "{{ghost_notes}}" not in task and _NOT_GIVEN in task
+
+
+def _inline_rewire() -> tuple[dict, dict]:
+    """``summarise``'s prompt names ``{{source}}`` inside a sentence; the rewire takes
+    ``source`` away."""
+    state = sf.seeds()["fuzz_dataflow"].state()
+    assert "Summarise {{source}}" in Graph.from_state(state["graph"]).nodes[
+        "summarise"].prompt_template
+    return {"op": "rewire", "step": "summarise", "sees": ["clean"]}, state
+
+
+def test_a_rewire_that_leaves_a_slot_inside_a_sentence_is_refused_before_it_starts():
+    """The rewire's own check says so (`_pre_rewire`), so an attempt never starts it."""
+    from refactory_dsh.nn.core_ops._common import _IN_PROPOSAL
+
+    edit, state = _inline_rewire()
+    assert nn_edits.precheck(edit, state) is None
+    token = _IN_PROPOSAL.set(True)
+    try:
+        reason = nn_edits.precheck(edit, state)
+    finally:
+        _IN_PROPOSAL.reset(token)
+    assert reason is not None
+    assert "the prompt of step 'summarise' names {{source}}, " + _WILL_NOT_RECEIVE in reason
+    assert "give the step its own 'text'" in reason
+
+
+def test_a_rewire_s_steps_refuse_a_slot_left_inside_a_sentence_too():
+    """The steps of the rewire refuse it by themselves (`_expand_rewire`), whatever the
+    check before them said."""
+    from refactory_dsh.nn.core_ops import _Refused
+    from refactory_dsh.nn.core_ops._common import _IN_PROPOSAL
+    from refactory_dsh.nn.core_ops.rewire import _expand_rewire
+
+    edit, state = _inline_rewire()
+    token = _IN_PROPOSAL.set(True)
+    try:
+        with pytest.raises(_Refused, match=re.escape(
+                "the prompt of step 'summarise' names {{source}}, " + _WILL_NOT_RECEIVE)):
+            _expand_rewire(edit, state)
+    finally:
+        _IN_PROPOSAL.reset(token)
+    assert isinstance(_in_proposal(edit, state), str)
+
+
+def test_a_rewire_outside_a_proposal_still_takes_the_slot_out():
+    edit, state = _inline_rewire()
+    task = nn_edits.apply(edit, state)["knobs"]["summarise__task"]["value"]
+    assert "{{source}}" not in task and _NOT_GIVEN in task
+
+
+def test_a_rewire_with_its_own_text_is_how_a_proposal_takes_that_input_away():
+    """What the refusal says to do works: the same rewire with 'text'."""
+    edit, state = _inline_rewire()
+    out = _in_proposal({**edit, "text": "Summarise what was cleaned."}, state)
+    assert isinstance(out, dict), out
+    task = out["knobs"]["summarise__task"]["value"]
+    assert "{{source}}" not in task and _NOT_GIVEN not in task
+
+
+def test_a_rewire_in_a_proposal_still_takes_an_input_s_own_section_out():
+    """Why taking a slot out stays inside a proposal for a prompt the step already has:
+    'sees' is the list of what the step is given, so leaving ``draft`` out of it asks for
+    ``draft``'s section to go. The slot stands alone under its heading, the prompt reads
+    whole without it, and nothing is left unfilled. Refusing this would refuse the
+    operator's own listed example on any step whose prompt has a section per input."""
+    state = sf.seeds()["fuzz_draft_review"].state()
+    before = state["knobs"]["finalize_task"]["value"]
+    assert "## Draft\n{{draft}}" in before
+    out = _in_proposal({"op": "rewire", "step": "finalize", "sees": ["task", "review"]}, state)
+    assert isinstance(out, dict), out
+    task = out["knobs"]["finalize_task"]["value"]
+    assert "{{draft}}" not in task and "## Draft" not in task and _NOT_GIVEN not in task
+    assert task.startswith("Write the final answer.") and "{{review}}" in task
+    from refactory_dsh.nn.validate import validate_state
+
+    assert validate_state(out) == []
+
+
+def _inserted_then_named_inline() -> tuple[dict, dict]:
+    """A step inserted after ``draft`` (its section put into ``review``'s prompt by the
+    insert), in two states: as the insert left it, and with the section rewritten into a
+    sentence, as a knob edit can."""
+    state = nn_edits.apply({"op": "insert", "after": "draft", "kind": "agent",
+                            "text": "Weak points."}, sf.seeds()["fuzz_draft_review"].state())
+    task = state["knobs"]["review_task"]["value"]
+    section = "\n\n## Draft next\n{{draft_next}}"
+    assert task.endswith(section)
+    inline = nn_edits.apply({"op": "set_knob", "name": "review_task", "value":
+                             task[:-len(section)] + " Mind {{draft_next}}."}, state)
+    return state, inline
+
+
+_REMOVE = {"op": "remove", "step": "draft_next"}
+
+
+def test_a_removal_that_leaves_a_slot_inside_a_sentence_is_refused_in_a_proposal():
+    _section, inline = _inserted_then_named_inline()
+    out = _in_proposal(_REMOVE, inline)
+    assert isinstance(out, str), "the removal was accepted"
+    assert "the prompt of step 'review' names {{draft_next}}, " + _WILL_NOT_RECEIVE in out
+    assert "keep the step that makes it" in out
+
+
+def test_a_removal_outside_a_proposal_still_takes_the_slot_out():
+    _section, inline = _inserted_then_named_inline()
+    task = nn_edits.apply(_REMOVE, inline)["knobs"]["review_task"]["value"]
+    assert "{{draft_next}}" not in task and _NOT_GIVEN in task
+
+
+def test_a_removal_in_a_proposal_still_takes_out_the_section_an_operator_put_in():
+    """Why this path does not refuse every slot: the section is the platform's own text
+    (the insert put it into ``review``'s prompt), not the proposer's, and removing the
+    step is only possible by taking it out again. The prompt is then exactly what it was
+    before the insert."""
+    section, _inline = _inserted_then_named_inline()
+    out = _in_proposal(_REMOVE, section)
+    assert isinstance(out, dict), out
+    assert out["knobs"]["review_task"]["value"] == \
+        sf.seeds()["fuzz_draft_review"].state()["knobs"]["review_task"]["value"]

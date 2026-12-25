@@ -5,7 +5,7 @@ from typing import Any, Mapping, Sequence
 
 from refactory_dsh.nn.graph import Graph, Node
 
-from ._common import TASK, _Refused, _edits
+from ._common import TASK, _IN_PROPOSAL, _Refused, _edits
 from .state import _available, _consumed, _kind_of, _knob_values, _task_knob
 from .visibility import _readable, _seen, _strip_unseen, _with_sections
 from .build import _Steps, _renamed, _respec
@@ -75,6 +75,11 @@ def _own_text_slots(graph: Graph, state: Mapping[str, Any], node: Node, text: st
                            f"{add}")
 
 
+#: What to do about a slot inside a sentence of the prompt a rewired step keeps.
+_REWIRE_FIX = ("name its source in 'sees', or give the step its own 'text' in the same "
+               "rewire")
+
+
 def _pre_rewire(edit: dict, state: dict) -> str | None:
     graph = _edits()._graph(state)
     node = _plain_step(graph, edit.get("step"), "rewire")
@@ -107,7 +112,11 @@ def _pre_rewire(edit: dict, state: dict) -> str | None:
             return None
         text = str(_knob_values(state).get(knob) if knob else node.prompt_template)
         keep = {name for k, name in seen if k == "fact"} | set(state.get("knobs") or {}) | {gather}
-        if text.strip() and not _strip_unseen(text, keep).strip():
+        # Its own prompt, with an input taken away: in a proposal a slot inside a
+        # sentence is refused here, before any step of the rewire.
+        if text.strip() and not _strip_unseen(text, keep, proposal=_IN_PROPOSAL.get(),
+                                              step_id=node.id, inherited=True,
+                                              fix=_REWIRE_FIX).strip():
             raise _Refused(f"{node.id!r}'s whole prompt is a fact it would no longer see, so "
                            "rewiring would leave it no instructions; name that fact's step in "
                            "'sees', or "
@@ -175,7 +184,11 @@ def _expand_rewire(edit: dict, state: dict) -> list[dict]:
     # in node_avail; it will be guaranteed after the rewire, so count it as available.
     if files and not sealed:
         node_avail = node_avail | {("fact", gather)}
-    new_text = _with_sections(_strip_unseen(text, keep), facts, avail_at=node_avail)
+    # The prompt it keeps (its own 'text' was checked slot by slot, `_own_text_slots`).
+    new_text = _with_sections(
+        _strip_unseen(text, keep, proposal=_IN_PROPOSAL.get(), step_id=node.id,
+                      inherited=True, fix=_REWIRE_FIX),
+        facts, avail_at=node_avail)
     for key in ("reads", "required_reads", "inputs"):
         new_state.pop(key, None)
     if sealed and files:

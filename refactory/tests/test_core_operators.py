@@ -806,7 +806,7 @@ MUTATIONS = [
      [{"op": "insert", "after": "draft", "kind": "agent", "text": "Weak points."},
       {"op": "remove", "step": "draft_next"}],
      lambda c: "{{draft_next}}" not in _knob(c, "review_task")),
-    ("_strip_unseen", lambda text, keep: text, "fuzz_draft_review",
+    ("_strip_unseen", lambda text, keep, **_how: text, "fuzz_draft_review",
      {"op": "rewire", "step": "review", "sees": ["task"]},
      lambda c: "{{draft}}" not in _knob(c, "review_task")),
     ("_respec", lambda *a, **k: [], "fuzz_fork_join",
