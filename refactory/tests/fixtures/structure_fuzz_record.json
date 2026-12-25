@@ -68,14 +68,14 @@
     {
       "decision": "refused",
       "edit": {
-        "fork": "items",
-        "op": "serialize"
+        "op": "remove",
+        "step": "read_item"
       },
       "reason_codes": [
         "E-precondition"
       ],
       "reasons": [
-        "E-precondition: 'items' is a data, not a fork"
+        "E-precondition: 'read_item' is the entry of a data pass, so it stays; replacing it is refused too (E-protected: node 'items' is protected, and the edit changes its declaration (subgraph_entry))"
       ],
       "seed_name": "fuzz_data_pass",
       "step": 3
@@ -100,24 +100,17 @@
     {
       "decision": "refused",
       "edit": {
-        "node": {
-          "evaluator": "",
-          "gate_kind": "user",
-          "id": "gate4",
-          "kind": "gate",
-          "max_iterations": 2
-        },
-        "op": "add_node",
-        "position": {
-          "start": true
-        }
+        "op": "add_edge",
+        "source": "read_item",
+        "target": "read_item"
       },
       "reason_codes": [
-        "V5"
+        "V10",
+        "V4"
       ],
       "reasons": [
-        "V5 [gate4]: a gate must not have an unconditional out-edge; every edge out of a gate carries a verdict",
-        "V5 [gate4]: a gate needs at least two conditioned out-edges, has 0"
+        "V10: cycle through 'read_item' avoids every gate; route every cycle through a gate with a bounded retry transition",
+        "V4 [read_item]: a non-gate node needs at most one out-edge, has 2"
       ],
       "seed_name": "fuzz_data_pass",
       "step": 5
@@ -197,10 +190,10 @@
         ]
       },
       "reason_codes": [
-        "E-unread"
+        "E-precondition"
       ],
       "reasons": [
-        "E-unread: nothing reads the output of new step 'summarise_next', so it changes no result (give it 'takes_over': summarise)"
+        "E-precondition: the prompt of step 'summarise_next' names {{cleaned}}, {{source}}, which the step will not receive (not in its reads or available facts); add the source to 'sees', or give the new step its own 'text'"
       ],
       "seed_name": "fuzz_dataflow",
       "step": 2
@@ -343,31 +336,33 @@
     {
       "decision": "accepted",
       "edit": {
-        "into": [
-          {
-            "kind": "code"
-          }
-        ],
-        "op": "split",
-        "step": "review"
+        "gate": {
+          "evaluator": "",
+          "gate_kind": "user",
+          "id": "gate4",
+          "kind": "gate",
+          "max_iterations": 1
+        },
+        "op": "loop",
+        "target": "review"
       },
       "seed_name": "fuzz_draft_review",
-      "state_id": "1b528c4651d0",
+      "state_id": "d50381deb3c2",
       "step": 3
     },
     {
       "decision": "refused",
       "edit": {
-        "after": "intake",
+        "after": "gate4",
         "kind": "agent",
         "op": "insert",
-        "takes_over": "finalize"
+        "takes_over": "draft"
       },
       "reason_codes": [
         "E-precondition"
       ],
       "reasons": [
-        "E-precondition: 'finalize' does not run before the new step on every path to it (missing on the intake --> draft path; \"after\" one of [finalize, ship] would reach it); 'takes_over' names a step every run passes before the new one (not a step after it, on a sibling branch or on a branch a route can skip)"
+        "E-precondition: 'gate4' is a gate whose out-edges carry verdicts; insert before the step a verdict leads to"
       ],
       "seed_name": "fuzz_draft_review",
       "step": 4
@@ -375,62 +370,66 @@
     {
       "decision": "accepted",
       "edit": {
-        "node": {
-          "blocking": true,
-          "call": "structure_fuzz_graphs:step",
-          "evaluator": "",
-          "id": "ship_c3",
-          "kind": "op",
-          "knobs": [],
-          "max_iterations": 1,
-          "notes": "",
-          "produces": [
-            "ship_c3_fact"
-          ],
-          "prompt_template": "",
-          "reads": [
-            "final.txt"
-          ],
-          "required_reads": [
-            "final.txt"
-          ],
-          "role": "ceo",
-          "score_effect": "affects",
-          "tools": [],
-          "writes": [
-            "ship_c3.txt"
-          ]
-        },
-        "op": "insert_after",
-        "target": "finalize"
+        "edits": [
+          {
+            "node": {
+              "blocking": true,
+              "call": "",
+              "evaluator": "",
+              "id": "draft_c6",
+              "kind": "agent",
+              "knobs": [],
+              "max_iterations": 1,
+              "notes": "",
+              "produces": [
+                "draft"
+              ],
+              "prompt_template": "Write a first answer to: {{brief}}",
+              "reads": [],
+              "role": "solver",
+              "score_effect": "affects",
+              "system_prompt_template": "You are copy draft_c6.",
+              "timeout_s": 60,
+              "tool_policy": "none",
+              "tools": [],
+              "writes": [
+                "draft_c6.txt"
+              ]
+            },
+            "op": "wrap",
+            "target": "intake"
+          },
+          {
+            "name": "draft_task",
+            "op": "set_knob",
+            "value": "Write a first answer to: {{brief}}\n\n{{draft}}"
+          }
+        ]
       },
       "seed_name": "fuzz_draft_review",
-      "state_id": "0219c0338cd1",
+      "state_id": "af4bb1ec5e85",
       "step": 5
     },
     {
       "decision": "refused",
       "edit": {
-        "node": {
-          "id": "pfork4",
-          "kind": "fork",
-          "targets": [
-            "ship_c3",
-            "ship"
-          ]
-        },
-        "op": "add_node",
-        "position": {
-          "after": "ship_c3"
+        "after": "finalize",
+        "judge": "code",
+        "op": "route",
+        "to": {
+          "other": {
+            "kind": "agent",
+            "takes_over": "review",
+            "text": "Check the work so far (7)."
+          },
+          "proceed": "ship"
         }
       },
       "reason_codes": [
-        "V10",
-        "V16"
+        "E-unread"
       ],
       "reasons": [
-        "V10: cycle through 'ship_c3' avoids every gate; route every cycle through a gate with a bounded retry transition",
-        "V16 [pfork4]: a fork's one unconditional out-edge leads to its join, where its branches meet; this fork leads to 'ship', which is not a join"
+        "E-unread: new step 'finalize_other' only writes review, review.txt, which an earlier step already makes and no step after it reads, so it changes no result; put it before a step that reads them, or use 'insert' with 'takes_over'"
       ],
       "seed_name": "fuzz_draft_review",
       "step": 6
@@ -438,19 +437,19 @@
     {
       "decision": "refused",
       "edit": {
-        "after": "ship_c3",
+        "after": "review",
         "kind": "agent",
         "op": "insert",
         "sees": [
           "draft.txt",
-          "intake"
+          "finalize"
         ]
       },
       "reason_codes": [
-        "E-unread"
+        "E-precondition"
       ],
       "reasons": [
-        "E-unread: nothing reads the output of new step 'ship_c3_next', so it changes no result (give it 'takes_over': finalize)"
+        "E-precondition: step 'finalize''s outputs are not there on every path to the new step, so it cannot see them (missing on the draft_c6 --> draft path; \"after\" one of [finalize, ship] would reach it); 'sees' requires every path to carry the name, even when the step tolerates its absence"
       ],
       "seed_name": "fuzz_draft_review",
       "step": 7
@@ -607,18 +606,14 @@
     {
       "decision": "refused",
       "edit": {
-        "name": "k7",
-        "op": "add_knob",
-        "spec": {
-          "default": "x",
-          "kind": "str"
-        }
+        "fork": "describe_check_judge",
+        "op": "serialize"
       },
       "reason_codes": [
-        "V7"
+        "E-precondition"
       ],
       "reasons": [
-        "V7 [k7]: knob is declared but no node consumes it, so moving it cannot change the run"
+        "E-precondition: 'describe_check_judge' is a agent, not a fork"
       ],
       "seed_name": "fuzz_file_output",
       "step": 6
@@ -626,15 +621,14 @@
     {
       "decision": "refused",
       "edit": {
-        "op": "remove_edge",
-        "source": "describe_check_judge",
-        "target": "intake"
+        "op": "fallback",
+        "step": "ship"
       },
       "reason_codes": [
-        "E-edge"
+        "E-precondition"
       ],
       "reasons": [
-        "E-edge: no edge 'describe_check_judge' -> 'intake' to remove"
+        "E-precondition: 'ship' runs outside any per-item pass; a fallback answers for a step that runs once per item"
       ],
       "seed_name": "fuzz_file_output",
       "step": 7
@@ -665,6 +659,74 @@
     {
       "decision": "refused",
       "edit": {
+        "condition": "reject",
+        "op": "add_edge",
+        "source": "setup",
+        "target": "done"
+      },
+      "reason_codes": [
+        "V4"
+      ],
+      "reasons": [
+        "V4 [setup]: a non-gate node needs at most one out-edge, has 2"
+      ],
+      "seed_name": "fuzz_fork_join",
+      "step": 1
+    },
+    {
+      "decision": "refused",
+      "edit": {
+        "op": "merge",
+        "steps": [
+          "decide",
+          "done"
+        ]
+      },
+      "reason_codes": [
+        "E-precondition"
+      ],
+      "reasons": [
+        "E-precondition: 'done' writes no file; a merged agent writes one file"
+      ],
+      "seed_name": "fuzz_fork_join",
+      "step": 2
+    },
+    {
+      "decision": "refused",
+      "edit": {
+        "condition": null,
+        "op": "add_edge",
+        "source": "split",
+        "target": "setup"
+      },
+      "reason_codes": [
+        "V10",
+        "V16",
+        "V4"
+      ],
+      "reasons": [
+        "V10: cycle through 'setup' avoids every gate; route every cycle through a gate with a bounded retry transition",
+        "V16 [split]: a fork's one unconditional out-edge leads to its join, where its branches meet; this fork has 2 out-edge(s)",
+        "V4 [split]: a non-gate node needs at most one out-edge, has 2"
+      ],
+      "seed_name": "fuzz_fork_join",
+      "step": 3
+    },
+    {
+      "decision": "accepted",
+      "edit": {
+        "after": "left",
+        "kind": "agent",
+        "op": "insert",
+        "takes_over": "setup"
+      },
+      "seed_name": "fuzz_fork_join",
+      "state_id": "723835ee8976",
+      "step": 4
+    },
+    {
+      "decision": "refused",
+      "edit": {
         "first": "decide",
         "op": "reorder",
         "second": "done"
@@ -676,89 +738,29 @@
         "E-precondition: data dependency: 'done' reads ['answer.txt'], which only 'decide' produces, so the two cannot be swapped"
       ],
       "seed_name": "fuzz_fork_join",
-      "step": 1
-    },
-    {
-      "decision": "refused",
-      "edit": {
-        "op": "rewire",
-        "sees": [
-          "left"
-        ],
-        "step": "done"
-      },
-      "reason_codes": [
-        "E-precondition"
-      ],
-      "reasons": [
-        "E-precondition: 'done' is a plain op: what it reads is what its callable reads. Rewire an agent or a code step"
-      ],
-      "seed_name": "fuzz_fork_join",
-      "step": 2
-    },
-    {
-      "decision": "refused",
-      "edit": {
-        "fork": "split",
-        "op": "branch"
-      },
-      "reason_codes": [
-        "E-unread"
-      ],
-      "reasons": [
-        "E-unread: nothing reads the output of new step 'split_branch', so it changes no result (name decide in 'to' (its prompt gets a section for it))"
-      ],
-      "seed_name": "fuzz_fork_join",
-      "step": 3
-    },
-    {
-      "decision": "accepted",
-      "edit": {
-        "after": "decide",
-        "call": "structure_fuzz_graphs:step",
-        "kind": "op",
-        "op": "insert",
-        "sees": [
-          "setup"
-        ],
-        "takes_over": "right_a"
-      },
-      "seed_name": "fuzz_fork_join",
-      "state_id": "1f63aca7c004",
-      "step": 4
-    },
-    {
-      "decision": "refused",
-      "edit": {
-        "first": "right_a",
-        "op": "reorder",
-        "second": "right_b"
-      },
-      "reason_codes": [
-        "E-precondition"
-      ],
-      "reasons": [
-        "E-precondition: data dependency: 'right_b' reads ['right_a_own_right_a.txt'], which only 'right_a' produces, so the two cannot be swapped"
-      ],
-      "seed_name": "fuzz_fork_join",
       "step": 5
     },
     {
-      "decision": "accepted",
+      "decision": "refused",
       "edit": {
-        "after": "decide_next",
+        "after": "done",
         "kind": "agent",
         "op": "insert",
-        "takes_over": "right_a"
+        "takes_over": "left_next_inputs"
       },
+      "reason_codes": [
+        "E-precondition"
+      ],
+      "reasons": [
+        "E-precondition: 'left_next_inputs' does not run before the new step on every path to it (missing on the left --> left_next_inputs path; \"after\" one of [left_next, left_next_inputs] would reach it); 'takes_over' names a step every run passes before the new one (not a step after it, on a sibling branch or on a branch a route can skip)"
+      ],
       "seed_name": "fuzz_fork_join",
-      "state_id": "a54534a5a418",
       "step": 6
     },
     {
       "decision": "refused",
       "edit": {
-        "after": "right_a",
+        "after": "right_b",
         "kind": "agent",
         "op": "insert",
         "takes_over": "split"
@@ -1095,28 +1097,37 @@
       "step": 1
     },
     {
-      "decision": "accepted",
+      "decision": "refused",
       "edit": {
         "node": {
           "call": "structure_fuzz_graphs:step",
           "id": "op1",
           "kind": "op",
           "produces": [
-            "op1_fact"
+            "label"
           ],
           "reads": [
             "escalation.txt",
             "label.txt"
           ],
+          "required_reads": [
+            "escalation.txt",
+            "label.txt"
+          ],
           "writes": [
-            "op1.txt"
+            "label.txt"
           ]
         },
         "op": "wrap",
         "target": "classify"
       },
+      "reason_codes": [
+        "V15"
+      ],
+      "reasons": [
+        "V15 [op1]: declares ['escalation.txt'] as required_reads, which some path to it does not write first; both runtimes refuse to run it without them (a data pass's own files stay inside its pass)"
+      ],
       "seed_name": "fuzz_multi_terminal",
-      "state_id": "cc73ae0e1dd5",
       "step": 2
     },
     {
@@ -1125,13 +1136,13 @@
         "after": "classify",
         "kind": "agent",
         "op": "insert",
-        "takes_over": "ghost"
+        "takes_over": "accept"
       },
       "reason_codes": [
         "E-precondition"
       ],
       "reasons": [
-        "E-precondition: 'takes_over' names an existing step, not 'ghost'"
+        "E-precondition: 'accept' does not run before the new step on every path to it (missing on the route --proceed--> accept path; \"after\" one of [accept] would reach it); 'takes_over' names a step every run passes before the new one (not a step after it, on a sibling branch or on a branch a route can skip)"
       ],
       "seed_name": "fuzz_multi_terminal",
       "step": 3
@@ -1139,77 +1150,73 @@
     {
       "decision": "refused",
       "edit": {
-        "after": "accept",
-        "kind": "agent",
-        "op": "insert",
-        "takes_over": "ghost"
+        "after": "classify",
+        "new": [
+          {
+            "kind": "code"
+          },
+          {
+            "kind": "code"
+          }
+        ],
+        "op": "parallelize"
       },
       "reason_codes": [
-        "E-precondition"
+        "E-unread"
       ],
       "reasons": [
-        "E-precondition: 'takes_over' names an existing step, not 'ghost'"
+        "E-unread: nothing reads the output of new step 'classify_branch1', so it changes no result (name escalate in 'to' (its prompt gets a section for it))"
       ],
       "seed_name": "fuzz_multi_terminal",
       "step": 4
     },
     {
-      "decision": "accepted",
+      "decision": "refused",
       "edit": {
         "new_id": "accept_d2",
         "op": "duplicate",
         "target": "accept"
       },
+      "reason_codes": [
+        "E-unread"
+      ],
+      "reasons": [
+        "E-unread: new step 'accept_d2' only writes accepted, answer.txt, which an earlier step already makes and no step after it reads, so it changes no result; put it before a step that reads them, or use 'insert' with 'takes_over'"
+      ],
       "seed_name": "fuzz_multi_terminal",
-      "state_id": "d28af86f0ea9",
       "step": 5
     },
     {
-      "decision": "accepted",
+      "decision": "refused",
       "edit": {
-        "node": {
-          "blocking": true,
-          "call": "structure_fuzz_graphs:step",
-          "evaluator": "",
-          "id": "accept_d2_c3",
-          "kind": "op",
-          "knobs": [],
-          "max_iterations": 1,
-          "notes": "",
-          "produces": [
-            "accept_d2_c3_fact"
-          ],
-          "prompt_template": "",
-          "reads": [
-            "label.txt"
-          ],
-          "role": "ceo",
-          "score_effect": "affects",
-          "tools": [],
-          "writes": [
-            "accept_d2_c3.txt"
-          ]
-        },
-        "op": "insert_before",
-        "target": "classify"
+        "before": "escalate",
+        "kind": "agent",
+        "op": "insert",
+        "sees": [
+          "escalation.txt"
+        ]
       },
+      "reason_codes": [
+        "E-precondition"
+      ],
+      "reasons": [
+        "E-precondition: 'sees' names 'escalation.txt', which exists in the graph (produced by escalate; missing on the route --proceed--> accept path; \"after\" one of [escalate] would reach it) but is not there before the new step on every path; 'sees' requires every path to carry the name, even when the step tolerates its absence"
+      ],
       "seed_name": "fuzz_multi_terminal",
-      "state_id": "b068310aaceb",
       "step": 6
     },
     {
       "decision": "refused",
       "edit": {
-        "condition": "revise",
-        "op": "add_edge",
-        "source": "op1",
-        "target": "accept_d2"
+        "new_id": "accept_d4",
+        "op": "duplicate",
+        "target": "accept"
       },
       "reason_codes": [
-        "V4"
+        "E-unread"
       ],
       "reasons": [
-        "V4 [op1]: a non-gate node needs at most one out-edge, has 2"
+        "E-unread: new step 'accept_d4' only writes accepted, answer.txt, which an earlier step already makes and no step after it reads, so it changes no result; put it before a step that reads them, or use 'insert' with 'takes_over'"
       ],
       "seed_name": "fuzz_multi_terminal",
       "step": 7
@@ -1750,17 +1757,14 @@
     {
       "decision": "refused",
       "edit": {
-        "copies": 2,
-        "op": "parallelize",
-        "steps": [
-          "compare"
-        ]
+        "op": "bypass",
+        "target": "ghost"
       },
       "reason_codes": [
-        "E-unread"
+        "E-precondition"
       ],
       "reasons": [
-        "E-unread: nothing reads the output of new step 'compare_copy1', so it changes no result (rewire a later step to see it, in the same edits)"
+        "E-precondition: no node 'ghost' to bypass"
       ],
       "seed_name": "livemath_skill_graph",
       "step": 4
@@ -1768,43 +1772,53 @@
     {
       "decision": "refused",
       "edit": {
-        "name": "k5",
-        "op": "add_knob",
-        "spec": {
-          "default": "x",
-          "kind": "str"
-        }
+        "op": "rewire",
+        "sees": [
+          "hypotheses",
+          "finish"
+        ],
+        "step": "step_join"
       },
       "reason_codes": [
-        "V7"
+        "E-precondition"
       ],
       "reasons": [
-        "V7 [k5]: knob is declared but no node consumes it, so moving it cannot change the run"
+        "E-precondition: 'step_join' is a join; rewire works on a step (agent, op or code)"
       ],
       "seed_name": "livemath_skill_graph",
       "step": 5
     },
     {
-      "decision": "accepted",
+      "decision": "refused",
       "edit": {
-        "fork": "step_fork",
-        "kind": "agent",
-        "op": "branch"
+        "name": "data_parallelism",
+        "op": "set_knob",
+        "value": 9
       },
+      "reason_codes": [
+        "E-frozen"
+      ],
+      "reasons": [
+        "E-frozen: knob 'data_parallelism' is read by 'data', a protected or grading node, so no edit may change it"
+      ],
       "seed_name": "livemath_skill_graph",
-      "state_id": "7faf63ec29c9",
       "step": 6
     },
     {
-      "decision": "accepted",
+      "decision": "refused",
       "edit": {
-        "after": "step_join",
+        "after": "decide_prompt",
         "kind": "agent",
         "op": "insert",
-        "takes_over": "compare"
+        "takes_over": "step_fork"
       },
+      "reason_codes": [
+        "E-precondition"
+      ],
+      "reasons": [
+        "E-precondition: 'step_fork' is a fork; only agent or op steps can be taken over"
+      ],
       "seed_name": "livemath_skill_graph",
-      "state_id": "341c0218b6f5",
       "step": 7
     }
   ],

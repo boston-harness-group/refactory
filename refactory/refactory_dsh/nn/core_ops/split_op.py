@@ -9,6 +9,8 @@ from .state import _available, _consumed, _data_ends, _forks_naming, _fresh, _so
 from .build import _Steps, _add_chain, _carried_knobs, _copy_spec, _drop_orphans, _frozen_settings, _shared_knobs, _spec, _step_nodes
 from .visibility import _seen
 from .checks import _plain_step
+from . import placement
+from .placement import _new_files
 
 
 def is_one_line_split(edit: Mapping[str, Any]) -> bool:
@@ -127,4 +129,8 @@ def _expand_split_line(edit: dict, state: dict) -> list[dict]:
                {"op": "add_edge", "source": first[-1]["id"], "target": second[0]["id"],
                 "condition": None}])
     _drop_orphans(build)
+    # A file the first step writes besides its reply is for the second: its reads.
+    extra = _new_files(first)
+    if extra:
+        placement._wire_files(build, extra, after=str(first[-1]["id"]), to=str(second[-1]["id"]))
     return build.steps

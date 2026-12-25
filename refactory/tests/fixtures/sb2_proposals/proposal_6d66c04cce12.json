@@ -1,0 +1,27 @@
+[
+  {
+    "op": "insert",
+    "after": "implement",
+    "kind": "agent",
+    "tools": [
+      "bash"
+    ],
+    "id": "audit",
+    "writes": [
+      "audit_report.md"
+    ],
+    "to": "verify",
+    "text": "You are auditing a spreadsheet transformation. Compare {{spreadsheet_path}} (the input) against {{output_path}} (the output) to find every cell that differs.\n\nUse Python with openpyxl to produce a cell-level diff. Write a script that:\n1. Opens both workbooks with data_only=False to see formulas, and data_only=True to see computed values\n2. For each sheet, iterates over all cells up to the max used range of either workbook\n3. Reports cells in these categories:\n   - ADDED: empty/None in input, has a value in output \u2014 flag these as potential regressions if the instruction does not ask to fill them\n   - REMOVED: had a value in input, empty/None in output \u2014 flag as potential data loss\n   - CHANGED: value differs between input and output \u2014 show old and new values\n4. Limits output to 80 diffs per sheet (summarize the rest)\n\nWrite the full diff to `audit_report.md`. After the diff, add a section called POTENTIAL ISSUES noting:\n- Any cells that appear to have been modified but are not mentioned in the instruction\n- Sign changes (positive to negative or vice versa)\n- Cells where a string label was replaced with None or a number\n- Cells where None was replaced with a computed value not requested by the instruction\n\nDo NOT modify any files. Only read and report.\n\n## Task Instruction\n{{instruction}}"
+  },
+  {
+    "op": "set_knob",
+    "name": "verify__task",
+    "patch": [
+      {
+        "kind": "insert_before",
+        "target": "Check it against the instruction",
+        "content": "CRITICAL: Start by reading `audit_report.md` \u2014 it contains a cell-by-cell diff between the input and output files produced by an automated audit. Use it to:\n- Check every ADDED cell: if the instruction does not ask to fill it, clear it back to empty/None in {{output_path}}\n- Check every REMOVED cell: if the instruction does not ask to remove it, restore the original value\n- Check every CHANGED cell: verify the new value is correct per the instruction (sign, magnitude, formula)\n- Do NOT trust that the implement step got everything right \u2014 the audit report is ground truth for what changed\n\n"
+      }
+    ]
+  }
+]

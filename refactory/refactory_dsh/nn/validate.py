@@ -148,6 +148,8 @@ class Invariant:
     name: str
     description: str
     check: Callable[[Graph, Mapping[str, Any]], str | None]
+    #: The facts the mode's ``score()`` reads, when the rule says so (`fact_produced`).
+    facts: tuple[str, ...] = ()
 
 
 #: Wiring that runs but is likely not what was meant: said to the optimizer beside the
@@ -1511,11 +1513,26 @@ def agent_input_issues(graph: Graph, knob_values: Mapping[str, Any], *,
         if baseline is not None:
             old_graph, old_knobs = baseline
             old_node = old_graph.nodes.get(node_id)
-            if old_node is not None and old_node.to_state() == node.to_state():
-                continue  # unchanged node, skip
+            # Compare the rendered text (with knob values) instead of structural
+            # state: a set_knob that injects a file reference into an unchanged
+            # node's text must be caught (fix 2).
+            if old_node is not None:
+                old_rendered = _file_references_in_text(old_node, old_knobs, old_graph)
+                new_rendered = _file_references_in_text(node, knob_values, graph)
+                if old_rendered == new_rendered and old_node.to_state() == node.to_state():
+                    continue  # unchanged rendered text and structure, skip
+            else:
+                old_rendered = set()
             file_refs = _file_references_in_text(node, knob_values, graph)
-            unreachable = sorted(f for f in file_refs
-                                 if f not in node.reads and ("file", f) not in have)
+            # Only flag file refs the edit introduced, not pre-existing ones (fix 1).
+            new_refs = file_refs - old_rendered
+            # Exclude the step's own writes (fix 1): naming its own output is fine.
+            # Do NOT filter by upstream availability (have): a file the step names
+            # in its text must be in the step's reads, not merely produced upstream.
+            # Without file wiring, the file is upstream but not in reads, and V15
+            # must flag it (brief fix 3).
+            unreachable = sorted(f for f in new_refs
+                                 if f not in node.reads and f not in node.writes)
             if unreachable:
                 issues.append(Issue(
                     "V15", f"the prompt names file(s) {', '.join(repr(f) for f in unreachable)}"
@@ -1895,7 +1912,13 @@ def fact_produced(*facts: str) -> Invariant:
             )
         return None
 
-    return Invariant("fact_produced", f"graph produces {list(wanted)}", check)
+    return Invariant("fact_produced", f"graph produces {list(wanted)}", check, facts=wanted)
+
+
+def score_facts(invariants: Iterable[Invariant]) -> frozenset[str]:
+    """The facts a mode says its ``score()`` reads (`fact_produced` in its
+    ``invariants()``): read by the score, though no step of the graph takes them in."""
+    return frozenset(name for invariant in invariants for name in invariant.facts)
 
 
 def artifact_produced(*paths: str, by: str) -> Invariant:

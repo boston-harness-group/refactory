@@ -470,8 +470,10 @@ def test_compound_livemath_cross_proposal_dead_knob():
                    {"op": "insert_after", "target": "notes_prompts",
                     "node": {"id": "precision_c15", "kind": "agent", "call": "",
                              "evaluator": "", "knobs": ["max_completion_tokens"],
-                             "reads": [], "writes": ["precision_c15.txt"],
-                             "produces": ["precision_c15_fact"],
+                             # It rewrites a file decide_prompt reads after it: a step
+                             # nothing reads would be refused before the dead knob is.
+                             "reads": [], "writes": ["compare_notes.txt"],
+                             "produces": [],
                              "prompt_template": "{{precision_prompt}}",
                              "system_prompt_template": "You are copy precision_c15.",
                              "role": "solver", "tools": [], "max_iterations": 1,
@@ -799,9 +801,10 @@ def test_step_route_refusals_rejects_a_new_route_with_no_run_routes():
 
 def test_mutation_walker_ignoring_a_step_s_route_is_caught(monkeypatch):
     monkeypatch.setattr(sf.ScriptedModel, "with_step_route", lambda self, route: self)
-    # Seed 3: the generator's draws shift with each operator it learns (sealed tools, then
-    # fallback); its first 400 edits run a routed step on the walker again.
-    _finds("route", seeds=("fuzz_draft_review", "fuzz_fork_join"), walker=True, edits=400, seed=3)
+    # Seed 2: its first 400 edits run a routed step on the walker (at edit 127). Seed 3's
+    # one routed step in that window was an edit whose own text named a slot it was not
+    # given, which is refused now that every attempt is a proposal's.
+    _finds("route", seeds=("fuzz_draft_review", "fuzz_fork_join"), walker=True, edits=400, seed=2)
 
 
 @pytest.mark.skipif(not __import__("refactory_dsh.snippet").snippet.available()[0],
@@ -1371,7 +1374,10 @@ def test_quick_tier_refusal_invariants_are_checked():
     """Every refused edit's refusal message is checked for name claims and placement
     suggestions; the new invariants are reached often enough to matter."""
     stats = sf.Fuzzer(QUICK_SEED, walker=False).run(QUICK_EDITS)
-    assert stats.accepted > QUICK_EDITS // 5, _report(stats)
+    # A seventh, not a fifth: every new step must reach a result, whichever edit adds it,
+    # so fewer of the walk's random edits are accepted (47 of 300 with this seed; 63
+    # before the rule).
+    assert stats.accepted > QUICK_EDITS // 7, _report(stats)
     hits = stats.refusal_hits
     assert hits["refusal_names_checked"] > 100, dict(hits)
     assert hits["refusal_suggestion_checked"] >= 5, dict(hits)

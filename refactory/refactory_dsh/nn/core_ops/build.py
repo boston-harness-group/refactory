@@ -6,9 +6,36 @@ from typing import Any, Collection, Iterator, Mapping, Sequence
 
 from refactory_dsh.nn.graph import Graph, Node
 
-from ._common import NEUTRAL_STEP, STEP_KINDS, _IN_PROPOSAL, _Refused, _default_wired, _edits, verdict_rule
+from ._common import NEUTRAL_STEP, STEP_KINDS, _IN_PROPOSAL, _PROPOSAL_PARENT, _PROPOSAL_SLOTS, _Refused, _default_wired, _edits, verdict_rule
 from .state import _forks_naming, _fresh, _kind_of, _sealed, _text_of, _uses_tools
-from .visibility import _strip_unseen, _with_sections
+from .visibility import UNFILLED_FIX, _strip_unseen, _with_sections
+
+
+#: What to do about a slot inside a sentence of a prompt a new step copies.
+COPY_FIX = "add the source to 'sees', or give the new step its own 'text'"
+
+
+def _own_slots(parts: Sequence[str], graph: Graph, state: Mapping[str, Any]) -> set[str]:
+    """The slots of the kept prompts ``parts`` that the proposal being applied wrote
+    itself (`_common.proposal_scope`): named in one of its edits, on a line that was not
+    in that step's prompt as it stood before the proposal. A line the proposal left as it
+    was is still the kept prompt's, whatever an earlier edit changed around it."""
+    from refactory_dsh.nn.validate import template_names
+
+    written, parent = _PROPOSAL_SLOTS.get(), _PROPOSAL_PARENT.get()
+    if not written or not isinstance(parent, Mapping):
+        return set()
+    before = _edits()._graph(parent)
+    own: set[str] = set()
+    for part in parts:
+        stood = {line.strip() for node in graph.nodes.values()
+                 if node.kind == "agent" and node.id in before.nodes
+                 and _text_of(node, state) == part
+                 for line in _text_of(before.nodes[node.id], parent).split("\n")}
+        for line in part.split("\n"):
+            if line.strip() not in stood:
+                own |= template_names(line) & written
+    return own
 
 
 def _spec(raw: Any, *, default_kind: str = "agent", default_text: str = NEUTRAL_STEP) -> dict:
@@ -41,8 +68,10 @@ def _spec(raw: Any, *, default_kind: str = "agent", default_text: str = NEUTRAL_
             route = route_declaration(raw["route"])
         except ValueError as exc:
             raise _Refused(str(exc)) from exc
-    return {**raw, "kind": kind, "route": route, "text": text if text is not None else (
-        default_text if kind == "agent" else "")}
+    # ``_default_text``: the text is the default (a neutral line, or the prompt of the step
+    # it copies), not text the edit wrote.
+    return {**raw, "kind": kind, "route": route, "_default_text": text is None,
+            "text": text if text is not None else (default_text if kind == "agent" else "")}
 
 
 def _default_code(facts: Sequence[str], files: Sequence[str] = ()) -> str:
@@ -160,9 +189,22 @@ def _step_nodes(graph: Graph, state: Mapping[str, Any], spec: dict, node_id: str
     source = like or settings_from
     out: list[dict[str, Any]] = []
     if kind == "agent":
+        # A step with no text of its own keeps the prompt it copies (or, a merge, the
+        # prompts it joins): the sections of inputs it is not given go, as a rewire's do.
+        # Text the proposal wrote is refused for any slot the step will not receive.
+        parts = spec.get("_kept_parts")
+        if parts is None and (spec.get("_default_text") or (
+                like is not None and spec["text"] == _text_of(like, state))):
+            parts = [spec["text"]]
+        kept = parts is not None
+        # A line an earlier edit of the same proposal wrote into a kept prompt is the
+        # proposal's own text: its slots are refused like any it writes.
+        own = _own_slots(parts, graph, state) if kept else set()
         text = _strip_unseen(spec["text"] or NEUTRAL_STEP,
                              set(facts) | set(state.get("knobs") or {}),
-                             proposal=_IN_PROPOSAL.get(), step_id=node_id)
+                             proposal=_IN_PROPOSAL.get(), step_id=node_id, inherited=kept,
+                             own=own, system=str(spec.get("system") or ""),
+                             fix=COPY_FIX if kept else UNFILLED_FIX)
         tools = spec.get("tools")
         if not tools and like is not None and _sealed(like):
             # A copy of a sealed tool step is sealed as it is: its files in its own

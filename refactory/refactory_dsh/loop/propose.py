@@ -813,22 +813,18 @@ class _ProposeMixin:
                                + (f"; still missing: {', '.join(missing)}" if missing else "")]
                 # A refused proposal goes to the slim repair call (`_repair`); its fix,
                 # when accepted, is the candidate, and the refusal says so.
-                # Correction 9: set _IN_PROPOSAL so _strip_unseen refuses for proposals.
-                from refactory_dsh.nn.core_ops._common import _IN_PROPOSAL
-                proposal_token = _IN_PROPOSAL.set(True)
+                # Every attempt below, the repair's and the revision's included, applies
+                # its edits as a proposal's (`Optimizer.attempt`, `core_ops.proposal_scope`).
                 repaired_from: list[str] = []
-                try:
-                    if refused:
-                        self.rejections.append(Rejection(rounds, proposal.edit, refused))
-                        repaired_from = list(refused)
-                        outcome = self._repair(run, proposal, parent, refused)
-                    else:
-                        outcome = run.attempt(proposal, parent)
-                        if isinstance(outcome, list):
-                            repaired_from = list(outcome)
-                            outcome = self._repair(run, proposal, parent, outcome)
-                finally:
-                    _IN_PROPOSAL.reset(proposal_token)
+                if refused:
+                    self.rejections.append(Rejection(rounds, proposal.edit, refused))
+                    repaired_from = list(refused)
+                    outcome = self._repair(run, proposal, parent, refused)
+                else:
+                    outcome = run.attempt(proposal, parent)
+                    if isinstance(outcome, list):
+                        repaired_from = list(outcome)
+                        outcome = self._repair(run, proposal, parent, outcome)
                 if outcome is None and repaired_from:
                     outcome = self._revise(run, proposal, parent, repaired_from)
                 if isinstance(outcome, Candidate):

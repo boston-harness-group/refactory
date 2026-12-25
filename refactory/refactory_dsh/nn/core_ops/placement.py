@@ -5,7 +5,7 @@ from typing import Any, Mapping, Sequence
 
 from refactory_dsh.nn.graph import Graph, Node
 
-from ._common import _edits
+from ._common import _Refused, _edits
 from .state import _available, _consumed, _downstream, _task_knob
 from .visibility import _heading
 from .build import _Steps, _respec
@@ -244,12 +244,25 @@ def _new_facts(nodes: Sequence[dict[str, Any]]) -> list[str]:
 
 
 def _wire_files(build: _Steps, files: list[str], *, after: str,
-                to: str | None = None) -> None:
-    """Add each of ``files`` to the ``reads`` of the downstream step that receives
-    the new step's text output."""
+                to: str | None = None, inclusive: bool = False) -> None:
+    """Add each of ``files`` (a new step's extra files) to the ``reads`` of the step that
+    receives the new step's output: ``to`` (a step, or the step whose prompt knob it
+    names), else the first model step after ``after`` (``after`` itself with
+    ``inclusive``: the step a route's way leads to). A file a later step already reads,
+    or the Task scores, has its reader. Refused when a file is left with none: the step
+    told to open it could not."""
+    from refactory_dsh.task import graded_files
+
     graph = build.graph
+    later = _downstream(graph, after, reloops=True) - (set() if inclusive else {after})
+    read = {name for n in later if n in graph.nodes
+            for name in (*graph.nodes[n].reads, *graph.nodes[n].required_reads)}
+    files = [f for f in dict.fromkeys(files)
+             if f not in read and f not in (graded_files(build.state) or ())]
+    if not files:
+        return
     readers = _readers_from(graph, after, build.state)
-    if readers and readers[0] == after:
+    if not inclusive and readers and readers[0] == after:
         readers = readers[1:]
     target_id: str | None = None
     if to is not None and to in graph.nodes:
@@ -262,16 +275,17 @@ def _wire_files(build: _Steps, files: list[str], *, after: str,
     if target_id is None and readers:
         target_id = readers[0]
     if target_id is None:
-        return
-    node = graph.nodes.get(target_id)
-    if node is None:
-        return
+        named = ", ".join(repr(f) for f in files)
+        raise _Refused(
+            f"no step reads {named}, which the new step writes: "
+            + (f"'to' {to!r} is neither a step nor a prompt knob a step fills" if to is not None
+               else f"no model step runs after {after!r}")
+            + "; put the new step before the step that should read it, name that step "
+              "in 'to' (where the operator takes one), or leave the file out")
+    node = graph.nodes[target_id]
     current_reads = list(node.reads)
-    new_reads = [f for f in files if f not in current_reads]
-    if not new_reads:
-        return
     new_state = node.to_state()
-    new_state["reads"] = current_reads + new_reads
+    new_state["reads"] = current_reads + [f for f in files if f not in current_reads]
     build.add(_respec(build.state, target_id, new_state))
 
 
