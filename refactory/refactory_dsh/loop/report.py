@@ -1,3 +1,4 @@
+
 from __future__ import annotations
 
 import dataclasses
@@ -407,27 +408,25 @@ def _integrity_section(report: dict[str, Any] | None) -> list[str]:
     return report_lines(report)
 
 def _trial_audit_section(report: dict[str, Any] | None) -> list[str]:
-    """The report's "Trial audit" section; nothing when no candidates were audited."""
-    if not report:
+    """The report's "Trial audit" section (`Loop._trial_audit`): how many structural
+    candidates were audited, and each one's verdict with its reasons, errors and notes;
+    nothing when none was audited."""
+    if not report or not report.get("audited"):
         return []
-    audited = report.get("audited", 0)
-    verdicts = report.get("verdicts", {})
-    passed = verdicts.get("passed", 0)
-    refused = verdicts.get("refused", 0)
+    counts = report.get("verdicts") or {}
     lines = [
         "## Trial audit",
         "",
-        f"{audited} structural candidate(s) audited: {passed} passed, {refused} refused.",
+        f"{report['audited']} structural candidate(s) audited on their trial run: "
+        + ", ".join(f"{count} {name}" for name, count in counts.items() if count) + ".",
         "",
     ]
-    for entry in report.get("candidates", []):
-        cid = entry.get("id", "?")
-        verdict = entry.get("verdict", "?")
-        lines.append(f"- **{cid}**: {verdict}")
-        for reason in entry.get("reasons") or []:
-            lines.append(f"  - {reason}")
-        for note in entry.get("notes") or []:
-            lines.append(f"  - _{note}_")
+    for entry in report.get("candidates") or ():
+        steps = ", ".join(f"`{step}`" for step in entry.get("steps") or ())
+        lines.append(f"- `{entry.get('id')}`" + (f" (added {steps})" if steps else "")
+                     + f": {entry.get('verdict')}")
+        lines += [f"  - {said}" for key in ("reasons", "errors", "notes")
+                  for said in entry.get(key) or ()]
     lines.append("")
     return lines
 

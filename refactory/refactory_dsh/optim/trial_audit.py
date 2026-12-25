@@ -1,610 +1,344 @@
-"""Post-trial audit of structural proposals: pre-check rules, snapshot collection,
-code re-run verification, and model audit prompt building for added steps.
+"""The audit of what each step a structural proposal adds did on its trial run.
 
-One job: after a structural proposal passes its trial run on train items, check
-what each added step actually did. Three pre-checks refuse bad steps
-(``E-trial-audit``), and a model judge decides whether the step performed its
-stated purpose (``E-trial-verdict``). The module is imported lazily by
-``_trial_audit`` in `loop.evaluate`.
+The edit-time checks refuse a mis-wired step before it runs (`nn.validate`,
+`nn.core_ops`); the trial run (`Loop._smoke_check`) refuses a graph that fails with an
+error. This reads what an added step did on the trial's items, after a trial that
+passed (`Loop._trial_audit`), from what the runtime itself recorded:
 
-Note: "added step errored" is not a pre-check here because the trial audit only
-runs when the smoke run as a whole passed. A failing step (non-optional,
-non-fallback) ends the walker's item, the item fails, and ``_smoke_outcome``
-returns ``"failed"`` — so the audit is never reached. The E-smoke refusal
-already covers this case.
+- the step went missing (``E-trial-audit``): its retries were spent, or its optional
+  branch failed, and the item went on without it, so the trial still passed
+  (`items.missing_steps`, written by both runtimes);
+- a declared output it left is absent or empty (``E-trial-audit``), read from the
+  snapshot of the step's own visit (`items.STEP_SNAPSHOTS`), never from the item's
+  directory afterwards, where a later step may have rewritten the file;
+- an added code step is run again on the inputs its visit found (`checks.code_dry_run`):
+  a failure refuses (``E-trial-audit``), a different result is a note;
+- one model call per step judges whether the step did what its definition says
+  (``E-trial-verdict``). A refusal counts only when it quotes the evidence it was given.
+
+A step no trial item reached is noted "not exercised". A step whose visit left no
+snapshot (a run on the spine keeps none) is recorded inconclusive: the audit never
+reads the item's current files in their place.
 """
 
 from __future__ import annotations
 
-import json
 import re
-import shutil
 from pathlib import Path
-from typing import Any, Mapping, Sequence
-
-
-# ── pre-check rules ──────────────────────────────────────────────────────
+from typing import Any, Callable, Mapping, Sequence
 
 TRIAL_AUDIT_CODE = "E-trial-audit"
 TRIAL_VERDICT_CODE = "E-trial-verdict"
 
-
-def check_output_missing_or_empty(
-    step_id: str, writes: tuple[str, ...], pass_dirs: list[Path],
-) -> list[str]:
-    """Check that each declared write exists and is non-empty in every pass dir.
-
-    Distinct from V20: V20 checks setting values statically at edit time; this
-    checks runtime output files after the trial ran.
-
-    Returns a list of ``E-trial-audit`` reason strings, or an empty list.
-    """
-    reasons: list[str] = []
-    for pdir in pass_dirs:
-        for name in writes:
-            path = pdir / name
-            if not path.exists():
-                reasons.append(
-                    f"{TRIAL_AUDIT_CODE}: added step {step_id!r}: declared "
-                    f"output {name!r} missing in {pdir.name}"
-                )
-            elif path.stat().st_size == 0:
-                reasons.append(
-                    f"{TRIAL_AUDIT_CODE}: added step {step_id!r}: declared "
-                    f"output {name!r} is empty in {pdir.name}"
-                )
-    return reasons
+#: The most characters of one file, prompt or reply the model audit is shown.
+EVIDENCE_CHARS = 4000
+#: The most lines of the receiving step's worker transcript it is shown.
+TRANSCRIPT_LINES = 50
+#: A quote this long counts when the evidence holds it anywhere; a shorter one only
+#: when it is the whole of one piece of evidence (a file that holds ``NO``).
+QUOTE_CHARS = 10
 
 
-_TEMPLATE_SLOT = re.compile(r"\{\{[^}]+\}\}")
+# ── what the runtime recorded of a step on one item ──────────────────────
 
 
-def check_template_slots(
-    step_id: str, exchanges: list[dict[str, Any]],
-) -> list[str]:
-    """Check the rendered prompts in the step's exchanges for unfilled ``{{name}}``.
+def _item(folder: Path) -> str:
+    from refactory_dsh.items import finished_pass_record
 
-    Distinct from V20: V20 checks the knob's template text; this checks what the
-    template engine actually emitted during the trial (a rendered prompt that
-    still contains ``{{name}}`` means the template variable was not filled).
-
-    Returns a list of ``E-trial-audit`` reason strings, or an empty list.
-    """
-    reasons: list[str] = []
-    for entry in exchanges:
-        if entry.get("node") != step_id:
-            continue
-        prompt = str(entry.get("prompt", ""))
-        slots = _TEMPLATE_SLOT.findall(prompt)
-        if slots:
-            reasons.append(
-                f"{TRIAL_AUDIT_CODE}: added step {step_id!r}: rendered prompt "
-                f"contains unfilled template slots: {', '.join(slots)}"
-            )
-    return reasons
+    return str((finished_pass_record(folder) or {}).get("id") or folder.name)
 
 
-def check_not_exercised(
-    step_id: str, item_records: list[dict[str, Any]], *,
-    trigger_cannot_occur: bool = False,
-) -> tuple[list[str], list[str]]:
-    """Check if any trial item visited the added step.
+def _visits(step: str, folder: Path) -> list[dict[str, Any]]:
+    """The step's model calls and op or gate visits in the item's record
+    (`items.make_item_record`: ``exchanges`` and ``steps``, each naming its ``node``)."""
+    from refactory_dsh.items import finished_pass_record
 
-    Returns ``(reasons, notes)``. If no item visited the step:
-    - ``trigger_cannot_occur`` True → refuse with ``E-trial-audit``
-    - ``trigger_cannot_occur`` False → pass with a note
-
-    The ``trigger_cannot_occur`` flag is set by the caller based on static
-    analysis of the step's incoming edges (a gate whose condition is statically
-    unsatisfiable).
-    """
-    visited = any(
-        visit.get("node") == step_id
-        for rec in item_records
-        for visit in rec.get("steps", [])
-    )
-    if visited:
-        return [], []
-    if trigger_cannot_occur:
-        return (
-            [f"{TRIAL_AUDIT_CODE}: added step {step_id!r} was not exercised by "
-             f"any trial item and its trigger cannot occur"],
-            [],
-        )
-    return (
-        [],
-        [f"not_exercised: step {step_id!r} was not visited by any trial item; "
-         f"its trigger could occur on other items"],
-    )
+    record = finished_pass_record(folder) or {}
+    return [entry for key in ("exchanges", "steps") for entry in record.get(key) or ()
+            if isinstance(entry, dict) and entry.get("node") == step]
 
 
-def trigger_unreachable(step_id: str, graph: Any) -> bool:
-    """Conservative static check: whether a step's trigger can never fire.
+def _snapshot(step: str, folder: Path) -> Path | None:
+    """The snapshot of the step's visit in ``folder``, when it is whole."""
+    from refactory_dsh.items import STEP_SNAPSHOTS
 
-    Currently checks whether the step has no incoming edges at all. A step with
-    incoming edges whose conditions are unsatisfiable would need deeper analysis
-    (not implemented; the heuristic is conservative).
-    """
-    in_edges = graph.in_edges(step_id) if hasattr(graph, "in_edges") else []
-    return len(in_edges) == 0
+    home = Path(folder) / STEP_SNAPSHOTS / step
+    return home if (home / "before").is_dir() and (home / "after").is_dir() else None
 
 
-# ── snapshot collection ──────────────────────────────────────────────────
+def _text(path: Path) -> str:
+    try:
+        return path.read_text()
+    except (UnicodeDecodeError, OSError) as exc:
+        return f"<not text: {type(exc).__name__}>"
 
 
-def collect_snapshots(
-    step_id: str,
-    reads: tuple[str, ...],
-    writes: tuple[str, ...],
-    pass_dirs: list[Path],
-    exchanges: list[dict[str, Any]],
-    *,
-    receiving_step_id: str | None = None,
-) -> list[dict[str, Any]]:
-    """Collect per-item snapshot data for the model audit.
-
-    Returns a list of per-item dicts with file contents, exchanges, and
-    the receiving step's full worker transcript session.
-
-    ``receiving_step_id`` is the step after the added step in the pipeline;
-    the brief says "give the audit … the receiving step's full session from
-    the worker transcript (tool calls and errors)".
-    """
-    snapshots: list[dict[str, Any]] = []
-    for pdir in pass_dirs:
-        item_id = pdir.name
-        input_files: dict[str, str] = {}
-        for name in reads:
-            path = pdir / name
-            if path.is_file():
-                try:
-                    input_files[name] = path.read_text()[:8000]
-                except (UnicodeDecodeError, OSError):
-                    input_files[name] = "<binary or unreadable>"
-        output_files: dict[str, str] = {}
-        for name in writes:
-            path = pdir / name
-            if path.is_file():
-                try:
-                    output_files[name] = path.read_text()[:8000]
-                except (UnicodeDecodeError, OSError):
-                    output_files[name] = "<binary or unreadable>"
-
-        step_exchanges = [
-            {"prompt": e.get("prompt", ""), "response": e.get("response", "")}
-            for e in exchanges if e.get("node") == step_id
-        ]
-
-        # Read the receiving step's worker transcript (the step AFTER the added
-        # step), as the brief requires.
-        transcript_excerpt = ""
-        if receiving_step_id:
-            transcript_excerpt = _read_transcript(pdir, receiving_step_id)
-
-        snapshots.append({
-            "item_id": item_id,
-            "input_files": input_files,
-            "output_files": output_files,
-            "exchanges": step_exchanges,
-            "transcript_excerpt": transcript_excerpt,
-        })
-    return snapshots
+def _files(folder: Path, names: Sequence[str]) -> dict[str, str]:
+    return {name: _text(folder / name) for name in names if (folder / name).is_file()}
 
 
-def _read_transcript(pass_dir: Path, node_id: str) -> str:
-    """Read worker transcript excerpts for the given node from a pass directory."""
-    transcript_dir = pass_dir / ".refactory" / "workers"
-    if not transcript_dir.is_dir():
+def _blank(path: Path) -> bool:
+    if path.is_dir():
+        return not any(p.is_file() for p in path.rglob("*"))
+    return not path.read_bytes().strip()
+
+
+def output_refusals(step: str, writes: Sequence[str], after: Path, item: str) -> list[str]:
+    """``E-trial-audit`` for each declared output the step's visit left absent or
+    empty on ``item`` (``after``: what its visit left, `items.STEP_SNAPSHOTS`)."""
+    return [f"{TRIAL_AUDIT_CODE}: the added step {step!r} left its declared output {name!r} "
+            f"{'absent' if not (after / name).exists() else 'empty'} on trial item {item!r}"
+            for name in writes if not (after / name).exists() or _blank(after / name)]
+
+
+def _transcript(step: str, folder: Path) -> str:
+    """The plain transcript of ``step``'s latest worker session in ``folder``
+    (`items._step_worker`), its last `TRANSCRIPT_LINES` lines; empty when it has none."""
+    from refactory_dsh.items import _step_worker
+
+    path, _record, _why = _step_worker(step, Path(folder) / ".refactory" / "workers")
+    if path is None:
         return ""
-    excerpts: list[str] = []
-    for path in sorted(transcript_dir.glob("worker-*.transcript.jsonl")):
-        try:
-            for line in path.read_text().splitlines():
-                if not line.strip():
-                    continue
-                try:
-                    entry = json.loads(line)
-                except json.JSONDecodeError:
-                    continue
-                if str(entry.get("node", "")) == node_id:
-                    excerpts.append(line)
-        except (OSError, UnicodeDecodeError):
-            continue
-    return "\n".join(excerpts[:50])  # cap to avoid huge prompts
+    transcript = path.with_name(path.stem + ".transcript.jsonl")
+    return "\n".join(_text(transcript).splitlines()[-TRANSCRIPT_LINES:]) if transcript.is_file() else ""
 
 
-# ── code re-run verification ─────────────────────────────────────────────
+# ── the model audit ──────────────────────────────────────────────────────
 
+SYSTEM = ("You audit one step that was added to a pipeline, from the record of a trial "
+          "run. You answer in the format asked for, and quote the record exactly.")
 
-def rerun_code_step(
-    step_id: str,
-    node: Any,
-    pass_dirs: list[Path],
-    state: Mapping[str, Any],
-) -> tuple[list[str], list[str]]:
-    """Re-run an added code step on its snapshot inputs and compare.
+#: The same for every pipeline and task: only the definition and the evidence differ.
+AUDIT_PROMPT = """\
+# Audit of an added step
 
-    Returns ``(reasons, notes)``. A crash → ``E-trial-audit`` refusal. A
-    mismatch → note (not refusal; brief says "verification only, no revise loop").
-    """
-    from refactory_dsh.optim.checks import _inputs
-    from refactory_dsh import snippet
+A step was added to a pipeline, and the pipeline was then run on a few trial items. \
+Judge whether the added step did, on these items, what its definition says it does.
 
-    reasons: list[str] = []
-    notes: list[str] = []
+## The added step
 
-    if not snippet.is_code_node(node):
-        return reasons, notes
+{definition}
 
-    ok, why = snippet.available()
-    if not ok:
-        notes.append(f"code re-run skipped for step {step_id!r}: {why}")
-        return reasons, notes
-
-    from refactory_dsh.nn.graph import Graph
-    graph = Graph.from_state(state)
-    labels = {eid: e.label for eid, e in graph.edges.items()} if hasattr(graph, "edges") else {}
-    knobs = state.get("knobs") or {}
-    code_spec = snippet.spec(node, labels, knobs)
-    code = code_spec.get("code", "")
-    if not code:
-        notes.append(f"code re-run skipped for step {step_id!r}: no code found")
-        return reasons, notes
-
-    for pdir in pass_dirs:
-        item_id = pdir.name
-        inp, skip_reason = _inputs(node, pdir)
-        if inp is None:
-            notes.append(
-                f"code re-run skipped for step {step_id!r} on item "
-                f"{item_id!r}: {skip_reason}"
-            )
-            continue
-        try:
-            result = snippet.execute(code, inp)
-        except Exception as exc:
-            reasons.append(
-                f"{TRIAL_AUDIT_CODE}: code re-run of step {step_id!r} "
-                f"crashed on item {item_id!r}: {type(exc).__name__}: {exc}"
-            )
-            continue
-        # Compare result files with actual output files
-        for name in node.writes:
-            actual_path = pdir / name
-            if not actual_path.is_file():
-                continue
-            try:
-                actual = actual_path.read_text()
-            except (UnicodeDecodeError, OSError):
-                continue
-            rerun_content = ""
-            if isinstance(result, dict):
-                rerun_content = str(result.get(name, ""))
-            if rerun_content and actual and rerun_content != actual:
-                notes.append(
-                    f"code re-run of step {step_id!r} produced different "
-                    f"output on item {item_id!r} for file {name!r}"
-                )
-    return reasons, notes
-
-
-# ── model audit prompt ───────────────────────────────────────────────────
-
-#: The general audit prompt template. It describes what to check for any task
-#: (did the step do what its definition says, given its inputs and outputs, and
-#: did the receiving step use it), with no task-, benchmark- or file-format-
-#: specific guidance. The only part that varies between audits is the inserted
-#: evidence (snapshot contents, transcript excerpts).
-AUDIT_PROMPT_TEMPLATE = """\
-You are auditing a step that was added to a pipeline. Your job is to judge \
-whether the added step performed its stated purpose on the trial items.
-
-## The added step's definition
-
-{step_definition}
-
-## Evidence from the trial run
+## What the trial run recorded
 
 {evidence}
 
-## Instructions
+## What to answer
 
-Based on the step's definition and the evidence above, answer:
-1. Did the step produce the output its definition says it should?
-2. Is the output meaningful and consistent with the step's stated purpose, \
-given the inputs it received?
-3. Did the receiving step (the step after it in the pipeline) have access to \
-and could use this step's output?
+Going only by the definition and the record above:
+1. Given what the step read, is what it wrote what its definition says it makes?
+2. Did the step after it receive that output in a form it could use?
 
-Respond with exactly one of these verdicts on the first line:
+Answer `passed` unless the record shows the step did not do its job. Refuse only for \
+what the record shows, never for what it leaves out.
+
+First line, exactly one of:
 
 VERDICT: passed
 VERDICT: refused
 
-If you answer "refused", you MUST cite specific evidence from the snapshots \
-or transcript above that supports your refusal. Quote the exact file content, \
-transcript line, or rendered prompt that shows the problem. A refusal without \
-a specific quote from the evidence above is not valid.
-
-After the verdict line, explain your reasoning briefly.
+Then say why in one to three sentences. A refusal must quote, between backticks and \
+character for character, the part of the record above that shows the problem; a \
+refusal that quotes nothing from the record is not counted.
 """
 
 
-def _format_step_definition(step_def: dict[str, Any]) -> str:
-    """Format the step definition for the audit prompt."""
-    step_lines = [
-        f"- Step ID: {step_def.get('id', '?')}",
-        f"- Kind: {step_def.get('kind', '?')}",
-        f"- Reads: {step_def.get('reads', [])}",
-        f"- Writes: {step_def.get('writes', [])}",
-    ]
-    if step_def.get("prompt_template"):
-        step_lines.append(f"- Prompt template: {step_def['prompt_template'][:2000]}")
-    if step_def.get("code"):
-        step_lines.append(f"- Code:\n```\n{step_def['code'][:4000]}\n```")
-    return "\n".join(step_lines)
+def _cut(text: Any) -> str:
+    text = str(text)
+    return text if len(text) <= EVIDENCE_CHARS else (
+        text[:EVIDENCE_CHARS] + f"\n[cut: {len(text) - EVIDENCE_CHARS} more characters]")
 
 
-def _format_evidence(snapshots: list[dict[str, Any]]) -> str:
-    """Format the evidence section from snapshots."""
-    evidence_parts: list[str] = []
-    for snap in snapshots:
-        item_lines = [f"### Trial item: {snap['item_id']}"]
-        if snap.get("input_files"):
-            item_lines.append("**Input files:**")
-            for name, content in snap["input_files"].items():
-                item_lines.append(f"  `{name}`:\n```\n{content[:4000]}\n```")
-        if snap.get("output_files"):
-            item_lines.append("**Output files:**")
-            for name, content in snap["output_files"].items():
-                item_lines.append(f"  `{name}`:\n```\n{content[:4000]}\n```")
-        if snap.get("exchanges"):
-            item_lines.append("**Exchanges (prompt → response):**")
-            for ex in snap["exchanges"]:
-                item_lines.append(
-                    f"  Prompt: {str(ex.get('prompt', ''))[:2000]}\n"
-                    f"  Response: {str(ex.get('response', ''))[:2000]}"
-                )
-        if snap.get("transcript_excerpt"):
-            item_lines.append(
-                f"**Worker transcript:**\n```\n{snap['transcript_excerpt'][:4000]}\n```"
-            )
-        evidence_parts.append("\n".join(item_lines))
-    return "\n\n".join(evidence_parts) if evidence_parts else "(no evidence)"
+def definition(step: str, graph: Any, values: Mapping[str, Any]) -> list[tuple[str, str]]:
+    """The added step as the run had it, as labelled pieces: its kind, what it reads
+    and writes, and its prompts or code with the run's knob values (`Node.bound`)."""
+    node = graph.nodes[step]
+    pieces = [("Step", f"`{step}` ({node.kind}); reads {list(node.reads)}; writes "
+                       f"{list(node.writes)}; facts {list(node.produces)}")]
+    for field, label in (("system_prompt_template", "System prompt"),
+                         ("prompt_template", "Prompt"), ("code", "Code")):
+        value = node.bound(field, values) if hasattr(node, field) else None
+        if value:
+            pieces.append((label, _cut(value)))
+    return pieces
 
 
-def evidence_section(step_def: dict[str, Any], snapshots: list[dict[str, Any]]) -> str:
-    """The evidence text for citation validation: the step definition and the
-    formatted evidence (file snapshots, exchanges, transcripts), but NOT the
-    template instructions. A model citing boilerplate instructions cannot
-    satisfy ``_has_valid_citation``.
-    """
-    return _format_step_definition(step_def) + "\n\n" + _format_evidence(snapshots)
+def item_evidence(step: str, receiver: str | None, folder: Path, snapshot: Path,
+                  reads: Sequence[str], writes: Sequence[str]) -> list[tuple[str, str]]:
+    """What one trial item recorded of the step, as labelled pieces: the files it read
+    and wrote (its visit's snapshot), its model calls and visits, and the step after
+    it: its model calls and its worker's transcript."""
+    item = _item(folder)
+    pieces = [(f"Item {item}: `{name}` as the step read it", _cut(text))
+              for name, text in _files(snapshot / "before", reads).items()]
+    pieces += [(f"Item {item}: `{name}` as the step left it", _cut(text))
+               for name, text in _files(snapshot / "after", writes).items()]
+    for who, label in ((step, "the step"), (receiver, f"the step after it, `{receiver}`")):
+        for visit in _visits(who, folder) if who else ():
+            for key in ("prompt", "response", "output", "verdict", "reason"):
+                if visit.get(key) not in (None, ""):
+                    pieces.append((f"Item {item}: {key} of {label}", _cut(visit[key])))
+    if receiver and (said := _transcript(receiver, folder)):
+        pieces.append((f"Item {item}: worker transcript of the step after it, `{receiver}`",
+                       _cut(said)))
+    return pieces
 
 
-def audit_prompt(step_def: dict[str, Any], snapshots: list[dict[str, Any]]) -> str:
-    """Build the model audit prompt from the step definition and snapshots."""
-    return AUDIT_PROMPT_TEMPLATE.format(
-        step_definition=_format_step_definition(step_def),
-        evidence=_format_evidence(snapshots),
-    )
+def _shown(pieces: Sequence[tuple[str, str]]) -> str:
+    return "\n\n".join(f"### {label}\n\n````\n{text}\n````" for label, text in pieces) or "(nothing)"
 
 
-# ── verdict parsing ──────────────────────────────────────────────────────
-
-_VERDICT_RE = re.compile(r"^VERDICT:\s*(passed|refused)", re.MULTILINE | re.IGNORECASE)
-
-
-def audit_verdict(
-    response: str, evidence_text: str,
-) -> tuple[str, str | None]:
-    """Parse the model's response into a verdict.
-
-    Returns ``(verdict, reason_or_none)`` where verdict is one of
-    ``"passed"``, ``"refused"``, ``"inconclusive"``.
-
-    A "refused" verdict must cite evidence from the audit's inputs: a refused
-    verdict with no citation, or one that cites something not in what the audit
-    was given, is recorded as inconclusive (passes with a note).
-    """
-    match = _VERDICT_RE.search(response)
-    if not match:
-        return "inconclusive", None
-
-    verdict = match.group(1).lower()
-    if verdict == "passed":
-        return "passed", None
-
-    # verdict == "refused": validate citation
-    # The text after the verdict line is the reasoning
-    after_verdict = response[match.end():]
-    if not _has_valid_citation(after_verdict, evidence_text):
-        return "inconclusive", None
-
-    # Extract the reason (first meaningful line after VERDICT)
-    reason_lines = [
-        line.strip() for line in after_verdict.strip().splitlines()
-        if line.strip()
-    ]
-    reason = " ".join(reason_lines[:3])[:500] if reason_lines else "refused without details"
-    return "refused", reason
+def audit_prompt(defined: Sequence[tuple[str, str]], evidence: Sequence[tuple[str, str]]) -> str:
+    """The model audit's request: `AUDIT_PROMPT` with the definition and the evidence."""
+    return AUDIT_PROMPT.format(definition=_shown(defined), evidence=_shown(evidence))
 
 
-def _has_valid_citation(reasoning: str, evidence_text: str) -> bool:
-    """Check if the reasoning cites content that actually appears in the evidence.
+_VERDICT = re.compile(r"^\s*VERDICT:\s*(passed|refused)\b", re.MULTILINE | re.IGNORECASE)
+_QUOTES = (re.compile(r"```[^\n]*\n(.*?)```", re.DOTALL), re.compile(r"`([^`\n]+)`"),
+           re.compile(r'"([^"\n]+)"'))
 
-    A citation is valid when any quoted substring of 10+ characters from the
-    reasoning also appears in the evidence the audit provided.
-    """
-    if not reasoning.strip():
-        return False
 
-    # Look for quoted text (backtick, single-quote, double-quote, or ``` blocks)
-    quoted_patterns = [
-        re.compile(r'```\n?(.*?)\n?```', re.DOTALL),
-        re.compile(r'`([^`]+)`'),
-        re.compile(r'"([^"]{10,})"'),
-        re.compile(r"'([^']{10,})'"),
-    ]
-    for pattern in quoted_patterns:
-        for m in pattern.finditer(reasoning):
-            quoted = m.group(1).strip()
-            if len(quoted) >= 10 and quoted in evidence_text:
+def cited(reasoning: str, pieces: Sequence[tuple[str, str]]) -> bool:
+    """Whether ``reasoning`` quotes the evidence: a quote of `QUOTE_CHARS` or more that
+    one piece holds, or a shorter one that is the whole of a piece."""
+    texts = [text for _label, text in pieces]
+    for pattern in _QUOTES:
+        for match in pattern.finditer(reasoning):
+            quote = match.group(1).strip()
+            if quote and (any(quote == text.strip() for text in texts)
+                          or len(quote) >= QUOTE_CHARS and any(quote in text for text in texts)):
                 return True
-
     return False
 
 
-# ── added-step identification ────────────────────────────────────────────
+def audit_verdict(reply: str, pieces: Sequence[tuple[str, str]]) -> tuple[str, str]:
+    """The reply as ``(verdict, why)``: ``passed``; ``refused`` with the reply's reason,
+    when it quotes ``pieces`` (`cited`); else ``inconclusive`` with what was wrong with
+    the reply (no verdict line, or a refusal that quotes nothing it was given)."""
+    match = _VERDICT.search(str(reply))
+    if not match:
+        return "inconclusive", "its reply has no VERDICT line"
+    if match.group(1).lower() == "passed":
+        return "passed", ""
+    reasoning = str(reply)[match.end():].strip()
+    if not cited(reasoning, pieces):
+        return "inconclusive", "its refusal quotes nothing from the record it was given"
+    return "refused", " ".join(reasoning.split())[:1000]
 
 
-def added_step_ids(edits: list[dict[str, Any]]) -> list[str]:
-    """Extract step IDs of nodes added by edits from the candidate's own edits.
+# ── the audit ────────────────────────────────────────────────────────────
 
-    Recognises both the primitive ``add_node`` and every macro that creates a node:
-    ``insert_after``, ``insert_before``, ``wrap`` (single ``node`` field),
-    ``split`` (``into`` list), ``loop`` (``gate`` field), ``parallel`` (``branches``
-    list), and ``duplicate`` (``new_id`` field).
-    """
-    from refactory_dsh.nn.edits import is_macro
 
-    ids: list[str] = []
-    for edit in edits:
-        op = edit.get("op", "")
-        # Primitive add_node
-        if op == "add_node":
-            node_state = edit.get("node")
-            if isinstance(node_state, dict):
-                nid = node_state.get("id", "")
-                if nid:
-                    ids.append(nid)
+def audit(state: Mapping[str, Any], steps: Sequence[str], run_dir: Path,
+          ask: Callable[[str, str], str], *, parent_id: str = "") -> dict[str, Any]:
+    """Audit the added ``steps`` of ``state`` on its trial run in ``run_dir``:
+    ``{"verdict", "reasons", "notes", "errors"}``. ``verdict`` is ``refused`` (with
+    ``reasons``), else ``error`` (a model call failed: ``errors``), else ``inconclusive``
+    (a step had no snapshot, or a refusal quoted nothing), else ``passed``.
+    ``ask(prompt, step)`` is the model call; what it raises is recorded, not raised,
+    but a spent budget."""
+    from refactory_dsh import snippet
+    from refactory_dsh.budgets import BudgetExhausted
+    from refactory_dsh.items import missing_steps
+    from refactory_dsh.nn.graph import Graph
+    from refactory_dsh.optim.checks import _recorded_dirs, code_dry_run, recorded_inputs
+
+    graph = Graph.from_state(dict(state.get("graph") or {}))
+    values = {name: (entry or {}).get("value") for name, entry in (state.get("knobs") or {}).items()}
+    recorded = recorded_inputs(run_dir)
+    reasons: list[str] = []
+    notes: list[str] = []
+    errors: list[str] = []
+    unsure: list[str] = []
+    #: Each step to judge, with the items it ran on and each one's snapshot.
+    exercised: dict[str, list[tuple[Path, Path]]] = {}
+
+    for step in steps:
+        if step not in graph.nodes:
+            unsure.append(f"the added step {step!r} was not audited: the candidate's graph "
+                          "has no step of that id")
             continue
-        # Macros that add one node via the "node" field
-        if op in ("insert_after", "insert_before", "wrap"):
-            node_state = edit.get("node")
-            if isinstance(node_state, dict):
-                nid = node_state.get("id", "")
-                if nid:
-                    ids.append(nid)
+        node = graph.nodes[step]
+        folders, _in_pass = _recorded_dirs(recorded, graph, step)
+        ran: list[Path] = []
+        failed = False
+        for folder in folders:
+            gone = missing_steps(folder).get(step)
+            if gone:
+                failed = True
+                reasons.append(
+                    f"{TRIAL_AUDIT_CODE}: the added step {step!r} failed on trial item "
+                    f"{_item(folder)!r} and the item went on without it ({gone.get('cause')}"
+                    + (f", {gone['sessions']} session(s)" if gone.get("sessions") else "")
+                    + f"): {str(gone.get('error'))[:500]}")
+            elif _visits(step, folder) or _snapshot(step, folder):
+                ran.append(folder)
+        if not ran:
+            if not failed:
+                notes.append(f"not exercised: no trial item reached the added step {step!r} "
+                             f"({len(folders)} item(s) run)")
             continue
-        # split: adds two nodes via "into"
-        if op == "split":
-            for node_state in edit.get("into") or ():
-                if isinstance(node_state, dict):
-                    nid = node_state.get("id", "")
-                    if nid:
-                        ids.append(nid)
+        kept = [(folder, found) for folder in ran if (found := _snapshot(step, folder))]
+        if not kept:
+            unsure.append(f"the added step {step!r} was not audited: its visits left no "
+                          "snapshot of what it read and wrote (this runtime keeps none), "
+                          "and the item's files afterwards may be a later step's")
             continue
-        # loop: adds a gate node via "gate"
-        if op == "loop":
-            gate = edit.get("gate")
-            if isinstance(gate, dict):
-                nid = gate.get("id", "")
-                if nid:
-                    ids.append(nid)
-            continue
-        # parallel: adds nodes via "branches"
-        if op == "parallel":
-            for node_state in edit.get("branches") or ():
-                if isinstance(node_state, dict):
-                    nid = node_state.get("id", "")
-                    if nid:
-                        ids.append(nid)
-            continue
-        # duplicate: the new node id is target + suffix or new_id
-        if op == "duplicate":
-            new_id = edit.get("new_id", "")
-            if new_id:
-                ids.append(str(new_id))
-            continue
-    return ids
+        exercised[step] = kept
+        for folder, found in kept:
+            reasons += output_refusals(step, node.writes, found / "after", _item(folder))
+        if snippet.is_code_node(node):
+            before = {found / "before": (folder, found) for folder, found in kept}
+            again: dict[Path, Any] = {}
+            refused, skipped = code_dry_run(
+                parent_id, {}, state, [step],
+                lambda _id: {"run": str(next(iter(before))),
+                             "passes": {data: [str(path) for path in before]
+                                        for data, n in graph.nodes.items() if n.kind == "data"}},
+                inputs_of=lambda path: ("the inputs its visit found on trial item "
+                                        f"{_item(before[path][0])!r} (run again after the trial)"),
+                seen=lambda _node, path, result: again.__setitem__(path, result))
+            reasons += [f"{TRIAL_AUDIT_CODE}: {reason.removeprefix('E-code-run: ')}"
+                        for reason in refused]
+            notes += [f"re-run: {note}" for note in skipped]
+            for path, result in again.items():
+                folder, found = before[path]
+                if node.kind == "gate":
+                    said = {str(v.get("verdict")).lower() for v in _visits(step, folder)}
+                    differs = [f"verdict {result[0]!r}"] if str(result[0]).lower() not in said else []
+                else:
+                    left = _files(found / "after", node.writes)
+                    differs = [f"file {name!r}" for name, text in sorted(result[1].items())
+                               if name in left and left[name] != text]
+                if differs:
+                    notes.append(f"re-run differs: the added code step {step!r}, run again on "
+                                 f"the inputs it had on trial item {_item(folder)!r}, gave a "
+                                 f"different {', '.join(differs)}")
 
-
-# ── step-time snapshot collector ────────────────────────────────────────
-
-class StepSnapshotCollector:
-    """Captures each added step's read and written files right after it finishes.
-
-    Set as a module-level global before the trial run (``set_snapshot_collector``);
-    the walker checks for it after each step completes. A later step can overwrite
-    a file (a take-over rewrites the same output), so the snapshot preserves the
-    added step's own output before any overwrite.
-    """
-
-    def __init__(self, watched_steps: set[str]) -> None:
-        self.watched_steps = watched_steps
-        # {step_id: {item_pass_dir_name: {filename: content}}}
-        self.snapshots: dict[str, dict[str, dict[str, str]]] = {}
-
-    def capture(self, step_id: str, workdir: Path, reads: tuple[str, ...],
-                writes: tuple[str, ...]) -> None:
-        """Capture the files the step reads and writes right after it finishes."""
-        if step_id not in self.watched_steps:
-            return
-        item_key = workdir.name
-        files: dict[str, str] = {}
-        for name in (*reads, *writes):
-            path = workdir / name
-            if path.is_file():
-                try:
-                    files[name] = path.read_text()
-                except (UnicodeDecodeError, OSError):
-                    files[name] = "<binary or unreadable>"
-        self.snapshots.setdefault(step_id, {})[item_key] = files
-
-    def snapshot_pass_dirs(
-        self, step_id: str, original_pass_dirs: list[Path],
-        tmpdir: Path,
-    ) -> list[Path]:
-        """Create snapshot-based pass directories for the audit.
-
-        When snapshots were captured, writes them into temp pass dirs so the
-        audit reads the step's own output, not a later step's overwrite. Falls
-        back to the original pass dirs when no snapshot exists.
-        """
-        step_snaps = self.snapshots.get(step_id, {})
-        if not step_snaps:
-            return original_pass_dirs
-        result: list[Path] = []
-        for pdir in original_pass_dirs:
-            item_key = pdir.name
-            snap = step_snaps.get(item_key)
-            if snap is None:
-                result.append(pdir)
+    if not reasons:
+        for step, kept in exercised.items():
+            node = graph.nodes[step]
+            out = graph.out_edges(step)
+            receiver = out[0].target if out else None
+            defined = definition(step, graph, values)
+            evidence = [piece for folder, found in kept
+                        for piece in item_evidence(step, receiver, folder, found,
+                                                   node.reads, node.writes)]
+            try:
+                reply = ask(audit_prompt(defined, evidence), step)
+            except BudgetExhausted:
+                raise
+            except Exception as exc:  # noqa: BLE001 - recorded as the audit's error
+                errors.append(f"the model audit of the added step {step!r} could not run: "
+                              f"{type(exc).__name__}: {exc}")
                 continue
-            snap_dir = tmpdir / f"snap_{step_id}" / item_key
-            snap_dir.mkdir(parents=True, exist_ok=True)
-            # Copy structure from original
-            for name, content in snap.items():
-                dest = snap_dir / name
-                dest.parent.mkdir(parents=True, exist_ok=True)
-                dest.write_text(content)
-            # Copy non-snapshot files from original (like facts.json, exchanges, etc.)
-            for src_file in pdir.rglob("*"):
-                if src_file.is_file():
-                    rel = src_file.relative_to(pdir)
-                    dest = snap_dir / rel
-                    if not dest.exists():
-                        dest.parent.mkdir(parents=True, exist_ok=True)
-                        try:
-                            shutil.copy2(str(src_file), str(dest))
-                        except OSError:
-                            pass
-            result.append(snap_dir)
-        return result
-
-
-#: Context variable for the step-time snapshot collector. Set by ``_trial_audit``
-#: before the trial run, read by the walker after each step completes.
-_snapshot_collector: StepSnapshotCollector | None = None
-
-
-def get_snapshot_collector() -> StepSnapshotCollector | None:
-    """Get the active snapshot collector, if any."""
-    return _snapshot_collector
-
-
-def set_snapshot_collector(collector: StepSnapshotCollector | None) -> None:
-    """Set the active snapshot collector."""
-    global _snapshot_collector
-    _snapshot_collector = collector
+            verdict, why = audit_verdict(reply, [*defined, *evidence])
+            if verdict == "refused":
+                reasons.append(f"{TRIAL_VERDICT_CODE}: the added step {step!r} did not do on "
+                               f"its trial run what its definition says: {why}")
+            elif verdict == "inconclusive":
+                unsure.append(f"the model audit of the added step {step!r} is not counted: {why}")
+    verdict = ("refused" if reasons else "error" if errors else "inconclusive" if unsure
+               else "passed")
+    return {"verdict": verdict, "reasons": reasons, "notes": [*unsure, *notes],
+            **({"errors": errors} if errors else {})}

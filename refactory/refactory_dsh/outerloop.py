@@ -162,7 +162,12 @@ class Run:
         Then, in the default loop, the smoke check (``Loop._smoke_check``): the candidate
         is run on up to two of its parent's train items, and a run that fails with an
         error is refused (``E-smoke``), a mechanics refusal a repair may fix. A custom
-        strategy's proposals are not smoked."""
+        strategy's proposals are not smoked.
+
+        In a structure step, a proposal whose trial passed is then audited
+        (``Loop._trial_audit``): a step it adds that went missing, left no output, or
+        that the audit's model call found did not do its job is refused
+        (``E-trial-audit``, ``E-trial-verdict``)."""
         outcome = self.mechanics(proposal, parent)
         # The wiring warnings the edit adds, shown to the proposer before anything judges
         # or runs the candidate (``Loop._wiring_check``): it may fix them or keep the change.
@@ -174,34 +179,12 @@ class Run:
             outcome = check(proposal, parent, outcome)
         smoke = getattr(self._loop, "_smoke_check", None)
         if not isinstance(outcome, list) and callable(smoke):
-            # Set up step-time snapshot collector for structural proposals before
-            # the smoke run, so the walker captures each added step's files right
-            # after it finishes (before a later step can overwrite them).
-            _collector = None
-            audit = getattr(self._loop, "_trial_audit", None)
-            if callable(audit) and not isinstance(outcome, list):
-                structure_mode = getattr(self._loop, "structure_step", None)
-                if structure_mode and isinstance(outcome, Candidate):
-                    from refactory_dsh.optim.trial_audit import (
-                        StepSnapshotCollector, added_step_ids,
-                        set_snapshot_collector,
-                    )
-                    watched = set(added_step_ids(outcome.own_edits()))
-                    if watched:
-                        _collector = StepSnapshotCollector(watched)
-                        set_snapshot_collector(_collector)
-            try:
-                outcome = smoke(parent, outcome)
-            finally:
-                if _collector is not None:
-                    # Keep the collector for the audit, clear the global
-                    set_snapshot_collector(None)
-                    self._loop._last_snapshot_collector = _collector  # noqa: SLF001
+            outcome = smoke(parent, outcome)
+        # A structure step's proposal that passed its trial: what each step it adds did
+        # on the trial's items (``Loop._trial_audit``).
         audit = getattr(self._loop, "_trial_audit", None)
         if not isinstance(outcome, list) and callable(audit):
             outcome = audit(parent, outcome)
-            # Clean up the collector reference
-            self._loop.__dict__.pop("_last_snapshot_collector", None)
         if isinstance(outcome, list) and record:
             self._loop.rejections.append(
                 Rejection(attempt=1, edit=proposal.edit, reasons=outcome,

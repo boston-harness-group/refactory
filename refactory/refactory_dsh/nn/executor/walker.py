@@ -1380,6 +1380,10 @@ class Executor:
         retry = {"retry": True} if self._retrying else {}
         emit(self.ctx.workdir, "node_started", node_id=node.id, state="running", summary=render(node.notes, self.ctx),
              **retry)
+        from refactory_dsh.items import snapshot_step
+
+        # What a watched step reads, as it finds it (the post-trial audit's evidence).
+        snapshot_step(self.ctx.workdir, node.id, node.reads, "before")
         try:
             result = self._dispatch(node, answer)
         except BaseException as exc:
@@ -1387,16 +1391,8 @@ class Executor:
             raise
         self._outcome = "completed"
         self._next_after_completion = result[0]
-        # Step-time snapshot: capture the files the step reads and writes right
-        # after it finishes, before a later step can overwrite them.
-        if node.kind in ("op", "agent"):
-            from refactory_dsh.optim.trial_audit import get_snapshot_collector
-            collector = get_snapshot_collector()
-            if collector is not None:
-                try:
-                    collector.capture(node.id, self.ctx.workdir, node.reads, node.writes)
-                except Exception:  # noqa: BLE001 - snapshot capture is best-effort
-                    pass
+        # What a watched step made, before a later step can rewrite it.
+        snapshot_step(self.ctx.workdir, node.id, node.writes, "after")
         if node.kind in ("op", "agent"):
             from refactory_dsh.node_retry import clear_spent
 

@@ -1,10 +1,10 @@
+
 from __future__ import annotations
 
 import dataclasses
 import functools
 import json
 import math
-import os
 import random
 import re
 import shutil
@@ -1431,8 +1431,17 @@ class _EvaluateMixin:
             measure_kw["item_gate"] = item_gate
         if stop_event is not None:
             measure_kw["stop_event"] = stop_event
-        result, measurements = self._measure(candidate, workdir, task_module.TRAIN, seed=seed,
-                                             items=items, repeats=1, traces=False, **measure_kw)
+        # A structure step's trial keeps what each added step read and wrote as it ran,
+        # for the audit after it (`_trial_audit`, `items.STEP_SNAPSHOTS`).
+        from refactory_dsh.items import watching_steps
+        from refactory_dsh.optim.feedback import added_steps
+
+        watched = ([step for step, _kind in added_steps(parent.state, candidate.state)]
+                   if getattr(self, "structure_step", None) else ())
+        with watching_steps(workdir, watched):
+            result, measurements = self._measure(
+                candidate, workdir, task_module.TRAIN, seed=seed, items=items, repeats=1,
+                traces=False, **measure_kw)
         outcome, errors = self._smoke_outcome(result, measurements)
         rolled = ((len(result.item_records or ()) or 1)
                   if measurements.get("count") and not measurements.get("cached_from") else 0)
@@ -1482,288 +1491,97 @@ class _EvaluateMixin:
         return (f"{SMOKE_CODE}: a smoke run on {items} train item(s) the parent ran without an "
                 "error failed: " + (said or f"before any item: {_clip(record.get('error'), 300)}"))
 
-    # ── post-trial audit (``Run.attempt``, structural proposals only) ───────
-    def _trial_audit(self, parent: Candidate, candidate: Candidate,
-                     ) -> Candidate | list[str]:
-        """Audit each added step in a structural proposal after its trial run.
+    # ── the post-trial audit (``Run.attempt``, a structure step's proposals) ───────
+    def _trial_audit(self, parent: Candidate, candidate: Candidate) -> Candidate | list[str]:
+        """Audit what each step a structure step's proposal adds did on its trial run
+        (`optim.trial_audit.audit`): ``candidate``, or the refusal: ``E-trial-audit`` (the
+        step went missing, left a declared output absent or empty, or its code failed
+        when run again; a mechanics refusal a repair may fix) or ``E-trial-verdict`` (one
+        model call per step, through the optimizer's route, found it did not do what its
+        definition says, quoting the trial's record).
 
-        Returns ``candidate`` on pass, ``["E-trial-audit: ..."]`` on pre-check or
-        code-rerun failure, ``["E-trial-verdict: ..."]`` on model audit refusal.
+        Journaled (``trial_audit``) with its verdict, reasons and notes, so a resumed
+        run audits no candidate twice and the report shows each. A trial that was
+        inconclusive, and an audit that could not run (``error``), are journaled too and
+        pass. Only a spent budget is raised. A candidate that adds no step, or that no
+        trial ran for, has nothing to audit."""
+        from refactory_dsh.budgets import BudgetExhausted
+        from refactory_dsh.optim import trial_audit
+        from refactory_dsh.optim.feedback import added_steps
 
-        Guards: returns ``candidate`` unchanged when ``structure_step`` is not set,
-        when the candidate was already audited (resume), or when the trial run's
-        outcome is not ``"passed"``.
+        if not getattr(self, "structure_step", None):
+            return candidate
+        held = self._trial_audit_verdicts.get(candidate.id)
+        if held is None:
+            added = [step for step, _kind in added_steps(parent.state, candidate.state)]
+            smoke = self._smoke_verdicts.get(candidate.id)
+            if not added or smoke is None:
+                return candidate
+            try:
+                if smoke.get("outcome") != "passed":
+                    found: dict[str, Any] = {
+                        "verdict": "inconclusive", "reasons": [],
+                        "notes": [f"not audited: its trial run was {smoke.get('outcome')}"]}
+                else:
+                    number = self._smoke_runs.get(candidate.id, 0)
+                    found = trial_audit.audit(
+                        candidate.state, added,
+                        self.root / "runs" / candidate.id / "occasions" / f"smoke_{number}",
+                        lambda prompt, step: self._trial_audit_call(
+                            prompt, candidate=candidate.id, parent=parent.id, step=step),
+                        parent_id=parent.id)
+            except BudgetExhausted:
+                raise
+            except Exception as exc:  # noqa: BLE001 - an audit that cannot run is recorded
+                found = {"verdict": "error", "reasons": [], "notes": [],
+                         "errors": [f"the audit could not run: {type(exc).__name__}: {exc}"]}
+            held = {"id": candidate.id, "parent": parent.id, "epoch": self.epoch,
+                    "steps": added, **found}
+            with self._state_lock:
+                self._trial_audit_verdicts[candidate.id] = held
+                self._journal("trial_audit", **held)
+            self._progress("trial_audit", candidate=candidate.id, parent=parent.id,
+                           verdict=held["verdict"])
+        return list(held.get("reasons") or ()) if held.get("verdict") == "refused" else candidate
 
-        Does NOT record a ``Rejection`` -- the existing code at ``outerloop.py``
-        does that for a ``list[str]`` return.
-        """
+    def _trial_audit_call(self, prompt: str, **fields: Any) -> str:
+        """One model call of the post-trial audit: the judge's client (`_judge_client`:
+        the optimizer's route, no tools), recorded in the optimizer trace (kind
+        ``trial_audit``). Raises what the client raises, and `LoopError` with no model."""
         from refactory_dsh.optim import trial_audit
 
-        # 1. Guard: only structural proposals
-        structure_mode = getattr(self, "structure_step", None)
-        if not structure_mode:
-            return candidate
-        # 2. Guard: resume idempotency
-        if candidate.id in self._trial_audit_verdicts:
-            held = self._trial_audit_verdicts[candidate.id]
-            if held.get("verdict") == "refused":
-                reasons = held.get("reasons") or []
-                return reasons if reasons else candidate
-            return candidate
-        # 3. Guard: trial run must have passed
-        held = self._smoke_verdicts.get(candidate.id)
-        if held is None or held.get("outcome") != "passed":
-            return candidate
-        # 4. Reconstruct trial run workdir
-        number = self._smoke_runs.get(candidate.id, 0)
-        workdir = self.root / "runs" / candidate.id / "occasions" / f"smoke_{number}"
-        if not workdir.is_dir():
-            return candidate
-        # 5. Identify added steps
-        added_ids = trial_audit.added_step_ids(candidate.own_edits())
-        if not added_ids:
-            return candidate
-        # Find pass directories and load exchanges
-        from refactory_dsh.nn.graph import Graph
+        client = self._judge_client()
+        if client is None:
+            raise LoopError("this run has no model to audit an added step with (the audit "
+                            "uses the optimizer's model route)")
+        import inspect
+        options: dict[str, Any] = {}
         try:
-            graph = Graph.from_state(candidate.state)
-        except Exception:
-            return candidate
-        pass_dirs: list[Path] = []
-        for data_id, data_node in graph.nodes.items():
-            if data_node.kind != "data":
-                continue
-            passes_path = workdir / "passes" / data_id
-            if passes_path.is_dir():
-                for item_dir in sorted(passes_path.iterdir()):
-                    if item_dir.is_dir():
-                        pass_dirs.append(item_dir)
-        if not pass_dirs:
-            return candidate
-        # Read exchanges from sidecars
-        from refactory_dsh.items import EXCHANGES_SIDECAR
-        exchanges: list[dict[str, Any]] = []
-        for pdir in pass_dirs:
-            sidecar = pdir / EXCHANGES_SIDECAR
-            if sidecar.is_file():
-                try:
-                    data = json.loads(sidecar.read_text())
-                    if isinstance(data, list):
-                        exchanges.extend(data)
-                except (OSError, json.JSONDecodeError, UnicodeDecodeError):
-                    pass
-        # Build item records from step visits in the sidecar.
-        item_records: list[dict[str, Any]] = []
-        for pdir in pass_dirs:
-            item_id = pdir.name
-            sidecar = pdir / EXCHANGES_SIDECAR
-            steps: list[dict[str, Any]] = []
-            if sidecar.is_file():
-                try:
-                    data = json.loads(sidecar.read_text())
-                    if isinstance(data, list):
-                        steps = [e for e in data if e.get("kind") in ("op", "gate")]
-                except (OSError, json.JSONDecodeError, UnicodeDecodeError):
-                    pass
-            item_records.append({"id": item_id, "steps": steps})
-
-        all_reasons: list[str] = []
-        all_notes: list[str] = []
-
-        # Get the snapshot collector stored by Run.attempt after the smoke run
-        snapshot_collector = getattr(self, "_last_snapshot_collector", None)
-
-        # 6. Run pre-checks for each added step
-        import tempfile
-        tmpdir = Path(tempfile.mkdtemp(
-            prefix="trial_audit_",
-            dir=str(Path(os.environ.get("TMPDIR", tempfile.gettempdir()))),
-        ))
+            if "workdir" in inspect.signature(client.complete).parameters:
+                options["workdir"] = self.root / "proposer"
+        except (TypeError, ValueError):
+            pass
+        call = {"kind": "trial_audit", "epoch": self.epoch, "generation": self.generation,
+                **fields, "system": trial_audit.SYSTEM, "prompt": prompt}
         try:
-            for step_id in added_ids:
-                node = graph.nodes.get(step_id)
-                if node is None:
-                    continue
-
-                # Use snapshot pass dirs if collector captured them
-                audit_pass_dirs = pass_dirs
-                if snapshot_collector is not None:
-                    audit_pass_dirs = snapshot_collector.snapshot_pass_dirs(
-                        step_id, pass_dirs, tmpdir)
-
-                # Pre-check: output missing or empty
-                if node.writes:
-                    reasons = trial_audit.check_output_missing_or_empty(
-                        step_id, node.writes, audit_pass_dirs)
-                    all_reasons.extend(reasons)
-
-                # Pre-check: template slots in rendered prompt
-                reasons = trial_audit.check_template_slots(step_id, exchanges)
-                all_reasons.extend(reasons)
-
-                # Pre-check: not exercised
-                trigger_flag = trial_audit.trigger_unreachable(step_id, graph)
-                reasons, notes = trial_audit.check_not_exercised(
-                    step_id, item_records, trigger_cannot_occur=trigger_flag)
-                all_reasons.extend(reasons)
-                all_notes.extend(notes)
-
-            # 7. If any pre-check refuses, return
-            if all_reasons:
-                verdict_record = {
-                    "verdict": "refused", "reasons": all_reasons,
-                    "notes": all_notes, "source": "precheck",
-                }
-                with self._state_lock:
-                    self._trial_audit_verdicts[candidate.id] = verdict_record
-                    self._journal("trial_audit", id=candidate.id, parent=parent.id,
-                                  epoch=self.epoch, **verdict_record)
-                self._progress("trial_audit", candidate=candidate.id,
-                               parent=parent.id, verdict="refused")
-                return all_reasons
-
-            # 8. Code re-run verification for code steps
-            for step_id in added_ids:
-                node = graph.nodes.get(step_id)
-                if node is None:
-                    continue
-
-                audit_pass_dirs = pass_dirs
-                if snapshot_collector is not None:
-                    audit_pass_dirs = snapshot_collector.snapshot_pass_dirs(
-                        step_id, pass_dirs, tmpdir)
-
-                try:
-                    reasons, notes = trial_audit.rerun_code_step(
-                        step_id, node, audit_pass_dirs, candidate.state)
-                except Exception:
-                    reasons, notes = [], [f"code re-run skipped for step {step_id!r}: "
-                                          "unexpected error"]
-                all_reasons.extend(reasons)
-                all_notes.extend(notes)
-
-            if all_reasons:
-                verdict_record = {
-                    "verdict": "refused", "reasons": all_reasons,
-                    "notes": all_notes, "source": "code_rerun",
-                }
-                with self._state_lock:
-                    self._trial_audit_verdicts[candidate.id] = verdict_record
-                    self._journal("trial_audit", id=candidate.id, parent=parent.id,
-                                  epoch=self.epoch, **verdict_record)
-                self._progress("trial_audit", candidate=candidate.id,
-                               parent=parent.id, verdict="refused")
-                return all_reasons
-
-            # 9. Model audit
-            for step_id in added_ids:
-                node = graph.nodes.get(step_id)
-                if node is None:
-                    continue
-
-                # Skip not-exercised steps for model audit
-                if any("not_exercised" in n for n in all_notes if step_id in n):
-                    continue
-
-                audit_pass_dirs = pass_dirs
-                if snapshot_collector is not None:
-                    audit_pass_dirs = snapshot_collector.snapshot_pass_dirs(
-                        step_id, pass_dirs, tmpdir)
-
-                # Identify the receiving step (the step after the added one)
-                out = graph.out_edges(step_id)
-                receiving_id = out[0].target if out else None
-
-                snapshots = trial_audit.collect_snapshots(
-                    step_id, node.reads, node.writes, audit_pass_dirs, exchanges,
-                    receiving_step_id=receiving_id)
-
-                step_def = {
-                    "id": step_id,
-                    "kind": node.kind,
-                    "reads": list(node.reads),
-                    "writes": list(node.writes),
-                }
-                if hasattr(node, "prompt_template"):
-                    step_def["prompt_template"] = str(node.prompt_template or "")
-                if hasattr(node, "code") and node.code:
-                    step_def["code"] = str(node.code)
-
-                prompt = trial_audit.audit_prompt(step_def, snapshots)
-                # evidence_text is only the evidence section — not the template
-                # instructions — so a model citing boilerplate text from the
-                # instructions cannot satisfy _has_valid_citation.
-                evidence_text = trial_audit.evidence_section(step_def, snapshots)
-
-                try:
-                    found = self._judge("trial_audit", prompt,
-                                        candidate=candidate.id, parent=parent.id,
-                                        step=step_id)
-                except Exception:
-                    # Judge unavailable: pass with note
-                    all_notes.append(
-                        f"model audit skipped for step {step_id!r}: judge unavailable")
-                    continue
-
-                reply = str(found.get("reason") or found.get("verdict") or "")
-                if found.get("error"):
-                    all_notes.append(
-                        f"model audit error for step {step_id!r}: {found['error']}")
-                    continue
-
-                verdict, reason = trial_audit.audit_verdict(reply, evidence_text)
-                if verdict == "refused" and reason:
-                    refused_reason = (
-                        f"{trial_audit.TRIAL_VERDICT_CODE}: the added step "
-                        f"{step_id!r} {reason}"
-                    )
-                    verdict_record = {
-                        "verdict": "refused", "reasons": [refused_reason],
-                        "notes": all_notes, "source": "model_audit",
-                        "step": step_id,
-                    }
-                    with self._state_lock:
-                        self._trial_audit_verdicts[candidate.id] = verdict_record
-                        self._journal("trial_audit", id=candidate.id,
-                                      parent=parent.id, epoch=self.epoch,
-                                      **verdict_record)
-                    self._progress("trial_audit", candidate=candidate.id,
-                                   parent=parent.id, verdict="refused")
-                    return [refused_reason]
-                elif verdict == "inconclusive":
-                    all_notes.append(
-                        f"model audit inconclusive for step {step_id!r}: "
-                        "verdict lacked valid citation, treated as passed")
-
-            # 10. All passed
-            verdict_record = {
-                "verdict": "passed", "reasons": [], "notes": all_notes,
-            }
-            with self._state_lock:
-                self._trial_audit_verdicts[candidate.id] = verdict_record
-                self._journal("trial_audit", id=candidate.id, parent=parent.id,
-                              epoch=self.epoch, **verdict_record)
-            self._progress("trial_audit", candidate=candidate.id,
-                           parent=parent.id, verdict="passed")
-            return candidate
-        finally:
-            import shutil as _shutil
-            _shutil.rmtree(tmpdir, ignore_errors=True)
+            reply = str(client.complete(prompt, system=trial_audit.SYSTEM, **options))
+        except Exception as exc:
+            self.optimizer.record_call(**call, reply=None, error=f"{type(exc).__name__}: {exc}")
+            raise
+        self.optimizer.record_call(**call, reply=reply, error=None)
+        return reply
 
     def _trial_audit_report(self) -> dict[str, Any]:
-        """The report's ``trial_audit``: verdicts for audited candidates."""
-        verdicts = self._trial_audit_verdicts
-        passed = sum(1 for v in verdicts.values() if v.get("verdict") == "passed")
-        refused = sum(1 for v in verdicts.values() if v.get("verdict") == "refused")
-        candidates_list = [
-            {"id": cid, "verdict": v.get("verdict"), "reasons": v.get("reasons"),
-             "notes": v.get("notes")}
-            for cid, v in verdicts.items()
-        ]
+        """The report's ``trial_audit``: each audited candidate's verdict, with how many
+        got each."""
+        held = list(self._trial_audit_verdicts.values())
         return {
-            "audited": len(verdicts),
-            "verdicts": {"passed": passed, "refused": refused},
-            "candidates": candidates_list,
+            "audited": len(held),
+            "verdicts": {name: sum(1 for v in held if v.get("verdict") == name)
+                         for name in ("passed", "refused", "inconclusive", "error")},
+            "candidates": [{key: v.get(key) for key in
+                            ("id", "steps", "verdict", "reasons", "notes", "errors")}
+                           for v in held],
         }
 
     def _smoke_check_batch(
