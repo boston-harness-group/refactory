@@ -2414,7 +2414,12 @@ generic callables in `refactory_dsh.snippet` and one macro close that gap:
   and branch id.
 
 A reloop delivers the gate's reason to the step it sends control back to, as feedback.
-This is the existing `with_feedback` path, on both runtimes. The gate's `max_iterations`
+This is the existing `with_feedback` path, on both runtimes. Where that is another step than
+the one the gate judged (a step put in front of it since, or an earlier step the loop
+goes back to), the judged step takes the reason too (`loops.judged_step`). A route delivers its reason
+the same way to the step its way chose: the first agent that way leads to
+(`loops.reason_receivers`, which the lowering hands to the spine as the gate's
+`reason_to`). That step runs for the first time, so it is shown no "previous output". The gate's `max_iterations`
 bounds how often a reloop can happen (V10). A gate asked to reloop once more than that
 does what its `on_exhausted` says, the same on both runtimes (`Graph.on_exhausted`, which
 the lowering hands to the spine):
@@ -2623,7 +2628,16 @@ through the run's evaluator (the walker, or the spine through the lowering). An 
 fails with an error (`optim.base.pipeline_item_errors`: `<node>: <Kind>: <message>` on
 both runtimes), or a run that fails before any item, refuses the candidate `E-smoke`,
 naming the error, the step and the item; it is a mechanics refusal, so the slim repair call
-below may fix it, and the fix is smoked again. An item a step stopped at its own declared
+below may fix it, and the fix is smoked again. On a structure step's trial the run is also held to what the proposal
+introduced, and to nothing else (`items.STRICT_SLOTS`): a `{{slot}}` the proposal put into a
+step's prompt and the run leaves unfilled fails the item at that step, naming the slot and
+the step that declares the fact (a slot the parent's prompt already had, and any slot on
+any other run, stays a run warning; a slot inside an `{% if %}` that is not met is not
+unfilled); a code step the proposal added or changed that declares a fact and does not
+return it fails (`snippet.checked_result`; any other code step, and any other run, leaves
+the fact unset); and a judge whose answer names none of its gate's verdicts, also when
+asked again, fails a gate the proposal added (`items.strict_gate`; any other gate takes its
+declared way on). An item a step stopped at its own declared
 `timeout_s` is a miss, not an error: it does not refuse the candidate (its train score
 counts it). An interrupted run, a harness timeout or
 incident, and a spent budget are inconclusive and pass; with no evaluation left
@@ -2773,9 +2787,15 @@ for. The proposer writes what kind of step (`agent`, `code`, or `op` with a `cal
 **Wiring.** Facts reach a model step as `{{slots}}` in its own prompt knob, files through
 a `collect` step in front of it (so a missing or binary file is said, not a crash); a
 code step gets both in `inp`. An agent's reply that is also its fact is handed over once,
-as the fact. A new step's output (a file `<id>.txt` and a fact `<id>`) goes into the
+as the fact. A new step that declares the files it writes and no fact makes no fact: the
+step that receives its work reads each file and its prompt names it in one generated
+line ("Read the file `<file>`, written by the step `<id>`."). Otherwise a new step's
+output (a file `<id>.txt` and a fact `<id>`) goes into the
 prompt knob of the next model step downstream -- an agent whose task prompt is a knob of
 its own, or an op that fills facts into exactly one text knob -- or where `"to"` says; with neither, the candidate says nothing reads it yet.
+A `parallelize` copy that makes no fact hands on its reply's file: the step after the
+join reads it. A `rewire` that states what an earlier edit of the same proposal already
+wired stands.
 Every text an operator creates goes into a knob of its own (`<id>__task`, `<id>__code`);
 every text has a default (the neighbour's, or a neutral line), so a strategy with no model
 can apply any operator; ids, files and facts are generated, and the same operator on the

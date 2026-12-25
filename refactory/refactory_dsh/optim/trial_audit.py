@@ -10,7 +10,8 @@ passed (`Loop._trial_audit`), from what the runtime itself recorded:
   (`items.missing_steps`, written by both runtimes);
 - a declared output it left is absent or empty (``E-trial-audit``), read from the
   snapshot of the step's own visit (`items.STEP_SNAPSHOTS`), never from the item's
-  directory afterwards, where a later step may have rewritten the file;
+  directory afterwards, where a later step may have rewritten the file; a map's elements
+  step is held to one file per element the item's list had (`operators.elements_written`);
 - an added code step is run again on the inputs its visit found (`checks.code_dry_run`):
   a failure refuses (``E-trial-audit``), a different result is a note;
 - one model call per step judges whether the step did what its definition says
@@ -281,6 +282,7 @@ def audit(state: Mapping[str, Any], steps: Sequence[str], run_dir: Path,
     from refactory_dsh.budgets import BudgetExhausted
     from refactory_dsh.items import missing_steps
     from refactory_dsh.nn.graph import Graph
+    from refactory_dsh.nn.operators import MAP_CALL, elements_written
     from refactory_dsh.optim.checks import _recorded_dirs, code_dry_run, recorded_inputs
 
     graph = Graph.from_state(dict(state.get("graph") or {}))
@@ -327,7 +329,10 @@ def audit(state: Mapping[str, Any], steps: Sequence[str], run_dir: Path,
             continue
         exercised[step] = kept
         for folder, found in kept:
-            reasons += output_refusals(step, node.writes, found / "after", _item(folder))
+            # A map's elements step leaves one file per element the item's list had.
+            expected = (elements_written(node, _facts(found, "after"))
+                        if node.kind == "op" and node.call == MAP_CALL else node.writes)
+            reasons += output_refusals(step, expected, found / "after", _item(folder))
         if snippet.is_code_node(node):
             before = {found / "before": (folder, found) for folder, found in kept}
             again: dict[Path, Any] = {}

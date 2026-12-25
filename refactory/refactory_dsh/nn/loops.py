@@ -208,3 +208,85 @@ def cycle_nodes(graph: Graph, target: str, gate: str) -> set[str]:
 
     after, before = reach(target, forward), reach(gate, backward)
     return {node for node in after if node != gate and (node == target or node in before)}
+
+
+#: The verdicts whose reason is no word to the step they lead to: ``proceed`` passes the
+#: work on as it is, ``reloop`` hands its reason to the step it goes back to (the runtime's
+#: retry), ``halt`` ends the run or the item.
+_PLAIN_VERDICTS = ("proceed", "reloop", "halt")
+
+
+def judged_step(graph: Graph, gate_id: str, back_to: str,
+                retries: set[tuple[str, str, str]]) -> str | None:
+    """The step gate ``gate_id`` judges, when its reloop goes back to another step
+    (``back_to``): the last agent before the gate, behind its judge (the agent whose
+    answer a verdict gate reads, `lowering.judge_verdict`) and the ops between them.
+    None when ``back_to`` is that step, or the way back from the gate meets a gate, a
+    fork, a join or ``back_to`` first."""
+    from refactory_dsh.lowering import judge_verdict
+
+    current, seen = gate_id, {gate_id}
+    while True:
+        back = [edge.source for edge in graph.in_edges(current)
+                if (edge.source, edge.target, edge.condition or "") not in retries]
+        if len(back) != 1 or back[0] in seen or back[0] not in graph.nodes:
+            return None
+        current = back[0]
+        seen.add(current)
+        node = graph.nodes[current]
+        if node.kind == "agent":
+            if (judge_verdict(graph, current) or {}).get("gate") == gate_id:
+                continue
+            return None if current == back_to else current
+        if node.kind != "op" or current == back_to:
+            return None
+
+
+def reason_receivers(graph: Graph, gate_id: str,
+                     retries: set[tuple[str, str, str]] | None = None) -> dict[str, str]:
+    """Where a gate's reason goes besides a reloop's own target, by lower-cased label.
+    For each way of gate ``gate_id`` (an out-edge whose condition is a label of its own,
+    not ``proceed``, ``reloop`` or ``halt``, and no retry), the step it chose -- the first
+    agent the way leads to, through the ops in front of it (its collect step). For a
+    reloop that goes back to another step than the one the gate judged, that step
+    (`judged_step`). The runtime hands that step
+    the verdict's reason as it hands a reloop's to the step it goes back to (the walker's
+    `RunRecord.gate`, the spine's ``Spine.verdict`` from the lowered ``reason_to``).
+
+    Only a gate judged by a code or model judge that gives a reason (`snippet.gate`,
+    `snippet.verdict`) has any; a way that reaches no agent before a gate, fork, join or
+    the end has none (only an agent's prompt takes a reason). ``retries`` is
+    `loop_edges` of the graph, when the caller has it."""
+    from refactory_dsh import snippet
+
+    gate = graph.nodes.get(gate_id)
+    if gate is None or gate.kind != "gate" or gate.evaluator not in (snippet.GATE, snippet.VERDICT):
+        return {}
+    if retries is None:
+        retries = loop_edges(graph)
+    found: dict[str, str] = {}
+    for edge in graph.out_edges(gate_id):
+        label = (edge.condition or "").lower()
+        if label and (gate_id, edge.target, edge.condition or "") in retries:
+            # A reloop's reason goes to the step it goes back to, and to the step the
+            # gate judged when that is another one: a step put in front of it since (or
+            # that step's collect step) took the reloop edge, or the loop goes back to
+            # an earlier step.
+            judged = judged_step(graph, gate_id, edge.target, retries)
+            if judged is not None:
+                found[label] = judged
+            continue
+        if not label or label in _PLAIN_VERDICTS:
+            continue
+        current, seen = edge.target, set()
+        while current in graph.nodes and current not in seen:
+            seen.add(current)
+            node = graph.nodes[current]
+            if node.kind == "agent":
+                found[label] = current
+                break
+            onward = graph.out_edges(current)
+            if node.kind != "op" or len(onward) != 1 or onward[0].condition:
+                break
+            current = onward[0].target
+    return found

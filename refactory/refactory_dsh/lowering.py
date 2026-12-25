@@ -388,6 +388,13 @@ def to_workflow(state: dict[str, Any], *, name: str = "", description: str = "")
             _exhausted = graph.on_exhausted(node.id)
             if _exhausted != "halt":
                 gate["on_exhausted"] = _exhausted
+            # The step each route way chose, which takes the verdict's reason, as the
+            # walker resolves it (`loops.reason_receivers`). Left out when there is none.
+            from refactory_dsh.nn.loops import reason_receivers
+
+            _chosen = reason_receivers(graph, node.id)
+            if _chosen:
+                gate["reason_to"] = _chosen
             # The author's note is the gate's question: for a `user` gate it is what
             # the person is shown, and an empty prompt would ask them to choose
             # between labels with no statement of what they are choosing about.

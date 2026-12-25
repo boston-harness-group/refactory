@@ -1446,11 +1446,25 @@ class _EvaluateMixin:
 
         watched = ([step for step, _kind in added_steps(parent.state, candidate.state)]
                    if getattr(self, "structure_step", None) else ())
+        if getattr(self, "structure_step", None):
+            # And it holds the proposal to what it introduced, on both runtimes: a slot it
+            # put into a prompt is filled, a code step it added or changed returns the
+            # facts it declares, a gate it added gets a verdict (`items.STRICT_SLOTS`).
+            from refactory_dsh.items import hold_trial
+            from refactory_dsh.optim.feedback import trial_holds
+
+            hold_trial(workdir, trial_holds(parent.state, candidate.state))
         with watching_steps(workdir, watched):
             result, measurements = self._measure(
                 candidate, workdir, task_module.TRAIN, seed=seed, items=items, repeats=1,
                 traces=False, **measure_kw)
         outcome, errors = self._smoke_outcome(result, measurements)
+        if outcome == "failed" and not errors:
+            # The run ended before it gathered its items' records (the spine, every item
+            # failed): the steps' own errors say what failed and where.
+            from refactory_dsh import step_errors
+
+            errors = step_errors.failures(workdir)
         rolled = ((len(result.item_records or ()) or 1)
                   if measurements.get("count") and not measurements.get("cached_from") else 0)
         record = {"id": candidate.id, "parent": parent.id, "epoch": self.epoch,

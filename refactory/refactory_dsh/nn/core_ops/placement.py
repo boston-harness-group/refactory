@@ -214,9 +214,11 @@ def _reslotted(state: Mapping[str, Any], node: Node, fact: str, section: str) ->
 
 
 def _place_all(build: _Steps, facts: Sequence[str], *, after: str, to: str | None = None,
-               guarded: bool = False, files: Sequence[str] = ()) -> None:
+               guarded: bool = False, files: Sequence[str] = (),
+               writer: Sequence[str] | None = None) -> None:
     """`_place` each fact, readers from the first model step after ``after`` on. A 'to'
-    whose reader never runs after ``after`` is refused: the output would never reach it."""
+    whose reader never runs after ``after`` is refused: the output would never reach it.
+    ``files`` and ``writer`` are `_wire_files`'s."""
     if to is not None and facts:
         graph = build.graph
         owners = [to] if to in graph.nodes else [
@@ -235,7 +237,7 @@ def _place_all(build: _Steps, facts: Sequence[str], *, after: str, to: str | Non
         build.add(_place(build.state, fact, readers=readers, to=to, guarded=guarded))
     # Wire each extra file the new step writes into the downstream step's reads.
     if files:
-        _wire_files(build, list(files), after=after, to=to)
+        _wire_files(build, list(files), after=after, to=to, writer=writer)
 
 
 def _new_facts(nodes: Sequence[dict[str, Any]]) -> list[str]:
@@ -244,13 +246,17 @@ def _new_facts(nodes: Sequence[dict[str, Any]]) -> list[str]:
 
 
 def _wire_files(build: _Steps, files: list[str], *, after: str,
-                to: str | None = None, inclusive: bool = False) -> None:
+                to: str | None = None, inclusive: bool = False,
+                writer: Sequence[str] | None = None, optional: bool = False) -> None:
     """Add each of ``files`` (a new step's extra files) to the ``reads`` of the step that
     receives the new step's output: ``to`` (a step, or the step whose prompt knob it
     names), else the first model step after ``after`` (``after`` itself with
     ``inclusive``: the step a route's way leads to). A file a later step already reads,
     or the Task scores, has its reader. Refused when a file is left with none: the step
-    told to open it could not."""
+    told to open it could not (with ``optional``, a copy's reply, it is left as it is:
+    a copy of a pass's last step has no step after it). With ``writer`` (the new steps whose only outputs are
+    their files, `_file_writer`; several for a route's ways), the receiver's prompt also
+    gets one line per file, naming it and the step that wrote it (`_file_line`)."""
     from refactory_dsh.task import graded_files
 
     graph = build.graph
@@ -274,6 +280,8 @@ def _wire_files(build: _Steps, files: list[str], *, after: str,
             target_id = owners[0]
     if target_id is None and readers:
         target_id = readers[0]
+    if target_id is None and optional:
+        return
     if target_id is None:
         named = ", ".join(repr(f) for f in files)
         raise _Refused(
@@ -287,6 +295,54 @@ def _wire_files(build: _Steps, files: list[str], *, after: str,
     new_state = node.to_state()
     new_state["reads"] = current_reads + [f for f in files if f not in current_reads]
     build.add(_respec(build.state, target_id, new_state))
+    if writer:
+        for name in files:
+            build.add(_file_line(build.state, target_id, name, writer))
+
+
+def _file_writer(nodes: Sequence[dict[str, Any]]) -> list[str]:
+    """The new step's id when its only outputs are files (it makes no fact, so no
+    ``{{slot}}`` carries its work on): the step `_wire_files` names to its receiver."""
+    if not nodes or nodes[-1].get("produces") or not nodes[-1].get("writes"):
+        return []
+    return [str(nodes[-1]["id"])]
+
+
+def _file_line(state: Mapping[str, Any], reader: str, name: str,
+               writer: Sequence[str]) -> list[dict]:
+    """The steps that end ``reader``'s prompt with one line naming the file ``name`` and
+    the step ``writer`` that wrote it (one of a route's ways, when several): in its prompt knob when it has one of its own (an
+    agent's, or the one text knob an op fills facts into), else in the agent's prompt in
+    place (`_reslotted`'s way). Nothing when the prompt already says the line, or the
+    step has no one prompt to put it in (its ``reads`` entry stands)."""
+    graph = _edits()._graph(state)
+    node = graph.nodes.get(reader)
+    if node is None:
+        return []
+    steps = ", ".join(f"`{step}`" for step in writer)
+    line = (f"Read the file `{name}`, written by "
+            + ("the step " if len(writer) == 1 else "one of the steps ") + f"{steps}.")
+    knob: str | None = None
+    if node.kind == "agent":
+        knob = _task_knob(node)
+        if knob is not None and len(graph.knob_consumers().get(knob, ())) > 1:
+            knob = None
+    else:
+        filled = _filled_text_knobs(node, state, graph)
+        knob = filled[0] if len(filled) == 1 else None
+    if knob is not None:
+        current = str(((state.get("knobs") or {}).get(knob) or {}).get("value") or "")
+        if line in current:
+            return []
+        return [{"op": "set_knob", "name": knob, "value": f"{current.rstrip()}\n\n{line}".lstrip()}]
+    if node.kind != "agent":
+        return []
+    text = str(node.prompt_template or "")
+    if line in text:
+        return []
+    new_state = node.to_state()
+    new_state["prompt_template"] = f"{text.rstrip()}\n\n{line}".lstrip()
+    return _respec(state, node.id, new_state)
 
 
 def _new_files(nodes: Sequence[dict[str, Any]]) -> list[str]:
@@ -296,12 +352,16 @@ def _new_files(nodes: Sequence[dict[str, Any]]) -> list[str]:
     and (2) the step's standard first output file ``<id>.txt`` (already carried through
     the step's fact or its edge).  Only additional files like ``audit_report.md`` need
     explicit wiring."""
+    from refactory_dsh import snippet
+
     if not nodes:
         return []
     step = nodes[-1]
     writes = list(step.get("writes") or ())
     facts = set(step.get("produces") or ())
     step_id = str(step.get("id") or "")
-    standard = {f"{step_id}.txt"} if step_id else set()
+    # A code step that makes no fact hands on every file it writes, its ``<id>.txt`` too.
+    code_only = not facts and step.get("call") == snippet.RUN
+    standard = {f"{step_id}.txt"} if step_id and not code_only else set()
     return [f for f in writes
             if f not in standard and f.rsplit(".", 1)[0] not in facts]

@@ -1028,6 +1028,95 @@ def watching_steps(run_dir: Path, steps: Iterable[str]) -> Iterator[None]:
         _WATCHED.pop(key, None)
 
 
+#: A structure step's trial run names here, in its run directory, what its proposal
+#: introduced, which the run holds it to (`hold_trial`, written from
+#: `optim.feedback.trial_holds`), on both runtimes: ``slots`` (by agent step, the prompt
+#: slots the proposal put there: one left unfilled fails the item at that step,
+#: `unfilled_slots_refusal`), ``fillers`` (the step that declares each fact), ``code``
+#: (the code steps it added or changed: a declared fact one does not return fails it,
+#: `strict_code`) and ``gates`` (the gates it added: a judge that names no verdict fails
+#: one, `strict_gate`). A file, since the spine's steps run in processes of their own.
+#: Any other run has none: an unfilled slot stays a warning, a fact not returned is left
+#: unset, and a gate takes its declared way on.
+STRICT_SLOTS = ".refactory/strict_slots.json"
+
+
+def unfilled_slots(template: str, values: Mapping[str, Any],
+                   refilled: Iterable[str] = ()) -> list[str]:
+    """The slots of ``template`` that ``values`` (the knobs and facts a step is filled
+    with) and ``refilled`` (its feedback keys) leave unfilled, as the renderer itself
+    fills it (`executor.context.unfilled`: a slot inside a condition that is not met is
+    none), outside the steering block (the brief is folded in verbatim, so a ``{{word}}``
+    there is no slot). The one scan of both runtimes."""
+    from refactory_dsh.nn.executor.context import unfilled
+    from refactory_dsh.steering import STEERING_END, STEERING_START
+
+    start = template.find(STEERING_START)
+    end = template.find(STEERING_END, start) if start >= 0 else -1
+    if start >= 0 and end >= start:
+        template = template[:start] + template[end + len(STEERING_END):]
+    done = set(refilled or ())
+    return [key for key in unfilled(template, values) if key not in done]
+
+
+def hold_trial(run_dir: Path, holds: Mapping[str, Any]) -> None:
+    """Hold the run in ``run_dir`` to what its proposal introduced (`STRICT_SLOTS`);
+    nothing is written when that is nothing."""
+    if not any(holds.get(name) for name in ("slots", "code", "gates")):
+        return
+    path = Path(run_dir) / STRICT_SLOTS
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(dict(holds)))
+
+
+def _held(workdir: Path | None) -> dict[str, Any]:
+    """What the run ``workdir`` belongs to is held to (`hold_trial`); nothing for a run
+    that is no structure step's trial."""
+    if workdir is None:
+        return {}
+    try:
+        found = json.loads((Path(run_roots(workdir)[0]) / STRICT_SLOTS).read_text())
+    except (OSError, ValueError):
+        return {}
+    return found if isinstance(found, dict) else {}
+
+
+def strict_gate(workdir: Path, gate: str) -> bool:
+    """Whether the run holds ``gate`` to a verdict its judge names: a structure step's
+    trial, for a gate the proposal added (`hold_trial`). There a judge's answer that
+    names none, also when asked again, fails the gate; any other run, and any other
+    gate, takes the gate's declared way on (`node_retry.settle_verdict`)."""
+    return gate in (_held(workdir).get("gates") or ())
+
+
+def strict_code(workdir: Path, step: str) -> bool:
+    """Whether the run holds code step ``step`` to returning every fact it declares: a
+    structure step's trial, for a code step the proposal added or changed (`hold_trial`,
+    `snippet.checked_result`). Any other run, and any other step, leaves a declared fact
+    that is not returned unset, as it always did."""
+    return step in (_held(workdir).get("code") or ())
+
+
+def unfilled_slots_refusal(workdir: Path, step: str, slots: Iterable[str]) -> str | None:
+    """Why ``step`` cannot run with ``slots`` of its prompt unfilled, when the run
+    ``workdir`` belongs to refuses that (`hold_trial`): each unfilled slot the proposal
+    put into that step's prompt, by name, and the step that declares the fact when one
+    does. None for any other run or step, and when every unfilled slot was in the
+    prompt before the proposal (those stay a run warning)."""
+    held = _held(workdir)
+    new = set((held.get("slots") or {}).get(step) or ())
+    slots = [slot for slot in dict.fromkeys(slots) if slot in new]
+    if not slots:
+        return None
+    fillers = held.get("fillers") or {}
+    said = "; ".join(
+        f"{{{{{slot}}}}}" + (f" (the step {fillers[slot]!r} declares the fact {slot!r} and "
+                             "had not set it)" if fillers.get(slot) else
+                             " (no step declares a fact of that name)")
+        for slot in slots)
+    return f"unfilled slot the proposal put into the prompt of the step {step!r}: {said}"
+
+
 def snapshot_step(workdir: Path, step: str, names: Iterable[str], side: str,
                   facts: Mapping[str, Any] | None = None) -> None:
     """Copy the files and directories ``names`` of ``workdir`` into ``step``'s

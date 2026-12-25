@@ -60,7 +60,9 @@ def _graph(state: dict) -> Graph:
 class _Script:
     """Answers per node; a list is answered in turn, starting over after the last, counted
     per (node, prompt) -- a step run again on the same inputs sees the same prompt, so each
-    item keeps its own count however items interleave. Logs (node, prompt) for every call."""
+    item keeps its own count however items interleave; a prompt that ends with one seen
+    before (the same prompt under a reloop's feedback) counts with it. Logs (node, prompt)
+    for every call."""
 
     def __init__(self, answers: dict[str, Any], log: list | None = None, node: str = "",
                  turns: dict | None = None):
@@ -90,8 +92,10 @@ class _Script:
         self.log.append((self.node, prompt))
         answer = self.answers.get(self.node, "<answer>B</answer>")
         if isinstance(answer, list):
-            turn = self.turns.get((self.node, prompt), 0)
-            self.turns[(self.node, prompt)] = turn + 1
+            key = next(((node, seen) for node, seen in self.turns
+                        if node == self.node and prompt.endswith(seen)), (self.node, prompt))
+            turn = self.turns.get(key, 0)
+            self.turns[key] = turn + 1
             answer = answer[turn % len(answer)]
         return answer
 
@@ -270,6 +274,9 @@ def test_s4_walker_sends_back_to_compare_reruns_the_fork_and_hands_compare_the_r
     _s4_runs_each_step(result.item_records, 2)
     compares = [prompt for node, prompt in log if node == "compare"]
     assert len(compares) == 10 and sum(REASON in p for p in compares) == 5
+    # The step the judge judged is handed the reason too.
+    decides = [prompt for node, prompt in log if node == "decide"]
+    assert len(decides) == 10 and sum(REASON in p for p in decides) == 5
     assert _scores(result.facts["item_scores"]) == sorted(
         (str(r["id"]), 1.0 if str(r["id"]) in LABEL_B else 0.0)
         for r in result.facts["item_scores"])

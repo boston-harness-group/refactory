@@ -10,7 +10,7 @@ from .state import _available, _downstream, _fresh, _outputs, _sole_out
 from .visibility import _not_on_every_path_hint, _readable, _seen
 from .build import _Steps, _add_chain, _add_detached, _copy_spec, _spec, _step_nodes
 from . import placement
-from .placement import _new_facts, _new_files, _place, _place_all, _readers_from
+from .placement import _file_writer, _new_facts, _new_files, _place, _place_all, _readers_from
 from .checks import _head, _plain_step, _upstream
 from .insert import _neighbour_view, _runs_first_on_every_path, _unscored_take_over
 from .loop import _forward_flow, _gate_state, _judge, _judge_spec, _reach
@@ -169,6 +169,8 @@ def _expand_route(edit: dict, state: dict) -> list[dict]:
     new_facts: list[str] = []
     # Each new way's extra files, with where they are wired: after which step, to what.
     way_files: dict[str, tuple[list[str], str, str | None]] = {}
+    # The ways' new steps whose only outputs are files: named to the step that reads them.
+    writers: list[str] = []
     for label, target in routes.items():
         if isinstance(target, str):
             # Into the step's own collect step, when it has one (`_head`).
@@ -203,6 +205,8 @@ def _expand_route(edit: dict, state: dict) -> list[dict]:
                     "condition": label},
                    {"op": "add_edge", "source": nodes[-1]["id"], "target": succ,
                     "condition": None}])
+        if over is None:
+            writers += _file_writer(nodes)
         if over is not None:
             pass  # it writes the taken step's names, which the steps after the rejoin read
         elif spec.get("to") is not None:
@@ -241,7 +245,7 @@ def _expand_route(edit: dict, state: dict) -> list[dict]:
     for files, after, to in way_files.values():
         if files and to is None:
             # The way leads to ``succ``: it is the step the file feeds.
-            placement._wire_files(build, files, after=after, inclusive=True)
+            placement._wire_files(build, files, after=after, inclusive=True, writer=writers)
         elif files:
-            placement._wire_files(build, files, after=after, to=to)
+            placement._wire_files(build, files, after=after, to=to, writer=writers)
     return build.steps

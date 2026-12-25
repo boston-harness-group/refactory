@@ -698,7 +698,7 @@ The workflow IR this package owns and lowers a mode state into.
 | class | `Edge` | `(*, source: str, target: str, condition: refactory_dsh.ir.VerdictType \| str \| None = None) -> None` |
 | class | `FnNode` | `(*, id: str, reads: set[str] = <factory>, writes: set[str] = <factory>, blocking: bool = True, resource_role: Literal['work', 'final_validation'] \| None = None, command: str = '', callable_name: str \| None = None, notes: str = '', command_timeout_s: Annotated[int \| None, Gt(gt=0), Le(le=2147483)] = None, knob_outputs: dict[str, list[str]] \| None = None, knobs: list[str] \| None = None, produces: list[str] \| None = None, falls_back: bool \| None = None) -> None` |
 | class | `ForkNode` | `(*, id: str, reads: set[str] = <factory>, writes: set[str] = <factory>, blocking: bool = True, resource_role: Literal['work', 'final_validation'] \| None = None, targets: list[str], optional_targets: list[str] = <factory>) -> None` |
-| class | `GateNode` | `(*, id: str, reads: set[str] = <factory>, writes: set[str] = <factory>, blocking: bool = True, resource_role: Literal['work', 'final_validation'] \| None = None, evaluator_type: Literal['agent', 'fn', 'user'] = 'agent', evaluator_role: refactory_dsh.ir.AgentRole \| None = None, evaluator_command: str \| None = None, command_timeout_s: Annotated[int \| None, Gt(gt=0), Le(le=2147483)] = None, gate_prompt: str = '', gate_ask: str = '', max_iterations: int \| None = None, on_exhausted: Literal['continue', 'fail_item'] \| None = None) -> None` |
+| class | `GateNode` | `(*, id: str, reads: set[str] = <factory>, writes: set[str] = <factory>, blocking: bool = True, resource_role: Literal['work', 'final_validation'] \| None = None, evaluator_type: Literal['agent', 'fn', 'user'] = 'agent', evaluator_role: refactory_dsh.ir.AgentRole \| None = None, evaluator_command: str \| None = None, command_timeout_s: Annotated[int \| None, Gt(gt=0), Le(le=2147483)] = None, gate_prompt: str = '', gate_ask: str = '', max_iterations: int \| None = None, on_exhausted: Literal['continue', 'fail_item'] \| None = None, reason_to: dict[str, str] \| None = None) -> None` |
 | class | `JoinNode` | `(*, id: str, reads: set[str] = <factory>, writes: set[str] = <factory>, blocking: bool = True, resource_role: Literal['work', 'final_validation'] \| None = None, sources: list[str]) -> None` |
 | class | `Node` | `(*, id: str, reads: set[str] = <factory>, writes: set[str] = <factory>, blocking: bool = True, resource_role: Literal['work', 'final_validation'] \| None = None) -> None` |
 | class | `VerdictType` | `(*values)` |
@@ -965,7 +965,7 @@ Code nodes: an op or a gate whose Python an optimizer writes, run sandboxed.
 | function | `available` | `() -> 'tuple[bool, str]'` |
 | function | `check_claim` | `(code: 'str', inp: 'Any', *, timeout_s: 'float' = 10, hide: 'tuple[str, ...]' = ()) -> 'str'` |
 | function | `check_claim_sealed` | `(code: 'str', inp: 'Any', *, workdir: 'Path', node_id: 'str' = 'check', reads: 'Sequence[str]' = (), timeout_s: 'float' = 300) -> 'str'` |
-| function | `checked_result` | `(node_id: 'str', result: 'Any', writes: 'Any', facts: 'Any') -> 'tuple[dict[str, Any], dict[str, str]]'` |
+| function | `checked_result` | `(node_id: 'str', result: 'Any', writes: 'Any', facts: 'Any', *, every_fact: 'bool' = False) -> 'tuple[dict[str, Any], dict[str, str]]'` |
 | function | `checked_verdict` | `(node_id: 'str', result: 'Any', found: 'dict[str, Any]') -> 'tuple[str, str]'` |
 | function | `execute` | `(code: 'str', inp: 'Any', *, timeout_s: 'float' = 10, hide: 'tuple[str, ...]' = ()) -> 'Any'` |
 | function | `gate` | `(ctx: 'Any') -> 'Any'` |
@@ -1443,6 +1443,7 @@ The per-item half of a data node, from the command line.
 | function | `first_line` | `(text: 'Any') -> 'str'` |
 | function | `gate_visit` | `(node: 'str', verdict: 'Any') -> 'dict[str, Any]'` |
 | function | `harness_incident` | `(record: 'dict[str, Any]') -> 'bool'` |
+| function | `hold_trial` | `(run_dir: 'Path', holds: 'Mapping[str, Any]') -> 'None'` |
 | function | `interrupted_cause` | `(text: 'str \| None') -> 'str \| None'` |
 | function | `interrupted_item` | `(record: 'dict[str, Any]') -> 'str \| None'` |
 | function | `item_duration` | `(pass_dir: 'Path \| None') -> 'float \| None'` |
@@ -1468,6 +1469,10 @@ The per-item half of a data node, from the command line.
 | function | `score_component_tasks` | `(node: "'Node'", pass_dir: "'Path'", item: 'dict[str, Any]') -> 'dict[str, Any]'` |
 | function | `snapshot_step` | `(workdir: 'Path', step: 'str', names: 'Iterable[str]', side: 'str', facts: 'Mapping[str, Any] \| None' = None) -> 'None'` |
 | function | `source_override` | `(workdir: 'Path', node_id: 'str') -> 'dict[str, Any]'` |
+| function | `strict_code` | `(workdir: 'Path', step: 'str') -> 'bool'` |
+| function | `strict_gate` | `(workdir: 'Path', gate: 'str') -> 'bool'` |
+| function | `unfilled_slots` | `(template: 'str', values: 'Mapping[str, Any]', refilled: 'Iterable[str]' = ()) -> 'list[str]'` |
+| function | `unfilled_slots_refusal` | `(workdir: 'Path', step: 'str', slots: 'Iterable[str]') -> 'str \| None'` |
 | function | `update_record_file` | `(path: 'Path', change: 'Callable[[Any], Any]', empty: 'Callable[[], Any]') -> 'Any'` |
 | function | `watching_steps` | `(run_dir: 'Path', steps: 'Iterable[str]') -> 'Iterator[None]'` |
 | function | `write_source` | `(workdir: 'Path', *, source_path: 'str', source_format: 'str' = 'directory', node_id: 'str' = '*') -> 'Path'` |
@@ -1489,6 +1494,7 @@ The per-item half of a data node, from the command line.
 - **`first_line`** — The first line of an error's text: the only one the harness writes itself. Empty
 - **`gate_visit`** — One code-gate visit of an item's pass: the verdict it answered and its reason.
 - **`harness_incident`** — Whether an item record is a harness incident: a harness fault
+- **`hold_trial`** — Hold the run in ``run_dir`` to what its proposal introduced (`STRICT_SLOTS`);
 - **`interrupted_cause`** — Why ``text`` (a failed item's or run's error) is an interruption, or None
 - **`interrupted_item`** — Why an item record's outcome is unknown, or None when it is the item's own result.
 - **`item_duration`** — Seconds from the item's pass starting (`ITEM_STARTED`) to now, its record being
@@ -1513,6 +1519,10 @@ The per-item half of a data node, from the command line.
 - **`score_component_tasks`** — Score one item with each component task from the fused node's provenance.
 - **`snapshot_step`** — Copy the files and directories ``names`` of ``workdir`` into ``step``'s
 - **`source_override`** — What this run says the data node should read, or an empty answer.
+- **`strict_code`** — Whether the run holds code step ``step`` to returning every fact it declares: a
+- **`strict_gate`** — Whether the run holds ``gate`` to a verdict its judge names: a structure step's
+- **`unfilled_slots`** — The slots of ``template`` that ``values`` (the knobs and facts a step is filled
+- **`unfilled_slots_refusal`** — Why ``step`` cannot run with ``slots`` of its prompt unfilled, when the run
 - **`update_record_file`** — Read, change and rewrite the JSON record file ``path`` under an exclusive lock
 - **`watching_steps`** — While the run in ``run_dir`` is walked, keep `STEP_SNAPSHOTS` of ``steps``.
 - **`write_source`** — Point a data node of this run at a source, before the graph starts.

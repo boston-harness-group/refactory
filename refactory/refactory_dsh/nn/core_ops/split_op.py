@@ -10,7 +10,7 @@ from .build import _Steps, _add_chain, _carried_knobs, _copy_spec, _drop_orphans
 from .visibility import _seen
 from .checks import _plain_step
 from . import placement
-from .placement import _new_files
+from .placement import _file_writer, _new_files
 
 
 def is_one_line_split(edit: Mapping[str, Any]) -> bool:
@@ -132,5 +132,6 @@ def _expand_split_line(edit: dict, state: dict) -> list[dict]:
     # A file the first step writes besides its reply is for the second: its reads.
     extra = _new_files(first)
     if extra:
-        placement._wire_files(build, extra, after=str(first[-1]["id"]), to=str(second[-1]["id"]))
+        placement._wire_files(build, extra, after=str(first[-1]["id"]), to=str(second[-1]["id"]),
+                              writer=_file_writer(first))
     return build.steps

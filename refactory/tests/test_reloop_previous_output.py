@@ -128,6 +128,11 @@ def test_the_spine_worker_builds_the_same_prompt_from_the_spine_s_feedback_file(
     (prompts / "solve.md").write_text(first_visit)
     (prompts / "solve.feedback.md").write_text(REASON)
     (workdir / "answer.txt").write_text(FIRST)
+    # The step's first visit left its delivery receipt, as a real run's does: the file is
+    # its own output, not another step's (`agent_delivery.previous_output`).
+    earlier = workdir / agent_delivery.ROOT / "first"
+    earlier.mkdir(parents=True)
+    (earlier / "receipt.json").write_text(json.dumps({"node": "solve", "status": "delivered"}))
     route = ({"worker_backend": "dsh"} if policy == "none"
              else {"worker_backend": "claude_code", "permission_mode": "dontAsk"})
     spec = {"schema_version": 1, "node_id": "solve", "prompt": "fallback", "reads": [],

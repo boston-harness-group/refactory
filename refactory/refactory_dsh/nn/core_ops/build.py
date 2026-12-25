@@ -163,6 +163,23 @@ def _anchor_instructions(anchor: Node, state: Mapping[str, Any]
     return f"## What `{anchor.id}` was asked to do\n{refs}", list(live)
 
 
+def _default_facts(spec: Mapping[str, Any], node_id: str, writes: Sequence[str] | None,
+                   produces: Sequence[str] | None, *, code: bool = False) -> list[str]:
+    """The facts a new step makes: those given (``produces``, a step it takes over) or
+    declared (``spec``); else none when it declares a file to write (its work reaches the
+    next step as that file, `placement._wire_files`), and one named after the step when
+    it declares none. An agent's reply file ``<id>.txt`` alone is no such file (its reply
+    is its fact); a code step's is (``code``): it returns what it declares, and a fact it
+    never declared is one it does not return."""
+    if produces is not None:
+        return list(produces)
+    if spec.get("produces"):
+        return list(spec["produces"])
+    own = [name for name in (writes or spec.get("writes") or ())
+           if code or name != f"{node_id}.txt"]
+    return [] if own else [node_id]
+
+
 def _step_nodes(graph: Graph, state: Mapping[str, Any], spec: dict, node_id: str,
                 seen: Sequence[tuple[str, str]], *, writes: Sequence[str] | None = None,
                 produces: Sequence[str] | None = None, settings_from: Node | None = None,
@@ -172,7 +189,8 @@ def _step_nodes(graph: Graph, state: Mapping[str, Any], spec: dict, node_id: str
     sees (agents only) and the step itself.
 
     ``writes``/``produces`` are its outputs when it takes over another step's; by default
-    one file ``<id>.txt`` and one fact ``<id>``. ``settings_from`` is the agent whose role,
+    one file ``<id>.txt`` and one fact ``<id>``, and no fact when it declares the files it
+    writes and no fact (`_default_facts`). ``settings_from`` is the agent whose role,
     timeout and route a new agent takes, unless the spec names a route of its own; a copy (``spec["_like"]``) of an agent that uses tools
     keeps them, in a fresh workspace of its own. ``verdict`` makes it a judge: its answer
     starts with one of the labels, and it writes its reply only, for the gate to read.
@@ -231,8 +249,7 @@ def _step_nodes(graph: Graph, state: Mapping[str, Any], spec: dict, node_id: str
             "tool_policy": "none",
         }
         if not verdict:
-            node["produces"] = (list(produces) if produces is not None
-                                else list(spec.get("produces") or [node_id]))
+            node["produces"] = _default_facts(spec, node_id, writes, produces)
         if source is not None and source.kind == "agent":
             if source.role:
                 node["role"] = source.role
@@ -272,8 +289,7 @@ def _step_nodes(graph: Graph, state: Mapping[str, Any], spec: dict, node_id: str
         out.append(node)
         return out
     if kind == "code":
-        made = (list(produces) if produces is not None
-                else list(spec.get("produces") or [node_id]))
+        made = _default_facts(spec, node_id, writes, produces, code=True)
         if writes is None:
             writes = spec.get("writes")
         code = spec["text"] or _default_code(made, list(writes or ()))
@@ -299,8 +315,7 @@ def _step_nodes(graph: Graph, state: Mapping[str, Any], spec: dict, node_id: str
             "reads": list(spec.get("reads") or files),
             "inputs": list(spec.get("inputs") or facts)}
     for key, given in (("writes", writes or spec.get("writes") or [f"{node_id}.txt"]),
-                       ("produces", produces if produces is not None
-                        else spec.get("produces") or [node_id]),
+                       ("produces", _default_facts(spec, node_id, writes, produces)),
                        ("required_reads", spec.get("required_reads"))):
         if given:
             node[key] = list(given)

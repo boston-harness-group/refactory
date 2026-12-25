@@ -5,7 +5,7 @@ from typing import Any, Mapping, Sequence
 
 from refactory_dsh.nn.graph import Graph, Node
 
-from ._common import TASK, _IN_PROPOSAL, _Refused, _edits
+from ._common import TASK, _IN_PROPOSAL, _PROPOSAL_PARENT, _Refused, _edits
 from .state import _available, _consumed, _kind_of, _knob_values, _system_of, _task_knob
 from .visibility import _readable, _seen, _strip_unseen, _with_sections
 from .build import _Steps, _renamed, _respec
@@ -80,6 +80,24 @@ _REWIRE_FIX = ("name its source in 'sees', or give the step its own 'text' in th
                "rewire")
 
 
+def _given_in_proposal(edit: Mapping[str, Any], node: Node, seen: Any) -> bool:
+    """Whether an earlier edit of the proposal being applied gave ``node`` what this
+    rewire asks for (the platform wires what an operator adds to the step after it): the
+    step did not see exactly that where the proposal started, so the rewire states what
+    the proposal as a whole changes, and stands."""
+    parent = _PROPOSAL_PARENT.get()
+    if not _IN_PROPOSAL.get() or not isinstance(parent, Mapping):
+        return False
+    before = _edits()._graph(parent)
+    if node.id not in before.nodes:
+        return True
+    try:
+        _g, _h, was, _s = _rewire_seen(before, parent, edit, before.nodes[node.id])
+    except (_Refused, _edits().EditError):
+        return True
+    return _readable(before, parent, was) != set(seen)
+
+
 def _pre_rewire(edit: dict, state: dict) -> str | None:
     graph = _edits()._graph(state)
     node = _plain_step(graph, edit.get("step"), "rewire")
@@ -99,7 +117,8 @@ def _pre_rewire(edit: dict, state: dict) -> str | None:
         if not isinstance(own, str) or not own.strip():
             raise _Refused("'text' is the step's new instructions: a non-empty string")
     gather, _helper, now, seen = _rewire_seen(graph, state, edit, node)
-    if own is None and set(seen) == _readable(graph, state, now):
+    if own is None and set(seen) == _readable(graph, state, now) \
+            and not _given_in_proposal(edit, node, seen):
         raise _Refused(f"{node.id!r} already sees exactly that "
                        f"({', '.join(name for _k, name in seen) or 'nothing'}), so rewiring "
                        "would change nothing")

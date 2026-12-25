@@ -659,6 +659,62 @@ def added_steps(parent_state: Mapping[str, Any] | None,
             if node_id not in before and _node_kind(node) not in PLUMBING_KINDS]
 
 
+def trial_holds(parent_state: Mapping[str, Any] | None,
+                child_state: Mapping[str, Any] | None) -> dict[str, Any]:
+    """What a structure step's trial holds its proposal to (`items.hold_trial`): only what
+    the proposal introduced. ``slots``: by agent step, the slots of the prompt it sends
+    that the parent's prompt for that step had not (every slot of an added step);
+    ``fillers``: the step that declares each fact of the child; ``code``: the code steps
+    it added or changed (their declaration or their code); ``gates``: the gates it added.
+    Nothing for a state whose graph does not parse."""
+    from refactory_dsh import snippet
+    from refactory_dsh.nn.graph import Graph
+    from refactory_dsh.nn.validate import template_names
+
+    def knobs(state: Mapping[str, Any] | None) -> dict[str, Any]:
+        return {name: entry.get("value") for name, entry in ((state or {}).get("knobs") or {}).items()
+                if isinstance(entry, Mapping)}
+
+    try:
+        before = Graph.from_state((parent_state or {}).get("graph") or {})
+        after = Graph.from_state((child_state or {}).get("graph") or {})
+    except Exception:  # noqa: BLE001 - a graph that does not parse is refused elsewhere
+        return {}
+    old, new = knobs(parent_state), knobs(child_state)
+
+    def slots(node: Any, values: Mapping[str, Any]) -> set[str]:
+        return set(template_names(str(node.bound("prompt_template", values) or "")))
+
+    def code(node: Any, values: Mapping[str, Any]) -> tuple[Any, Any]:
+        return node.to_state(), node.bound("code", values)
+
+    put: dict[str, list[str]] = {}
+    changed: list[str] = []
+    fillers: dict[str, str] = {}
+    for node in after.nodes.values():
+        was = before.nodes.get(node.id)
+        if node.kind == "agent":
+            added = slots(node, new) - (slots(was, old) if was is not None else set())
+            if added:
+                put[node.id] = sorted(added)
+        elif node.kind == "op" and snippet.is_code_node(node) \
+                and (was is None or code(was, old) != code(node, new)):
+            changed.append(node.id)
+        for fact in node.produces:
+            fillers.setdefault(fact, node.id)
+    return {"slots": put, "fillers": fillers, "code": sorted(changed),
+            "gates": added_gates(parent_state, child_state)}
+
+
+def added_gates(parent_state: Mapping[str, Any] | None,
+                child_state: Mapping[str, Any] | None) -> list[str]:
+    """The gates a proposal added: those of the child's graph the parent's has not."""
+    before = ((parent_state or {}).get("graph") or {}).get("nodes") or {}
+    after = ((child_state or {}).get("graph") or {}).get("nodes") or {}
+    return sorted(name for name, node in after.items() if name not in before
+                  and isinstance(node, Mapping) and node.get("kind") == "gate")
+
+
 def _final_output(record: Mapping[str, Any]) -> str | None:
     """The last recorded step output of an item, whitespace-normalised; ``None`` when
     the item recorded none."""

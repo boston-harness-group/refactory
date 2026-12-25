@@ -193,6 +193,10 @@ class GateNode(Node):
     ``continue`` takes the gate's ``proceed`` edge, ``fail_item`` fails only the data-pass
     item. ``None`` halts, and is left out of the serialized graph, so a graph whose gates
     halt is byte-identical to one lowered before the field existed."""
+    reason_to: dict[str, str] | None = None
+    """The step each route way chose, by lower-cased verdict label: it takes the verdict's
+    reason as a reloop's target takes its own (`nn.loops.reason_receivers`). ``None`` when
+    the gate has no such way, and left out of the serialized graph."""
 
 
 # ForkNode, JoinNode, DataNode need v2's Node base (which carries resource_role)
@@ -316,6 +320,8 @@ class Workflow(BaseModel):
                 d.pop("keeps_tool_markup")
             if "on_exhausted" in d and d["on_exhausted"] is None:
                 d.pop("on_exhausted")
+            if "reason_to" in d and d["reason_to"] is None:
+                d.pop("reason_to")
             for field_name in ("knob_outputs", "knobs", "produces"):
                 if field_name in d and d[field_name] is None:
                     d.pop(field_name)
