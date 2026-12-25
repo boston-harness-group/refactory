@@ -1294,7 +1294,7 @@ before it starts. The workspace holds:
 |---|---|
 | `pipeline/` | the pipeline as it is now: `view.txt` (an outline), `mode.py` (its `build()` and `declare()`, rendered as adopt renders a winner) and `state.json`; written for reading |
 | `edits.json` | the edits applied to the parent so far |
-| `reference.md` | the edit language, in the one-call request's own lines for the same parent (`ProposalContext.workspace_reference`): what the score measures, the wiring warnings, what the mode's author says, the operations, how steps compose (the format of a code step and of a code gate among them), every step in full with the step schema, and the validator's rules |
+| `reference.md` | the edit language, in the one-call request's own lines for the same parent (`ProposalContext.workspace_reference`): what the score measures, how a change is selected and the rule against item text in an edit, the run's computed summary (noise, item stability), the wiring warnings, what the mode's author says, the operations, how steps compose (the format of a code step and of a code gate among them), every step in full with the step schema, and the validator's rules |
 | `items.json`, `parent/<item>/` | the train items, and the parent's result on each: the loop's own train record (score, the task's feedback, every step's exchange) and the files the item's steps read and wrote |
 | `facts.json` | what this run already tried: its candidates with their edits and train scores, and its refused proposals with why; empty lists at the start of a run |
 | `tries/<n>/` | each try: its summary, and per item the record and the files |
@@ -1339,7 +1339,14 @@ answers it in its own process:
   added step makes, a file a later step rewrites with no copy from that place, an item
   the run did not take that far, a run on the spine, which keeps no snapshots), the item
   is reported unknown with the reason and the step is not run on it; a later file is
-  never used instead.
+  never used instead. The same holds for what the session itself changed: what a step
+  makes is unknown when the session changed it (its node, a knob it reads, the steps
+  before it), removed it, or when it is given what such a step makes. A place on a
+  gate's way is run only for an item the parent's run sent that way; for another item
+  the reply says the item did not go that way, and when the gate is itself new or
+  changed, or the run does not say, the item is unknown. In a loop the reply names
+  the visit shown (the last). A step run does not start once the session's time is
+  over, and stops at the wall: items left are reported as not run.
 - `refactory-reset` returns to the parent.
 - `refactory-submit` checks `submission.json` with the same checks, so a refused
   submission is fixed inside the session.
@@ -1348,12 +1355,16 @@ answers it in its own process:
 ends, the submission as it stands goes to the loop, which checks it as any proposal. A
 session that ends with edits applied and no submission that can be read first gets one
 short last turn (at most 300 s of working time) to submit or to withdraw; no try runs in
-it, and nothing is ever submitted for it. The loop does not ask for another proposal in
+it, it has a wall of its own (that working time), and nothing is ever submitted for
+it. A reopened session that leaves the refused edits as they were has withdrawn and
+gets no last turn. The loop does not ask for another proposal in
 that round. A change it refuses for a reason a repair may fix (`repair.repairable`: its
 mechanics, the smoke check, the trial audit; not the integrity judge) goes back to the
 proposer: a reopened session in a fresh workspace with the refused edits applied and
 the exact reasons, half a session's working time and tries, within the limits every
-proposer's repair has (2 per proposal, 3 per epoch). `proposal_drafts` above 1 is
+proposer's repair has (2 per proposal, 3 per epoch). A reopened session that answers
+the refused change unchanged has repaired nothing: the change is not handed to the loop
+again. `proposal_drafts` above 1 is
 refused with this optimizer.
 
 **Train items only.** The workspace holds no val or test item, no result of one, and
@@ -1366,10 +1377,10 @@ journal, every candidate's run folder, the val and test results) out of the agen
 `try_items` (4). `session_s` is the session's working time: the time a try or a step
 run takes is not counted against it. A wall over the whole session still bounds it:
 the working time plus `max_tries` × twice the parent's slowest item, since a try's
-items run at the same time (with the defaults, 110 minutes for a 300 s item and 150
-for a 450 s one; a pipeline that works on fewer items at once than a try may name
-gets that many rounds per try; the working time once more when the parent has no
-item times); the record has it as
+items run at the same time (a pipeline that works on fewer items at once than a try
+may name gets that many rounds per try; the working time once more when the parent
+has no item times), and never more than three times the working time (with the
+defaults, 90 minutes however slow the items are); the record has it as
 `budgets.wall_s`, and the seconds waited as `waited_s`. Once, when a fifth of the
 working time is left, the next command's reply says how much. When a clock ends,
 `submission.json` as it stands is the answer. A command waits for its answer no longer
