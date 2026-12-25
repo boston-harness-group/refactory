@@ -190,6 +190,19 @@ def read_start_failure(root: Path) -> dict | None:
         return None
 
 
+def unretried_failure(root: Path) -> dict[str, Any] | None:
+    """The node failure the spine stopped at that nobody has retried yet (status ``ready``
+    with ``last_failure``), or None: no step runs until it is retried or redone."""
+    try:
+        data = json.loads((Path(root) / '.refactory/spine-status.json').read_text())
+    except (OSError, json.JSONDecodeError):
+        return None
+    if not isinstance(data, dict) or data.get('status') != 'ready':
+        return None
+    failure = data.get('last_failure')
+    return failure if isinstance(failure, dict) else None
+
+
 def promote_unretried_failure(root: Path) -> None:
     """Promote ready+last_failure to run-level failed when the owner exits.
 
@@ -202,14 +215,12 @@ def promote_unretried_failure(root: Path) -> None:
     """
     status_path = Path(root) / '.refactory/spine-status.json'
     checkpoint_path = Path(root) / '.refactory/spine-checkpoint.json'
+    last_failure = unretried_failure(root)
+    if last_failure is None:
+        return
     try:
         status_data = json.loads(status_path.read_text())
     except (OSError, json.JSONDecodeError):
-        return
-    if not isinstance(status_data, dict) or status_data.get('status') != 'ready':
-        return
-    last_failure = status_data.get('last_failure')
-    if not isinstance(last_failure, dict):
         return
     node = last_failure.get('node', 'unknown')
     error = last_failure.get('error', 'node failure')
