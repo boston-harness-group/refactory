@@ -539,8 +539,10 @@ def test_reset_failure_rebuilds_not_environment_failure(base_worktree_env, monke
     assert not (env.run_dir / base_check.CACHE_FILE).exists()
     assert not (env.run_dir / base_check.PREP_CACHE_FILE).exists()
 
-def test_design_ops_base_reset_in_check_record(base_worktree_env, monkeypatch):
-    """design_ops writes base_reset to check-record.json when ctx._base_reset is set."""
+def _failing_check(env, monkeypatch, stdout: str, unbuilt=()) -> list[str]:
+    """Run design_ops' check of ``env``'s attempt on a check that fails printing ``stdout``,
+    with the base comparison and the digest stubbed, and ``unbuilt`` as the worktree's
+    unbuilt packages; return the feedback it hands the builder."""
     from refactory_dsh import design_ops, repo_change
     from refactory_dsh import authoring_evidence as evidence
     from refactory_dsh import unbuilt_check
@@ -548,8 +550,6 @@ def test_design_ops_base_reset_in_check_record(base_worktree_env, monkeypatch):
     from refactory_dsh import check_digest as cd_mod
     from refactory_dsh import design_contract as dc_mod
     from refactory_dsh import create_ops
-
-    env = base_worktree_env
 
     env.ctx.facts["artifact"] = str(env.attempt_path)
     env.ctx.facts["check"] = "python -m pytest -q"
@@ -582,7 +582,7 @@ def test_design_ops_base_reset_in_check_record(base_worktree_env, monkeypatch):
 
     fail_result = sandbox.SandboxResult(
         ok=False, returncode=1,
-        stdout="FAILED tests/test_math.py::test_add\n1 failed in 0.1s\n",
+        stdout=stdout,
         stderr="",
     )
     monkeypatch.setattr(repo_change, "run_check", lambda *a, **kw: fail_result)
@@ -601,7 +601,7 @@ def test_design_ops_base_reset_in_check_record(base_worktree_env, monkeypatch):
         base_failures=set(), base_complete=True,
     )
     monkeypatch.setattr(base_check, "filter_check", lambda *a, **kw: filtered)
-    monkeypatch.setattr(unbuilt_check, "scan_unbuilt_packages", lambda *a, **kw: [])
+    monkeypatch.setattr(unbuilt_check, "scan_unbuilt_packages", lambda *a, **kw: list(unbuilt))
 
     class _Digest:
         raw_tail = ""
@@ -617,14 +617,44 @@ def test_design_ops_base_reset_in_check_record(base_worktree_env, monkeypatch):
     monkeypatch.setattr(dc_mod, "parse", lambda *a, **kw: _Parsed())
     monkeypatch.setattr(failfast, "detect_stuck", lambda *a, **kw: None)
     monkeypatch.setattr(failfast, "record_check_history", lambda *a, **kw: None)
-    monkeypatch.setattr(create_ops, "repair", lambda *a, **kw: "reloop")
+    feedback: list[str] = []
+    monkeypatch.setattr(create_ops, "repair", lambda ctx, items, *a, **kw: feedback.extend(items) or "reloop")
 
     design_ops.check_artifact(env.ctx)
+    return feedback
 
+
+def test_design_ops_base_reset_in_check_record(base_worktree_env, monkeypatch):
+    """design_ops writes base_reset to check-record.json when ctx._base_reset is set."""
+    env = base_worktree_env
+    _failing_check(env, monkeypatch, "FAILED tests/test_math.py::test_add\n1 failed in 0.1s\n")
     cr = json.loads((env.run_dir / "check-record.json").read_text())
     assert cr.get("base_reset") == ["tests/test_math.py"], (
         f"check-record.json should have base_reset, got: {cr}"
     )
+
+
+def test_the_unbuilt_diagnosis_leads_only_when_a_failure_points_at_an_unbuilt_package(
+        base_worktree_env, monkeypatch):
+    """F14: A's check output led with seven "entry point ... does not exist" lines and "the
+    run cannot fix that by changing code", while its failures were a leftover process and a
+    socket bind. The diagnosis is given only when a failure names an unbuilt package."""
+    from refactory_dsh import unbuilt_check
+
+    env = base_worktree_env
+    web = unbuilt_check.UnbuiltPackage(name="@acme/web", directory="packages/web",
+                                       entry_point="packages/web/lib/index.js")
+    unrelated = "FAILED tests/test_math.py::test_add - OSError: [Errno 48] Address already in use\n"
+    feedback = _failing_check(env, monkeypatch, unrelated, unbuilt=[web])
+    assert "Address already in use" in feedback[0]
+    assert "Unbuilt packages" not in feedback[0]
+    assert "Unbuilt packages" not in (env.run_dir / "check.txt").read_text()
+
+    linked = ("FAILED tests/test_math.py::test_add - Error: Cannot find module '@acme/web'\n"
+              "FAILED tests/test_math.py::test_sub - AssertionError\n")
+    feedback = _failing_check(env, monkeypatch, linked, unbuilt=[web])
+    assert feedback[0].startswith("Unbuilt packages detected in the worktree:\n  - @acme/web (in packages/web)")
+
 
 
 def test_compare_prep_failure_ignores_dirty_cache(base_worktree_env, monkeypatch):

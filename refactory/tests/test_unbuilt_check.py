@@ -367,3 +367,21 @@ def test_a_failure_naming_only_a_basename_is_not_explained_by_an_unbuilt_package
     assert not failures_explained_by_unbuilt(other, unbuilt)
     exact = "Error: Cannot find module '/repo/packages/foo/lib/index.js'"
     assert failures_explained_by_unbuilt(exact, unbuilt)
+
+
+def test_a_failure_is_linked_to_an_unbuilt_package_only_when_it_names_one():
+    """F14: the diagnosis is for failures that point at missing build output: the missing
+    entry point's path, or the package's name in quotes as a not-found error gives it."""
+    from refactory_dsh.unbuilt_check import UnbuiltPackage, failures_linked_to_unbuilt
+
+    unbuilt = [UnbuiltPackage(name="web", directory="packages/web", entry_point="packages/web/lib/index.js")]
+    assert failures_linked_to_unbuilt("Error: Cannot find module '/repo/packages/web/lib/index.js'", unbuilt)
+    assert failures_linked_to_unbuilt("Error: Cannot find module 'web'\nFAILED t.py::a - AssertionError", unbuilt)
+    assert failures_linked_to_unbuilt('ModuleNotFoundError: No module named "web"', unbuilt)
+    # A leftover process, a socket bind, or the name inside another word: another cause.
+    for other in ("FAILED tests/test_smoke.py::test_walker - a process outlived the run",
+                  "OSError: [Errno 48] Address already in use: '/tmp/web.sock'",
+                  "FAILED tests/test_web.py::test_page - AssertionError: webpage",
+                  "Error: Cannot find module 'packages/web/lib/other.js'"):
+        assert not failures_linked_to_unbuilt(other, unbuilt), other
+    assert not failures_linked_to_unbuilt("", unbuilt) and not failures_linked_to_unbuilt("x", [])
