@@ -100,7 +100,11 @@ the workspace; work only there.
 4. Try it with `bin/{try_}` on training items you choose: ones the parent fails, to see
    whether the change helps, and ones it passes, to see whether it breaks them. A try
    with no edit applied runs the parent: the baseline to compare with.
-5. Keep what works. Drop what does not, and try something else.
+5. Check that each step you add does what it claims: on every item of your tries, read
+   what it wrote and check its claims against the files themselves, and check that the
+   step after it uses it. A step whose output is false, or that nothing uses, is broken
+   even when the score holds: fix it or drop it.
+6. Keep what works. Drop what does not, and try something else.
 
 ## Budgets
 
