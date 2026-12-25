@@ -190,10 +190,10 @@
         ]
       },
       "reason_codes": [
-        "E-unread"
+        "E-precondition"
       ],
       "reasons": [
-        "E-unread: nothing reads the output of new step 'summarise_next', so it changes no result (give it 'takes_over': summarise)"
+        "E-precondition: the prompt of step 'summarise_next' names {{cleaned}}, {{source}}, which the step will not receive (not in its reads or available facts); add the source to 'sees', or give the new step its own 'text'"
       ],
       "seed_name": "fuzz_dataflow",
       "step": 2

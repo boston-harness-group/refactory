@@ -453,7 +453,9 @@ def _text_knob(state: dict) -> tuple[str, str]:
 @pytest.mark.parametrize("seed, edit", [
     ("fuzz_draft_review", {"op": "insert", "after": "draft", "kind": "agent"}),
     ("livemath_skill_graph", {"op": "branch", "fork": "step_fork", "kind": "agent"}),
-    ("fuzz_draft_review", {"op": "split", "step": "finalize",
+    # The knob's text names the brief inside a sentence, so the step that takes it is one
+    # that sees the brief (a proposal's text may name nothing its step is not given).
+    ("fuzz_draft_review", {"op": "split", "step": "draft",
                            "into": [{"kind": "agent"}, {"kind": "agent", "text": "Second."}]}),
 ], ids=["insert", "branch", "split"])
 def test_a_pointer_in_a_core_operator_s_text_becomes_the_knob_s_text(seed, edit):

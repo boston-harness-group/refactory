@@ -1,11 +1,11 @@
 from __future__ import annotations
 
 import re
-from typing import Any, Mapping, Sequence
+from typing import Any, Collection, Mapping, Sequence
 
 from refactory_dsh.nn.graph import Graph
 
-from ._common import FILES_HEADING, TASK, _Refused
+from ._common import FILES_HEADING, NOT_GIVEN, TASK, _Refused
 from .state import _available, _grader_side, _outputs, _task_inputs
 
 
@@ -201,26 +201,39 @@ UNFILLED_FIX = "add the source to 'sees', or remove the slot from the prompt"
 
 def _strip_unseen(text: str, keep: set[str], *, proposal: bool = False,
                   step_id: str = "", inherited: bool = False,
-                  fix: str = UNFILLED_FIX) -> str:
+                  fix: str = UNFILLED_FIX, own: Collection[str] = ()) -> str:
     """``text`` with each ``{{name}}`` slot not in ``keep`` taken out: a line that is only
     the slot goes (with a heading line right above it), an inline one is said to be not
     given.
 
     When ``proposal`` is True (a proposal's structural edit, not an original-mode build),
-    no slot is left for the step to read as "(not given to this step)": the edit is
-    refused instead. For the proposer's own text that is any slot the step will not
-    receive. For a prompt the step already has (``inherited``: a rewire that takes an
-    input away, a removal that takes its maker away) the input's own section still goes,
-    which is the edit asked for: a slot alone on its line, the way an operator puts one
-    in, with its heading. A slot inside a sentence cannot be taken out without changing
-    what the sentence says, so that is refused. ``fix`` is what the refusal says to do."""
+    nothing is taken out that could be an instruction, and no slot is left for the step to
+    read as "(not given to this step)": the edit is refused instead. For the proposer's
+    own text that is any slot the step will not receive. For a prompt the step already
+    has (``inherited``: a copy, a rewire that takes an input away, a removal that takes
+    its maker away) the input's own section still goes (`_without_sections`), which is
+    the edit asked for; any other slot is refused, and so is a prompt left with no
+    instruction. ``own`` are slots of an inherited prompt that the proposal wrote itself
+    (an earlier edit of it set that prompt): refused like its own text's. ``fix`` is what
+    the refusal says to do."""
     from refactory_dsh.nn.validate import template_names
 
     unseen = {name for name in template_names(text) if name not in keep}
     if not unseen:
         return text
-    if proposal and not inherited:
-        raise _Refused(_unfilled(unseen, step_id, fix))
+    if proposal:
+        result = _without_sections(text, unseen - set(own)) if inherited else text
+        left = {name for name in template_names(result) if name not in keep}
+        if left:
+            raise _Refused(_unfilled(left, step_id, fix))
+        if not _instructs(result):
+            step_desc = f" of step {step_id!r}" if step_id else ""
+            slots = ", ".join(f"{{{{{n}}}}}" for n in sorted(unseen))
+            raise _Refused(
+                f"the prompt{step_desc} would be left with no instruction once {slots}, "
+                f"which the step will not receive, is taken out (only headings and slots "
+                f"stay); {fix}")
+        return result
     for name in sorted(unseen):
         text = re.sub(r"\{%-?\s*if\s+" + re.escape(name) + r"\s*-?%\}.*?\{%-?\s*endif\s*-?%\}",
                       "", text, flags=re.DOTALL)
@@ -236,13 +249,32 @@ def _strip_unseen(text: str, keep: set[str], *, proposal: bool = False,
             continue
         out.append(line)
     result = "\n".join(out)
-    inline = {name for name in template_names(result) if name not in keep}
-    if proposal and inline:
-        raise _Refused(_unfilled(inline, step_id, fix))
-    for name in sorted(inline):
-        result = re.sub(r"\{\{\s*" + re.escape(name) + r"\s*\}\}", "(not given to this step)",
-                        result)
+    for name in sorted(unseen):
+        result = re.sub(r"\{\{\s*" + re.escape(name) + r"\s*\}\}", NOT_GIVEN, result)
     return result
+
+
+def _without_sections(text: str, names: set[str]) -> str:
+    """``text`` without the section of each of ``names``: a ``#`` heading line with the
+    slot alone on the line right under it (inside its own ``{% if name %}`` guard or
+    not), which is how an operator puts an input into a prompt (`_with_sections`). Only
+    that shape goes. A slot under any other line -- one ending in a colon, a sentence --
+    stays, because that line may be an instruction about the slot."""
+    for name in sorted(names):
+        slot = r"\{\{\s*" + re.escape(name) + r"\s*\}\}"
+        section = r"[ \t]*#{1,6}[ \t][^\n]*\n[ \t]*" + slot + r"[ \t]*"
+        text = re.sub(r"(?m)^[ \t]*\{%-?\s*if\s+" + re.escape(name) + r"\s*-?%\}" + section
+                      + r"\{%-?\s*endif\s*-?%\}[ \t]*$\n?", "", text)
+        text = re.sub(r"(?m)^" + section + r"$\n?", "", text)
+    return text
+
+
+def _instructs(text: str) -> bool:
+    """Whether ``text`` has a line that says something: not blank, not a ``#`` heading,
+    not a slot alone, not a template tag alone."""
+    return any(line.strip() and not re.fullmatch(
+        r"#{1,6}\s.*|\{\{\s*\w+\s*\}\}|(\{%.*?%\}\s*)+", line.strip())
+        for line in text.split("\n"))
 
 
 def _unfilled(names: set[str], step_id: str, fix: str = UNFILLED_FIX) -> str:

@@ -112,15 +112,17 @@ def _pre_rewire(edit: dict, state: dict) -> str | None:
             return None
         text = str(_knob_values(state).get(knob) if knob else node.prompt_template)
         keep = {name for k, name in seen if k == "fact"} | set(state.get("knobs") or {}) | {gather}
-        # Its own prompt, with an input taken away: in a proposal a slot inside a
-        # sentence is refused here, before any step of the rewire.
-        if text.strip() and not _strip_unseen(text, keep, proposal=_IN_PROPOSAL.get(),
-                                              step_id=node.id, inherited=True,
-                                              fix=_REWIRE_FIX).strip():
+        if text.strip() and not _strip_unseen(text, keep).strip():
             raise _Refused(f"{node.id!r}'s whole prompt is a fact it would no longer see, so "
                            "rewiring would leave it no instructions; name that fact's step in "
                            "'sees', or "
                            f"{_own_text_hint(node, state, edit.get('sees', [TASK]))}")
+        if _IN_PROPOSAL.get():
+            # The prompt it keeps, with an input taken away: refused here, before any
+            # step of the rewire, when that would leave a slot unfilled.
+            _strip_unseen(text, keep, proposal=True, step_id=node.id, inherited=True,
+                          fix="name its source in 'sees', or "
+                              f"{_own_text_hint(node, state, edit.get('sees', [TASK]))}")
     return None
 
 

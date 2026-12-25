@@ -412,16 +412,18 @@ def test_strip_unseen_refuses_for_proposals():
 
 
 def test_strip_unseen_silent_outside_proposal():
-    """Without _IN_PROPOSAL, the slot is silently stripped (original behaviour)."""
+    """An original-mode build (the edit layer called directly, no proposal) takes the
+    slot out as before. Through `Optimizer.attempt` the same edit is a proposal's and is
+    refused, whoever calls it."""
+    state = sf.seeds()["fuzz_draft_review"].state()
+    edit = {"op": "insert", "after": "draft", "kind": "agent",
+            "text": "Check this: {{nonexistent_fact_xyz}}"}
+    built = nn_edits.apply(edit, state)
+    assert "nonexistent_fact_xyz" not in json.dumps(built["knobs"])
     applier = sf.Applier(sf.seeds()["fuzz_draft_review"])
     parent = applier.seed_candidate()
-    # Without _IN_PROPOSAL, the edit should be accepted (slot stripped)
-    out = applier.attempt(parent, {
-        "op": "insert", "after": "draft", "kind": "agent",
-        "text": "Check this: {{nonexistent_fact_xyz}}",
-    }, {parent.id})
-    # It should be accepted — the slot is stripped silently
-    assert isinstance(out, Candidate), f"should not refuse: {out}"
+    out = applier.attempt(parent, edit, {parent.id})
+    assert isinstance(out, list) and "nonexistent_fact_xyz" in out[0], out
 
 
 # ── C: timeout detail ────────────────────────────────────────────────────
@@ -1259,12 +1261,18 @@ def test_a_written_out_step_a_later_step_reads_is_accepted():
     assert "escalate_done" in _graph(looped).nodes
 
 
+#: An insert whose own text names a slot no step makes: stripped by an original-mode
+#: build, refused as a proposal's.
+_UNFILLED_INSERT = {"op": "insert", "after": "work", "kind": "agent",
+                    "text": "Use {{ghost_xyz}}."}
+
+
 def test_revise_path_under_in_proposal(tmp_path, monkeypatch):
-    """The whole proposal path runs with the proposal flag set, the revise call
-    included: a refused proposal reaches `_revise` with `_IN_PROPOSAL` true, and the flag
-    is off again once the round is done."""
+    """The loop sets no flag of its own: a refused proposal's repair and revision are
+    proposals because their attempts are (`Optimizer.attempt`), and no flag is left set
+    once the round is done."""
     from refactory_dsh.loop import Loop
-    from refactory_dsh.nn.core_ops._common import _IN_PROPOSAL
+    from refactory_dsh.nn.core_ops._common import _IN_PROPOSAL, _PROPOSAL_PARENT
     from refactory_dsh.optim import Optimizer
     from test_compound_proposals import TwoLevels
     from test_skillopt import _patch_mode
@@ -1280,19 +1288,26 @@ def test_revise_path_under_in_proposal(tmp_path, monkeypatch):
         def propose(self, ctx, n, parents):  # type: ignore[no-untyped-def]
             return self.plan.pop(0) if self.plan else []
 
-    seen: dict[str, list[bool]] = {"repair": [], "revise": []}
+    seen: dict[str, list[Any]] = {"repair": [], "revise": []}
+
+    def fixing(name):  # type: ignore[no-untyped-def]
+        def call(self, run, proposal, parent, refused):  # type: ignore[no-untyped-def]
+            # What the real repair and revision do with a fix: attempt it.
+            seen[name].append(run.attempt(Proposal(edit=_UNFILLED_INSERT), parent, record=False))
+            return None
+        return call
+
     monkeypatch.setattr(Loop, "_seed_population", lambda self, seed: None)
-    monkeypatch.setattr(Loop, "_repair", lambda self, *a, **k: seen["repair"].append(
-        _IN_PROPOSAL.get()))
-    monkeypatch.setattr(Loop, "_revise", lambda self, *a, **k: seen["revise"].append(
-        _IN_PROPOSAL.get()))
+    monkeypatch.setattr(Loop, "_repair", fixing("repair"))
+    monkeypatch.setattr(Loop, "_revise", fixing("revise"))
     with _patch_mode(TwoLevels):
         loop = _loop(tmp_path, epochs=1, batch_size=1, allowed_ops=(), edit_preset="broad")
         loop.optimizer = Scripted()
         loop.run()
-    assert seen["repair"] and all(seen["repair"]), seen
-    assert seen["revise"] and all(seen["revise"]), seen
-    assert _IN_PROPOSAL.get() is False
+    for name in ("repair", "revise"):
+        assert seen[name] and all(isinstance(out, list) and _WILL_NOT_RECEIVE in out[0]
+                                  for out in seen[name]), seen
+    assert _IN_PROPOSAL.get() is False and _PROPOSAL_PARENT.get() is None
 
 
 # ── Multi-field category pass rates ──────────────────────────────────────
@@ -1324,15 +1339,13 @@ def test_multi_field_group_tables():
 def _in_proposal(edit: dict, state: dict) -> dict | str:
     """``edit`` applied as the install path applies a proposal's: the new state, or the
     refusal."""
-    from refactory_dsh.nn.core_ops._common import _IN_PROPOSAL
+    from refactory_dsh.nn.core_ops._common import proposal_scope
 
-    token = _IN_PROPOSAL.set(True)
-    try:
-        return nn_edits.apply(edit, state)
-    except nn_edits.EditError as exc:
-        return str(exc)
-    finally:
-        _IN_PROPOSAL.reset(token)
+    with proposal_scope(state):
+        try:
+            return nn_edits.apply(edit, state)
+        except nn_edits.EditError as exc:
+            return str(exc)
 
 
 _WILL_NOT_RECEIVE = "which the step will not receive (not in its reads or available facts)"
@@ -1392,7 +1405,11 @@ def test_a_rewire_that_leaves_a_slot_inside_a_sentence_is_refused_before_it_star
         _IN_PROPOSAL.reset(token)
     assert reason is not None
     assert "the prompt of step 'summarise' names {{source}}, " + _WILL_NOT_RECEIVE in reason
-    assert "give the step its own 'text'" in reason
+    # What it says to do is the rewire with 'text', checked to apply.
+    from refactory_dsh.nn import core_ops
+
+    hint = json.JSONDecoder().raw_decode(reason.split(core_ops.OWN_TEXT_HINT, 1)[1])[0]
+    assert hint == {**edit, "text": "<what it does>"}
 
 
 def test_a_rewire_s_steps_refuse_a_slot_left_inside_a_sentence_too():
@@ -1536,3 +1553,306 @@ def test_text_the_proposal_wrote_is_refused_for_an_own_line_slot_too():
     assert isinstance(out, str), "the step was accepted"
     assert "the prompt of step 'again' names {{draft}}, " + _WILL_NOT_RECEIVE in out
     assert "remove the slot from the prompt" in out
+
+
+# ── Round 9, item 1: only an operator's own section goes; an instruction never does ──
+
+
+_SPANISH = "You must answer in Spanish:"
+
+
+def _spanish_copy() -> tuple[dict, dict]:
+    state = nn_edits.apply({"op": "set_knob", "name": "draft_task",
+                            "value": f"{_SPANISH}\n{{{{brief}}}}"},
+                           sf.seeds()["fuzz_draft_review"].state())
+    return {"op": "insert", "after": "draft", "kind": "agent", "id": "again",
+            "sees": ["draft"], "takes_over": "draft"}, state
+
+
+def _spanish_rewire() -> tuple[dict, dict]:
+    state = nn_edits.apply({"op": "set_knob", "name": "review_task", "value":
+                            f"Review the brief.\n\n## Brief\n{{{{brief}}}}\n\n{_SPANISH}\n{{{{draft}}}}"},
+                           sf.seeds()["fuzz_draft_review"].state())
+    return {"op": "rewire", "step": "review", "sees": ["task"]}, state
+
+
+def _spanish_remove() -> tuple[dict, dict]:
+    state, _inline = _inserted_then_named_inline()
+    task = state["knobs"]["review_task"]["value"]
+    state = nn_edits.apply({"op": "set_knob", "name": "review_task", "value": task.replace(
+        "## Draft next\n{{draft_next}}", f"{_SPANISH}\n{{{{draft_next}}}}")}, state)
+    return dict(_REMOVE), state
+
+
+_SPANISH_CASES = {"copy": (_spanish_copy, "again__task", "brief"),
+                  "rewire": (_spanish_rewire, "review_task", "draft"),
+                  "remove": (_spanish_remove, "review_task", "draft_next")}
+
+
+@pytest.mark.parametrize("path", sorted(_SPANISH_CASES))
+def test_an_instruction_line_ending_in_a_colon_never_goes_with_its_slot(path):
+    """"You must answer in Spanish:" above a slot is an instruction, not a heading. In a
+    proposal the copy, the rewire and the removal that would take that input away are
+    refused; an original-mode build does what it did (the line goes with the slot)."""
+    make, knob, slot = _SPANISH_CASES[path]
+    edit, state = make()
+    out = _in_proposal(edit, state)
+    assert isinstance(out, str), f"accepted: {out['knobs'][knob]['value']!r}"
+    assert f"names {{{{{slot}}}}}, " + _WILL_NOT_RECEIVE in out
+    built = nn_edits.apply(edit, state)["knobs"][knob]["value"]
+    assert _SPANISH not in built and f"{{{{{slot}}}}}" not in built
+
+
+@pytest.mark.parametrize("above", [
+    "Answer in Spanish:", "Answer in Spanish.", "Draft", "**Draft**", "- the draft:",
+    "#Draft", "####### Draft", "Mind this: ## Draft"])
+def test_a_slot_under_anything_but_a_markdown_heading_is_refused_in_a_proposal(above):
+    """The one shape that goes is the one an operator writes: a ``#`` heading line and the
+    slot alone on the next. Any other line above the slot stays, and the slot is refused."""
+    from refactory_dsh.nn.core_ops import _Refused, _strip_unseen
+
+    text = f"Do the work.\n\n{above}\n{{{{draft}}}}"
+    with pytest.raises(_Refused, match=re.escape("names {{draft}}, " + _WILL_NOT_RECEIVE)):
+        _strip_unseen(text, set(), proposal=True, step_id="s", inherited=True)
+
+
+@pytest.mark.parametrize("text", [
+    "Do the work.\n{{draft}}",
+    "Do the work.\n\n{{draft}}",
+    "Do the work.\n\n## Draft\n\n{{draft}}",
+    "Do the work.\n\n## Draft\nMind it: {{draft}}",
+    "Do the work.\n\n{% if draft %}Answer in Spanish: {{draft}}{% endif %}",
+    "Do the work.\n\n{% if draft %}Answer in Spanish.{% endif %}"])
+def test_a_slot_or_guard_that_is_not_a_whole_section_is_refused_in_a_proposal(text):
+    from refactory_dsh.nn.core_ops import _Refused, _strip_unseen
+
+    with pytest.raises(_Refused, match=re.escape("names {{draft}}, " + _WILL_NOT_RECEIVE)):
+        _strip_unseen(text, set(), proposal=True, step_id="s", inherited=True)
+
+
+@pytest.mark.parametrize("section", [
+    "## Draft\n{{draft}}", "# Draft\n{{ draft }}", "  ###### The draft so far\n  {{draft}}",
+    "{% if draft %}## Draft\n{{draft}}{% endif %}"])
+def test_an_operator_s_section_goes_whole_and_nothing_else_does(section):
+    from refactory_dsh.nn.core_ops import _strip_unseen
+
+    text = f"Do the work.\n\n## Brief\n{{{{brief}}}}\n\n{section}\n\nThen stop."
+    out = _strip_unseen(text, {"brief"}, proposal=True, step_id="s", inherited=True)
+    assert out == "Do the work.\n\n## Brief\n{{brief}}\n\n\nThen stop."
+
+
+def test_a_prompt_left_with_only_headings_and_slots_is_refused_in_a_proposal():
+    """Every line that says something was a section of an input now taken away."""
+    from refactory_dsh.nn.core_ops import _Refused, _strip_unseen
+
+    text = "## Brief\n{{brief}}\n\n## Draft\n{{draft}}"
+    with pytest.raises(_Refused, match="would be left with no instruction once "
+                                       + re.escape("{{draft}}")):
+        _strip_unseen(text, {"brief"}, proposal=True, step_id="s", inherited=True)
+    # On a path: a rewire of a step whose prompt is its inputs' sections and nothing more.
+    state = nn_edits.apply({"op": "set_knob", "name": "finalize_task", "value":
+                            "## Draft\n{{draft}}\n\n## Review\n{{review}}"},
+                           sf.seeds()["fuzz_draft_review"].state())
+    out = _in_proposal({"op": "rewire", "step": "finalize", "sees": ["review"]}, state)
+    assert isinstance(out, str) and "would be left with no instruction" in out, out
+
+
+# ── Round 9, item 2: one place says an edit is a proposal's ──────────────────────────
+
+
+def _attempts_seen(monkeypatch) -> list[bool]:
+    """Records, for every proposal applied from here on, whether it was applied as a
+    proposal's (the flag `_strip_unseen` and the copy rule read)."""
+    from refactory_dsh.nn.core_ops._common import _IN_PROPOSAL, _PROPOSAL_PARENT
+    from refactory_dsh.optim import Optimizer
+
+    seen: list[bool] = []
+    inner = Optimizer._attempt
+
+    def spy(self, proposal, parent, *args, **kwargs):  # type: ignore[no-untyped-def]
+        seen.append(_IN_PROPOSAL.get() and _PROPOSAL_PARENT.get() is parent.state)
+        return inner(self, proposal, parent, *args, **kwargs)
+
+    monkeypatch.setattr(Optimizer, "_attempt", spy)
+    return seen
+
+
+def test_the_flag_is_set_in_one_place():
+    """`Optimizer.attempt` is the only caller of `proposal_scope`, and nothing else sets
+    the flag: a path that applies a proposal cannot forget it."""
+    root = Path(nn_edits.__file__).resolve().parents[1]
+    setters, scopes = [], []
+    for path in sorted(root.rglob("*.py")):
+        text = path.read_text()
+        name = str(path.relative_to(root))
+        setters += [name] * len(re.findall(r"_(?:IN_PROPOSAL|PROPOSAL_PARENT|PROPOSAL_SLOTS)\.set\(", text))
+        scopes += [name] * len(re.findall(r"with proposal_scope\(", text))
+    assert setters == ["nn/core_ops/_common.py"] * 3, setters
+    assert scopes == ["optim/base.py"], scopes
+
+
+def test_an_attempt_is_a_proposal_whoever_calls_it():
+    """No caller sets anything: the edit that an original-mode build strips is refused."""
+    from refactory_dsh.nn.core_ops._common import _IN_PROPOSAL
+    from refactory_dsh.optim import Optimizer
+
+    state = sf.seeds()["fuzz_draft_review"].state()
+    edit = {**_UNFILLED_INSERT, "after": "draft"}
+    assert isinstance(nn_edits.apply(edit, state), dict)
+    out = Optimizer().attempt(Proposal(edit=edit), Candidate.from_state(state), (), False, (),
+                              seed_state=state, record=False)
+    assert isinstance(out, list) and _WILL_NOT_RECEIVE in out[0], out
+    assert _IN_PROPOSAL.get() is False
+
+
+def test_graph_op_applies_its_edit_as_a_proposal(tmp_path, monkeypatch, capsys):
+    """``refactory graph-op``: an insert whose text names a slot the step is not given is
+    refused and nothing is changed (it was written into the mode's code with the slot
+    stripped)."""
+    import test_graph_op as tg
+
+    root = tg.project_package(tmp_path, origin={"run_id": "r1"})
+    before = tg.snapshot(root)
+    code, out, err = tg.run(["gopdemo/basic", "insert", "--args", json.dumps(
+        {"after": "draft", "kind": "agent", "text": "Use {{ghost_xyz}}."})],
+        tmp_path / "project", monkeypatch, capsys)
+    assert code == 1, (out, err)
+    assert "{{ghost_xyz}}, " + _WILL_NOT_RECEIVE in err, err
+    assert tg.snapshot(root) == before
+
+
+def _random_loop(tmp_path, name: str = "default", **overrides):
+    from refactory_dsh import strategies
+    from refactory_dsh.loop import LoopConfig
+
+    config = dict(epochs=1, batch_size=3, optimizer="random", seed=1, runs_root=tmp_path,
+                  edit_preset="broad")
+    config.update(overrides)
+    return strategies.create(name, "livemath/skill_graph", LoopConfig(**config),
+                             project=Path("."))
+
+
+def test_the_request_s_graph_facts_are_worked_out_as_proposals(tmp_path, monkeypatch):
+    from conftest import seed_candidate
+
+    seen = _attempts_seen(monkeypatch)
+    loop = _random_loop(tmp_path)
+    loop.population.append(seed_candidate(loop.mode))
+    assert loop._context().graph_facts
+    assert seen and all(seen), seen
+
+
+def test_the_starting_population_s_edits_are_applied_as_proposals(tmp_path, monkeypatch):
+    from conftest import seed_candidate
+
+    seen = _attempts_seen(monkeypatch)
+    loop = _random_loop(tmp_path)
+    seed = seed_candidate(loop.mode)
+    loop.population.append(seed)
+    loop._seed_population(seed)
+    assert seen and all(seen), seen
+
+
+@pytest.mark.parametrize("name", ["best_of_n", "autoscientists"])
+def test_a_search_strategy_s_edits_are_applied_as_proposals(tmp_path, monkeypatch, name):
+    from refactory_dsh import strategies
+
+    seen = _attempts_seen(monkeypatch)
+    loop = strategies.create(name, "circle_packing/adaptive", __import__(
+        "refactory_dsh.loop", fromlist=["LoopConfig"]).LoopConfig(
+        epochs=1, batch_size=2, optimizer="random", seed=1, runs_root=tmp_path),
+        project=Path("."))
+    loop.width = 2
+    loop.run()
+    assert seen and all(seen), seen
+
+
+# ── Round 9, item 3: a proposal cannot pass its own text off as a copy ───────────────
+
+
+@pytest.mark.parametrize("edit", [
+    {"op": "insert", "after": "draft", "kind": "agent", "_like": "finalize",
+     "text": "Write the final answer.\n\n## Draft\n{{draft}}\n\n## Review\n{{review}}"},
+    {"op": "insert", "after": "draft", "kind": "agent", "_default_text": True, "text": "x"},
+    {"op": "split", "step": "review", "into": [{"kind": "agent", "text": "x", "_like": "draft"}]},
+    {"op": "parallelize", "steps": ["review"], "copies": 1, "_copied": "x"},
+], ids=["_like", "_default_text", "in a step object", "_copied"])
+def test_an_edit_carrying_an_internal_underscore_key_is_refused(edit):
+    from refactory_dsh.optim.base import proposal_refusal
+
+    key = next(k for k in ("_like", "_default_text", "_copied") if k in json.dumps(edit))
+    out = proposal_refusal(Proposal(edit=edit))
+    assert out and out[0].startswith(f"E-op: {key!r} is a field the edit layer keeps"), out
+    # A knob's value is data: its keys are the knob's business.
+    assert proposal_refusal(Proposal(edit={"op": "set_knob", "name": "k",
+                                           "value": {"_private": 1}})) == []
+
+
+def test_a_prompt_the_proposal_wrote_first_is_not_a_copy_s_kept_prompt():
+    """Set the anchor's prompt, then copy it with no text, in one proposal: the copied
+    text is the proposal's own, so its unfilled section is refused, not taken out. The
+    same copy of the prompt as it stood is accepted (round 8)."""
+    applier = sf.Applier(sf.seeds()["fuzz_draft_review"])
+    parent = applier.seed_candidate()
+    copy = {"op": "insert", "after": "finalize", "id": "again", "sees": ["final"],
+            "takes_over": "finalize"}
+    alone = applier.attempt(parent, copy, {parent.id})
+    assert isinstance(alone, Candidate), alone
+    spoofed = applier.attempt(parent, {"edits": [
+        {"op": "set_knob", "name": "finalize_task",
+         "value": "Write the final answer, mind both.\n\n## Draft\n{{draft}}\n\n"
+                  "## Review\n{{review}}"},
+        copy]}, {parent.id})
+    assert isinstance(spoofed, list), "the spoofed copy was accepted"
+    assert "the prompt of step 'again' names {{draft}}, {{review}}, " + _WILL_NOT_RECEIVE \
+        in spoofed[0]
+
+
+def test_a_copy_of_an_untouched_prompt_is_kept_whatever_else_the_proposal_wrote():
+    """The proposal names ``{{draft}}`` in another step's prompt; the copy's anchor is as
+    it stood, so its draft section still goes."""
+    applier = sf.Applier(sf.seeds()["fuzz_draft_review"])
+    parent = applier.seed_candidate()
+    out = applier.attempt(parent, {"edits": [
+        {"op": "set_knob", "name": "review_task",
+         "value": "Review this draft strictly.\n\n## Brief\n{{brief}}\n\n## Draft\n{{draft}}"},
+        {"op": "insert", "after": "finalize", "id": "again", "sees": ["final"],
+         "takes_over": "finalize"}]}, {parent.id})
+    assert isinstance(out, Candidate), out
+    assert out.state["knobs"]["again__task"]["value"] == \
+        "Write the final answer.\n\n## Final\n{{finalize}}"
+
+
+def test_a_merge_s_joined_prompts_lose_only_the_sections_an_operator_put_in():
+    """A merge with no text joins the two steps' prompts. The section an earlier insert of
+    the same proposal put into one of them (its collect step's files) goes with the
+    collect step; nothing the proposal wrote is taken out."""
+    import item_files_ops as ifo
+    from test_step_expressibility import THREE, _attempt, _nodes
+
+    out = _attempt(ifo.AgentPass(), [*THREE, {"op": "merge", "steps": ["solve", "s2"]}])
+    assert "s2_inputs" not in _nodes(out) and "solve_s2" in _nodes(out)
+    text = json.dumps(out.state["knobs"])
+    assert "{{s2_inputs}}" not in text and _NOT_GIVEN not in text
+
+
+# ── Round 9, item 4: the platform's placeholder is never a proposal's text ───────────
+
+
+@pytest.mark.parametrize("edit", [
+    {"op": "set_knob", "name": "review_task", "value": "Review (not given to this step)."},
+    {"op": "insert", "after": "draft", "kind": "agent",
+     "text": "Check (not given to this step) carefully."},
+    {"op": "split", "step": "review", "into": [
+        {"kind": "agent", "text": "Mind (not given to this step)."}]},
+    {"op": "rewire", "step": "review", "sees": ["task"], "text": "(not given to this step)"},
+], ids=["set_knob", "insert", "split", "rewire"])
+def test_a_proposal_holding_the_platform_s_placeholder_is_refused(edit):
+    applier = sf.Applier(sf.seeds()["fuzz_draft_review"])
+    parent = applier.seed_candidate()
+    out = applier.attempt(parent, edit, {parent.id})
+    assert isinstance(out, list), "accepted"
+    assert out[0].startswith("E-op: the edit's text holds '(not given to this step)'"), out
+    clean = json.loads(json.dumps(edit).replace("(not given to this step)", "the draft"))
+    again = applier.attempt(parent, clean, {parent.id})
+    assert not (isinstance(again, list) and "holds" in again[0]), again

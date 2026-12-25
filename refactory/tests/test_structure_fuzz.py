@@ -801,9 +801,10 @@ def test_step_route_refusals_rejects_a_new_route_with_no_run_routes():
 
 def test_mutation_walker_ignoring_a_step_s_route_is_caught(monkeypatch):
     monkeypatch.setattr(sf.ScriptedModel, "with_step_route", lambda self, route: self)
-    # Seed 3: the generator's draws shift with each operator it learns (sealed tools, then
-    # fallback); its first 400 edits run a routed step on the walker again.
-    _finds("route", seeds=("fuzz_draft_review", "fuzz_fork_join"), walker=True, edits=400, seed=3)
+    # Seed 2: its first 400 edits run a routed step on the walker (at edit 127). Seed 3's
+    # one routed step in that window was an edit whose own text named a slot it was not
+    # given, which is refused now that every attempt is a proposal's.
+    _finds("route", seeds=("fuzz_draft_review", "fuzz_fork_join"), walker=True, edits=400, seed=2)
 
 
 @pytest.mark.skipif(not __import__("refactory_dsh.snippet").snippet.available()[0],
