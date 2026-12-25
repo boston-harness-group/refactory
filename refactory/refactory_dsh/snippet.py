@@ -979,7 +979,7 @@ def sealed_execute(code: str, inp: Any, *, workdir: Path, node_id: str,
     current name and its built name so the code can open either."""
     import tempfile
 
-    from refactory_dsh import seal
+    from refactory_dsh import seal, seal_reaper
     from refactory_dsh.items import run_roots
     from refactory_dsh.package_env import PackageEnvError
     from refactory_dsh.task import TaskError
@@ -1047,6 +1047,9 @@ def sealed_execute(code: str, inp: Any, *, workdir: Path, node_id: str,
             collected = _collect_sealed_writes(ws, workdir, writes, node_id,
                                                 write_renames=write_renames)
     except subprocess.TimeoutExpired as exc:
+        # The timeout SIGKILLs the reaper, which then cannot end what it started: on macOS
+        # (no PID namespace) the script would keep running, sealed, after the step failed.
+        seal_reaper.reap(os.path.realpath(ws))
         raise SnippetTimeout(f"the sealed script ran over its {timeout_s:g} s limit") from exc
     except seal.SealError as exc:
         raise SnippetError(f"sealed script {node_id!r}: the seal could not be set up: "
