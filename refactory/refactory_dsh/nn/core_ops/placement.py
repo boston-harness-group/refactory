@@ -247,13 +247,14 @@ def _new_facts(nodes: Sequence[dict[str, Any]]) -> list[str]:
 
 def _wire_files(build: _Steps, files: list[str], *, after: str,
                 to: str | None = None, inclusive: bool = False,
-                writer: Sequence[str] | None = None) -> None:
+                writer: Sequence[str] | None = None, optional: bool = False) -> None:
     """Add each of ``files`` (a new step's extra files) to the ``reads`` of the step that
     receives the new step's output: ``to`` (a step, or the step whose prompt knob it
     names), else the first model step after ``after`` (``after`` itself with
     ``inclusive``: the step a route's way leads to). A file a later step already reads,
     or the Task scores, has its reader. Refused when a file is left with none: the step
-    told to open it could not. With ``writer`` (the new steps whose only outputs are
+    told to open it could not (with ``optional``, a copy's reply, it is left as it is:
+    a copy of a pass's last step has no step after it). With ``writer`` (the new steps whose only outputs are
     their files, `_file_writer`; several for a route's ways), the receiver's prompt also
     gets one line per file, naming it and the step that wrote it (`_file_line`)."""
     from refactory_dsh.task import graded_files
@@ -279,6 +280,8 @@ def _wire_files(build: _Steps, files: list[str], *, after: str,
             target_id = owners[0]
     if target_id is None and readers:
         target_id = readers[0]
+    if target_id is None and optional:
+        return
     if target_id is None:
         named = ", ".join(repr(f) for f in files)
         raise _Refused(

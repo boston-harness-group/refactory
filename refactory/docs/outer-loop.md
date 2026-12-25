@@ -2651,6 +2651,9 @@ line ("Read the file `<file>`, written by the step `<id>`."). Otherwise a new st
 output (a file `<id>.txt` and a fact `<id>`) goes into the
 prompt knob of the next model step downstream -- an agent whose task prompt is a knob of
 its own, or an op that fills facts into exactly one text knob -- or where `"to"` says; with neither, the candidate says nothing reads it yet.
+A `parallelize` copy that makes no fact hands on its reply's file: the step after the
+join reads it. A `rewire` that states what an earlier edit of the same proposal already
+wired stands.
 Every text an operator creates goes into a knob of its own (`<id>__task`, `<id>__code`);
 every text has a default (the neighbour's, or a neutral line), so a strategy with no model
 can apply any operator; ids, files and facts are generated, and the same operator on the

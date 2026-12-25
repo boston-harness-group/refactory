@@ -1,0 +1,241 @@
+"""The platform wires what a structural proposal adds: every operator, asked with its shape
+only (operator, position, kind, text) and none of the data fields (``produces``, ``writes``,
+``reads``, ``sees``, ``context``, ``to``, ``takes_over``, ``sealed``), on the walker and the
+spine. Each case runs the edited pass on one item and reads, from the prompts the run sent,
+that the added step was given its inputs and that its output reached the step after it; for
+a gate, that its verdict steered the pass and its reason arrived.
+
+Two operators take a field by definition and keep it: ``map`` takes ``over`` (what it maps
+over), and ``rewire`` takes ``sees`` (what a step is given is all it changes)."""
+from __future__ import annotations
+
+import dataclasses
+
+import pytest
+
+import structure_fuzz as sf
+from refactory_dsh import nn
+from test_crashed_step_retry import WORKER_CRASH, needs_spine
+from test_strict_wiring import _run
+from trial_audit_mode import Polished
+
+DATA_FIELDS = {"produces", "writes", "reads", "context", "to", "takes_over", "sealed"}
+RUNTIMES = ["walker", pytest.param("spine", marks=needs_spine)]
+BASE = {"Polish ": ["OK:t1 polished"], "Item ": ["OK:t1", "OK:t1 again"]}
+
+
+def _code(step: str) -> str:
+    """A code step that says, in the fact named after it, everything it was given."""
+    return ("def main(inp):\n"
+            "    seen = ' | '.join(f'{k}={v}'.strip() for k, v in "
+            "sorted({**inp['facts'], **inp['files']}.items()))\n"
+            f"    return {{'facts': {{{step!r}: 'CODE-{step} saw ' + seen}}}}\n")
+
+
+def _judge(back: str) -> str:
+    """A code judge: ``back`` with a reason the first time, ``proceed`` once redone."""
+    return ("def main(inp):\n"
+            "    seen = ' '.join(str(v) for v in {**inp['facts'], **inp['files']}.values())\n"
+            f"    return {{'verdict': 'proceed' if 'again' in seen or 'revised' in seen else "
+            f"{back!r}, 'reason': 'MARK-REASON'}}\n")
+
+
+_WRITE_ANSWER = ("def main(inp):\n"
+                 "    return {'files': {'answer.txt': 'OK:' + inp['facts']['question'] + ' %s'}}\n")
+_JOIN = ("def main(inp):\n"
+         "    files = inp['files']\n"
+         "    return {'facts': {'joined': 'CODE-joined saw ' + ' '.join([\n"
+         "        files.get('solve_map_1.txt') or '-', files.get('solve_map_2.txt') or '-',\n"
+         "        files.get('solve_map_3.txt') or '-', files.get('solve_map_4.txt') or '-'])}}\n")
+_UNDECLARED = ("def main(inp):\n"
+               "    return {'files': {'report.md': 'MARK-report ' + inp['files']['answer.txt']}}\n")
+_TWO = [{"kind": "agent", "text": "Critique A."}, {"kind": "agent", "text": "Critique B."}]
+_CRITICS = {"Critique A": ["MARK-crit-a"], "Critique B": ["MARK-crit-b"]}
+_REVIEW = {"op": "insert", "after": "solve", "kind": "agent", "text": "Review the answer.",
+           "id": "review"}
+
+# name: (edits, scripted answers by a piece of the prompt, {prompt piece: what it must hold})
+CASES: dict[str, tuple[list[dict], dict[str, list[str]], dict[str, list[str]]]] = {
+    "insert-agent": (
+        [{"op": "insert", "after": "solve", "kind": "agent", "text": "Review the answer."}],
+        {"Review ": ["MARK-review"]},
+        {"Review ": ["t1", "OK:t1"], "Polish ": ["MARK-review"]}),
+    "insert-code": (
+        [{"op": "insert", "after": "solve", "kind": "code", "id": "digest",
+          "text": _code("digest")}], {},
+        {"Polish ": ["CODE-digest saw answer.txt=OK:t1 | question=t1"]}),
+    "insert-before-agent": (
+        [{"op": "insert", "before": "solve", "kind": "agent", "text": "Plan the answer."}],
+        {"Plan ": ["MARK-plan"]},
+        {"Plan ": ["t1"], "Item ": ["MARK-plan"]}),
+    "remove": (
+        [_REVIEW, {"op": "remove", "step": "review"}], {},
+        {"Polish ": ["OK:t1"]}),
+    "parallelize-copies": (
+        [{"op": "parallelize", "steps": ["solve"], "copies": 2}], {},
+        {"Polish ": ["### solve_copy1.txt\nOK:t1", "### solve_copy2.txt\nOK:t1"]}),
+    "parallelize-agent-code": (
+        [{"op": "parallelize", "after": "solve",
+          "new": [{"kind": "agent", "text": "Critique A."},
+                  {"kind": "code", "id": "crit_b", "text": _code("crit_b")}]}],
+        _CRITICS,
+        {"Critique A": ["t1", "OK:t1"],
+         "Polish ": ["MARK-crit-a", "CODE-crit_b saw answer.txt=OK:t1 | question=t1"]}),
+    "serialize": (
+        [{"op": "parallelize", "after": "solve", "new": _TWO},
+         {"op": "serialize", "fork": "solve_fork"}], _CRITICS,
+        {"Critique A": ["OK:t1"], "Critique B": ["OK:t1"],
+         "Polish ": ["MARK-crit-a", "MARK-crit-b"]}),
+    "branch-agent": (
+        [{"op": "parallelize", "after": "solve", "new": _TWO},
+         {"op": "branch", "fork": "solve_fork", "kind": "agent", "text": "Critique C."}],
+        {**_CRITICS, "Critique C": ["MARK-crit-c"]},
+        {"Critique C": ["t1", "OK:t1"], "Polish ": ["MARK-crit-c"]}),
+    "branch-code": (
+        [{"op": "parallelize", "after": "solve", "new": _TWO},
+         {"op": "branch", "fork": "solve_fork", "kind": "code", "id": "crit_c",
+          "text": _code("crit_c")}], _CRITICS,
+        {"Polish ": ["CODE-crit_c saw answer.txt=OK:t1 | question=t1"]}),
+    "rewire": (
+        [_REVIEW, {"op": "rewire", "step": "review", "sees": ["question"]}],
+        {"Review ": ["MARK-review"]},
+        {"Review ": ["## Question\nt1"], "Polish ": ["MARK-review"]}),
+    "loop-agent": (
+        [{"op": "loop", "step": "solve", "judge": "agent", "text": "Is it right?"}],
+        {"Is it right": ["reloop\nMARK-REASON", "proceed\nfine"]},
+        {"Is it right": ["t1", "OK:t1"], "Item ": ["## Feedback for this visit\nMARK-REASON"],
+         "Polish ": ["OK:t1 again"]}),
+    "loop-code": (
+        [{"op": "loop", "step": "solve", "judge": "code", "text": _judge("reloop")}], {},
+        {"Item ": ["## Feedback for this visit\nMARK-REASON"], "Polish ": ["OK:t1 again"]}),
+    "route-agent": (
+        [{"op": "route", "after": "solve", "judge": "agent", "text": "Choose."}],
+        {"Choose.": ["revise\nMARK-REASON"], "Review the work above": ["OK:t1 revised"]},
+        {"Choose.": ["t1", "OK:t1"],
+         "Review the work above": ["MARK-REASON", "### answer.txt\nOK:t1"],
+         "Polish ": ["OK:t1 revised"]}),
+    "route-code": (
+        [{"op": "route", "after": "solve", "judge": "code", "text": _judge("revise")}],
+        {"Review the work above": ["OK:t1 revised"]},
+        {"Review the work above": ["MARK-REASON", "### answer.txt\nOK:t1"],
+         "Polish ": ["OK:t1 revised"]}),
+    "split-agent": (
+        [{"op": "split", "step": "solve",
+          "into": [{"kind": "agent", "text": "Draft."}, {"kind": "agent", "text": "Finish."}]}],
+        {"Draft.": ["MARK-draft"], "Finish.": ["OK:t1 finished"]},
+        {"Draft.": ["t1"], "Finish.": ["MARK-draft"], "Polish ": ["OK:t1 finished"]}),
+    "split-code": (
+        [{"op": "split", "step": "solve",
+          "into": [{"kind": "code", "id": "pre", "text": _code("pre")},
+                   {"kind": "agent", "text": "Finish."}]}],
+        {"Finish.": ["OK:t1 finished"]},
+        {"Finish.": ["CODE-pre saw question=t1"], "Polish ": ["OK:t1 finished"]}),
+    "merge-agent": (
+        [{"op": "merge", "steps": ["solve", "polish"], "text": "Do both."}],
+        {"Do both.": ["OK:t1 merged"]},
+        {"Do both.": ["t1"]}),
+    "merge-code": (
+        [{"op": "merge", "steps": ["solve", "polish"], "kind": "code",
+          "text": _WRITE_ANSWER % "merged"}], {}, {}),
+    "fallback-agent": (
+        [{"op": "fallback", "step": "solve", "kind": "agent", "text": "Answer simply."}],
+        {"Answer simply": ["OK:t1 simply"], "Item ": [WORKER_CRASH]},
+        {"Answer simply": ["t1"], "Polish ": ["OK:t1 simply"]}),
+    "fallback-code": (
+        [{"op": "fallback", "step": "solve", "kind": "code", "text": _WRITE_ANSWER % "by code"}],
+        {"Item ": [WORKER_CRASH]},
+        {"Polish ": ["OK:t1 by code"]}),
+    "map-agent": (
+        [{"op": "map", "after": "solve", "over": "solve", "text": "Check this line.",
+          "combine": {"kind": "agent", "text": "Combine."}}],
+        {"Check this line": ["MARK-line"], "Combine.": ["MARK-combined"]},
+        {"Check this line": ["Element 1 of 1\nOK:t1"], "Combine.": ["MARK-line"],
+         "Polish ": ["MARK-combined"]}),
+    "map-code": (
+        [{"op": "map", "after": "solve", "over": "solve", "text": "Check this line.",
+          "combine": {"kind": "code", "id": "joined", "text": _JOIN}}],
+        {"Check this line": ["MARK-line"]},
+        {"Check this line": ["Element 1 of 1\nOK:t1"],
+         "Polish ": ["CODE-joined saw MARK-line"]}),
+}
+MERGED = {"merge-agent": "OK:t1 merged", "merge-code": "OK:t1 merged"}
+
+
+class KnobPolished(Polished):
+    """The toy mode with each agent's prompt a knob of its own, as a mode's prompts
+    usually are: an operator puts a new step's output into the next step's knob, and
+    ``remove`` takes it out again."""
+
+    @classmethod
+    def declare(cls) -> dict[str, nn.Knob]:
+        return {**super().declare(),
+                "solve_task": nn.Knob("Item {{question}}", "str", description="solve's task"),
+                "polish_task": nn.Knob("Polish {{question}}", "str", description="polish's task")}
+
+    def build(self) -> nn.Graph:
+        graph = super().build()
+        for step in ("solve", "polish"):
+            graph.nodes[step] = dataclasses.replace(
+                graph.nodes[step], knobs=(*graph.nodes[step].knobs, f"{step}_task"),
+                field_bindings=(*graph.nodes[step].field_bindings,
+                                ("prompt_template", f"{step}_task")))
+        return graph
+
+
+def _applied(edits: list[dict], mode: type = KnobPolished) -> dict:
+    """The seed with ``edits`` applied the way a proposal's are (`Run.attempt`)."""
+    applier = sf.Applier(sf.Seed("polished", mode))
+    current = applier.seed_candidate()
+    seen: set[str] = set()  # a remove that undoes an insert gives the seed again
+    for edit in edits:
+        given = {key for step in (edit, *edit.get("new", ()), *edit.get("into", ()),
+                                  edit.get("combine") or {}) for key in step}
+        assert not given & DATA_FIELDS, given & DATA_FIELDS
+        current = applier.attempt(current, edit, seen)
+        assert not isinstance(current, list), current
+        seen.add(current.id)
+    return current.state
+
+
+def _flat(text: str) -> str:
+    return "\n".join(line.rstrip() for line in text.splitlines() if line.strip())
+
+
+@pytest.mark.parametrize("name", list(CASES))
+@pytest.mark.parametrize("runtime", RUNTIMES)
+def test_an_operator_given_no_data_field_is_wired_by_the_platform(tmp_path, runtime, name):
+    edits, plan, expected = CASES[name]
+    state = _applied(edits)
+    dsh, item, error = _run(runtime, state, tmp_path, {**BASE, **plan})
+    assert error is None, error
+    for key, pieces in expected.items():
+        sent = [_flat(prompt) for prompt in dsh.prompts(key)]
+        assert sent, (key, "was sent no prompt")
+        for piece in pieces:
+            assert any(piece in prompt for prompt in sent), (key, piece, sent)
+    answer = (item / "answer.txt").read_text().strip()
+    assert answer == MERGED.get(name, "OK:t1 polished")
+    if name == "remove":
+        assert not dsh.prompts("Review "), "the removed step still ran"
+        assert all("{{review}}" not in prompt and "## Review" not in prompt
+                   for prompt in dsh.prompts("Polish "))
+
+
+@pytest.mark.xfail(strict=True, reason="a code step's file reaches the next step only when "
+                   "the step declares it: the runner refuses a returned file that is not "
+                   "declared, and a step's reads are fixed before the run")
+@pytest.mark.parametrize("runtime", RUNTIMES)
+def test_a_code_steps_undeclared_file_reaches_the_step_after_it(tmp_path, runtime):
+    state = _applied([{"op": "insert", "after": "solve", "kind": "code", "id": "digest",
+                       "text": _UNDECLARED}])
+    dsh, _item, _error = _run(runtime, state, tmp_path, BASE)
+    assert any("MARK-report OK:t1" in prompt for prompt in dsh.prompts("Polish "))
+
+
+@pytest.mark.xfail(strict=True, reason="a new step's output goes into the next step's "
+                   "prompt knob; a next step whose prompt is no knob is given it only "
+                   "where 'to' names it, since `remove` cannot yet give such a step its "
+                   "declared prompt back")
+def test_a_step_before_one_whose_prompt_is_no_knob_is_wired_into_it():
+    _applied([{"op": "insert", "after": "solve", "kind": "agent", "text": "Review the answer."}],
+             Polished)
