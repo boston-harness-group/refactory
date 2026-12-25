@@ -199,12 +199,19 @@ def format_steer(payload: dict[str, Any]) -> str:
 
     if has_verdict:
         scopes = payload.get('recorded_scopes') or {}
+        passed = payload.get('passed_gates') or {}
         for pair in recorded_verdicts:
             scope = scopes.get(pair, '')
             if scope:
                 lines.append(f"Recorded verdict {pair}, scoped to {scope}.")
             else:
                 lines.append(f"Recorded verdict {pair}.")
+            took = passed.get(str(pair).partition('=')[0].strip())
+            if isinstance(took, dict):
+                why = f", {took['reason']}" if took.get('reason') else ''
+                lines.append(f"{str(pair).partition('=')[0].strip()} had already passed for what it shows "
+                             f"(it took {took.get('verdict')} at {took.get('at')}{why}): this answer is used "
+                             "only if it asks again.")
         resume_cmd = _resume_command(payload.get('run', ''))
         # A call that resumed the run itself (`steer ... --resume`) has nothing left to
         # tell the person to type.
