@@ -681,7 +681,15 @@ def validate(
 
 
 #: A ``{{name}}`` slot in a template, as both runtimes fill it.
-_SLOT = re.compile(r"\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}")
+_NAME = r"([A-Za-z_][A-Za-z0-9_]*)"
+_SLOT = re.compile(r"\{\{\s*" + _NAME + r"\s*\}\}")
+#: A slot the renderer fills with a knob's text after filling that text's own slots:
+#: ``{{name | filled}}``. The one place its syntax is written (`executor.render` reads
+#: `ANY_SLOT`).
+_FILLED_MARK = r"\|\s*filled\s*"
+_FILLED = re.compile(r"\{\{\s*" + _NAME + r"\s*" + _FILLED_MARK + r"\}\}")
+#: Either slot: group 1 the name, group 2 the ``| filled`` mark when it has one.
+ANY_SLOT = re.compile(r"\{\{\s*" + _NAME + r"\s*(" + _FILLED_MARK + r")?\}\}")
 
 
 def _resolve_fact_renames(names: set[str], node: Node) -> set[str]:
@@ -704,7 +712,6 @@ def _resolve_fact_renames(names: set[str], node: Node) -> set[str]:
 
 #: ``{{name | filled}}``: a knob's text, pasted with its own slots filled
 #: (``nn.executor.render``).
-_FILLED = re.compile(r"\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\|\s*filled\s*\}\}")
 
 
 def filled_texts(template: str, knob_values: Mapping[str, Any]) -> dict[str, str]:
@@ -1573,19 +1580,28 @@ def agent_input_issues(graph: Graph, knob_values: Mapping[str, Any], *,
     return issues
 
 
+#: The line that opens and closes a quote of what another step is told, in a step's
+#: prompt (`core_ops.build._anchor_instructions`).
+QUOTE_LINE = "----------"
+#: A whole quote, its two lines included.
+QUOTED = re.compile(rf"^{QUOTE_LINE}\n.*?\n{QUOTE_LINE}$", re.DOTALL | re.MULTILINE)
+
+
 def _file_references_in_text(node: Node, knob_values: Mapping[str, Any],
                               graph: Graph) -> set[str]:
-    """File-name tokens in an agent's prompt text that match a file some step writes."""
+    """File-name tokens in an agent's prompt text that match a file some step writes.
+    Not those inside a quote of what another step is told (`QUOTE_LINE`): the files
+    named there are that step's."""
     import re as _re
     # Collect all files any step writes in this graph
     all_writes = {f for n in graph.nodes.values() for f in n.writes}
     # Scan the agent's prompt text and system prompt for file-name tokens
-    text = str(node.prompt_template or "")
+    text = QUOTED.sub("", str(node.prompt_template or ""))
     # Also check knob-bound text
     for _field, knob in node.field_bindings:
         val = knob_values.get(knob)
         if isinstance(val, str):
-            text += "\n" + val
+            text += "\n" + QUOTED.sub("", val)
     # Match file-name-like tokens: word.ext where ext is 1-5 chars
     tokens = set(_re.findall(r'\b([\w-]+\.[\w]{1,5})\b', text))
     return tokens & all_writes

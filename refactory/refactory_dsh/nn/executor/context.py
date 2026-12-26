@@ -425,9 +425,6 @@ class Verdict(str):
         return verdict
 
 
-#: A slot: ``{{name}}``, or ``{{name | filled}}`` (group 2), which `render` fills with a
-#: knob's text after filling that text's own slots.
-_SLOT = r"\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*(\|\s*filled\s*)?\}\}"
 #: How deep `render` follows a ``{{name | filled}}`` inside a text it is filling. Past it
 #: the knob's text is pasted as it is.
 FILLED_DEPTH = 8
@@ -454,6 +451,8 @@ def render(template: str, ctx: RunContext) -> str:
     """
     import re
 
+    from refactory_dsh.nn.validate import ANY_SLOT
+
     # Fallback for SimpleNamespace mock contexts in tests.
     _fv = ctx.facts_view() if hasattr(ctx, "facts_view") else ctx.facts
     _kv = ctx.knobs_view() if hasattr(ctx, "knobs_view") else ctx.knobs
@@ -472,7 +471,7 @@ def render(template: str, ctx: RunContext) -> str:
                 return match.group(0)
             return fill(value, depth + 1) if depth < FILLED_DEPTH else value
 
-        return re.sub(_SLOT, replace, _render_conditionals(text, values))
+        return ANY_SLOT.sub(replace, _render_conditionals(text, values))
 
     return fill(template, 0)
 

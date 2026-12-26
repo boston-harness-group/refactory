@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import contextlib
 import contextvars
+import re
 from typing import Any, Collection, Iterator, Mapping, Sequence
 
 from refactory_dsh.nn.graph import Graph, Node
@@ -120,59 +121,70 @@ def _output_renames(source: Node, facts: Sequence[str], files: Sequence[str]
     return out or None
 
 
-def _anchor_instructions(anchor: Node, state: Mapping[str, Any], *, filled: bool = True
+#: The sentence under the heading of a quote: whose text it is, and whom it addressed.
+QUOTE_INTRO = ("Between the two lines of dashes is what the step `{step}` received, quoted "
+               "whole. It was addressed to `{step}`.")
+
+
+def _anchor_instructions(anchor: Node, state: Mapping[str, Any], *, stays: bool = True
                          ) -> tuple[str, list[str]]:
     """What ``anchor`` is told, for a new step attached to it: ``(section, knob_names)``.
 
-    *section* quotes the anchor's prompts (system, then task) under a heading that says
-    whose they are. It holds references to the knobs they are bound to, never a copy, so
-    the rendered prompt follows those knobs as they are tuned; *knob_names* are the knobs
-    the new node reads for it (those it names plainly).
-
-    A prompt that holds ``{{name}}`` slots of its own is referenced as ``{{knob |
-    filled}}``: the renderer fills its slots as the anchor gets them, then pastes it
-    (`executor.render`), where a plain reference would paste the slots as written. The
-    new step sits beside the anchor, so what those slots need is there for it; one that
-    is not (what a step after it makes) stays as written. With ``filled`` False a prompt
-    that holds slots is left out. A knob the anchor's prompts read that is no prompt of
-    its own is referenced too.
+    *section* quotes the anchor's two prompts (system, then task) as the anchor gets
+    them, under a heading that says whose they are. A prompt bound to a knob is
+    referenced as ``{{knob | filled}}``, never copied: the renderer fills its slots as the
+    anchor gets them, then pastes it (`executor.render`), so the quote follows the knob
+    as it is tuned and the knob stays its owner's alone (`Graph.knob_consumers`). A
+    prompt with no knob to follow is the anchor's text itself, which the renderer fills
+    the same way in the new step's prompt: a prompt that is no knob, and any prompt of an
+    anchor the new step takes the place of (``stays`` False: a split, a merge), whose
+    knob goes with it. *knob_names* are the knobs that text names, which the new node
+    reads. A new step beside the anchor has what the slots need; the anchor's own
+    feedback (``feedback_keys``) it has not, and what a step that is gone was given may
+    be gone too, so those slots are filled only when there is something to fill them.
     """
-    from refactory_dsh.nn.validate import template_names
+    from refactory_dsh.nn.validate import QUOTE_LINE, template_names
+
+    knob_values = state.get("knobs") or {}
+    quoted: list[str] = []
+    names: list[str] = []
+    for field in ("system_prompt_template", "prompt_template"):
+        knob = anchor.bound_knob(field)
+        text = getattr(anchor, field)
+        if knob:
+            entry = knob_values.get(knob)
+            text = (entry or {}).get("value") if isinstance(entry, Mapping) else entry
+        text = str(text or "")
+        if not text.strip():
+            continue
+        if knob and stays:
+            quoted.append(f"{{{{{knob} | filled}}}}")
+            continue
+        slots = template_names(text)
+        for key in sorted(set(anchor.feedback_keys) & slots if stays
+                          else slots - set(knob_values)):
+            text = re.sub(r"\{\{\s*" + re.escape(key) + r"\s*\}\}",
+                          f"{{% if {key} %}}{{{{{key}}}}}{{% endif %}}", text)
+        quoted.append(text)
+        names += sorted(name for name in slots if name in knob_values)
+    if not quoted:
+        return "", []
+    body = "\n\n".join(quoted)
+    return (f"## What `{anchor.id}` was asked to do\n{QUOTE_INTRO.format(step=anchor.id)}\n"
+            f"{QUOTE_LINE}\n{body}\n{QUOTE_LINE}"), list(dict.fromkeys(names))
+
+
+def _quoted_names(section: str, state: Mapping[str, Any]) -> set[str]:
+    """Every name a quote (`_anchor_instructions`) fills where it is rendered: its own
+    slots and those of the knob texts it quotes filled."""
+    from refactory_dsh.nn.validate import filled_texts, template_names
 
     values = {name: (entry or {}).get("value") if isinstance(entry, Mapping) else entry
               for name, entry in (state.get("knobs") or {}).items()}
-    seen_knobs: list[str] = []
-    for field in ("system_prompt_template", "prompt_template"):
-        knob = anchor.bound_knob(field)
-        if knob:
-            seen_knobs.append(knob)
-    bound_set = {knob for _f, knob in anchor.field_bindings}
-    for field in ("prompt_template", "system_prompt_template"):
-        text = str(anchor.bound(field, values) or "")
-        for slot in sorted(template_names(text)):
-            if slot in anchor.knobs and slot not in bound_set \
-                    and isinstance(values.get(slot), str) and slot not in seen_knobs:
-                seen_knobs.append(slot)
-    refs: list[str] = []
-    live: list[str] = []
-    for k in dict.fromkeys(seen_knobs):
-        val = str(values.get(k) or "")
-        if not val.strip():
-            continue
-        if not template_names(val):
-            refs.append(f"{{{{{k}}}}}")
-            live.append(k)
-        elif filled:
-            # Quoted, not read: the knob stays its owner's alone (`Graph.knob_consumers`),
-            # so edits that change the owner's prompt still find it theirs.
-            refs.append(f"{{{{{k} | filled}}}}")
-    if not refs:
-        return "", []
-    quoted = "\n\n".join(refs)
-    return (f"## What `{anchor.id}` was asked to do\n"
-            f"Between the two lines of dashes is what the step `{anchor.id}` received, quoted "
-            f"whole. It was addressed to `{anchor.id}`.\n"
-            f"----------\n{quoted}\n----------"), list(live)
+    names = set(template_names(section))
+    for text in filled_texts(section, values).values():
+        names |= template_names(text)
+    return names
 
 
 def _handed(writes: Sequence[str]) -> list[str]:
@@ -189,8 +201,9 @@ def _neighbour_tools(tools: Sequence[str], source: Node | None, node_id: str) ->
     """``tools`` as the step ``source`` names them, when it runs its own sealed: a new
     step runs the way the step it is attached to does, so a tool the change names (DSH's
     ``bash``, Claude Code's ``Bash``) becomes that backend's tool of the same name,
-    whatever its case (`workspace.sealed_backend`). Refused, saying what is allowed, for
-    one that backend does not have. As given when ``source`` runs no sealed tools."""
+    whatever its case (`workspace.sealed_backend`), and the step gets every tool
+    ``source`` has. Refused, saying what is allowed, for one that backend does not have.
+    As given when ``source`` runs no sealed tools."""
     if source is None or not _sealed(source):
         return list(tools)
     theirs = {name.lower(): name for name in _backend_tools(source)}
@@ -200,7 +213,9 @@ def _neighbour_tools(tools: Sequence[str], source: Node | None, node_id: str) ->
             f"'tools' {list(tools)!r} of the new step {node_id!r}: it runs the way the step "
             f"{source.id!r} does, whose tools are {sorted(theirs.values())}, and "
             f"{missing!r} is not one of them; allowed: {sorted(theirs.values())}")
-    return list(dict.fromkeys(theirs[str(name).lower()] for name in tools))
+    # Its neighbour's whole tool list (a step beside one that reads and runs commands
+    # does both), then any other tool of that backend the change names.
+    return list(dict.fromkeys([*source.tools, *(theirs[str(name).lower()] for name in tools)]))
 
 
 def _backend_tools(source: Node) -> tuple[str, ...]:
@@ -261,9 +276,9 @@ def _step_nodes(graph: Graph, state: Mapping[str, Any], spec: dict, node_id: str
     keeps them, in a fresh workspace of its own. ``verdict`` makes it a judge: its answer
     starts with one of the labels, and it writes its reply only, for the gate to read.
     ``anchor`` is the step the new one is anchored to: what it is told is quoted in the
-    new agent's prompt, its slots filled (`_anchor_instructions`); when the new step takes
-    the anchor's place (``anchor_stays`` False: a split, a merge), only its knobs that hold
-    no slot, so a prompt knob of a step that is gone is not kept for it."""
+    new agent's prompt, its slots filled (`_anchor_instructions`); as its text, when the
+    new step takes the anchor's place (``anchor_stays`` False: a split, a merge) and the
+    anchor's prompt knobs go with it."""
     from refactory_dsh import snippet
 
     from refactory_dsh.nn.operators import COLLECT_CALL, collect_node
@@ -305,12 +320,14 @@ def _step_nodes(graph: Graph, state: Mapping[str, Any], spec: dict, node_id: str
             out.append(collect_node(gather, files, gather,
                                     notes=f"Hands {node_id} the files it sees."))
             facts = [*facts, gather]
-        text = _with_sections(text, facts)
-        anchor_knobs: list[str] = []
+        context, anchor_knobs = "", []
         if anchor is not None and spec.get("sees") is None:
-            context, anchor_knobs = _anchor_instructions(anchor, state, filled=anchor_stays)
-            if context:
-                text = f"{text}\n\n{context}"
+            context, anchor_knobs = _anchor_instructions(anchor, state, stays=anchor_stays)
+        # A fact the quote already shows gets no section of its own.
+        text = _with_sections(text, facts, shown=_quoted_names(context, state),
+                              knobs=state.get("knobs") or {})
+        if context:
+            text = f"{text}\n\n{context}"
         if verdict:
             text = f"{text}\n\n{verdict_rule(verdict)}"
         node: dict[str, Any] = {
@@ -358,9 +375,8 @@ def _step_nodes(graph: Graph, state: Mapping[str, Any], spec: dict, node_id: str
         all_knobs = list(dict.fromkeys(carried + anchor_knobs))
         if all_knobs:
             node["knobs"] = all_knobs
-        if like is None:
-            # It runs the way the step it is attached to does (a copy has its own way).
-            _neighbour_limits(node, source)
+        # It runs the way the step it is attached to, or is a copy of, does.
+        _neighbour_limits(node, source)
         out.append(node)
         return out
     if kind == "code":

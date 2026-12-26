@@ -104,7 +104,10 @@ def test_insert_wires_what_the_step_sees_and_where_its_output_goes():
     assert [e.target for e in graph.out_edges("draft")] == ["draft_next"]
     assert [e.target for e in graph.out_edges("draft_next")] == ["review"]
     task = _knob(out, "draft_next__task")
-    assert task.startswith("List the weak points.") and "{{brief}}" in task and "{{draft}}" in task
+    # ``brief`` reaches it inside the quote of what ``draft`` is told (its task names it).
+    assert task.startswith("List the weak points.") and "{{draft}}" in task
+    assert "## Brief" not in task and "{{draft_task | filled}}" in task
+    assert "{{brief}}" in _knob(out, "draft_task")
     assert new.writes == ("draft_next.txt",) and new.produces == ("draft_next",)
     assert new.tool_policy == "none" and new.role == "solver"
     assert "{{draft_next}}" in _knob(out, "review_task")
@@ -396,7 +399,7 @@ def test_loop_judge_sees_anchor_instructions():
     _a, out = _ok("fuzz_draft_review", {"op": "loop", "step": "draft", "judge": "agent"})
     prompt = _prompt(out, "draft_check_judge")
     assert "## What `draft` was asked to do" in prompt
-    assert "{{draft__system_prompt}}" in prompt
+    assert "{{draft__system_prompt | filled}}" in prompt
 
 
 def test_loop_judge_anchor_instructions_suppressed_by_context_false():
@@ -418,7 +421,7 @@ def test_insert_new_step_sees_anchor_instructions():
                    {"op": "insert", "after": "draft", "kind": "agent", "text": "List issues."})
     prompt = _prompt(out, "draft_next")
     assert "## What `draft` was asked to do" in prompt
-    assert "{{draft__system_prompt}}" in prompt
+    assert "{{draft__system_prompt | filled}}" in prompt
 
 
 def test_insert_context_false_suppresses_anchor_instructions():
@@ -1241,3 +1244,149 @@ def test_a_new_step_s_system_prompt_runs_alike_on_the_walker_and_the_spine(seed,
     _sound(applier, out, spine=True)
 
 
+
+
+# ── the quote is what the anchor really gets, knob or not ─────────────────
+
+
+def _rendered_pair(state: dict, node_id: str) -> tuple[str, str]:
+    """``node_id``'s system and task prompts as a run renders them, every fact standing
+    in as ``<<name>>``."""
+    import types
+
+    from refactory_dsh.nn.executor import render
+    from refactory_dsh.nn.validate import filled_texts, template_names
+
+    knobs = {name: (entry or {}).get("value") if isinstance(entry, dict) else entry
+             for name, entry in (state.get("knobs") or {}).items()}
+    node = Graph.from_state(state["graph"]).nodes[node_id]
+    texts = [str(node.bound(field, knobs) or "")
+             for field in ("system_prompt_template", "prompt_template")]
+    names = set()
+    for text in texts:
+        names |= template_names(text)
+        for inner in filled_texts(text, knobs).values():
+            names |= template_names(inner)
+    ctx = types.SimpleNamespace(knobs=knobs, facts={
+        name: f"<<{name}>>" for name in names if name not in knobs})
+    return render(texts[0], ctx), render(texts[1], ctx)
+
+
+def _quoting_cases():
+    from refactory_packages.fix_pack.mode import MakePass
+    from refactory_packages.game24.mode import Solve
+    from refactory_packages.livemath.mode import SolverVerify
+    from refactory_packages.spreadsheetbench_v2.steps_mode import Steps
+
+    return {
+        # Neither prompt a knob.
+        "no knob": (MakePass, "emit", "emit_check_judge"),
+        # A task that is no knob and names one.
+        "names a knob": (Solve, "solve", "solve_check_judge"),
+        # The system prompt a knob, the task not.
+        "system knob": (SolverVerify, "solve_draft", "solve_draft_check_judge"),
+        # Both knobs, with slots of their own.
+        "both knobs": (Steps, "implement", "implement_check_judge"),
+    }
+
+
+@pytest.mark.parametrize("case", ["no knob", "names a knob", "system knob", "both knobs"])
+def test_the_quote_is_the_text_the_anchor_gets_whether_or_not_it_is_a_knob(case):
+    from refactory_dsh.nn.core_ops.build import QUOTE_INTRO
+    from refactory_dsh.nn.edits import apply
+    from refactory_dsh.nn.validate import QUOTE_LINE
+
+    mode, anchor, judge = _quoting_cases()[case]
+    state = mode().state_dict()
+    looped = apply({"op": "loop", "step": anchor, "judge": "agent", "text": "Is it right?"},
+                   state)
+    system, task = _rendered_pair(looped, anchor)
+    _own, prompt = _rendered_pair(looped, judge)
+    assert task.strip() and task.strip() in prompt
+    assert not system.strip() or system.strip() in prompt
+    # It says whose text it is, once, and where it starts and ends.
+    assert prompt.count(QUOTE_INTRO.format(step=anchor)) == 1
+    assert f"It was addressed to `{anchor}`." in prompt
+    quote = prompt.split(f"\n{QUOTE_LINE}\n")[1]
+    assert task.strip() in quote and "Is it right?" not in quote
+    # No slot left as written, and the anchor is told what it was told before.
+    assert "{{" not in prompt
+    assert _rendered_pair(looped, anchor) == _rendered_pair(state, anchor)
+
+
+def test_a_fact_the_quote_shows_gets_no_section_and_a_blank_setting_none():
+    from refactory_packages.spreadsheetbench_v2.steps_mode import Steps
+    from refactory_dsh.nn.edits import apply
+
+    state = Steps().state_dict()
+    looped = apply({"op": "loop", "step": "implement", "judge": "agent", "text": "Is it right?"},
+                   state)
+    judge = Graph.from_state(looped["graph"]).nodes["implement_check_judge"]
+    knobs = {name: (entry or {}).get("value") if isinstance(entry, dict) else entry
+             for name, entry in looped["knobs"].items()}
+    template = str(judge.bound("prompt_template", knobs))
+    own = template.split("## What `implement` was asked to do")[0]
+    from refactory_dsh.nn.core_ops.build import _quoted_names
+    shown = _quoted_names(template[len(own):], looped)
+    from refactory_dsh.nn.validate import template_names
+    # What the quote fills is in no section of the step's own; the rest still is.
+    assert shown and not (template_names(own) & shown)
+    _system, prompt = _rendered_pair(looped, "implement_check_judge")
+    for line in prompt.splitlines():
+        if line.startswith("## "):
+            following = prompt.split(line, 1)[1].lstrip("\n")
+            assert following and not following.startswith("## "), line
+
+
+def test_a_setting_shown_in_a_section_goes_with_its_value():
+    from refactory_dsh.nn.core_ops.visibility import _with_sections
+
+    text = _with_sections("Do it.", ["question", "style"], knobs={"style"})
+    assert text == ("Do it.\n\n## Question\n{{question}}\n\n"
+                    "{% if style %}## Style\n{{style}}{% endif %}")
+    assert _with_sections("Do it.", ["question", "style"], shown={"question"}) == (
+        "Do it.\n\n## Style\n{{style}}")
+
+
+def test_a_file_named_inside_a_quote_is_the_quoted_steps_not_the_new_ones():
+    """The anchor's prompt names the file it writes; the new step beside it quotes that
+    prompt and is not refused for a file it does not read, while a file its own text
+    names still is."""
+    from refactory_packages.fix_pack.mode import MakePass
+    import importlib
+
+    from refactory_dsh.nn.edits import apply
+
+    validate = importlib.import_module("refactory_dsh.nn.validate")
+    state = MakePass().state_dict()
+    assert "emit.txt" in str(Graph.from_state(state["graph"]).nodes["emit"].prompt_template)
+    looped = apply({"op": "loop", "step": "emit", "judge": "agent", "text": "Is it right?"},
+                   state)
+    judge = Graph.from_state(looped["graph"]).nodes["emit_check_judge"]
+    assert "emit.txt" in judge.prompt_template and "emit.txt" not in judge.reads
+    graph = Graph.from_state(looped["graph"])
+    assert validate._file_references_in_text(judge, {}, graph) == set()
+    import dataclasses
+    named = dataclasses.replace(judge, prompt_template="Open emit.txt.\n\n" + judge.prompt_template)
+    assert validate._file_references_in_text(named, {}, graph) == {"emit.txt"}
+
+
+def test_the_quoted_steps_own_feedback_is_shown_only_when_there_is_some():
+    """A prompt that is no knob names the step's own feedback, which the runtime derives
+    for that step alone: the quote fills it when the new step has it and requires
+    nothing of it; every other slot is as the anchor's."""
+    from refactory_dsh.nn.core_ops.build import _anchor_instructions
+    from refactory_dsh.nn.graph import Node
+    from refactory_dsh.nn.validate import required_slots
+
+    anchor = Node("work", "agent", prompt_template="Do {{task}}.\nLast time: {{why}}",
+                  feedback_keys=("why",))
+    section, knobs = _anchor_instructions(anchor, {"knobs": {}})
+    assert "Do {{task}}.\nLast time: {% if why %}{{why}}{% endif %}" in section
+    assert required_slots(section) == {"task"} and knobs == []
+    # A step that takes its place: what the gone step was given may be gone too.
+    section, knobs = _anchor_instructions(anchor, {"knobs": {"task": "x"}}, stays=False)
+    assert "Do {{task}}.\nLast time: {% if why %}{{why}}{% endif %}" in section
+    assert knobs == ["task"]
+    section, _knobs = _anchor_instructions(anchor, {"knobs": {}}, stays=False)
+    assert required_slots(section) == set()

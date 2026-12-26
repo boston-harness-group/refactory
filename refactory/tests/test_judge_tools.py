@@ -695,3 +695,89 @@ def test_a_code_step_that_rewrites_a_file_is_recorded_as_having_changed_it_or_no
             record = json.loads((item / ".item_record.json").read_text())
             [visit] = [s for s in record["steps"] if s.get("node") == "fix"]
             assert visit["files"] == {ifo.ANSWER: said}, visit
+
+
+# ── every operator's added agent step runs the way its source does ────────
+
+
+def _seed_with(tools: list[str]):
+    """The steps mode's seed, its ``plan``, ``implement`` and ``verify`` given ``tools``."""
+    import copy
+
+    state = copy.deepcopy(seed_candidate(_steps()).state)
+    for name in ("plan", "implement", "verify"):
+        state["graph"]["nodes"][name]["tools"] = list(tools)
+    return Candidate.from_state(state)
+
+
+#: Each operator that adds agent steps: the edit, the step they take their way of
+#: running from, and the steps it adds that run tools.
+_ADDING = {
+    "loop": ({"op": "loop", "step": "implement", "judge": "agent", "text": "Check it.",
+              "tools": ["bash"]},
+             "implement", ["implement_check_judge"]),
+    "route": ({"op": "route", "after": "verify", "judge": "agent", "text": "Choose.",
+               "tools": ["bash"]},
+              "verify", ["verify_revise", "verify_route_judge"]),
+    "insert": ({"op": "insert", "after": "plan", "kind": "agent", "text": "Review.",
+                "id": "review", "tools": ["bash"]}, "plan", ["review"]),
+    "fallback": ({"op": "fallback", "step": "implement", "kind": "agent", "text": "Simply.",
+                  "tools": ["bash"]},
+                 "implement", ["implement_fallback"]),
+    "parallelize": ({"op": "parallelize", "after": "plan", "new": [
+        {"kind": "agent", "text": "One way.", "tools": ["bash"]},
+        {"kind": "agent", "text": "Another.", "tools": ["bash"]}]},
+        "plan", ["plan_branch1", "plan_branch2"]),
+    "split": ({"op": "split", "step": "implement", "into": [
+        {"kind": "agent", "text": "First half.", "tools": ["bash"]},
+        {"kind": "agent", "text": "Second half.", "tools": ["bash"]}]},
+        "implement", ["implement_a", "implement_b"]),
+    "map": ({"op": "map", "after": "plan", "over": "plan.md", "text": "Check this line.",
+             "tools": ["bash"], "max": 2, "combine": {"kind": "agent", "text": "Combine.", "tools": ["bash"]}},
+            "plan", ["plan_map_1", "plan_map_2", "plan_map_combine"]),
+}
+
+
+@pytest.mark.parametrize("theirs", [["Bash"], ["Read", "Bash"]])
+@pytest.mark.parametrize("operator", sorted(_ADDING))
+def test_every_operators_added_agent_step_runs_as_its_source_does(operator, theirs):
+    """Whatever operator adds it, and whether it is new or a copy: the source's backend
+    and whole tool list, its timeout, its retry, and its limits on the same knobs."""
+    from refactory_dsh.workspace import sealed_backend
+
+    edit, source, expected = _ADDING[operator]
+    mode, seed_cand = _steps(), _seed_with(theirs)
+    optimizer = Optimizer()
+    optimizer.sealed_tools = (True, "")
+    out = optimizer.attempt(Proposal(edits=[edit]), seed_cand, mode.invariants(), True, (),
+                            protected=mode.edit_protected(), record=False)
+    nodes = _nodes(out)
+    seed = seed_cand.state["graph"]["nodes"]
+    old = nodes.get(source) or seed[source]
+    added = sorted(name for name, node in nodes.items()
+                   if name not in seed and node["kind"] == "agent" and node.get("tools"))
+    assert added == sorted(expected)
+    for name in added:
+        new = nodes[name]
+        assert new["tools"] == old["tools"] == theirs, name
+        assert sealed_backend(new["tools"]) == sealed_backend(old["tools"]), name
+        assert new["timeout_s"] == old["timeout_s"] and new["retry"] == old["retry"], name
+        bound = [list(pair) for pair in new["field_bindings"]]
+        assert [pair for pair in bound if pair[0].startswith("route.")] == _LIMITS, name
+        assert {knob for _field, knob in _LIMITS} <= set(new["knobs"]), name
+
+
+
+def test_an_item_file_the_step_already_reads_a_copy_of_is_not_given_twice():
+    """The steps mode's steps read ``input.xlsx``, the working copy of the item's
+    ``item/input.xlsx``. A new tool step beside them reads what they read, so the item
+    file of the same name is not added; one it reads no file named like is."""
+    nodes = _nodes(_attempt([{"op": "loop", "step": "implement", "judge": "agent",
+                              "text": "Check it.", "tools": ["bash"]}], mode=_steps()))
+    reads = nodes["implement_check_judge"]["reads"]
+    assert "input.xlsx" in reads and "item/input.xlsx" not in reads
+    assert len(reads) == len(set(reads))
+    # A step that reads no file of that name still gets the item's.
+    added = _nodes(_attempt([POLISH, {"op": "insert", "after": "solve", "kind": "agent",
+                                      "id": "pre", "text": "Prepare.", "tools": ["bash"]}]))
+    assert ifo.INPUT in added["pre"]["reads"]

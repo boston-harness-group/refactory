@@ -2942,31 +2942,38 @@ for. The proposer writes what kind of step (`agent`, `code`, or `op` with a `cal
 
 **What the neighbour is told.** A new agent step attached to an agent (a loop's judge, a
 route's judge and ways, an inserted step, a fallback, a branch, a map's runs and combine
-step) is shown that step's instructions under `## What <step> was asked to do`: its system
-prompt, then its task, between two lines of dashes, with one line saying they were
-addressed to that step. They are references to the knobs those prompts are bound to,
-never a copy, so they follow the knobs as they are tuned. A prompt that holds `{{slots}}`
-of its own is referenced as `{{<knob> | filled}}`: the renderer fills that knob's text
-first, in a pass of its own, as its owner gets it (conditions, slots, and a `| filled`
-slot inside it), then pastes it; a plain `{{<knob>}}` pastes the text as written, braces
-and all. Only a knob's text is filled this way, never a fact. The new step does not read
-the quoted knob (it is not among its `knobs`), so the knob stays its owner's alone; the
-facts its slots name count as taken in by the new step and are not required of it (one a
-later step makes stays as written). A step that takes the neighbour's place (`split`,
-`merge`) is shown only the knobs that hold no slot, and a prompt that is no knob is not
-quoted. `"context": false` or an explicit `sees` leaves the section out, as before.
+step) is shown what that step is told under `## What <step> was asked to do`: its system
+prompt, then its task, as the step gets them, between two lines of dashes, with one line
+saying they were addressed to that step (`core_ops.build._anchor_instructions`). A
+prompt bound to a knob is referenced as `{{<knob> | filled}}`, never copied: the
+renderer fills that knob's text first, in a pass of its own, as its owner gets it
+(conditions, slots, and a `| filled` slot inside it), then pastes it, so the quote
+follows the knob as it is tuned. Only a knob's text is filled this way, never a fact.
+The new step does not read the quoted knob (it is not among its `knobs`), so the knob
+stays its owner's alone; the facts its slots name count as taken in by the new step and
+are not required of it. A prompt that is no knob is the step's own template, which the
+renderer fills the same way in the new step's prompt; so is every prompt of a step the
+new one takes the place of (`split`, `merge`), whose knobs go with it. The quoted
+step's own feedback, and what a step that is gone was given, is filled only when it is
+there. A fact the quote shows gets no section of its own in the new step's prompt, a
+setting gets its section only while it holds something, and a file the quote names is
+the quoted step's: the new step is not refused for not reading it (V15).
+`"context": false` or an explicit `sees` leaves the quote out, as before.
 
 **Running the way the neighbour does.** A new agent step takes, from the agent it is
-attached to, its role, timeout and route (unless the edit names a route), and also its
-retry rule and every route limit it binds to a knob (`route.<field>`: a turn cap, a
-command timeout, an output cap), bound to the same knob, so one value holds for both as
-it is tuned (`core_ops._neighbour_limits`). A route limit is the one binding a new node
-may share with another node. When the neighbour runs its tools sealed, a tool the edit
-names is that backend's tool of the same name: `bash` beside a Claude Code step becomes
-`Bash`, and `Bash` beside a step on DSH's shell becomes `bash`, so the two run on one
-backend (`workspace.sealed_backend`). A tool the neighbour's backend does not have is
-refused, naming the tools that are allowed. Beside a step that runs no sealed tools a
-tool list is taken as written. A copy keeps the settings of the step it copies.
+attached to or is a copy of, its role, timeout and route (unless the edit names a
+route), and also its retry rule and every route limit it binds to a knob
+(`route.<field>`: a turn cap, a command timeout, an output cap), bound to the same knob,
+so one value holds for both as it is tuned (`core_ops._neighbour_limits`). A route limit
+is the one binding a new node may share with another node. When the neighbour runs its
+tools sealed, a new step with tools gets the neighbour's whole tool list, and a tool the
+edit names is that backend's tool of the same name: `bash` beside a Claude Code step
+becomes `Bash`, and `Bash` beside a step on DSH's shell becomes `bash`, so the two run
+on one backend (`workspace.sealed_backend`). A tool the neighbour's backend does not
+have is refused, naming the tools that are allowed. Beside a step that runs no sealed
+tools a tool list is taken as written. A new tool step is given the item's input files
+by default, except one it already reads a file of the same name of (the pipeline's
+working copy). A code step takes no timeout from its neighbour.
 
 **Wiring.** Facts reach a model step as `{{slots}}` in its own prompt knob, files through
 a `collect` step in front of it (so a missing or binary file is said, not a crash); a
