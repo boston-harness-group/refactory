@@ -75,6 +75,65 @@ def test_a_made_step_runs_with_every_binding_of_the_step_it_replaces(shape):
         assert out.state["knobs"][name] == before["knobs"][name]
 
 
+def test_a_bare_rewire_keeps_the_files_the_kept_prompt_names():
+    """A rewire that names nothing keeps every input the step's own prompt names, a
+    hand-off file as a fact; one whose 'text' replaces that prompt does not."""
+    seed = steps_mode.Steps().state_dict()
+    assert "inspect_notes.md" in seed["knobs"]["plan__task"]["value"]
+    assert "inspect_notes.md" in seed["graph"]["nodes"]["plan"]["reads"]
+    bare = nn_edits.apply({"op": "rewire", "step": "plan"}, seed)["graph"]["nodes"]["plan"]
+    assert "inspect_notes.md" in bare["reads"]
+    own = nn_edits.apply({"op": "rewire", "step": "plan", "text": "Plan it."}, seed)
+    assert "inspect_notes.md" in own["graph"]["nodes"]["plan"]["reads"]  # 'text' alone keeps inputs
+    told = nn_edits.apply({"op": "rewire", "step": "plan", "sees": ["task"], "text": "Plan it."},
+                          seed)["graph"]["nodes"]["plan"]
+    assert "inspect_notes.md" not in told["reads"]
+
+
+@pytest.mark.parametrize("step", STEPS)
+def test_a_split_without_into_of_a_step_that_writes_files_is_refused(step):
+    """The copy's files would reach no step: the refusal says to name the two pieces."""
+    out = _attempt([{"op": "split", "step": step}], mode=steps_mode.Steps())
+    assert out == [f"E-precondition: {step!r} writes its files with tools, and a split "
+                   "without 'into' reviews a copy of it, whose files no step would keep; "
+                   "name the two pieces in 'into'"]
+
+
+def test_a_split_hands_the_first_piece_s_file_to_the_second():
+    out = _attempt([EDITS["split"]], mode=steps_mode.Steps())
+    assert isinstance(out, Candidate), out
+    nodes = out.state["graph"]["nodes"]
+    assert nodes["plan_a"]["writes"] == ["plan_a.txt", "draft.md"]
+    assert "draft.md" in nodes["plan_b"]["reads"]
+    assert "`draft.md`" in out.state["knobs"]["plan_b__task"]["value"]
+
+
+class OwnRoute(steps_mode.Steps):
+    """The steps mode with a route of their own on ``inspect`` and ``plan``."""
+
+    def build(self):
+        import dataclasses
+
+        graph = super().build()
+        for step in ("inspect", "plan"):
+            graph.nodes[step] = dataclasses.replace(graph.nodes[step], route={"model": "other"})
+        return graph
+
+
+@pytest.mark.parametrize("shape", ["split", "merge"])
+def test_a_step_with_its_own_route_is_split_and_merged_with_it(shape):
+    """The made steps keep the route of the step they replace, which is no new route; a
+    step that sets that route anew is still refused."""
+    out = _attempt([EDITS[shape]], mode=OwnRoute())
+    assert isinstance(out, Candidate), out
+    made = [n for old, new in MADE[shape].items() for n in new]
+    assert [out.state["graph"]["nodes"][n]["route"] for n in made] == [{"model": "other"}] * len(made)
+    added = _attempt([{"op": "insert", "after": "plan", "kind": "agent", "id": "more",
+                       "text": "Look again.", "route": {"model": "other"}, "to": "implement"}],
+                     mode=OwnRoute())
+    assert isinstance(added, list) and any(r.startswith("E-route") for r in added), added
+
+
 def test_two_steps_that_ran_differently_merge_to_the_looser_limit_or_are_refused():
     """The merged step keeps the longer timeout, the retry with more tries and the
     larger of two bound limits; steps on different backends are not merged."""
@@ -97,6 +156,11 @@ def test_two_steps_that_ran_differently_merge_to_the_looser_limit_or_are_refused
         1200, {"on": ["crash"], "times": 3, "timeout_factor": 2})
     assert dict(node["field_bindings"])["route.max_turns"] == "plan_turns"
     assert dict(node["field_bindings"])["route.bash_timeout_ms"] == "bash_timeout_ms"
+    # A split of the step that alone holds a frozen setting carries it to its pieces.
+    pieces = nn_edits.apply(EDITS["split"], state)
+    assert "plan_turns" in pieces["knobs"]
+    assert [dict(pieces["graph"]["nodes"][n]["field_bindings"])["route.max_turns"]
+            for n in MADE["split"]["plan"]] == ["plan_turns"] * 2
     for changes, what in (({"role": "ceo"}, "role"), ({"route": {"model": "other"}}, "route")):
         with pytest.raises(nn_edits.EditError) as refused:
             nn_edits.apply(EDITS["merge"], merged(**changes))
@@ -109,7 +173,8 @@ MARKS = [A, B, M, R]
 EDITS = {
     # Neither names tools, a route or a limit: a step made from another runs as it did.
     "split": {"op": "split", "step": "plan", "into": [
-        {"kind": "agent", "id": "plan_a", "text": f"{A}: read the notes."},
+        {"kind": "agent", "id": "plan_a", "text": f"{A}: draft it.",
+         "writes": ["plan_a.txt", "draft.md"]},
         {"kind": "agent", "id": "plan_b", "text": f"{B}: write plan.md."}]},
     "merge": {"op": "merge", "steps": ["inspect", "plan"], "id": "both",
               "text": f"{M}: note the sheets, then write plan.md."},
@@ -118,7 +183,8 @@ EDITS = {
 }
 _BASE = sb._commands(implement=8, verify=7)  # noqa: SLF001
 COMMANDS = {**_BASE,
-            A: ["cat inspect_notes.md"], B: ["echo 'set B1' > plan.md && echo PLANNED"],
+            # The second piece makes the plan from the file the first one wrote.
+            A: ["echo 'set B1' > draft.md"], B: ["cp draft.md plan.md && echo PLANNED"],
             M: [*_BASE["inspect"], *_BASE["plan"]],
             R: _BASE["plan"]}
 ORDER = {"split": ["inspect", A, B, "implement", "verify"],

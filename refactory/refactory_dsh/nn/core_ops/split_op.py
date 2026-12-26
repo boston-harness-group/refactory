@@ -5,7 +5,7 @@ from typing import Any, Mapping
 from refactory_dsh.nn.graph import Graph, Node
 
 from ._common import NEUTRAL_REVIEW, _Refused, _edits
-from .state import _available, _consumed, _data_ends, _forks_naming, _fresh, _sole_out
+from .state import _available, _consumed, _data_ends, _forks_naming, _fresh, _sole_out, _uses_tools
 from .build import _Steps, _add_chain, _carried_knobs, _copy_spec, _drop_orphans, _frozen_settings, _handed, _shared_knobs, _spec, _step_nodes, kept_tools, setting_knobs
 from .visibility import _seen
 from .checks import _plain_step
@@ -62,6 +62,12 @@ def _pre_split_line(edit: dict, state: dict) -> str | None:
     graph = _edits()._graph(state)
     node = _plain_step(graph, edit.get("step", edit.get("target")), "split")
     _sole_out(graph, node.id)
+    if edit.get("into") is None and _uses_tools(node):
+        # The copy would write its reply only, and the review after it the step's files:
+        # what the copy made with its tools would reach no step.
+        raise _Refused(f"{node.id!r} writes its files with tools, and a split without 'into' "
+                       "reviews a copy of it, whose files no step would keep; name the two "
+                       "pieces in 'into'")
     specs = _split_specs(node, edit, state)
     if _forks_naming(graph, node.id):
         # A new step would take a new id, which the fork's targets, the join's sources and
@@ -86,7 +92,9 @@ def _pre_split_line(edit: dict, state: dict) -> str | None:
             raise _Refused(f"node {spec['id']!r} already exists")
     last = specs[-1]
     _verdict_read(graph, node, last)
-    carried = _carried_knobs(last["kind"], last.get("text"), last.get("system"), _shared_knobs(node))
+    # Each piece reads the knobs of the step its own prompts name.
+    carried = [k for spec in specs for k in _carried_knobs(
+        spec["kind"], spec.get("text"), spec.get("system"), _shared_knobs(node))]
     if any(spec["kind"] == "agent" for spec in specs):
         carried = [*carried, *setting_knobs([node], state)]
     frozen = [k for k in _frozen_settings(graph, state, {node.id}) if k not in carried]
@@ -120,7 +128,7 @@ def _expand_split_line(edit: dict, state: dict) -> list[dict]:
                             writes=list(node.writes) if last else None,
                             produces=list(node.produces) if last else None,
                             made_from=[node],
-                            knobs=_shared_knobs(node) if last else ())
+                            knobs=_shared_knobs(node))
         taken += [str(n["id"]) for n in nodes]
         built.append(nodes)
     if len(built) == 1:

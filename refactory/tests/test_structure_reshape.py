@@ -224,7 +224,7 @@ def test_a_rewire_that_names_nothing_keeps_the_facts_its_prompt_is_written_aroun
     edit = {"op": "rewire", "step": "plan"}
     out = _made(edit)
     node = out.state["graph"]["nodes"]["plan"]
-    assert node["reads"] == ["input.xlsx"] != seed["graph"]["nodes"]["plan"]["reads"]
+    assert node["reads"] == ["input.xlsx", "inspect_notes.md"] != seed["graph"]["nodes"]["plan"]["reads"]
     assert out.state["knobs"]["plan__task"] == seed["knobs"]["plan__task"]
     assert _check(edit, reshape=True) == []
     (refused,) = _attempt([{**edit, "sees": ["inspect"]}], mode=_steps())
@@ -384,7 +384,8 @@ def test_a_request_lists_only_the_operators_the_step_takes(reshaped, tmp_path):
 def test_without_the_option_the_request_is_the_one_before_but_for_the_operators_listed(
         tmp_path, monkeypatch):
     """Off, the only difference from listing every operator is the lines of the
-    operators the step refuses: the purpose and every other line are the same bytes."""
+    operators the step refuses, and the examples that used one: the purpose and every
+    other line are the same bytes."""
     from refactory_dsh.optim import structure_check
 
     asked = StructureModel([[]])
@@ -403,8 +404,13 @@ def test_without_the_option_the_request_is_the_one_before_but_for_the_operators_
         return line.replace("`split`, `merge`, ", "").replace(
             ", removing, rewiring or merging steps", "")
 
-    # A line that names operators in passing is the same line without the refused ones.
-    assert new and all(line in [without(old) for old in gone] for line in new), new
+    # A line that names operators in passing is the same line without the refused ones;
+    # a worked example that was written with a refused operator is written without it.
+    passing = [without(old) for old in gone]
+    examples = [line for line in new if line not in passing]
+    assert new != examples and all(
+        re.match("- an? ", line) and '{"op": "insert"' in line and not re.search(out, line)
+        for line in examples), examples
     assert [line for line in now if line in was] == [line for line in was if line in now]
 
 
@@ -806,8 +812,13 @@ def test_every_edit_a_request_writes_out_is_taken_by_the_step(tmp_path, reshape)
     by_phase = {phase: [r for r in seen.requests if phase in r][0] for phase in (ADDS, REMOVES)}
     shown = {phase: _shown(request, steps) for phase, request in by_phase.items()}
     # The worked examples: an agent step, a fork, a loop, a route, a code op, a tool step.
-    assert len(shown[ADDS]) >= 6 and any(len(edits) == 2 for edits in shown[ADDS])
-    assert [e["op"] for edits in shown[ADDS] for e in edits if e["op"] == "rewire"]
+    assert len(shown[ADDS]) >= 5
+    # None is written with an operator the step's list leaves out: the example that
+    # rewires the next step is shown only where rewire is offered.
+    for phase, name in ((ADDS, "addition"), (REMOVES, "removal")):
+        used = {e["op"] for edits in shown[phase] for e in edits}
+        assert not used & refused_ops(name, reshape), (phase, used)
+    assert ("rewire" in {e["op"] for edits in shown[ADDS] for e in edits}) == reshape
     for phase, examples in shown.items():
         for index, edits in enumerate(examples):
             model = _Answering(phase, [{"edits": edits, "rationale": "as the request shows"}])
@@ -851,3 +862,20 @@ def test_a_rewire_that_only_hands_on_what_the_addition_makes_is_part_of_it(resha
                                protected=_steps().edit_protected(), reshape=reshape) == expected
     assert reasons({"op": "rewire", "step": "solve",
                     "sees": ["prep", "note", "draft", "look"]}) == two
+
+
+def test_each_piece_of_a_split_reads_the_knobs_its_prompt_names():
+    """A split without 'into' copies the step: the copy's prompt names the step's knob,
+    so the copy reads it (it is the first piece, not the last)."""
+    from structure_fuzz_graphs import ForkJoin
+
+    out = _attempt([{"op": "split", "step": "decide"}], mode=ForkJoin())
+    assert isinstance(out, Candidate), out
+    nodes = out.state["graph"]["nodes"]
+    assert "{{style}}" in out.state["knobs"]["decide_a__task"]["value"]
+    assert "style" in nodes["decide_a"]["knobs"] and "style" not in nodes["decide_b"]["knobs"]
+    # Frozen, the knob is carried by the piece that names it, whichever piece that is.
+    state = ForkJoin().state_dict()
+    state["knobs"]["style"]["spec"]["frozen"] = True
+    kept = nn_edits.apply({"op": "split", "step": "decide"}, state)
+    assert "style" in kept["knobs"] and "style" in kept["graph"]["nodes"]["decide_a"]["knobs"]

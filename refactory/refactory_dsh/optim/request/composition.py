@@ -443,8 +443,8 @@ def composition_examples(catalogue: Sequence[dict[str, Any]],
     with this graph's ids and placeholder texts: how each is written, never when to use it.
     A shape is shown only when its operator is offered (a code op with ``code_nodes``, a
     tool step with ``tools`` and an operator that makes one, `tool_step_ops`) and its bundle
-    applies to this graph as an attempt takes it and as it runs (`_completed`, then
-    `_example_refusal`: no ``frozen`` knob moved, every step it adds read, no step's outputs
+    applies to this graph as an attempt takes it and as it runs, with offered operators
+    only (`_completed`, then `_example_refusal`: no ``frozen`` knob moved, every step it adds read, no step's outputs
     taken over; ``tests/test_dsl_coverage.py`` holds each one to `Optimizer.attempt`). Returns
     the shapes shown and, for each offered shape no form of which this graph takes, the
     refusal of every form tried. A take-over form is shown only when the new step can
@@ -504,6 +504,10 @@ def composition_examples(catalogue: Sequence[dict[str, Any]],
             if done is not None:
                 done = _with_outputs_said(done, state)
             why = _example_refusal(state, done if done is not None else [form], frozen)
+            # An example is written with the operators this run lists, and no other.
+            extra = sorted({str(e.get("op")) for e in done or ()} - ops)
+            if extra and why is None:
+                why = f"needs {', '.join(extra)}, which this run does not offer"
             if done is not None and why is None:
                 out.append((shape, done))
                 break

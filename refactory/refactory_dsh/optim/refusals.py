@@ -128,13 +128,18 @@ def _step_route_refusals(parent_state: dict[str, Any], candidate_state: dict[str
     """``E-route`` for each agent step whose own route (`Node.route`) the proposal sets or
     changes to a model, effort or cap that no route of the run uses, or that the step runs
     on already (`workers.StepRoutes.refusal`); every one when the run has no routes to
-    choose from (a scripted model)."""
+    choose from (a scripted model). A step made in place of one that had the route (a
+    split's piece, a merged step) keeps it."""
     before = (parent_state.get("graph") or {}).get("nodes") or {}
+    after = (candidate_state.get("graph") or {}).get("nodes") or {}
+    ran = [node.get("route") for node_id, node in before.items() if node_id not in after]
     reasons = []
-    for node_id, node in sorted(((candidate_state.get("graph") or {}).get("nodes") or {}).items()):
+    for node_id, node in sorted(after.items()):
         declared = node.get("route")
         if not declared or (before.get(node_id) or {}).get("route") == declared:
             continue
+        if node_id not in before and declared in ran:
+            continue  # a step made from a step that had this route (a split, a merge)
         reason = (routes.refusal(node_id, str(node.get("role") or "ceo"), declared)
                   if routes is not None else
                   f"step {node_id!r} sets a route of its own, and this run has none to choose from")

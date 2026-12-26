@@ -1475,14 +1475,19 @@ edit's `text` (a merge without one keeps the two prompts), in a knob of its own:
 knob of a step that is gone is read on. Two merged steps that ran differently keep the
 looser limit (the longer timeout, the retry with more tries, the larger of two bound
 numbers); steps with different roles or routes are not merged. A `rewire` that names
-neither `sees` nor `text` gives the step the task's inputs and keeps the facts its
-prompts are written around.
+neither `sees` nor `text` gives the step the task's inputs and keeps every input its
+prompts name, a fact by its slot and a file by its name. A `split` without `into` of a
+step that writes its files with tools is refused (the copy's files would reach no
+step): name the two pieces, and a file the first writes besides its reply is read by
+the second. A route of its own that a replaced step had stays with the steps made from
+it.
 
 A `rewire` that only hands an existing step what the steps the same proposal adds
 make, taking nothing away, goes with that addition as an edge to a new step does: the
 two are one change, with the option or without. In a structure step an edit a refusal
 names in the refused one's place is held to the step's own check, so no request shows
-one the step would refuse.
+one the step would refuse, and a worked example is written only with operators the
+request lists.
 
 **While a try or a step run is still running** (the agent's shell may have stopped
 waiting for it), the other commands answer at once and say that one is running and
