@@ -239,3 +239,58 @@ def test_a_code_steps_undeclared_file_reaches_the_step_after_it(tmp_path, runtim
 def test_a_step_before_one_whose_prompt_is_no_knob_is_wired_into_it():
     _applied([{"op": "insert", "after": "solve", "kind": "agent", "text": "Review the answer."}],
              Polished)
+
+
+_ECHO = {"op": "insert", "after": "solve_revise", "kind": "code", "id": "echo",
+         "writes": ["echo.txt"], "to": "polish",
+         "text": "def main(inp):\n    return {'files': {'echo.txt': 'MARK-echo'}}\n"}
+
+
+def _routed_echo(verdict: str) -> dict:
+    """A route after ``solve`` (``verdict`` is its judge's), then a code step on its
+    ``revise`` way that only writes a file, handed to ``polish``, where the ways meet."""
+    applier = sf.Applier(sf.Seed("polished", KnobPolished))
+    current = applier.seed_candidate()
+    for edit in ({"op": "route", "after": "solve", "judge": "code", "text": _judge(verdict)},
+                 _ECHO):
+        current = applier.attempt(current, edit, set())
+        assert not isinstance(current, list), current
+    return current.state
+
+
+@pytest.mark.parametrize("taken", [True, False], ids=["way-taken", "way-not-taken"])
+@pytest.mark.parametrize("runtime", RUNTIMES)
+def test_a_file_made_on_one_way_reaches_the_step_where_the_ways_meet(tmp_path, runtime, taken):
+    """The file is no read of ``polish`` (not every path makes it): a collect step right
+    after the writer hands it on as a fact, in a section ``polish`` has only on an item
+    that took the way."""
+    state = _routed_echo("revise" if taken else "proceed")
+    assert "echo.txt" not in state["graph"]["nodes"]["polish"]["reads"]
+    assert state["graph"]["nodes"]["echo_files"]["reads"] == ["echo.txt"]
+    assert state["knobs"]["polish_task"]["value"].endswith(
+        "{% if echo_files %}## Echo files\n{{echo_files}}{% endif %}")
+    plan = {"Review the work above": ["OK:t1 revised"], **BASE}
+    dsh, item, error = _run(runtime, state, tmp_path, plan)
+    assert error is None, error
+    [polish] = [_flat(prompt) for prompt in dsh.prompts("Polish ")]
+    assert ("## Echo files\n### echo.txt\nMARK-echo" in polish) is taken, polish
+    assert "{{" not in polish and "{%" not in polish, polish
+    assert (item / "answer.txt").read_text().strip() == "OK:t1 polished"
+
+
+def test_removing_the_writer_takes_its_collect_step_and_section_with_it():
+    applier = sf.Applier(sf.Seed("polished", KnobPolished))
+    routed = applier.attempt(applier.seed_candidate(), {
+        "op": "route", "after": "solve", "judge": "code", "text": _judge("revise")}, set())
+    echoed = applier.attempt(routed, _ECHO, set())
+    back = applier.attempt(echoed, {"op": "remove", "step": "echo"}, set())
+    assert not isinstance(back, list), back
+    assert back.state == routed.state
+
+
+def test_a_file_every_path_makes_stays_a_read_of_the_step_after_it():
+    applier = sf.Applier(sf.Seed("polished", KnobPolished))
+    out = applier.attempt(applier.seed_candidate(), {**_ECHO, "after": "solve"}, set())
+    assert not isinstance(out, list), out
+    assert "echo.txt" in out.state["graph"]["nodes"]["polish"]["reads"]
+    assert "echo_files" not in out.state["graph"]["nodes"]

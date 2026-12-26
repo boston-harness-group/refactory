@@ -6,7 +6,7 @@ from typing import Any, Mapping, Sequence
 from refactory_dsh.nn.graph import Graph, Node
 
 from ._common import _Refused, _edits
-from .state import _available, _consumed, _downstream, _task_knob
+from .state import _available, _consumed, _downstream, _fresh, _task_knob
 from .visibility import _heading
 from .build import _Steps, _respec
 
@@ -290,6 +290,35 @@ def _wire_files(build: _Steps, files: list[str], *, after: str,
                else f"no model step runs after {after!r}")
             + "; put the new step before the step that should read it, name that step "
               "in 'to' (where the operator takes one), or leave the file out")
+    if not inclusive and after in graph.nodes and target_id != after:
+        # A file some path to the receiver does not make (the new step runs on one way of
+        # a route, the receiver after the ways meet) cannot be one of its reads, which
+        # every path must make. It goes on as a fact a collect step right after the new
+        # step makes from it, in a section the receiver's prompt has only when the fact
+        # is set: on the items that took the new step's way.
+        knob_values = {n: e["value"] for n, e in (build.state.get("knobs") or {}).items()
+                       if isinstance(e, dict) and "value" in e}
+        have = _available(graph, knobs=knob_values).get(target_id, set())
+        made = {name for n in graph.nodes.values() for name in n.writes}
+        some = [f for f in files if f in made and ("file", f) not in have]
+        if some:
+            from refactory_dsh.nn.operators import collect_node
+
+            carrier = _fresh(graph, f"{after}_files", (after,))
+            build.add([{"op": "add_node", "node": collect_node(carrier, some, carrier),
+                        "position": {"after": after}}])
+            placed = _place(build.state, carrier, readers=[target_id], to=target_id,
+                            guarded=True)
+            if not placed:
+                raise _Refused(f"step {target_id!r} has no one prompt to be told of "
+                               f"{', '.join(repr(f) for f in some)} in, which only some "
+                               "paths to it make; put the new step where every path "
+                               "passes, or name another step in 'to'")
+            build.add(placed)
+            files = [f for f in files if f not in some]
+            if not files:
+                return
+        graph = build.graph
     node = graph.nodes[target_id]
     current_reads = list(node.reads)
     new_state = node.to_state()
