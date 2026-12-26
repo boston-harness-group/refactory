@@ -202,3 +202,107 @@ def test_a_default_view_never_hands_on_a_sealed_session_log():
         seed = Swe().state_dict()["graph"]["nodes"]
         reads = [r for k, n in nodes.items() if k not in seed for r in (n.get("reads") or ())]
         assert "output.xlsx" in reads and SEALED_SESSION not in reads, (edit, reads)
+
+
+# ── a new step runs the way the step it is attached to does ───────────────
+
+
+def _steps():
+    from refactory_packages.spreadsheetbench_v2 import steps_mode
+
+    return steps_mode.Steps()
+
+
+#: The limits a step of the SpreadsheetBench V2 steps mode binds to the mode's knobs.
+_LIMITS = [["route.max_turns", "max_turns"], ["route.bash_timeout_ms", "bash_timeout_ms"],
+           ["route.bash_output_chars", "bash_output_chars"]]
+
+
+@pytest.mark.parametrize("named", [["bash"], ["Bash"]])
+@pytest.mark.parametrize("edit, added, neighbour", [
+    ({"op": "loop", "step": "implement", "judge": "agent", "text": "Check it."},
+     "implement_check_judge", "implement"),
+    ({"op": "route", "after": "verify", "judge": "agent", "text": "Choose."},
+     "verify_route_judge", "verify"),
+    ({"op": "insert", "after": "plan", "kind": "agent", "text": "Review the plan.",
+      "id": "review"}, "review", "plan"),
+    ({"op": "fallback", "step": "implement", "kind": "agent", "text": "Do it simply."},
+     "implement_fallback", "implement"),
+])
+def test_a_new_step_with_tools_runs_as_the_step_it_is_attached_to(edit, added, neighbour, named):
+    """Beside a step that runs Claude Code's tools sealed, a new step's tool is that
+    backend's, however the change spelled it, with the neighbour's timeout, retry and
+    route limits, bound to the same knobs: one value for both, as they are tuned."""
+    from refactory_dsh.workspace import sealed_backend
+
+    out = _attempt([{**edit, "tools": named}], mode=_steps())
+    nodes = _nodes(out)
+    new, old = nodes[added], nodes[neighbour]
+    assert new["tools"] == old["tools"] == ["Bash"]
+    assert sealed_backend(new["tools"]) == sealed_backend(old["tools"]) == "claude_code"
+    assert is_sealed(new)
+    assert new["timeout_s"] == old["timeout_s"] and new["retry"] == old["retry"]
+    assert new["role"] == old["role"]
+    bound = [list(pair) for pair in new["field_bindings"]]
+    assert all(pair in bound for pair in _LIMITS) and set(k for _f, k in _LIMITS) <= set(new["knobs"])
+    graph = Graph.from_state(out.state["graph"])
+    values = {"max_turns": 7, "bash_timeout_ms": 1234, "bash_output_chars": 99}
+    assert graph.nodes[added].bound_route(values) == graph.nodes[neighbour].bound_route(values) \
+        == {"max_turns": "7", "bash_timeout_ms": "1234", "bash_output_chars": "99"}
+
+
+def test_a_new_step_without_tools_takes_the_limits_too_and_stays_without_tools():
+    nodes = _nodes(_attempt([{"op": "loop", "step": "implement", "judge": "agent",
+                              "text": "Check it."}], mode=_steps()))
+    judge = nodes["implement_check_judge"]
+    assert judge["tool_policy"] == "none" and not judge.get("tools")
+    assert judge["retry"] == nodes["implement"]["retry"]
+    assert all(pair in [list(p) for p in judge["field_bindings"]] for pair in _LIMITS)
+
+
+def test_beside_a_step_on_the_shell_backend_a_new_steps_tool_is_the_shells():
+    """The neighbour runs DSH's shell sealed: ``Bash`` becomes ``bash``, and a tool that
+    backend does not have is refused, saying what is allowed."""
+    first = _attempt([POLISH, {"op": "insert", "after": "solve", "kind": "agent", "id": "pre",
+                               "text": "Prepare.", "tools": ["bash"]}])
+    assert _nodes(first)["pre"]["tools"] == ["bash"]
+    beside = {"op": "loop", "step": "pre", "judge": "agent", "text": "Check it."}
+    assert _nodes(_attempt([*first.edits, {**beside, "tools": ["Bash"]}])
+                  )["pre_check_judge"]["tools"] == ["bash"]
+    refused = _attempt([*first.edits, {**beside, "tools": ["Read"]}])
+    assert isinstance(refused, list)
+    said = " ".join(refused)
+    assert "'pre'" in said and "allowed: ['bash']" in said and "['Read']" in said
+
+
+def test_beside_a_step_without_sealed_tools_a_tool_list_is_as_before():
+    nodes = _nodes(_attempt([LOOP]))
+    assert nodes["solve_check_judge"]["tools"] == ["bash"]
+    assert "retry" not in nodes["solve_check_judge"]
+
+
+def test_the_steps_the_change_did_not_add_are_as_they_were():
+    mode = _steps()
+    seed = seed_candidate(mode)
+    out = _attempt([{"op": "loop", "step": "implement", "judge": "agent", "text": "Check it.",
+                     "tools": ["bash"]}], mode=mode)
+    for step, before in seed.state["graph"]["nodes"].items():
+        assert _nodes(out)[step] == before, step
+    for name, before in seed.state["knobs"].items():
+        assert out.state["knobs"][name] == before, name
+
+
+def test_a_maps_runs_take_their_neighbours_way_of_running_too():
+    out = _attempt([{"op": "map", "after": "plan", "over": "plan.md", "text": "Check this line.",
+                     "tools": ["bash"], "max": 2,
+                     "combine": {"kind": "agent", "text": "Combine.", "tools": ["bash"]}}],
+                   mode=_steps())
+    nodes = _nodes(out)
+    plan = nodes["plan"]
+    runs = [node for name, node in nodes.items()
+            if name not in seed_candidate(_steps()).state["graph"]["nodes"]
+            and node["kind"] == "agent"]
+    assert len(runs) == 3
+    for node in runs:
+        assert node["tools"] == ["Bash"] and node["retry"] == plan["retry"], node["id"]
+        assert all(pair in [list(p) for p in node["field_bindings"]] for pair in _LIMITS)

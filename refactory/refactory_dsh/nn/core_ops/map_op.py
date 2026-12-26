@@ -8,7 +8,7 @@ from refactory_dsh.nn.graph import Graph, Node
 from ._common import MAP_ELEMENT_PROMPT, MAP_ELEMENT_TOOLS_PROMPT, MAP_MAX, NEUTRAL_COMBINE, NEUTRAL_ELEMENT, _IN_PROPOSAL, _Refused, _default_wired, _edits
 from .state import _available, _consumed, _fresh, _outputs, _sole_out
 from .visibility import _heading, _readable, _seen, _strip_unseen, _with_sections
-from .build import _Steps, _add_chain, _add_detached, _anchor_instructions, _drop_orphans, _respec, _simulate, _spec, _step_nodes
+from .build import _Steps, _add_chain, _add_detached, _anchor_instructions, _drop_orphans, _neighbour_limits, _neighbour_tools, _respec, _simulate, _spec, _step_nodes
 from .placement import _file_writer, _new_facts, _new_files, _place_all
 from .checks import _losses, _owned, _plain_step, _prompt_back, _strip_steps
 from .insert import _neighbour_view
@@ -117,6 +117,9 @@ def _expand_map(edit: dict, state: dict) -> list[dict]:
     route = _spec({"kind": "agent", "route": edit.get("route")}).get("route") or (
         anchor.route if anchor.kind == "agent" else None)
     tools = edit.get("tools") or None
+    if tools:
+        # Named for the backend the step it is attached to runs on (`_neighbour_tools`).
+        tools = _neighbour_tools(tools, anchor if anchor.kind == "agent" else None, base)
     # Every run's system prompt: the edit's 'system', as insert's, else the default.
     run_system = edit.get("system") or "You are one step of a pipeline."
     map_context = ""
@@ -161,6 +164,8 @@ def _expand_map(edit: dict, state: dict) -> list[dict]:
             node["timeout_s"] = anchor.timeout_s
         if route:
             node["route"] = dict(route)
+        # Its retry and bound route limits too (`_neighbour_limits`).
+        _neighbour_limits(node, anchor)
         branch.append(node)
     combine = _combine_spec(edit)
     combine_id = combine.get("id") or _fresh(graph, f"{base}_combine", taken)

@@ -2931,6 +2931,18 @@ later step makes stays as written). A step that takes the neighbour's place (`sp
 `merge`) is shown only the knobs that hold no slot, and a prompt that is no knob is not
 quoted. `"context": false` or an explicit `sees` leaves the section out, as before.
 
+**Running the way the neighbour does.** A new agent step takes, from the agent it is
+attached to, its role, timeout and route (unless the edit names a route), and also its
+retry rule and every route limit it binds to a knob (`route.<field>`: a turn cap, a
+command timeout, an output cap), bound to the same knob, so one value holds for both as
+it is tuned (`core_ops._neighbour_limits`). A route limit is the one binding a new node
+may share with another node. When the neighbour runs its tools sealed, a tool the edit
+names is that backend's tool of the same name: `bash` beside a Claude Code step becomes
+`Bash`, and `Bash` beside a step on DSH's shell becomes `bash`, so the two run on one
+backend (`workspace.sealed_backend`). A tool the neighbour's backend does not have is
+refused, naming the tools that are allowed. Beside a step that runs no sealed tools a
+tool list is taken as written. A copy keeps the settings of the step it copies.
+
 **Wiring.** Facts reach a model step as `{{slots}}` in its own prompt knob, files through
 a `collect` step in front of it (so a missing or binary file is said, not a crash); a
 code step gets both in `inp`. An agent's reply that is also its fact is handed over once,

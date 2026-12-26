@@ -242,7 +242,8 @@ def _own_bindings(node: Node, graph: Graph, state: Mapping[str, Any], *,
     """The new node with knobs of its own, and the knobs to declare for it.
 
     A new node may not bind a knob another node binds: it would silently run that
-    node's value (a copied agent running the original's system prompt). A new agent
+    node's value (a copied agent running the original's system prompt); a route limit
+    (``route.<field>``) is the exception, shared on purpose. A new agent
     node gets its own ``<id>__system_prompt`` knob for its system prompt, as a mode's
     agent nodes do when it is built (``Mode._auto_system_prompt_knobs``), and its own
     ``<id>__task`` knob for its ``prompt_template`` (its task text, as a seed graph's
@@ -258,6 +259,10 @@ def _own_bindings(node: Node, graph: Graph, state: Mapping[str, Any], *,
                   for _field, knob in owner.field_bindings}
         readers = graph.knob_consumers()
         for _field, knob in node.field_bindings:
+            if _field.startswith("route."):
+                # A route limit (a turn cap, a command timeout) may be one knob for
+                # several steps, as a mode binds its own: they are tuned as one.
+                continue
             if knob in owners or knob in readers:
                 other = owners.get(knob) or readers[knob][0]
                 how = "owns" if knob in owners else "reads"

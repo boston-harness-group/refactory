@@ -185,6 +185,48 @@ def _handed(writes: Sequence[str]) -> list[str]:
     return [name for name in writes if not is_session_log(name)]
 
 
+def _neighbour_tools(tools: Sequence[str], source: Node | None, node_id: str) -> list[str]:
+    """``tools`` as the step ``source`` names them, when it runs its own sealed: a new
+    step runs the way the step it is attached to does, so a tool the change names (DSH's
+    ``bash``, Claude Code's ``Bash``) becomes that backend's tool of the same name,
+    whatever its case (`workspace.sealed_backend`). Refused, saying what is allowed, for
+    one that backend does not have. As given when ``source`` runs no sealed tools."""
+    if source is None or not _sealed(source):
+        return list(tools)
+    theirs = {name.lower(): name for name in _backend_tools(source)}
+    missing = [name for name in tools if str(name).lower() not in theirs]
+    if missing:
+        raise _Refused(
+            f"'tools' {list(tools)!r} of the new step {node_id!r}: it runs the way the step "
+            f"{source.id!r} does, whose tools are {sorted(theirs.values())}, and "
+            f"{missing!r} is not one of them; allowed: {sorted(theirs.values())}")
+    return list(dict.fromkeys(theirs[str(name).lower()] for name in tools))
+
+
+def _backend_tools(source: Node) -> tuple[str, ...]:
+    """Every tool of the backend a sealed step runs on (`workspace.sealed_backend`)."""
+    from refactory_dsh.seal import CLAUDE_CODE_TOOLS, SEALED_TOOLS
+    from refactory_dsh.workspace import sealed_backend
+
+    return CLAUDE_CODE_TOOLS if sealed_backend(source.tools) == "claude_code" else SEALED_TOOLS
+
+
+def _neighbour_limits(node: dict[str, Any], source: Node | None) -> None:
+    """Give the new agent ``node`` (a node state) the limits of the agent ``source`` it
+    is attached to: its retry rule, and each route setting it binds to a knob
+    (``route.<field>``: a turn cap, a command timeout, an output cap), bound to the same
+    knob, so the two are tuned as one. Its timeout, role and route are taken where the
+    node is built. Nothing for a ``source`` that is no agent."""
+    if source is None or source.kind != "agent":
+        return
+    if source.retry and "retry" not in node:
+        node["retry"] = dict(source.retry)
+    limits = [[field, knob] for field, knob in source.field_bindings if field.startswith("route.")]
+    if limits:
+        node["field_bindings"] = [*node.get("field_bindings", ()), *limits]
+        node["knobs"] = list(dict.fromkeys([*node.get("knobs", ()), *(k for _f, k in limits)]))
+
+
 def _default_facts(spec: Mapping[str, Any], node_id: str, writes: Sequence[str] | None,
                    produces: Sequence[str] | None, *, code: bool = False) -> list[str]:
     """The facts a new step makes: those given (``produces``, a step it takes over) or
@@ -213,7 +255,9 @@ def _step_nodes(graph: Graph, state: Mapping[str, Any], spec: dict, node_id: str
     ``writes``/``produces`` are its outputs when it takes over another step's; by default
     one file ``<id>.txt`` and one fact ``<id>``, and no fact when it declares the files it
     writes and no fact (`_default_facts`). ``settings_from`` is the agent whose role,
-    timeout and route a new agent takes, unless the spec names a route of its own; a copy (``spec["_like"]``) of an agent that uses tools
+    timeout, retry, bound route limits (`_neighbour_limits`) and route a new agent takes,
+    unless the spec names a route of its own, and whose backend its tools are named for
+    (`_neighbour_tools`); a copy (``spec["_like"]``) of an agent that uses tools
     keeps them, in a fresh workspace of its own. ``verdict`` makes it a judge: its answer
     starts with one of the labels, and it writes its reply only, for the gate to read.
     ``anchor`` is the step the new one is anchored to: what it is told is quoted in the
@@ -254,6 +298,8 @@ def _step_nodes(graph: Graph, state: Mapping[str, Any], spec: dict, node_id: str
             # A copy of a sealed tool step is sealed as it is: its files in its own
             # workspace (as it reads them), never pasted in as text by a collect step.
             tools = list(like.tools)
+        elif tools:
+            tools = _neighbour_tools(tools, source, node_id)
         if files and not tools:
             gather = _fresh(graph, f"{node_id}_inputs", (node_id,))
             out.append(collect_node(gather, files, gather,
@@ -312,6 +358,9 @@ def _step_nodes(graph: Graph, state: Mapping[str, Any], spec: dict, node_id: str
         all_knobs = list(dict.fromkeys(carried + anchor_knobs))
         if all_knobs:
             node["knobs"] = all_knobs
+        if like is None:
+            # It runs the way the step it is attached to does (a copy has its own way).
+            _neighbour_limits(node, source)
         out.append(node)
         return out
     if kind == "code":
