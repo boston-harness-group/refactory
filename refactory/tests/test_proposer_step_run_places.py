@@ -143,15 +143,18 @@ def _loop(tmp_path: Path, script: Script) -> PlacesModel:
 
 
 @pytest.mark.skipif(not seal.available()[0], reason=f"no seal here: {seal.available()[1]}")
-def test_what_a_step_run_shows_is_what_a_real_run_gives_the_step(tmp_path):
+@pytest.mark.parametrize("part", [0, 1], ids=["first-half", "second-half"])
+def test_what_a_step_run_shows_is_what_a_real_run_gives_the_step(tmp_path, part):
     """Place by place: where the step run runs an item, the step got exactly what a
     try of the changed pipeline gave it on that item (a sealed step: its ``inp``, the
     files beside it and their bytes); where the real run differs or cannot be known
-    from the parent's run, the item is not run and the reason is said."""
+    from the parent's run, the item is not run and the reason is said. In two halves:
+    each keeps within CI's time budget for one test."""
+    half = CASES[part::2]
     seen: list[dict[str, Any]] = []
 
     def cases(shell: Shell) -> str:
-        for number, (name, edits, _, _) in enumerate(CASES, start=1):
+        for number, (name, edits, _, _) in enumerate(half, start=1):
             assert shell.run(RESET).returncode == OK
             for op, args in edits:
                 made = shell.run(GRAPH_OP, MODE, op, "--args", json.dumps(args))
@@ -172,8 +175,8 @@ def test_what_a_step_run_shows_is_what_a_real_run_gives_the_step(tmp_path):
 
     model = _loop(tmp_path, cases)
     _session_ok(model)
-    assert len(seen) == len(CASES)
-    for (name, _, outcomes, reason), row in zip(CASES, seen):
+    assert len(seen) == len(half) > 0
+    for (name, _, outcomes, reason), row in zip(half, seen):
         assert tuple(entry["outcome"] for entry in row["summary"]["items"]) == outcomes, (name, row)
         assert reason in row["said"], (name, row["said"])
         for item, outcome in zip(ITEMS, outcomes):
@@ -192,13 +195,15 @@ def test_what_a_step_run_shows_is_what_a_real_run_gives_the_step(tmp_path):
             else:
                 assert real == shown["inputs"], (name, item)
     by_name = {row["name"]: row for row in seen}
-    # What a loop left is named by its visit.
-    assert by_name["after a loop"]["t1"]["sources"]["loop.txt"] == "as 'work' left it (visit 2 of 2)"
-    # A file the item does not have is said to be absent, and is not in ``inp``.
-    absent = by_name["after a fork's join, with a file only odd items have"]
-    assert absent["t1"]["absent"] == [] and "odd.txt" in absent["t1"]["inputs"]["files"]
-    assert absent["t2"]["absent"] == ["odd.txt"] and "odd.txt" not in absent["t2"]["inputs"]["files"]
-    assert "not there: odd.txt" in absent["said"]
+    if "after a loop" in by_name:
+        # What a loop left is named by its visit.
+        assert by_name["after a loop"]["t1"]["sources"]["loop.txt"] == "as 'work' left it (visit 2 of 2)"
+    if "after a fork's join, with a file only odd items have" in by_name:
+        # A file the item does not have is said to be absent, and is not in ``inp``.
+        absent = by_name["after a fork's join, with a file only odd items have"]
+        assert absent["t1"]["absent"] == [] and "odd.txt" in absent["t1"]["inputs"]["files"]
+        assert absent["t2"]["absent"] == ["odd.txt"] and "odd.txt" not in absent["t2"]["inputs"]["files"]
+        assert "not there: odd.txt" in absent["said"]
 
 
 def test_a_place_after_a_gate_the_parents_run_says_nothing_of_is_unknown(tmp_path):
