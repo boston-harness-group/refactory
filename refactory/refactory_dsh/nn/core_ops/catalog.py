@@ -169,8 +169,9 @@ STEP_INHERITS = ("; a new agent step inherits its predecessors' instruction knob
                  "('sees' or 'context' false overrides)")
 
 #: Where a new step's output goes (`_place`): one phrase for every operator that says it.
-REACHES = ("its output goes into the nearest prompt {where} that can take it -- an agent's own "
-           "prompt knob, or the one text knob an op fills facts into -- or where 'to' says (a "
+REACHES = ("its output goes into the nearest prompt {where} that can take it -- an agent's "
+           "prompt (its own prompt knob, or one made for a prompt that is no knob), or the "
+           "one text knob an op fills facts into -- or where 'to' says (a "
            "prompt knob, or a step: an agent whose prompt is no knob gets a section for it); "
            "with neither, refused unless a step reads it")
 

@@ -395,15 +395,18 @@ def _add_detached(nodes: Sequence[dict[str, Any]], exact: Collection[str] = ()) 
 
 
 def _respec(state: Mapping[str, Any], node_id: str, new_state: dict[str, Any],
-            values: Mapping[str, Any] | None = None) -> list[dict]:
+            values: Mapping[str, Any] | None = None, *, exact: bool = False) -> list[dict]:
     """Primitive steps that give an existing node ``new_state`` under the same id, judged
     on ``state`` (the state they apply to): removed and added again, with its own knobs
     (those ``remove_node`` takes with it) declared again at their values, and every edge it
     has in ``state``. Used for a fork's targets, a join's sources and what a rewired step
     reads: topology, never a setting -- unless ``values`` gives one of those knobs a new
-    value, which it is declared again at (a rewire's new prompt, holding its new slots)."""
+    value, which it is declared again at (a rewire's new prompt, holding its new slots).
+    A knob ``new_state`` no longer binds is not declared again; with ``exact`` the node
+    comes back with the bindings ``new_state`` names and no others."""
     graph = _edits()._graph(state)
     node = graph.nodes[node_id]
+    kept = {str(pair[1]) for pair in new_state.get("field_bindings") or ()}
     if new_state.get("kind") == "agent" and "tool_policy" not in new_state \
             and node.tool_policy is None:
         # An agent that runs with tools keeps them: a state leaves out a policy of None,
@@ -415,14 +418,15 @@ def _respec(state: Mapping[str, Any], node_id: str, new_state: dict[str, Any],
     restore: list[dict] = []
     for _field, knob in node.field_bindings:
         if knob.startswith(f"{node_id}__") and set(readers.get(knob, ())) <= {node_id} \
-                and knob in knobs:
+                and knob in knobs and knob in kept:
             entry = knobs[knob]
             steps.append({"op": "add_knob", "name": knob, "spec": dict(entry.get("spec") or {})})
             value = (values or {}).get(knob, entry.get("value"))
             if value != (entry.get("spec") or {}).get("default"):
                 restore.append({"op": "set_knob", "name": knob, "value": value})
     position = {"start": True} if graph.start == node_id else {"detached": True}
-    steps.append({"op": "add_node", "node": new_state, "position": position, "_respec": True})
+    steps.append({"op": "add_node", "node": new_state, "position": position, "_respec": True,
+                  **({"_exact": True} if exact else {})})
     for edge in graph.edges:
         if node_id in (edge.source, edge.target):
             steps.append({"op": "add_edge", "source": edge.source, "target": edge.target,

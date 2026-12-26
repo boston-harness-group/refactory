@@ -17,7 +17,7 @@ KINDS = ("int", "float", "bool", "str", "enum", "code")
 
 _SPEC_FIELDS = frozenset(
     {"default", "kind", "lo", "hi", "enum", "frozen", "description", "values",
-     "required"}
+     "required", "platform"}
 )
 
 #: Textual moves for an open string knob.
@@ -63,6 +63,10 @@ class Knob:
     frozen: bool = False
     description: str = ""
     required: bool = False
+    #: The platform made this knob to deliver an added step's output into a prompt that
+    #: was no knob (`core_ops.placement._reslotted`); ``default`` is that prompt as it
+    #: was, which taking the step out again restores (`core_ops.checks._strip_steps`).
+    platform: bool = False
 
     def __post_init__(self) -> None:
         if self.kind not in KINDS:
@@ -144,6 +148,7 @@ class Knob:
             "frozen": self.frozen,
             "description": self.description,
             "required": self.required,
+            **({"platform": True} if self.platform else {}),
         }
 
     # ── what it accepts, and how to move it ────────────────────────────────
@@ -220,6 +225,7 @@ class Knob:
             frozen=bool(spec.get("frozen", False)),
             description=str(spec.get("description", "")),
             required=bool(spec.get("required", False)),
+            platform=bool(spec.get("platform", False)),
         )
 
 

@@ -201,11 +201,17 @@ def _flat(text: str) -> str:
     return "\n".join(line.rstrip() for line in text.splitlines() if line.strip())
 
 
+#: The toy mode with its agents' prompts knobs of their own, and as it is: no prompt a knob.
+MODES = {"knobs": KnobPolished, "no-knobs": Polished}
+
+
 @pytest.mark.parametrize("name", list(CASES))
+@pytest.mark.parametrize("mode", list(MODES))
 @pytest.mark.parametrize("runtime", RUNTIMES)
-def test_an_operator_given_no_data_field_is_wired_by_the_platform(tmp_path, runtime, name):
+def test_an_operator_given_no_data_field_is_wired_by_the_platform(tmp_path, runtime, mode,
+                                                                 name):
     edits, plan, expected = CASES[name]
-    state = _applied(edits)
+    state = _applied(edits, MODES[mode])
     dsh, item, error = _run(runtime, state, tmp_path, {**BASE, **plan})
     assert error is None, error
     for key, pieces in expected.items():
@@ -232,10 +238,134 @@ def test_a_code_steps_undeclared_file_reaches_the_step_after_it(tmp_path, runtim
     assert any("MARK-report OK:t1" in prompt for prompt in dsh.prompts("Polish "))
 
 
-@pytest.mark.xfail(strict=True, reason="a new step's output goes into the next step's "
-                   "prompt knob; a next step whose prompt is no knob is given it only "
-                   "where 'to' names it, since `remove` cannot yet give such a step its "
-                   "declared prompt back")
-def test_a_step_before_one_whose_prompt_is_no_knob_is_wired_into_it():
-    _applied([{"op": "insert", "after": "solve", "kind": "agent", "text": "Review the answer."}],
-             Polished)
+_BARE = {
+    "insert-agent": {"op": "insert", "after": "solve", "kind": "agent", "id": "review",
+                     "text": "Review the answer."},
+    "insert-code": {"op": "insert", "after": "solve", "kind": "code", "id": "review",
+                    "text": _code("review")},
+    "insert-before": {"op": "insert", "before": "solve", "kind": "agent", "id": "review",
+                      "text": "Plan the answer."},
+}
+
+
+def _seed() -> dict:
+    return sf.Applier(sf.Seed("polished", Polished)).seed_state
+
+
+def _receiver(edit: dict) -> str:
+    return "solve" if "before" in edit else "polish"
+
+
+@pytest.mark.parametrize("name", list(_BARE))
+def test_a_step_before_one_whose_prompt_is_no_knob_is_wired_by_a_knob_the_platform_makes(name):
+    """The receiving agent stays as the seed has it, its declared prompt too; the one new
+    thing is its ``<id>__task`` knob, marked as the platform's, its default that prompt and
+    its value that prompt with the section for the new step's output."""
+    seed, state = _seed(), _applied([_BARE[name]], Polished)
+    step = _receiver(_BARE[name])
+    made = state["knobs"][f"{step}__task"]
+    declared = seed["graph"]["nodes"][step]["prompt_template"]
+    assert made["spec"]["platform"] is True and made["spec"]["default"] == declared
+    assert made["value"] == f"{declared}\n\n## Review\n{{{{review}}}}"
+    before, after = seed["graph"]["nodes"][step], state["graph"]["nodes"][step]
+    assert after["knobs"] == [*before["knobs"], f"{step}__task"]
+    assert after["field_bindings"] == [*before.get("field_bindings", []),
+                                       ["prompt_template", f"{step}__task"]]
+    assert {k: v for k, v in after.items() if k not in ("knobs", "field_bindings")} \
+        == {k: v for k, v in before.items() if k not in ("knobs", "field_bindings")}
+    assert set(state["knobs"]) - set(seed["knobs"]) - {f"{step}__task"} \
+        <= {"review__task", "review__system_prompt", "review__code"}
+
+
+@pytest.mark.parametrize("name", list(_BARE))
+def test_removing_the_added_step_gives_the_seed_back_exactly(name):
+    state = _applied([_BARE[name], {"op": "remove", "step": "review"}], Polished)
+    assert state == _seed()
+
+
+def test_removing_the_added_step_keeps_a_prompt_knob_the_mode_declared():
+    state = _applied([_BARE["insert-agent"], {"op": "remove", "step": "review"}], KnobPolished)
+    assert state == sf.Applier(sf.Seed("polished", KnobPolished)).seed_state
+
+
+def test_the_platforms_knob_stays_while_it_holds_more_than_the_declared_prompt():
+    """A second added step's output, or a text a later round set, keeps the knob: only the
+    removed step's section goes."""
+    two = {"op": "parallelize", "after": "solve",
+           "new": [{"kind": "agent", "id": "review", "text": "Review the answer."},
+                   {"kind": "agent", "id": "audit", "text": "Audit the answer."}]}
+    state = _applied([two, {"op": "remove", "step": "review"}], Polished)
+    assert _flat(state["knobs"]["polish__task"]["value"]) == "Polish {{question}}\n## Audit\n{{audit}}"
+    assert _applied([two, {"op": "remove", "step": "review"},
+                     {"op": "remove", "step": "audit"}], Polished) == _seed()
+    tuned = "Polish {{question}} with care.\n\n## Review\n{{review}}"
+    state = _applied([_BARE["insert-agent"],
+                      {"op": "set_knob", "name": "polish__task", "value": tuned},
+                      {"op": "remove", "step": "review"}], Polished)
+    assert state["knobs"]["polish__task"]["value"] == "Polish {{question}} with care."
+    assert state["knobs"]["polish__task"]["spec"]["platform"] is True
+
+
+def test_a_mode_built_outside_a_proposal_is_not_given_a_knob():
+    """The platform makes a knob only for a proposal's edit: the same operator applied
+    while a mode is built leaves the next step's prompt as it is declared."""
+    from refactory_dsh.nn import edits as nn_edits
+
+    state = nn_edits.apply(_BARE["insert-agent"], _seed())
+    assert "polish__task" not in state["knobs"]
+    assert state["graph"]["nodes"]["polish"] == _seed()["graph"]["nodes"]["polish"]
+
+
+_ECHO = {"op": "insert", "after": "solve_revise", "kind": "code", "id": "echo",
+         "writes": ["echo.txt"], "to": "polish",
+         "text": "def main(inp):\n    return {'files': {'echo.txt': 'MARK-echo'}}\n"}
+
+
+def _routed_echo(verdict: str) -> dict:
+    """A route after ``solve`` (``verdict`` is its judge's), then a code step on its
+    ``revise`` way that only writes a file, handed to ``polish``, where the ways meet."""
+    applier = sf.Applier(sf.Seed("polished", KnobPolished))
+    current = applier.seed_candidate()
+    for edit in ({"op": "route", "after": "solve", "judge": "code", "text": _judge(verdict)},
+                 _ECHO):
+        current = applier.attempt(current, edit, set())
+        assert not isinstance(current, list), current
+    return current.state
+
+
+@pytest.mark.parametrize("taken", [True, False], ids=["way-taken", "way-not-taken"])
+@pytest.mark.parametrize("runtime", RUNTIMES)
+def test_a_file_made_on_one_way_reaches_the_step_where_the_ways_meet(tmp_path, runtime, taken):
+    """The file is no read of ``polish`` (not every path makes it): a collect step right
+    after the writer hands it on as a fact, in a section ``polish`` has only on an item
+    that took the way."""
+    state = _routed_echo("revise" if taken else "proceed")
+    assert "echo.txt" not in state["graph"]["nodes"]["polish"]["reads"]
+    assert state["graph"]["nodes"]["echo_files"]["reads"] == ["echo.txt"]
+    assert state["knobs"]["polish_task"]["value"].endswith(
+        "{% if echo_files %}## Echo files\n{{echo_files}}{% endif %}")
+    plan = {"Review the work above": ["OK:t1 revised"], **BASE}
+    dsh, item, error = _run(runtime, state, tmp_path, plan)
+    assert error is None, error
+    [polish] = [_flat(prompt) for prompt in dsh.prompts("Polish ")]
+    assert ("## Echo files\n### echo.txt\nMARK-echo" in polish) is taken, polish
+    assert "{{" not in polish and "{%" not in polish, polish
+    assert (item / "answer.txt").read_text().strip() == "OK:t1 polished"
+
+
+def test_removing_the_writer_takes_its_collect_step_and_section_with_it():
+    applier = sf.Applier(sf.Seed("polished", KnobPolished))
+    routed = applier.attempt(applier.seed_candidate(), {
+        "op": "route", "after": "solve", "judge": "code", "text": _judge("revise")}, set())
+    echoed = applier.attempt(routed, _ECHO, set())
+    back = applier.attempt(echoed, {"op": "remove", "step": "echo"}, set())
+    assert not isinstance(back, list), back
+    assert back.state == routed.state
+
+
+def test_a_file_every_path_makes_stays_a_read_of_the_step_after_it():
+    applier = sf.Applier(sf.Seed("polished", KnobPolished))
+    out = applier.attempt(applier.seed_candidate(), {**_ECHO, "after": "solve"}, set())
+    assert not isinstance(out, list), out
+    assert "echo.txt" in out.state["graph"]["nodes"]["polish"]["reads"]
+    assert "echo_files" not in out.state["graph"]["nodes"]

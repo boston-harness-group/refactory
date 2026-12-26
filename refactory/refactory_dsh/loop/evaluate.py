@@ -1453,7 +1453,8 @@ class _EvaluateMixin:
             from refactory_dsh.items import hold_trial
             from refactory_dsh.optim.feedback import trial_holds
 
-            hold_trial(workdir, trial_holds(parent.state, candidate.state))
+            hold_trial(workdir, trial_holds(parent.state, candidate.state,
+                                            candidate.own_edits()))
         with watching_steps(workdir, watched):
             result, measurements = self._measure(
                 candidate, workdir, task_module.TRAIN, seed=seed, items=items, repeats=1,

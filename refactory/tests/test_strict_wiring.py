@@ -36,7 +36,9 @@ from refactory_dsh.nn import ExecutionError, execute
 from refactory_dsh.nn import edits as nn_edits
 from refactory_dsh.nn.graph import Graph
 
-from test_crashed_step_retry import Scripted, needs_spine
+from refactory_dsh.model import CompletionFailed
+
+from test_crashed_step_retry import WORKER_CRASH, Scripted, needs_spine
 from test_trial_audit import TrialModel, _drain, _events, _kept, _loop
 
 RUNTIMES = ["walker", pytest.param("spine", marks=needs_spine)]
@@ -243,6 +245,76 @@ def test_a_code_step_the_proposal_left_alone_is_not_held_to_its_facts(
     _kept_first_time(_trial(tmp_path, monkeypatch, runtime, TrialModel([[_checker("Check {{question}}")]])))
 
 
+def _with_draft(monkeypatch: Any) -> None:
+    """The toy mode whose ``solve`` also makes the fact ``draft``, which ``polish`` reads."""
+    from trial_audit_mode import Polished
+
+    build = Polished.build
+
+    def drafted(self: Any) -> Any:
+        graph = build(self)
+        graph.nodes["solve"] = dataclasses.replace(graph.nodes["solve"], produces=("draft",))
+        graph.nodes["polish"] = dataclasses.replace(
+            graph.nodes["polish"], prompt_template="Polish {{question}} draft: {{draft}}")
+        return graph
+
+    monkeypatch.setattr(Polished, "build", drafted)
+
+
+class CrashingOnTrial(RepairingModel):
+    """`RepairingModel` whose ``solve`` crashes in every session of a trial run."""
+
+    def for_node(self, node_id: str, role: str | None = None) -> "CrashingOnTrial":
+        view = super().for_node(node_id, role)
+        view.__class__ = CrashingOnTrial
+        return view  # type: ignore[return-value]
+
+    def complete(self, prompt: str, *, workdir: Any = None, **kwargs: Any) -> str:
+        if self.node == "solve" and "smoke_" in str(workdir):
+            raise CompletionFailed("model completion failed (exit 1): boom", kind="worker")
+        return super().complete(prompt, workdir=workdir, **kwargs)
+
+
+def _fallback(body: str) -> dict[str, Any]:
+    return {"edit": {"op": "fallback", "step": "solve", "kind": "code",
+                     "text": f"def main(inp):\n{body}"}, "rationale": "answer when solve cannot"}
+
+
+_FILE_ONLY = "    return {'files': {'answer.txt': 'OK:' + inp['facts']['question']}}\n"
+_FILE_AND_FACT = ("    answer = 'OK:' + inp['facts']['question']\n"
+                  "    return {'files': {'answer.txt': answer}, 'facts': {'draft': answer}}\n")
+#: On the spine the scripted ``dsh`` answers ``solve`` once, for the parent's own run of
+#: the one train item, and crashes in every session after it: the trial's.
+_TRIAL_CRASH = {"Item t1": ["OK:t1", WORKER_CRASH]}
+
+
+@pytest.mark.parametrize("runtime", RUNTIMES)
+def test_an_added_fallback_that_fails_is_the_trials_failure(tmp_path, monkeypatch, runtime):
+    """[walker] / [spine] ``solve`` crashes on the trial, so the fallback the proposal added
+    runs; its code writes the file and does not return the fact it took over. That is the
+    fallback's failure and the trial's, naming it -- not an item with no answer because
+    ``solve`` crashed. The proposal is sent back once; the repaired fallback returns the
+    fact, is tried again and kept."""
+    _with_draft(monkeypatch)
+    model = CrashingOnTrial([[_fallback(_FILE_ONLY)]], [_fallback(_FILE_AND_FACT)["edit"]])
+    loop = _trial(tmp_path, monkeypatch, runtime, model, answers=_TRIAL_CRASH, train=("t1",))
+    _sent_back_once_and_kept(
+        loop, model, "ExecutionError at node solve_fallback (item t1): code op 'solve_fallback' "
+                     "declares the fact(s) ['draft'] and did not return them; returned facts: []")
+
+
+@pytest.mark.parametrize("runtime", RUNTIMES)
+def test_an_added_fallback_that_answers_is_kept(tmp_path, monkeypatch, runtime):
+    """[walker] / [spine] The same crash with a fallback that keeps its contract: the trial
+    passes and the candidate is kept; on the walker, which keeps what each added step read
+    and wrote, the audit saw the fallback run."""
+    _with_draft(monkeypatch)
+    model = CrashingOnTrial([[_fallback(_FILE_AND_FACT)]], [])
+    loop = _trial(tmp_path, monkeypatch, runtime, model, answers=_TRIAL_CRASH, train=("t1",))
+    audit = _kept_first_time(loop)
+    assert audit["verdict"] == ("passed" if runtime == "walker" else "inconclusive"), audit
+
+
 # ── 2. unfilled slots ─────────────────────────────────────────────────────
 
 
@@ -327,6 +399,35 @@ def test_a_slot_the_parent_already_left_unfilled_does_not_fail_the_trial(
     kept = loop.candidates[_kept(loop)[0]].state if hasattr(loop, "candidates") else None
     if kept is not None:
         assert "{{checker}}" in kept["knobs"]["polish__task"]["value"]
+
+
+@pytest.mark.parametrize("runtime", RUNTIMES)
+def test_a_slot_the_platform_copied_to_the_new_step_does_not_fail_the_trial(
+        tmp_path, monkeypatch, runtime):
+    """[walker] / [spine] ``polish`` reads ``{{hint}}``, which the mode's op never sets. A
+    step put before it with its own text only is given what ``polish`` is given, that
+    slot too: the platform wrote it there, not the proposal, so the trial passes and the
+    candidate is kept. The same slot written by the proposal is refused
+    (`test_an_unfilled_slot_fails_the_trial_and_is_repaired`)."""
+    from trial_audit_mode import Polished
+
+    _with_hinter(monkeypatch)
+    build = Polished.build
+
+    def hinted(self: Any) -> Any:
+        graph = build(self)
+        graph.nodes["polish"] = dataclasses.replace(
+            graph.nodes["polish"], prompt_template="Polish {{question}} {{hint}}")
+        return graph
+
+    monkeypatch.setattr(Polished, "build", hinted)
+    bare = {"edit": {"op": "insert", "before": "polish", "kind": "agent", "id": "checker",
+                     "text": "Check the answer.", "to": "polish"}, "rationale": "check"}
+    loop = _trial(tmp_path, monkeypatch, runtime, TrialModel([[bare]]),
+                  answers={"Check the answer.": ["OK:t1 checked"]})
+    _kept_first_time(loop)
+    [kept] = [row["state"] for row in _events(loop, "candidate") if row["id"] == _kept(loop)[0]]
+    assert "{{hint}}" in kept["knobs"]["checker__task"]["value"]
 
 
 ROUTE = {"op": "route", "after": "solve", "judge": "code",
@@ -418,10 +519,23 @@ def test_a_trial_holds_a_proposal_to_what_it_introduced():
     assert holds["slots"] == {"solve": ["note"]} and holds["code"] == ["maker"]
     assert holds["fillers"]["note"] == "maker"
     assert trial_holds(state, state)["code"] == []
-    added = nn_edits.apply({"op": "insert", "after": "solve", "kind": "agent", "id": "review",
-                            "text": "Review {{question}}", "to": "polish"}, seed)
-    slots = trial_holds(seed, added)["slots"]
-    assert slots["polish"] == ["review"] and "question" in slots["review"]
+    review = {"op": "insert", "after": "solve", "kind": "agent", "id": "review",
+              "text": "Review {{question}}", "to": "polish"}
+    added = nn_edits.apply(review, seed)
+    slots = trial_holds(seed, added, [review])["slots"]
+    assert slots["polish"] == ["review"] and slots["review"] == ["question", "review_inputs"]
+    # Of an added step, only what the proposal named (a slot of its text, a 'sees') or a
+    # step it added makes: not an input the platform copied to it from the parent's steps.
+    plain = {**review, "text": "Review."}
+    copied = nn_edits.apply(plain, seed)
+    assert "{{question}}" in copied["knobs"]["review__task"]["value"]
+    assert trial_holds(seed, copied, [plain])["slots"]["review"] == ["review_inputs"]
+    seen = {**review, "text": "Review.", "sees": ["question"]}
+    assert trial_holds(seed, nn_edits.apply(seen, seed), [seen])["slots"]["review"] == ["question"]
+    both = [_maker("    return {'facts': {'note': 'n'}}\n")["edit"],
+            {**review, "text": "Review.", "after": "maker"}]
+    chained = nn_edits.apply(both[1], nn_edits.apply(both[0], seed))
+    assert "note" in trial_holds(seed, chained, both)["slots"].get("review", [])
     looped = nn_edits.apply({"op": "loop", "step": "solve", "judge": "agent", "text": "ok?"}, seed)
     assert trial_holds(seed, looped)["gates"] == ["solve_check"]
     assert trial_holds(looped, looped)["gates"] == []

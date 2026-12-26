@@ -1316,6 +1316,14 @@ def no_answer(pass_dir: Path, error_text: str,
     a read of it, a required input, a template -- the failure names it, and the item has
     no answer rather than an error, on either runtime: the walker's error and the spine
     worker's stderr both carry the name."""
+    import re
+
+    failed = re.match(r"\s*([\w.-]+): ", error_text)
+    if failed and strict_code(Path(pass_dir), failed.group(1)):
+        # The step that failed is a code step the trial's proposal added or changed (a
+        # fallback's, say), failing at its own work: the trial's failure, not the
+        # missing step's.
+        return {}
     missing = missing_steps(pass_dir)
     names = {name for step in missing for name in outputs_of(step) if name}
     if any(_names(error_text, name) for name in names):

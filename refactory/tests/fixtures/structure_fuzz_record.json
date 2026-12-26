@@ -1148,7 +1148,7 @@
       "step": 3
     },
     {
-      "decision": "refused",
+      "decision": "accepted",
       "edit": {
         "after": "classify",
         "new": [
@@ -1161,13 +1161,8 @@
         ],
         "op": "parallelize"
       },
-      "reason_codes": [
-        "E-unread"
-      ],
-      "reasons": [
-        "E-unread: nothing reads the output of new step 'classify_branch1', so it changes no result (name escalate in 'to' (its prompt gets a section for it))"
-      ],
       "seed_name": "fuzz_multi_terminal",
+      "state_id": "ba1c3961516d",
       "step": 4
     },
     {
@@ -1187,36 +1182,39 @@
       "step": 5
     },
     {
-      "decision": "refused",
+      "decision": "accepted",
       "edit": {
-        "before": "escalate",
+        "before": "classify_fork",
         "kind": "agent",
         "op": "insert",
         "sees": [
-          "escalation.txt"
+          "label.txt"
         ]
       },
-      "reason_codes": [
-        "E-precondition"
-      ],
-      "reasons": [
-        "E-precondition: 'sees' names 'escalation.txt', which exists in the graph (produced by escalate; missing on the route --proceed--> accept path; \"after\" one of [escalate] would reach it) but is not there before the new step on every path; 'sees' requires every path to carry the name, even when the step tolerates its absence"
-      ],
       "seed_name": "fuzz_multi_terminal",
+      "state_id": "7992a0afa86f",
       "step": 6
     },
     {
       "decision": "refused",
       "edit": {
-        "new_id": "accept_d4",
-        "op": "duplicate",
-        "target": "accept"
+        "node": {
+          "code": "def main(inp):\n    seen = sorted(inp['facts'])\n    return {'verdict': 'proceed', 'reason': 'saw ' + ', '.join(seen)}\n",
+          "evaluator": "refactory_dsh.snippet:gate",
+          "id": "code_gate4",
+          "inputs": [],
+          "kind": "gate",
+          "max_iterations": 2
+        },
+        "op": "insert_before",
+        "target": "reject"
       },
       "reason_codes": [
-        "E-unread"
+        "V5"
       ],
       "reasons": [
-        "E-unread: new step 'accept_d4' only writes accepted, answer.txt, which an earlier step already makes and no step after it reads, so it changes no result; put it before a step that reads them, or use 'insert' with 'takes_over'"
+        "V5 [code_gate4]: a gate must not have an unconditional out-edge; every edge out of a gate carries a verdict",
+        "V5 [code_gate4]: a gate needs at least two conditioned out-edges, has 0"
       ],
       "seed_name": "fuzz_multi_terminal",
       "step": 7

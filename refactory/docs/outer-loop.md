@@ -2641,11 +2641,15 @@ introduced, and to nothing else (`items.STRICT_SLOTS`): a `{{slot}}` the proposa
 step's prompt and the run leaves unfilled fails the item at that step, naming the slot and
 the step that declares the fact (a slot the parent's prompt already had, and any slot on
 any other run, stays a run warning; a slot inside an `{% if %}` that is not met is not
-unfilled); a code step the proposal added or changed that declares a fact and does not
+unfilled; of an added step, only a slot the proposal named itself, in a text it wrote
+or a `sees`, or whose fact a step it added makes, is held: an input the platform copied
+to the new step from the steps beside it is not); a code step the proposal added or changed that declares a fact and does not
 return it fails (`snippet.checked_result`; any other code step, and any other run, leaves
 the fact unset); and a judge whose answer names none of its gate's verdicts, also when
 asked again, fails a gate the proposal added (`items.strict_gate`; any other gate takes its
-declared way on). An item a step stopped at its own declared
+declared way on). A held code step that fails is the trial's failure also when it is
+the fallback of a step that crashed: the item is not counted as having no answer
+(`items.no_answer`). An item a step stopped at its own declared
 `timeout_s` is a miss, not an error: it does not refuse the candidate (its train score
 counts it). An interrupted run, a harness timeout or
 incident, and a spent budget are inconclusive and pass; with no evaluation left
@@ -2797,7 +2801,11 @@ a `collect` step in front of it (so a missing or binary file is said, not a cras
 code step gets both in `inp`. An agent's reply that is also its fact is handed over once,
 as the fact. A new step that declares the files it writes and no fact makes no fact: the
 step that receives its work reads each file and its prompt names it in one generated
-line ("Read the file `<file>`, written by the step `<id>`."). Otherwise a new step's
+line ("Read the file `<file>`, written by the step `<id>`."). A file some path to the
+receiver does not make (the new step is on one way of a route, the receiver after the
+ways meet) cannot be a read of it: a `collect` step right after the new step
+(`<id>_files`) hands it on as a fact, in a section the receiver's prompt has only on the
+items that made the file; `remove` of the step takes both out. Otherwise a new step's
 output (a file `<id>.txt` and a fact `<id>`) goes into the
 prompt knob of the next model step downstream -- an agent whose task prompt is a knob of
 its own, or an op that fills facts into exactly one text knob -- or where `"to"` says; with neither, the candidate says nothing reads it yet.
@@ -2858,6 +2866,18 @@ an agent step whose prompt is a template rather than a knob (SpreadsheetBench's
 prompt in place, as `rewire` does: a `## <Fact>` section with the new step's `{{fact}}`
 goes after it, and the prompt becomes the step's own `<id>__task` knob. A frozen knob
 stays frozen: `to` naming one is still refused (`E-wiring`).
+
+**No `to`, and the next agent's prompt is no knob.** A proposal's new step (`insert`,
+`branch`, `parallelize`, `map`, `split`, `route`) whose output goes to the next agent is
+wired the same way when that agent's prompt is a template: the platform makes the agent's
+`<id>__task` knob, marked `platform` in its spec, its default the declared prompt and its
+value that prompt with the `## <Fact>` section. The step itself, its declared prompt
+included, stays as the mode has it. As with `to`, the knob holds the whole prompt, so a
+later round can set it. `remove` (of the step, or of a map) takes the section out, and
+when nothing but the declared prompt is left the knob goes too: the candidate is its
+parent again. A knob that still holds another step's section, or a text a later round
+set, stays. Only a proposal's edit does this; a mode's own build is unchanged, and
+writing a candidate back as code writes the knob as an ordinary one.
 
 **Each kind tried, against the noise.** A kind tried once with a small result read as a
 run-long ban: after one loop broke 2 items, S1-s43's note said "AVOID loops"; S4-s44's,
