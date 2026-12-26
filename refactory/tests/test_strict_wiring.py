@@ -315,6 +315,24 @@ def test_an_added_fallback_that_answers_is_kept(tmp_path, monkeypatch, runtime):
     assert audit["verdict"] == ("passed" if runtime == "walker" else "inconclusive"), audit
 
 
+@pytest.mark.parametrize("runtime", RUNTIMES)
+def test_an_added_step_whose_input_a_crashed_step_made_is_not_at_fault(
+        tmp_path, monkeypatch, runtime):
+    """[walker] / [spine] ``solve`` crashes on the trial item, so the fact the added code
+    step reads is not there and its code fails over it. The step is correct: the item has
+    no answer, as it has for any step after a crashed one, and the candidate is kept."""
+    _with_draft(monkeypatch)
+    reader = {"edit": {"op": "insert", "after": "solve", "kind": "code", "id": "reader",
+                       "sees": ["draft"], "to": "polish",
+                       "text": "def main(inp):\n    return {'facts': {'reader': 'saw ' + "
+                               "inp['facts']['draft']}}\n"},
+              "rationale": "read the draft"}
+    loop = _trial(tmp_path, monkeypatch, runtime, CrashingOnTrial([[reader]], []),
+                  answers=_TRIAL_CRASH, train=("t1",))
+    audit = _kept_first_time(loop)
+    assert audit["verdict"] == "inconclusive", audit
+
+
 # ── 2. unfilled slots ─────────────────────────────────────────────────────
 
 
@@ -513,10 +531,11 @@ def test_a_trial_holds_a_proposal_to_what_it_introduced():
 
     seed = _seed()
     assert trial_holds(seed, seed) == {"slots": {}, "fillers": trial_holds(seed, seed)["fillers"],
-                                       "code": [], "gates": []}
+                                       "code": [], "needs": {}, "gates": []}
     state = nn_edits.apply(_maker("    return {'facts': {'note': 'n'}}\n")["edit"], seed)
     holds = trial_holds(seed, state)
     assert holds["slots"] == {"solve": ["note"]} and holds["code"] == ["maker"]
+    assert holds["needs"] == {"maker": sorted(holds["needs"]["maker"])} and holds["needs"]["maker"]
     assert holds["fillers"]["note"] == "maker"
     assert trial_holds(state, state)["code"] == []
     review = {"op": "insert", "after": "solve", "kind": "agent", "id": "review",
@@ -530,8 +549,14 @@ def test_a_trial_holds_a_proposal_to_what_it_introduced():
     copied = nn_edits.apply(plain, seed)
     assert "{{question}}" in copied["knobs"]["review__task"]["value"]
     assert trial_holds(seed, copied, [plain])["slots"]["review"] == ["review_inputs"]
-    seen = {**review, "text": "Review.", "sees": ["question"]}
-    assert trial_holds(seed, nn_edits.apply(seen, seed), [seen])["slots"]["review"] == ["question"]
+    # ... in every form 'sees' takes: a list, one name alone, a step id, "task".
+    from refactory_dsh.nn.validate import template_names
+
+    for sees in (["question"], "question", "prep", ["task"]):
+        seen = {**review, "text": "Review.", "sees": sees}
+        state = nn_edits.apply(seen, seed)
+        given = sorted(template_names(state["knobs"]["review__task"]["value"]))
+        assert given and trial_holds(seed, state, [seen])["slots"]["review"] == given, sees
     both = [_maker("    return {'facts': {'note': 'n'}}\n")["edit"],
             {**review, "text": "Review.", "after": "maker"}]
     chained = nn_edits.apply(both[1], nn_edits.apply(both[0], seed))
@@ -688,3 +713,60 @@ def test_a_code_step_that_declares_only_its_reply_file_makes_no_fact(tmp_path, r
     assert error is None, error
     [polish] = _sent(dsh, "Polish ")
     assert "MARK-notes" in polish and "Read the file `notes.txt`, written by the step `notes`." in polish
+
+
+# ── a file made on one way of a route, on a trial ─────────────────────────
+
+
+def _with_route(monkeypatch: Any) -> None:
+    """The toy mode with a route of its own after ``solve``: its code gate sends every
+    item the ``revise`` way (an agent step), and both ways meet at ``polish``."""
+    from refactory_dsh import nn
+    from trial_audit_mode import Polished
+
+    build = Polished.build
+
+    def routed(self: Any) -> nn.Graph:
+        graph = build(self)
+        graph.add(nn.Node("pick", "gate", evaluator=snippet.GATE,
+                          code="def main(inp):\n    return {'verdict': 'revise', 'reason': 'redo'}\n"))
+        graph.add(nn.Node("revise", "agent", prompt_template="Revise {{question}}",
+                          system_prompt_template="You revise answers.", reads=("answer.txt",),
+                          writes=("answer.txt",), tool_policy="none"))
+        graph.edges = [edge for edge in graph.edges if (edge.source, edge.target) != ("solve", "polish")]
+        graph.connect("solve", "pick")
+        graph.connect("pick", "polish", condition="proceed")
+        graph.connect("pick", "revise", condition="revise")
+        graph.connect("revise", "polish")
+        return graph
+
+    monkeypatch.setattr(Polished, "build", routed)
+
+
+def _echo(body: str) -> dict[str, Any]:
+    """A code step on the ``revise`` way that only writes a file, handed to ``polish``."""
+    return {"edit": {"op": "insert", "after": "revise", "kind": "code", "id": "echo",
+                     "writes": ["echo.txt"], "to": "polish", "text": f"def main(inp):\n{body}"},
+            "rationale": "hand a report on"}
+
+
+@pytest.mark.parametrize("runtime", RUNTIMES)
+def test_a_file_made_on_one_way_passes_its_trial_and_a_wrong_file_fails_it(
+        tmp_path, monkeypatch, runtime):
+    """[walker] / [spine] The code step declares one file and returns another: the trial
+    fails at that step, naming both. Sent back once; the repaired step writes the file it
+    declares, the trial passes and the candidate is kept."""
+    _with_route(monkeypatch)
+    model = RepairingModel([[_echo("    return {'files': {'other.txt': 'MARK-echo'}}\n")]],
+                           [_echo("    return {'files': {'echo.txt': 'MARK-echo'}}\n")["edit"]])
+    model.steps["revise"] = "OK:t1"
+    loop = _trial(tmp_path, monkeypatch, runtime, model, answers={"Revise ": ["OK:t1"]})
+    smokes = _events(loop, "smoke")
+    assert [smoke["outcome"] for smoke in smokes][-1:] == ["passed"], (
+        smokes, [r.reasons for r in loop.rejections])
+    refused = [r.reasons[0] for r in loop.rejections]
+    assert len(refused) == 1 and refused[0].endswith(
+        "at node echo (item t1): code op 'echo' returned the file 'other.txt', which it does "
+        "not declare; declared writes: ['echo.txt']"), refused
+    assert [smoke["outcome"] for smoke in smokes] == ["failed", "passed"]
+    assert _kept(loop) == [smokes[-1]["id"]]
