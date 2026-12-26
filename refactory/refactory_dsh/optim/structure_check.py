@@ -8,7 +8,8 @@ Active only in a structure step. Enforces:
 - each addition's new step has at least one unfrozen text knob (from knob bindings);
 - when ``kept_kinds`` is given, a duplicate kind is refused (at most one code variant);
 - when ``kept_places`` is given (the neutral rule, `change_place`), only a change by
-  the same operator at the same place as one already kept is refused, whatever it adds.
+  the same operator at the same place that adds the same kind of step as one already
+  kept is refused.
 """
 
 from __future__ import annotations
@@ -175,13 +176,53 @@ def candidate_kind(
     return anchor, step_kind(applied_state, added, anchor)
 
 
-def change_place(edits: Sequence[Mapping[str, Any]],
-                 parent_state: Mapping[str, Any]) -> dict[str, Any]:
-    """Where a structural change is applied: its anchor operator (``op``) and every step
-    of the parent its anchor edit names, under the field that names it (``at``: one
-    step, or a list of them), in a fixed order. Two changes are at the same place when
-    both are equal: what they add (a new step's id, kind, text or code) is no part of
-    it. ``said`` is the place in words, for a request or a refusal."""
+#: The operators that put one new step on an edge: one operator, for a place.
+_INSERTS = {"insert": None, "insert_after": "after", "insert_before": "before"}
+
+
+def _added_kinds(parent_state: Mapping[str, Any], applied_state: Mapping[str, Any],
+                 edit: Mapping[str, Any] | None = None) -> list[str]:
+    """The kinds of the steps a change adds: ``agent``, ``code``, ``op`` (a step that
+    calls a function); for a gate (a loop's or a route's judge) the kind of what
+    answers it: ``agent``, ``code`` or ``callable``. A fork and its join only route.
+    Where ``edit`` declares the step it adds (its ``id``, or its ``node``'s), the kind is
+    that step's alone: a step the platform lays beside it to hand it its inputs is not
+    what the change adds."""
+    from refactory_dsh import snippet
+    from refactory_dsh.optim.feedback import PLUMBING_KINDS, _node_kind
+
+    before, kinds = _nodes(parent_state), set()
+    node = (edit or {}).get("node")
+    declared = (edit or {}).get("id") or (node.get("id") if isinstance(node, Mapping) else None)
+    only = declared if declared in _nodes(applied_state) and declared not in before else None
+    for node_id, node in _nodes(applied_state).items():
+        if node_id in before or not isinstance(node, Mapping) or only not in (None, node_id):
+            continue
+        kind = _node_kind(node)
+        if kind in PLUMBING_KINDS:
+            continue
+        if kind == "gate":
+            answered = node.get("evaluator") or node.get("call")
+            kind = ("agent" if node.get("gate_kind", "fn") != "fn" else
+                    "code" if node.get("code") or answered == snippet.GATE else "callable")
+        kinds.add(kind)
+    return sorted(kinds)
+
+
+def change_place(edits: Sequence[Mapping[str, Any]], parent_state: Mapping[str, Any],
+                 applied_state: Mapping[str, Any] | None = None) -> dict[str, Any]:
+    """Where a structural change is applied, and what kind of step it adds.
+
+    ``op`` is its anchor operator, the inserting operators as one (`_INSERTS`).
+    ``at`` is its place. For an insert, the edges of the parent it lands on: after a
+    step, that step's out-edges; before a step, that step's in-edges; so ``insert``
+    with ``after``, ``insert_after`` and an ``insert`` with ``before`` that land on the
+    same edge are at one place. For any other operator, every step of the parent its
+    anchor edit names, under the field that names it. ``kind`` is the kinds of the
+    steps added (`_added_kinds`; empty without ``applied_state``). Two changes are the
+    same for the structure step's rule when all three are equal: a new step's id, text
+    or code is no part of it. ``said`` is the change in words, for a request or a
+    refusal."""
     import json
 
     edits = list(edits)
@@ -191,18 +232,41 @@ def change_place(edits: Sequence[Mapping[str, Any]],
     index = groups[0][0] if groups and groups[0] else 0
     edit = edits[index] if index < len(edits) else {}
     steps = set(_nodes(parent_state))
-    at = []
-    for field in sorted(edit):
-        value = edit[field]
-        if isinstance(value, str) and value in steps:
-            at.append([field, value])
-        elif (isinstance(value, (list, tuple)) and value
-              and all(isinstance(item, str) and item in steps for item in value)):
-            at.append([field, list(value)])
-    said = ", ".join(f"{field} " + (f"`{value}`" if isinstance(value, str) else
-                                    ", ".join(f"`{item}`" for item in value))
-                     for field, value in at) or "no step of the parent named"
-    return {"op": anchor, "at": json.loads(json.dumps(at)), "said": f"`{anchor}` ({said})"}
+    graph_edges = [(str(e.get("source")), str(e.get("target")))
+                   for e in ((parent_state or {}).get("graph") or {}).get("edges") or ()
+                   if isinstance(e, Mapping)]
+    at: list[Any] = []
+    op = anchor
+    side = step = None
+    if anchor in _INSERTS:
+        op = "insert"
+        side = _INSERTS[anchor] or next(
+            (name for name in ("after", "before") if isinstance(edit.get(name), str)), None)
+        step = edit.get("target") if _INSERTS[anchor] else edit.get(side or "")
+    if side and isinstance(step, str) and step in steps:
+        edges = sorted([source, target] for source, target in graph_edges
+                       if (source if side == "after" else target) == step)
+        at = [["edges", edges or [[step, None] if side == "after" else [None, step]]]]
+        said = " and ".join(
+            f"between `{source}` and `{target}`" if source and target else
+            f"after `{source}`, the last step" if source else f"before `{target}`, the first step"
+            for source, target in at[0][1])
+    else:
+        for field in sorted(edit):
+            value = edit[field]
+            if isinstance(value, str) and value in steps:
+                at.append([field, value])
+            elif (isinstance(value, (list, tuple)) and value
+                  and all(isinstance(item, str) and item in steps for item in value)):
+                at.append([field, list(value)])
+        said = ", ".join(f"{field} " + (f"`{value}`" if isinstance(value, str) else
+                                        ", ".join(f"`{item}`" for item in value))
+                         for field, value in at) or "no step of the parent named"
+    kind = (_added_kinds(parent_state, applied_state, edit)
+            if applied_state is not None else [])
+    adds = f", adding {' and '.join(kind)}" if kind else ""
+    return {"op": op, "at": json.loads(json.dumps(at)), "kind": kind,
+            "said": f"`{op}` ({said}{adds})"}
 
 
 def check_structure(
@@ -221,8 +285,8 @@ def check_structure(
     refusals) when it does not.  When ``kept_kinds`` is given, an addition
     whose kind duplicates one already kept is refused with ``E-structure-kind``.
     When ``kept_places`` is given (each a `change_place`, with the ``candidate`` kept),
-    an addition by the same operator at the same place as one of them is refused with
-    ``E-structure-place``.
+    an addition by the same operator at the same place, adding the same kind of step,
+    as one of them is refused with ``E-structure-place``.
     """
     tally = edit_count(list(edits_list), parent_state)
 
@@ -256,12 +320,14 @@ def check_structure(
                     f"(kinds taken: {', '.join(sorted(kept_kinds))}); "
                     "propose a different kind of step"]
     if kept_places and added:
-        place = change_place(edits_list, parent_state)
+        place = change_place(edits_list, parent_state, applied_state)
         for kept in kept_places:
-            if (kept.get("op"), kept.get("at")) == (place["op"], place["at"]):
+            if ((kept.get("op"), kept.get("at"), kept.get("kind"))
+                    == (place["op"], place["at"], place["kind"])):
                 return [f"E-structure-place: this round already keeps a change by "
                         f"{place['said']}: candidate `{kept.get('candidate')}`. A change by "
-                        "the same operator at the same place as one already kept is refused"]
+                        "the same operator at the same place that adds the same kind of "
+                        "step as one already kept is refused"]
     return []
 
 

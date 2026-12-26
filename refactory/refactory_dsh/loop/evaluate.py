@@ -1400,11 +1400,60 @@ class _EvaluateMixin:
         right = next((r for r in records if r.get("passed")), None)
         return list(dict.fromkeys(str(r.get("id")) for r in (wrong, right) if r is not None))
 
+    #: What a candidate is marked with when no try of its session ran a step it adds.
+    NOT_REACHED = "added steps not reached"
+
+    def _reach_item(self, parent: Candidate, candidate: Candidate) -> dict[str, Any] | None:
+        """The train item a structure step's trial adds for a candidate an agentic session
+        tried (the step's neutral rules): the item of the session's own tries of exactly
+        this candidate on which the most of its added steps ran (the first such item,
+        by try then by item id, on a tie), so the trial's mechanical checks reach what
+        was added. ``{"item", "steps", "of"}``; ``{"note": NOT_REACHED}`` when no added
+        step ran in any try, or it ran no try; ``None`` when this does not apply (another
+        strategy or rule set, a proposer that tries nothing, a candidate that adds no
+        step).
+
+        A step ran on an item when the try kept what it read and wrote there
+        (`items.STEP_SNAPSHOTS`). An item its parent ended on with an error is not
+        taken: the trial's items are ones the parent ran without one."""
+        from refactory_dsh.items import PASS_MARKER, STEP_SNAPSHOTS
+        from refactory_dsh.optim.feedback import added_steps
+
+        if not (getattr(self, "structure_step", None) and getattr(self, "neutral_rules", False)
+                and getattr(self.optimizer, "uses_tools", False)):
+            return None
+        added = [step for step, _kind in added_steps(parent.state, candidate.state)]
+        if not added:
+            return None
+        errored = {str(r.get("id")) for r in self._train_item_records.get(parent.id) or ()
+                   if r.get("error_text")}
+        occasions = self.root / "runs" / candidate.id / "occasions"
+        tries = sorted((path for path in occasions.glob("try_*")
+                        if path.name[4:].isdigit()), key=lambda path: int(path.name[4:]))
+        best: tuple[int, str] | None = None
+        for workdir in tries:
+            found = []
+            for folder in (workdir / "passes").glob("*/*"):
+                try:
+                    item = str(json.loads((folder / PASS_MARKER).read_text()).get("item"))
+                except (OSError, ValueError, AttributeError):
+                    continue
+                ran = sum((folder / STEP_SNAPSHOTS / step).is_dir() for step in added)
+                if ran and item not in errored:
+                    found.append((item, ran))
+            for item, ran in sorted(found):
+                if best is None or ran > best[0]:
+                    best = (ran, item)
+        if best is None:
+            return {"note": self.NOT_REACHED}
+        return {"item": best[1], "steps": best[0], "of": len(added)}
+
     def _smoke_check(self, parent: Candidate, candidate: Candidate, *,
                      item_gate: threading.BoundedSemaphore | None = None,
                      stop_event: threading.Event | None = None,
                      ) -> Candidate | list[str]:
-        """Run a new candidate on up to two train items (`_smoke_items`) before it is
+        """Run a new candidate on up to two train items (`_smoke_items`; and one more a
+        session tried, `_reach_item`) before it is
         evaluated: ``candidate``, or an ``E-smoke`` refusal when an item failed with an
         error (`optim.base.pipeline_item_errors`) or the run failed before any item. A
         mechanics refusal: the slim repair call may fix it, and its fix is smoked again.
@@ -1437,6 +1486,11 @@ class _EvaluateMixin:
         items = self._smoke_items(parent)
         if not items or self.evaluations >= self.config.max_evaluations:
             return candidate
+        # One more item, from the session's own tries, on which the added steps ran: for
+        # the trial's mechanical checks only (its pass or fail is no part of the outcome).
+        reach = self._reach_item(parent, candidate)
+        if reach and reach.get("item") and reach["item"] not in items:
+            items = [*items, reach["item"]]
         with self._state_lock:
             cap = self.config.max_rollouts
             if cap is not None and self.rollouts + len(items) > cap:
@@ -1484,7 +1538,8 @@ class _EvaluateMixin:
         record = {"id": candidate.id, "parent": parent.id, "epoch": self.epoch,
                   "items": items, "seed": seed, "outcome": outcome, "errors": errors,
                   **({"error": result.error} if outcome == "failed" and not errors else {}),
-                  "rollouts": rolled, "measurements": measurements}
+                  "rollouts": rolled, "measurements": measurements,
+                  **({"reach": reach} if reach else {})}
         with self._state_lock:
             self._smoke_runs[candidate.id] = number
             self._smoke_verdicts[candidate.id] = record

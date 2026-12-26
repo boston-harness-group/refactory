@@ -1803,3 +1803,93 @@ def test_without_the_neutral_rules_no_change_is_a_round_that_proposed_nothing(tm
     (session,) = _journal(loop, "agentic_session")
     assert session["outcome"] == "none" and "no_change" not in session
     assert loop.optimizer.proposal_failures == [f"SessionFailed: {session['reason']}"]
+
+
+# ── the trial reaches what was added (the structure step's neutral rules) ──
+
+
+def _adds_and_tries(*items: str) -> Script:
+    def run(shell: Shell) -> str:
+        applied = shell.run(GRAPH_OP, MODE, "insert", "--args", json.dumps(NEW_STEP))
+        assert applied.returncode == OK, applied.stderr
+        if items:
+            assert shell.run(TRY, *items).returncode == OK
+        shell.submit(addresses="scripted", flow_change="a check after solve",
+                     prediction="no item breaks")
+        return ""
+    return run
+
+
+def _structure(tmp_path: Path, script: Script, **options: Any) -> tuple[Loop, dict[str, Any]]:
+    loop, model = _loop(tmp_path, script, strategy="structure_step", batch_size=4,
+                        strategy_options={"variants": 1, "removals": 0, **options})
+    _session_ok(model)
+    (smoke,) = _journal(loop, "smoke")
+    return loop, smoke
+
+
+def test_the_trial_adds_an_item_the_sessions_tries_ran_the_added_step_on(tmp_path):
+    """The session tried its change on t5 and t4. The trial runs its own items and one
+    more: the first item of those tries on which the added step ran. The record says
+    which, and the trial's outcome is the mechanical one as ever."""
+    loop, smoke = _structure(tmp_path, _adds_and_tries("t5", "t4"))
+    usual = loop._smoke_items(loop.population[0])
+    assert usual and "t4" not in usual and "t5" not in usual
+    assert smoke["items"] == [*usual, "t4"]
+    assert smoke["reach"] == {"item": "t4", "steps": 2, "of": 2} and smoke["outcome"] == "passed"
+    (kept,) = loop.strategy_state_dict()["kept"]
+    assert "trial_reach" not in kept
+
+
+def test_a_session_without_a_try_of_its_change_is_kept_and_marked_not_reached(tmp_path):
+    """No try ran the added step: the trial runs its two items, the candidate is kept,
+    and both the trial's record and the kept entry say the added steps were not
+    reached."""
+    loop, smoke = _structure(tmp_path, _adds_and_tries())
+    assert smoke["items"] == loop._smoke_items(loop.population[0])
+    assert smoke["reach"] == {"note": "added steps not reached"}
+    (kept,) = loop.strategy_state_dict()["kept"]
+    assert kept["trial_reach"] == "added steps not reached"
+    assert loop.strategy_state_dict()["additions_kept"] == 1
+
+
+def test_without_the_neutral_rules_the_trial_runs_its_two_items(tmp_path):
+    loop, smoke = _structure(tmp_path, _adds_and_tries("t5", "t4"), neutral_rules=False)
+    assert smoke["items"] == loop._smoke_items(loop.population[0]) and "reach" not in smoke
+
+
+def test_the_item_reached_is_the_one_with_most_added_steps_and_no_parent_error(tmp_path):
+    """`_reach_item` alone, on try folders: the item on which the most added steps ran;
+    on a tie the first by try, then by id; never one the parent ended on with an
+    error; a one-call proposer (no tries) and a candidate adding no step get none."""
+    from refactory_dsh.items import PASS_MARKER, STEP_SNAPSHOTS
+
+    loop, _model = _loop(tmp_path, lambda shell: "", strategy="structure_step", run=False,
+                         strategy_options={"variants": 1, "removals": 0})
+    loop.root = tmp_path / "root"
+    parent = Candidate(id="p", parent=None, state={"graph": {"nodes": {"solve": {"kind": "agent"}}}})
+    child = Candidate(id="c", parent="p", state={"graph": {"nodes": {
+        "solve": {"kind": "agent"}, "a": {"kind": "agent"}, "b": {"kind": "agent"}}}})
+    loop.structure_step = "addition"
+    loop._train_item_records = {"p": [{"id": "t9", "error_text": "boom"}]}
+
+    def ran(number: int, item: str, *steps: str) -> None:
+        folder = loop.root / "runs/c/occasions" / f"try_{number}" / "passes/data" / item
+        (folder / ".refactory").mkdir(parents=True)
+        (folder / PASS_MARKER).write_text(json.dumps({"item": item}))
+        for step in steps:
+            (folder / STEP_SNAPSHOTS / step).mkdir(parents=True)
+
+    assert loop._reach_item(parent, child) == {"note": "added steps not reached"}
+    ran(1, "t3", "solve")           # no added step ran
+    ran(1, "t9", "a", "b")          # the parent's error: never taken
+    assert loop._reach_item(parent, child) == {"note": "added steps not reached"}
+    ran(2, "t2", "a")
+    ran(2, "t1", "b")
+    ran(10, "t0", "a")
+    assert loop._reach_item(parent, child) == {"item": "t1", "steps": 1, "of": 2}
+    ran(10, "t7", "a", "b")
+    assert loop._reach_item(parent, child) == {"item": "t7", "steps": 2, "of": 2}
+    assert loop._reach_item(parent, parent) is None, "it adds no step"
+    loop.optimizer = SimpleNamespace(uses_tools=False)
+    assert loop._reach_item(parent, child) is None, "a one-call proposer has no tries"

@@ -110,9 +110,6 @@ def _structure_run(tmp_path: Path, **options: Any) -> tuple[Any, StructureModel]
     names no step of the graph), then adds an agent step, then a code step."""
     refused = {"edit": {**AGENT_INSERT["edit"], "target": "nowhere"}, "rationale": "x"}
     model = StructureModel([[refused], [AGENT_INSERT], [CODE_INSERT]])
-    # Both additions are at one place: kept under the rule by kind, which these tests
-    # of what a request remembers were written with.
-    options.setdefault("neutral_rules", False)
     return _combo_loop(tmp_path, variants=2, removals=0, model=model, **options), model
 
 

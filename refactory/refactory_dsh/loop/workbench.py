@@ -137,7 +137,7 @@ class Workbench:
         import threading
         import time
 
-        from refactory_dsh.items import finished_pass_record
+        from refactory_dsh.items import finished_pass_record, watching_steps
         from refactory_dsh.nn.mode import RunResult
         from refactory_dsh.owned_process import EvaluationStopped, StoppableGate
 
@@ -171,10 +171,16 @@ class Workbench:
             loop._archive_unfinished(candidate.id, workdir)  # noqa: SLF001
             task_module.make_manifest(workdir, train_ids=items)
             try:
-                result, measurements = loop._measure(  # noqa: SLF001
-                    candidate, workdir, task_module.TRAIN, seed=seed, items=items, repeats=1,
-                    traces=False, gold_feedback=loop._train_gold_feedback(),  # noqa: SLF001
-                    item_gate=gate, stop_event=stop)
+                # What each step read and wrote is kept as it ran (`items.STEP_SNAPSHOTS`,
+                # as the candidate's own train run keeps it): which steps ran on which
+                # item is what a trial later reads (`Loop._reach_item`).
+                with watching_steps(workdir, tuple(
+                        (candidate.state.get("graph") or {}).get("nodes") or ())):
+                    result, measurements = loop._measure(  # noqa: SLF001
+                        candidate, workdir, task_module.TRAIN, seed=seed, items=items,
+                        repeats=1, traces=False,
+                        gold_feedback=loop._train_gold_feedback(),  # noqa: SLF001
+                        item_gate=gate, stop_event=stop)
             except EvaluationStopped:
                 # Stopped at the session's end: what finished is what the try has.
                 kept = [finished_pass_record(folder)

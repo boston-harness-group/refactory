@@ -824,7 +824,8 @@ class StructureStep(Loop):
 
     With ``neutral_rules`` (the default) the step's own rules choose nothing between
     changes: an addition is refused only when it is by the same operator at the same
-    place as one already kept in this round (`structure_check.change_place`), the
+    place, adding the same kind of step, as one already kept in this round
+    (`structure_check.change_place`), the
     request states what the checks allow and names the changes kept as facts, and an
     agentic session may answer that no change it tried is worth judging
     (`Workbench.accepts_no_change`). With ``neutral_rules: false``, as before: the kept
@@ -912,7 +913,8 @@ class StructureStep(Loop):
         kept = "; ".join(f"{place['said']}, candidate `{place['candidate']}`"
                          for place in kept_places)
         return (f"{cls._NEUTRAL_ADDITION} Kept so far in this round: {kept}. A change by "
-                "the same operator at the same place as one already kept is refused.")
+                "the same operator at the same place that adds the same kind of step as "
+                "one already kept is refused.")
 
     _REMOVAL_PURPOSE = ("Propose exactly one removal: a single `remove` of one step. "
                         "Add no step.")
@@ -972,7 +974,7 @@ class StructureStep(Loop):
             kept.append(candidate)
             kept_kinds.add(candidate_kind(candidate.own_edits(), seed.state,
                                           candidate.state)[1])
-            places.append({**change_place(candidate.own_edits(), seed.state),
+            places.append({**change_place(candidate.own_edits(), seed.state, candidate.state),
                            "candidate": candidate.id})
             run.keep(candidate)
         return kept
@@ -1006,8 +1008,11 @@ class StructureStep(Loop):
                                           candidate.state)
             unaudited = self._unaudited(candidate.id)
             # A kept candidate whose added steps were not audited says so (`_trial_audit`).
+            reach = (self._smoke_verdicts.get(candidate.id) or {}).get("reach") or {}
             kept.append({"candidate": candidate.id, "kind": kind, "anchor": anchor,
-                         **({"unaudited": unaudited} if unaudited else {})})
+                         **({"unaudited": unaudited} if unaudited else {}),
+                         # No try of its session ran a step it adds (`_reach_item`).
+                         **({"trial_reach": reach["note"]} if reach.get("note") else {})})
         self._strategy_state = {
             "kept": kept,
             "no_legal_removal": no_legal_removal,

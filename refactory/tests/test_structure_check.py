@@ -783,49 +783,87 @@ OLD_WORDS = ("Kinds already taken", "different kind", "At most one code step",
              "one new step, with the edges")
 
 
-def test_a_change_is_refused_only_at_the_place_of_one_already_kept():
-    """`check_structure` with the places kept: the same operator at the same place is
-    refused whatever it adds (another kind, other text); the same operator at another
-    place, and another operator at the same place, pass. The kind decides nothing."""
+def test_a_change_is_refused_only_for_the_operator_place_and_kind_of_one_kept():
+    """`check_structure` with the changes kept. `insert` with `after`, `insert_after`
+    and an `insert` with `before` that land on one edge are one operator at one place.
+    There, a step of the kind already kept is refused, whatever its id or text; a step
+    of another kind passes; so does the same kind at another place."""
     from refactory_dsh.optim.structure_check import change_place
 
-    seed = _seed()
-    agent = {"op": "insert", "after": "decide", "kind": "agent", "text": "Check.",
-             "takes_over": "decide"}
-    code = {**agent, "kind": "code", "text": 'def main(inp): return {"r": 1}'}
-    place = change_place([agent], seed.state)
-    assert (place["op"], place["at"]) == ("insert", [["after", "decide"], ["takes_over", "decide"]])
-    assert place["said"] == "`insert` (after `decide`, takes_over `decide`)"
-    assert change_place([code], seed.state) == place, "what it adds is no part of the place"
-    kept = [{**place, "candidate": "c1"}]
-    (reason,) = check_structure([code], seed.state, _apply(code, seed.state), kept_places=kept)
-    assert reason == ("E-structure-place: this round already keeps a change by `insert` "
-                      "(after `decide`, takes_over `decide`): candidate `c1`. A change by "
-                      "the same operator at the same place as one already kept is refused")
-    elsewhere = [{**place, "at": [["after", "somewhere"]], "candidate": "c1"}]
-    assert check_structure([agent], seed.state, _apply(agent, seed.state),
-                           kept_places=elsewhere) == []
-    other_op = [{**place, "op": "wrap", "candidate": "c1"}]
-    assert check_structure([agent], seed.state, _apply(agent, seed.state),
-                           kept_places=other_op) == []
+    seed = _seed()  # ... right_a -> right_b -> merge ...
+    def insert(kind: str, **where: str) -> dict:
+        return {"op": "insert", "kind": kind, "id": f"new_{kind}",
+                "text": "Check." if kind == "agent" else 'def main(inp): return {"r": 1}',
+                **where}
+
+    def place(edit: dict) -> dict:
+        return change_place([edit], seed.state, _apply(edit, seed.state))
+
+    after = place(insert("agent", after="right_a"))
+    assert (after["op"], after["at"], after["kind"]) == (
+        "insert", [["edges", [["right_a", "right_b"]]]], ["agent"])
+    assert after["said"] == "`insert` (between `right_a` and `right_b`, adding agent)"
+    before = place(insert("agent", before="right_b"))
+    assert (before["op"], before["at"], before["kind"]) == (after["op"], after["at"], after["kind"])
+    by_other_operator = {"op": "insert_after", "target": "right_a",
+                         "node": {"id": "n2", "kind": "agent", "prompt_template": "Check."}}
+    assert place(by_other_operator)["at"] == after["at"]
+    assert place(by_other_operator)["op"] == "insert"
+    kept = [{**after, "candidate": "c1"}]
+
+    def refused(edit: dict) -> list[str]:
+        return check_structure([edit], seed.state, _apply(edit, seed.state), kept_places=kept)
+
+    (reason,) = refused({**insert("agent", before="right_b"), "id": "other", "text": "Other."})
+    assert reason == (
+        "E-structure-place: this round already keeps a change by `insert` (between "
+        "`right_a` and `right_b`, adding agent): candidate `c1`. A change by the same "
+        "operator at the same place that adds the same kind of step as one already kept "
+        "is refused")
+    assert refused(by_other_operator)[0].startswith("E-structure-place")
+    assert refused(insert("code", after="right_a")) == [], "another kind at the same place"
+    assert refused(insert("agent", after="setup")) == [], "the same kind at another place"
 
 
-def test_neutral_rules_keep_two_changes_of_one_kind_and_refuse_one_place_twice(tmp_path):
-    """The default. Three slots: an agent step after `solve`; another agent step after
-    `solve` is refused for its place (not its kind), and the slot's next answer, an
-    agent step by another operator, is kept, though an agent step is kept already; then a
-    code step after `solve` is refused for its place. The requests state what the
-    checks allow, name the kept changes as facts, and ask for no kind."""
-    model = StructureModel([[AGENT_INSERT], [A2_INSERT], [BEFORE_INSERT]] + [[CODE_INSERT]] * 12)
+def test_a_judge_s_kind_is_that_of_what_answers_it():
+    """A gate a loop or a route adds counts by its judge: an agent's, code, or a
+    callable; a fork and its join are not counted."""
+    from refactory_dsh import snippet
+    from refactory_dsh.optim.structure_check import _added_kinds
+
+    def kinds(**nodes: dict) -> list[str]:
+        return _added_kinds({"graph": {"nodes": {}}}, {"graph": {"nodes": nodes}})
+
+    assert kinds(g={"kind": "gate", "gate_kind": "agent"}) == ["agent"]
+    assert kinds(g={"kind": "gate", "gate_kind": "fn", "evaluator": snippet.GATE}) == ["code"]
+    assert kinds(g={"kind": "gate", "gate_kind": "fn", "evaluator": "pkg.mod:judge"}) == ["callable"]
+    assert kinds(f={"kind": "fork"}, j={"kind": "join"}, a={"kind": "agent"}) == ["agent"]
+    assert kinds(o={"kind": "op", "call": "pkg.mod:step"}, c={"kind": "op", "code": "x"}) == [
+        "code", "op"]
+
+
+def test_neutral_rules_refuse_only_the_same_kind_at_the_same_place(tmp_path):
+    """The default. Three slots: an agent step after `solve` is kept; a second agent
+    step there is refused; the same slot's next answer, an agent step there by
+    `insert` with `after`, is refused too (one operator, one place); then a code step
+    there is kept. The requests state what the checks allow, name the kept changes as
+    facts, and ask for no kind."""
+    model = StructureModel([[AGENT_INSERT], [A2_INSERT], [BEFORE_INSERT], [CODE_INSERT],
+                            [CODE_INSERT]] + [[A2_INSERT]] * 12)
     loop = _combo_loop(tmp_path, variants=3, removals=0, model=model)
     state = loop.strategy_state_dict()
     assert [(k["kind"], k["anchor"]) for k in state["kept"]] == [
-        ("agent", "insert_after"), ("agent", "insert")], state
-    first = state["kept"][0]["candidate"]
+        ("agent", "insert_after"), ("code", "insert_after")], state
+    first, second = (k["candidate"] for k in state["kept"])
+    where = "`insert` (after `solve`, the last step, adding {kind}): candidate `{id}`."
     refused = [r.reasons[0] for r in loop.rejections]
-    assert refused and all(reason.startswith(
-        "E-structure-place: this round already keeps a change by `insert_after` (target "
-        f"`solve`): candidate `{first}`.") for reason in refused), refused
+    assert len(refused) >= 3
+    assert all(reason.startswith("E-structure-place: this round already keeps a change by "
+                                 + where.format(kind="agent", id=first))
+               for reason in refused[:2]), refused
+    # The third slot: the code step again is the state already kept, then agent steps.
+    assert refused[2].startswith("E-duplicate") and "E-structure-kind" not in "".join(refused)
+    assert [r.edit.get("op") for r in loop.rejections][:2] == ["insert_after", "insert"]
     assert not [r for r in model.requests if any(word in r for word in OLD_WORDS)]
     allowed = ("Propose exactly one structural change that adds to the pipeline: one logical "
                "change, by any operator this run allows for it. It adds at least one step and "
@@ -834,10 +872,10 @@ def test_neutral_rules_keep_two_changes_of_one_kind_and_refuse_one_place_twice(t
     flat = [" ".join(r.split()) for r in model.requests]
     assert all(allowed in r for r in flat)
     assert "Kept so far in this round" not in flat[0]
-    assert (f"Kept so far in this round: `insert_after` (target `solve`), candidate `{first}`. "
-            "A change by the same operator at the same place as one already kept is "
-            "refused.") in flat[1]
-    assert "`insert` (after `solve`, takes_over `solve`), candidate `" in flat[-1]
+    assert (f"Kept so far in this round: `insert` (after `solve`, the last step, adding "
+            f"agent), candidate `{first}`. A change by the same operator at the same place "
+            "that adds the same kind of step as one already kept is refused.") in flat[1]
+    assert f"adding code), candidate `{second}`" in flat[-1]
 
 
 def test_neutral_rules_is_a_checked_option(tmp_path):
