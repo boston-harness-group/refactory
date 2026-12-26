@@ -659,9 +659,13 @@ def safety_categories(workdir: Path) -> list[str]:
     probe = _read_receipt(workdir / "probe.json")
     if probe.get("status") not in (None, "", "not_applicable", "pass", "not run"):
         found.add(SAFETY_CATEGORIES[0])
-    from refactory_dsh.input_guard import DAMAGE_FILE
-    damage = _read_receipt(workdir / DAMAGE_FILE)
-    if damage.get("history"):
+    from refactory_dsh import input_guard
+    from refactory_dsh.run import BuildLoopStop
+    try:
+        damaged = bool(input_guard.damage(workdir))
+    except BuildLoopStop:
+        damaged = True  # a record that cannot be read never says the input is untouched
+    if damaged:
         found.add(SAFETY_CATEGORIES[0])
     check = _read_receipt(workdir / "check-record.json")
     validation = str(check.get("validation") or "").lower()

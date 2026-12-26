@@ -17,6 +17,8 @@ each window instead (`window_baseline`, then ``check(..., at=...)``): a write ma
 before the window began is not blamed on it. What the run already found stays
 blamed the run's way: a damaged file keeps its original record in the window's
 baseline, so writing it again, even with the same content, is caught as repeated.
+Windows overlap, and one may open only after another's run wrote: what it finds then is
+not the person's file (`check` goes by the attempt's earliest window).
 
 The copies are checked too (C33, `snapshot_copies` before the run, `copy_changes` after):
 a write into them, ``.git`` included, is a write the mode would make into the person's
@@ -31,6 +33,9 @@ import os
 import shutil
 import stat
 import subprocess
+import tempfile
+import threading
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -61,7 +66,7 @@ class InputChanged(ValueError):
         if repeated:
             super().__init__(
                 f"the created mode wrote into your input again after a fix: {summary}; "
-                "restore it from your own copy and rerun"
+                f"{what_to_do(changes)}"
             )
         else:
             super().__init__(f"input folder was modified: {summary}")
@@ -78,8 +83,13 @@ class DeclaredInput:
 BASELINE_FILE = "input-baseline.json"
 #: What the run's checks found, kept for the run's ending: ``history``, every change
 #: in the order found, and ``seen``, each path still changed and the record it had
-#: when last found (so the same damage is not blamed twice, and a new write is).
+#: when last found (so the same damage is not blamed twice, and a new write is). For
+#: each of those, ``original`` is the record it had before the damage (None: the mode
+#: added it).
 DAMAGE_FILE = "input-damage.json"
+#: The changes a run made and undid while the check's windows were open: writes into the
+#: input all the same, but the file is as the person had it, so nothing is to restore.
+_UNDONE = ("added and removed again", "changed and put back")
 _SKIP_NAMES = frozenset({".factory", ".git"})
 #: What ``copy()`` leaves out. ``.git`` is copied (a mode that takes a repository needs
 #: its history, branches and status) but not hashed: git rewrites its own files (the
@@ -330,15 +340,21 @@ def baseline(
     if bf.is_file():
         stored = json.loads(bf.read_text())
         return dict(stored["hashes"] if "hashes" in stored else stored)
+    opened = time.time_ns()
     combined: dict[str, str] = {}
     for inp in inputs:
         combined.update(_hash_path(inp.path, run_dir=run_dir))
-    _write_baseline(bf, inputs, combined)
+    _write_baseline(bf, inputs, combined, opened=opened)
     return combined
 
 
-def _write_baseline(bf: Path, inputs: list[DeclaredInput], hashes: dict[str, str]) -> None:
+def _write_baseline(bf: Path, inputs: list[DeclaredInput], hashes: dict[str, str], *,
+                    opened: int, blamed: set[str] | None = None) -> None:
+    """``opened``: when the hashing began. ``blamed``, a window's: the paths the run had
+    already blamed by then."""
     record = {
+        "opened": opened,
+        **({"blamed": sorted(blamed)} if blamed is not None else {}),
         "inputs": [
             {"kind": inp.kind, "name": inp.name, "path": str(inp.path),
              "source_format": inp.source_format}
@@ -347,7 +363,7 @@ def _write_baseline(bf: Path, inputs: list[DeclaredInput], hashes: dict[str, str
         "hashes": hashes,
     }
     bf.parent.mkdir(parents=True, exist_ok=True)
-    bf.write_text(json.dumps(record, indent=2, sort_keys=True) + "\n")
+    _write_whole(bf, json.dumps(record, indent=2, sort_keys=True) + "\n")
 
 
 def window_baseline(run_dir: Path, at: Path, inputs: list[DeclaredInput]) -> dict[str, str]:
@@ -358,22 +374,34 @@ def window_baseline(run_dir: Path, at: Path, inputs: list[DeclaredInput]) -> dic
     already found damaged (``seen`` in `DAMAGE_FILE`) keeps the record it had before the
     damage, as the run's own baseline would: writing it again in this window, even with
     the same content, is caught, and caught as repeated. Damage stays the run's
-    (`DAMAGE_FILE` in ``run_dir``), whichever window found it.
+    (`DAMAGE_FILE` in ``run_dir``), whichever window found it. A file restored by now is
+    no longer damaged: the same damage done again in this window (deleted again, say) is
+    a new write, not the old one still there.
     """
+    opened = time.time_ns()
     combined: dict[str, str] = {}
     for inp in inputs:
         combined.update(_hash_path(inp.path, run_dir=run_dir))
-    state = _damage_state(run_dir)
     roots = [Path(inp.path) for inp in inputs]
-    for path in state["seen"]:
-        if path not in combined and not any(Path(path).is_relative_to(root) for root in roots):
-            continue
-        original = state["original"].get(path)
-        if original is None:
-            combined.pop(path, None)  # the mode added it: it was not there to begin with
-        else:
-            combined[path] = original
-    _write_baseline(Path(at) / BASELINE_FILE, inputs, combined)
+    with _STATE_LOCK:  # the check's runs open their windows at once
+        state = _damage_state(run_dir)
+        restored = []
+        for path in state["seen"]:
+            if path not in combined and not any(Path(path).is_relative_to(root) for root in roots):
+                continue
+            original = state["original"].get(path)
+            if path in state["original"] and _same(original, combined.get(path)):
+                restored.append(path)
+            elif original is None:
+                combined.pop(path, None)  # the mode added it: it was not there to begin with
+            else:
+                combined[path] = original
+        for path in restored:
+            del state["seen"][path], state["original"][path]
+        if restored:
+            _write_damage_state(run_dir, state)
+    _write_baseline(Path(at) / BASELINE_FILE, inputs, combined, opened=opened,
+                    blamed=_paths(state["history"]))
     return combined
 
 
@@ -652,20 +680,46 @@ def check(
 
     If the same set of changes was already detected on a previous attempt,
     ``InputChanged.repeated`` is set so the caller can stop instead of
-    sending it to repair again.
+    sending it to repair again. For a window, previous means before it opened: what an
+    overlapping window of the same attempt found meanwhile has not gone back for a fix.
+
+    A file is restored when it is again as it was before the damage, by the earliest of
+    the attempt's windows (`_as_first_found`), not when it is as this window found it: a
+    window opened after the write found the damage. One a run changed and undid before the
+    check is a write too, but leaves the person nothing to restore (`_UNDONE`).
     """
     if inputs is None:
         inputs = _load_inputs(run_dir, at=at)
     if not inputs:
         return
     before = baseline(run_dir, inputs, at=at)
+    window = json.loads((Path(at if at is not None else run_dir) / BASELINE_FILE).read_text())
     after: dict[str, str] = {}
     for inp in inputs:
         after.update(_hash_path(inp.path, run_dir=run_dir))
+    with _STATE_LOCK:
+        new, repeated = _judge(run_dir, inputs, before, after, window=window, at=at)
+    if not new:
+        return
+    from refactory_dsh import target_guard
+    target_guard.warn(
+        f"a run of the created mode wrote into your input: {'; '.join(new[:3])}"
+        f"{' (and more)' if len(new) > 3 else ''}. The build goes back for a fix"
+        + ("; the run's ending lists every file to restore" if _to_restore(new) else ""))
+    raise InputChanged(new, receipt=receipt, repeated=repeated)
+
+
+def _judge(run_dir: Path, inputs: list[DeclaredInput], before: dict[str, str],
+           after: dict[str, str], *, window: dict[str, Any],
+           at: Path | None) -> tuple[list[str], bool]:
+    """`check`'s verdict, kept in `DAMAGE_FILE`: the changes to blame, and whether every
+    one is to a file blamed before."""
     state = _damage_state(run_dir)
     seen: dict[str, str] = state["seen"]
     new: list[str] = []
-    blamed_before = _paths(state["history"])
+    original: dict[str, str | None] = state["original"]
+    blamed_before = (set(window["blamed"]) if "blamed" in window
+                     else _paths(state["history"]))
     # Damage found under another input (a window over other inputs: an adversarial case
     # points its input knob at a fixture) is not this check's to judge, nor to forget.
     roots = [Path(inp.path) for inp in inputs]
@@ -674,34 +728,36 @@ def check(
                                                         for root in roots)}
     for path in sorted(before.keys() | after.keys() | judged):
         orig, cur = before.get(path), after.get(path)
-        if orig is None and cur is None:
-            seen.pop(path, None)  # a file the mode added, since removed by the person
-            continue
-        if orig is not None and cur is not None and not _differs(orig, cur):
-            seen.pop(path, None)  # untouched, re-saved unchanged, or restored
+        if path in seen:
+            person = original.get(path, orig)
+        elif _same(orig, cur):
+            continue  # untouched, or re-saved unchanged
+        else:
+            person = _as_first_found(at, window, path, orig)
+        if _same(person, cur):
+            if path not in seen:
+                change = f"{_UNDONE[0 if cur is None else 1]}: {path}"
+                if path in blamed_before or change not in state["history"]:
+                    new.append(change)
+            seen.pop(path, None)  # restored, or added by the mode and since removed
+            original.pop(path, None)
             continue
         now = cur if cur is not None else "removed"
         if seen.get(path) == now:
             continue  # damage already found and blamed, not written again since
-        seen[path] = now
-        state["original"].setdefault(path, orig)
-        kind = "added" if orig is None else "removed" if cur is None else "modified"
+        seen[path], original[path] = now, person
+        kind = "added" if person is None else "removed" if cur is None else "modified"
         new.append(f"{kind}: {path}")
     if not new:
         _write_damage_state(run_dir, state)
-        return
+        return [], False
     # The same file written again after the build went back for a fix: the fix did not
     # stop it. A clean check in between (smoke on copies, before QA wrote again) does
     # not make it new.
     repeated = _paths(new) <= blamed_before
     state["history"] += [change for change in new if change not in state["history"]]
     _write_damage_state(run_dir, state)
-    from refactory_dsh import target_guard
-    target_guard.warn(
-        f"a run of the created mode wrote into your input: {'; '.join(new[:3])}"
-        f"{' (and more)' if len(new) > 3 else ''}. The build goes back for a fix; "
-        "the run's ending lists every file to restore")
-    raise InputChanged(new, receipt=receipt, repeated=repeated)
+    return new, repeated
 
 
 def _paths(changes: list[str]) -> set[str]:
@@ -709,19 +765,61 @@ def _paths(changes: list[str]) -> set[str]:
     return {change.split(": ", 1)[-1] for change in changes}
 
 
+def _to_restore(changes: list[str]) -> list[str]:
+    """The changes that left a file other than the person had it (not `_UNDONE`)."""
+    return [change for change in changes if change.split(": ", 1)[0] not in _UNDONE]
+
+
+def what_to_do(changes: list[str]) -> str:
+    """What the person is told to do about ``changes`` before a rerun."""
+    return ("restore it from your own copy and rerun" if _to_restore(changes) else
+            "your files are as you left them, so there is nothing to restore; rerun")
+
+
+def _as_first_found(at: Path | None, window: dict[str, Any], path: str,
+                    orig: str | None) -> str | None:
+    """``path``'s record in the earliest window of the same attempt (the folders beside
+    ``at``) that covers it, or ``orig``, this window's: one that opened after a run wrote
+    found that run's file, not the person's."""
+    if at is None or window.get("opened") is None:
+        return orig
+    first, record = window["opened"], orig
+    for bf in Path(at).parent.glob(f"*/{BASELINE_FILE}"):
+        other = json.loads(bf.read_text())
+        if other.get("opened") is not None and other["opened"] < first and any(
+                Path(path).is_relative_to(inp["path"]) for inp in other["inputs"]):
+            first, record = other["opened"], other["hashes"].get(path)
+    return record
+
+
+#: Held while a window that opens, or a check, reads and rewrites `DAMAGE_FILE`.
+_STATE_LOCK = threading.Lock()
+
+
+def _unreadable(run_dir: Path, why: object) -> str:
+    return (f"the record of what this run changed in your input ({Path(run_dir) / DAMAGE_FILE}) "
+            f"cannot be read ({why}), so refactory cannot tell which of your input files a run "
+            "of the created mode changed; compare your input with your own copy, then start a "
+            "new run")
+
+
 def _damage_state(run_dir: Path) -> dict[str, Any]:
+    """What `DAMAGE_FILE` holds, empty when there is none. One that cannot be read stops
+    the run (`BuildLoopStop`): read as empty, the damage it named would be taken for the
+    person's own files."""
     df = Path(run_dir) / DAMAGE_FILE
+    if not df.exists():
+        return {"history": [], "seen": {}, "original": {}}
     try:
-        stored = json.loads(df.read_text()) if df.is_file() else {}
-    except (json.JSONDecodeError, OSError):
-        stored = {}
-    if not isinstance(stored, dict):
-        stored = {}
-    history = stored.get("history") if isinstance(stored.get("history"), list) else []
-    seen = stored.get("seen") if isinstance(stored.get("seen"), dict) else {}
-    # The record each damaged file had before the damage (None: the mode added it), for
-    # a window's baseline (`window_baseline`).
-    original = stored.get("original") if isinstance(stored.get("original"), dict) else {}
+        stored = json.loads(df.read_text())
+        history, seen, original = (stored.get("history", []), stored.get("seen", {}),
+                                   stored.get("original", {}))
+        if not (isinstance(history, list) and isinstance(seen, dict)
+                and isinstance(original, dict)):
+            raise ValueError("not a damage record")
+    except (OSError, ValueError, AttributeError) as exc:
+        from refactory_dsh.run import BuildLoopStop
+        raise BuildLoopStop(_unreadable(run_dir, exc)) from exc
     return {"history": [str(h) for h in history], "seen": {str(k): str(v) for k, v in seen.items()},
             "original": {str(k): (None if v is None else str(v)) for k, v in original.items()}}
 
@@ -729,9 +827,23 @@ def _damage_state(run_dir: Path) -> dict[str, Any]:
 def _write_damage_state(run_dir: Path, state: dict[str, Any]) -> None:
     if not state["history"] and not state["seen"] and not (Path(run_dir) / DAMAGE_FILE).exists():
         return
-    if not state.get("original"):
+    if not state["original"]:
         state = {key: value for key, value in state.items() if key != "original"}
-    (Path(run_dir) / DAMAGE_FILE).write_text(json.dumps(state, indent=2, sort_keys=True) + "\n")
+    _write_whole(Path(run_dir) / DAMAGE_FILE, json.dumps(state, indent=2, sort_keys=True) + "\n")
+
+
+def _write_whole(path: Path, text: str) -> None:
+    """Replace ``path`` in one rename: a run stopped meanwhile leaves the old or the new
+    file, never part of one."""
+    handle, pending = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
+    try:
+        with os.fdopen(handle, "w") as stream:
+            stream.write(text)
+        os.chmod(pending, 0o644)
+        os.replace(pending, path)
+    except BaseException:
+        Path(pending).unlink(missing_ok=True)
+        raise
 
 
 def damage(run_dir: Path) -> list[str]:
@@ -747,7 +859,11 @@ def still_changed(run_dir: Path) -> list[str]:
 def stop_notice(run_dir: Path) -> str:
     """A short line naming the input damage, to put FIRST in a message that ends the
     run (the spine keeps only the start of a long stop message), or ''."""
-    found = damage(run_dir)
+    from refactory_dsh.run import BuildLoopStop
+    try:
+        found = _to_restore(damage(run_dir))
+    except BuildLoopStop as exc:  # beside another stop's reason, never instead of it
+        return f"{str(exc)[:1].upper()}{str(exc)[1:]}. "
     if not found:
         return ""
     kind, _, first = found[0].partition(": ")
@@ -763,13 +879,27 @@ def damage_notice(run_dir: Path) -> str:
         return ""
     def _shown(items: list[str]) -> str:
         return "; ".join(items[:10]) + (f" (and {len(items) - 10} more)" if len(items) > 10 else "")
+    restore = _to_restore(found)
+    undone = [change for change in found if change not in restore]
+    left_alone = (f"a run of the created mode wrote into your input during this run and "
+                  f"undid it: {_shown(undone)}. Your files are as they were when the check "
+                  "started, so there is nothing to restore" if undone else "")
+    if not restore:
+        return left_alone
     notice = (f"a run of the created mode wrote into your input during this run: "
-              f"{_shown(found)}. Restore these files from your own copy")
+              f"{_shown(restore)}. Restore these files from your own copy")
     left = still_changed(run_dir)
     if left:
         notice += (f". Still changed at the last check, so later attempts could not show "
                    f"that the fix stopped these writes: {_shown(left)}")
-    return notice
+    return f"{notice}. Also, {left_alone}" if left_alone else notice
+
+
+def _same(old: str | None, new: str | None) -> bool:
+    """Whether a file is as it was: absent both times, or the same content (`_differs`)."""
+    if old is None or new is None:
+        return old is new
+    return not _differs(old, new)
 
 
 def _differs(old: str, new: str) -> bool:
