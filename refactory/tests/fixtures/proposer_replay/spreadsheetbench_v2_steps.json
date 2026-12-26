@@ -374,8 +374,8 @@
       },
       "expected": {
         "accepted": true,
-        "candidate_digest": "fed0d7be3251da17",
-        "candidate_id": "37e3274e1484"
+        "candidate_digest": "801241201851d6c2",
+        "candidate_id": "d7c5f458d94d"
       },
       "parent_state_ref": "25e43119808a51b7",
       "provenance": [
@@ -422,8 +422,8 @@
       },
       "expected": {
         "accepted": true,
-        "candidate_digest": "615468422c780e69",
-        "candidate_id": "54ff8813f340"
+        "candidate_digest": "810e4a8a6f0c4d1b",
+        "candidate_id": "c01b9a90033e"
       },
       "parent_state_ref": "25e43119808a51b7",
       "provenance": [
