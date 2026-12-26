@@ -601,7 +601,7 @@ propose nothing.
         # With no edit applied the parent itself runs: the baseline of this session.
         candidate = self.candidate or self.parent
         try:
-            ran = self.bench.try_items(candidate, self.parent, items)
+            ran = self.bench.try_items(candidate, self.parent, items, until=self.ends_at)
         except TryRefused as exc:
             return USAGE, "", f"{TRY}: {exc}; nothing ran\n"
         number = len(self.tries) + 1
@@ -619,6 +619,7 @@ propose nothing.
                    "items": rows, "score": sum(scores) / len(scores) if scores else None,
                    "exit_ok": ran["exit_ok"], "error": ran["error"],
                    **({"budget_stopped": True} if ran.get("budget_stopped") else {}),
+                   **({"timed_out": True} if ran.get("timed_out") else {}),
                    "run_folder": self.bench.relative(ran["workdir"])}
         self.files.write(f"tries/{number}/summary.json", _json(summary))
         self.tries.append(summary)
@@ -634,6 +635,12 @@ propose nothing.
         if ran["error"]:
             lines.append(f"  the run ended with an error: {ran['error']}")
         lines.append(f"tries left: {self.max_tries - len(self.tries)}")
+        if ran.get("timed_out"):
+            self.budget_hits.append("wall")
+            return BUDGET, "\n".join(lines) + "\n", (
+                f"{TRY}: this session's time ran out during the try: {len(by_id)} of "
+                f"{len(items)} item(s) finished; write {SUBMISSION} with the change you "
+                "propose\n")
         return OK, "\n".join(lines) + "\n", ""
 
     def _run_step(self, argv: list[str]) -> tuple[int, str, str]:

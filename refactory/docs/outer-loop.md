@@ -1319,7 +1319,10 @@ answers it in its own process:
   train record. Journaled as `try`. With no edit applied it runs the parent, and every
   try of a session runs with one seed, so a try of the parent is the baseline a change is
   compared with; it counts as a try. A try that could not finish before the session ends
-  (the parent's time on its slowest named item is the least it needs) does not start.
+  (the parent's time on its slowest named item is the least it needs) does not start. A
+  try still running when the session ends is stopped through the run's stop event: no
+  further item starts, the items in flight finish, and the try answers that time ran
+  out, with the items that finished.
 - `refactory-run-step <step> [<item> ...]` runs one code step or code gate the session
   added, alone, on up to 8 train items, in the sandbox and under the result rules of a
   real run (`optim/step_run.py`). It shows and stores, per item, what went in, and what
@@ -1341,7 +1344,12 @@ answers it in its own process:
   is reported unknown with the reason and the step is not run on it; a later file is
   never used instead. The same holds for what the session itself changed: what a step
   makes is unknown when the session changed it (its node, a knob it reads, the steps
-  before it), removed it, or when it is given what such a step makes. A place on a
+  before it), when it came after a step the session removed and reads what that step
+  made, or when it is given what such a step makes. An agent with tools, an op and a
+  gate that calls the package's code may open any file whatever they declare, so they
+  count as given everything made before them; a code step is given only what it
+  declares. One consequence: a step added inside an existing loop whose steps are of
+  those kinds is reported unknown, because its own output comes back around. A place on a
   gate's way is run only for an item the parent's run sent that way; for another item
   the reply says the item did not go that way, and when the gate is itself new or
   changed, or the run does not say, the item is unknown. In a loop the reply names

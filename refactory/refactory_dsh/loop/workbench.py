@@ -119,13 +119,25 @@ class Workbench:
                 "status": "estimated" if "estimated" in statuses else "measured"}
 
     def try_items(self, candidate: Candidate, parent: Candidate,
-                  items: Sequence[str]) -> dict[str, Any]:
+                  items: Sequence[str], until: float | None = None) -> dict[str, Any]:
         """Run ``candidate`` (the parent itself, for a baseline) once on the train items
         ``items`` at `try_seed` (module docstring):
         ``records`` (the loop's item records), ``folders`` (item id to the folder its
         steps wrote in), ``score``, ``exit_ok``, ``error`` and ``budget_stopped``.
         Raises `TryRefused` for an id that is not a train item, or when the run has no
-        rollouts left for it."""
+        rollouts left for it.
+
+        ``until`` (``time.monotonic()``) is when the session ends: the run's stop event
+        is set then (`owned_process.StoppableGate`), so no further item starts, the
+        items in flight finish, and the try answers ``timed_out`` with the records of
+        the items that finished."""
+        import threading
+        import time
+
+        from refactory_dsh.items import finished_pass_record
+        from refactory_dsh.nn.mode import RunResult
+        from refactory_dsh.owned_process import EvaluationStopped, StoppableGate
+
         loop = self._loop
         items = list(dict.fromkeys(str(item) for item in items))
         train = set(self.train_ids())
@@ -144,15 +156,34 @@ class Workbench:
         seed = self.try_seed()
         workdir = loop.root / "runs" / candidate.id / "occasions" / f"try_{number}"
         rolled = 0
+        stop = threading.Event()
+        timer = None
+        if until is not None:
+            timer = threading.Timer(max(0.0, until - time.monotonic()), stop.set)
+            timer.daemon = True
+            timer.start()
+        gate = StoppableGate(getattr(loop, "_item_gate", None)
+                             or threading.BoundedSemaphore(len(items)), stop)
         try:
             loop._archive_unfinished(candidate.id, workdir)  # noqa: SLF001
             task_module.make_manifest(workdir, train_ids=items)
-            result, measurements = loop._measure(  # noqa: SLF001
-                candidate, workdir, task_module.TRAIN, seed=seed, items=items, repeats=1,
-                traces=False, gold_feedback=loop._train_gold_feedback())  # noqa: SLF001
+            try:
+                result, measurements = loop._measure(  # noqa: SLF001
+                    candidate, workdir, task_module.TRAIN, seed=seed, items=items, repeats=1,
+                    traces=False, gold_feedback=loop._train_gold_feedback(),  # noqa: SLF001
+                    item_gate=gate, stop_event=stop)
+            except EvaluationStopped:
+                # Stopped at the session's end: what finished is what the try has.
+                kept = [finished_pass_record(folder)
+                        for folder in item_folders(workdir, items).values()]
+                result = RunResult(exit_ok=False, error="the session's time ran out",
+                                   item_records=[record for record in kept if record])
+                measurements = {"count": 1}
             rolled = ((len(result.item_records or ()) or 1)
                       if measurements.get("count") and not measurements.get("cached_from") else 0)
         finally:
+            if timer is not None:
+                timer.cancel()
             with loop._state_lock:  # noqa: SLF001
                 loop.rollouts += rolled - len(items)
                 loop._journal("rollouts", rollouts=loop.rollouts)  # noqa: SLF001
@@ -171,7 +202,8 @@ class Workbench:
         return {"records": records, "folders": item_folders(workdir, items),
                 "score": result.score if result.exit_ok else None,
                 "exit_ok": bool(result.exit_ok), "error": result.error,
-                "budget_stopped": stopped, "workdir": workdir, "seed": seed}
+                "budget_stopped": stopped, "workdir": workdir, "seed": seed,
+                "timed_out": stop.is_set()}
 
     # ── what the run holds ─────────────────────────────────────────────────
     def results(self, candidate: Candidate) -> tuple[list[dict[str, Any]], dict[str, Path]]:
