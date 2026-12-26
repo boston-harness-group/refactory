@@ -1206,3 +1206,30 @@ def test_a_clients_command_wall_is_its_own_shells_limit_on_each_backend(tmp_path
     assert "bash_timeout_ms" not in _client(script).with_command_wall(1900).route()
     codex = DshModelClient(worker_backend="codex").with_command_wall(1900)
     assert "bash_timeout_ms" not in codex.route() and not getattr(codex, "_command_wall_ms", 0)
+
+
+@pytest.mark.parametrize("session", [True, False])
+def test_only_a_session_with_waiting_commands_runs_nothing_in_the_background(tmp_path, session):
+    """`with_command_wall` with the session's waiting commands: its sealed Claude Code
+    worker is told to run no background task, and the adapter is handed the commands and
+    the wall as the Bash timeout. A sealed step with a Bash timeout of its own (a
+    pipeline's step) gets neither."""
+    script = _agent(tmp_path, "print('done')")
+    step = DshModelClient(worker_backend="claude_code", model="claude-test", permission_mode="skip",
+                          dsh_cli=str(script), attempts=1, bash_timeout_ms="60000")
+    client = step.with_command_wall(1900, ("refactory-try", "refactory-run-step")) if session else step
+    place = tmp_path / "place"
+    place.mkdir()
+    client.complete("go", workdir=tmp_path, cwd=place, confine=True,
+                    seal={"tools": ["Read", "Bash"], "runner": ["/bin/true"], "backend": "claude_code"})
+    [patch] = (tmp_path / ".refactory" / "workers").glob("*.patch.yml")
+    [env] = [entry["config"]["env"] for row in json.loads(patch.read_text())
+             for entry in row.get("insert", []) if entry["id"] == "refactory-external-worker"]
+    waits = {key: env.get(key) for key in (
+        "REFACTORY_BASH_TIMEOUT_MS", "REFACTORY_BASH_WAIT_FOR", "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS")}
+    assert waits == ({"REFACTORY_BASH_TIMEOUT_MS": "1900000",
+                      "REFACTORY_BASH_WAIT_FOR": "refactory-try,refactory-run-step",
+                      "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1"} if session else
+                     {"REFACTORY_BASH_TIMEOUT_MS": "60000", "REFACTORY_BASH_WAIT_FOR": None,
+                      "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": None})
+    assert step.route()["bash_timeout_ms"] == "60000"

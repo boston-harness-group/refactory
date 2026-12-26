@@ -412,8 +412,9 @@ class AgenticOptimizer(Optimizer):
         if callable(getattr(client, "with_command_wall", None)):
             # Its commands wait for the run's answer (a try takes as long as the pipeline
             # does): the shell tool waits for one as long as the turn may last, so a
-            # command stays in the foreground and the agent has nothing to poll.
-            client = client.with_command_wall(int(wall_s + GRACE_S) + 1)
+            # command stays in the foreground and the agent has nothing to poll. The two
+            # that answer only when their run ends wait that long whatever the call asks.
+            client = client.with_command_wall(int(wall_s + GRACE_S) + 1, (TRY, RUN_STEP))
         if callable(getattr(client, "with_wall", None)):
             client = client.with_wall(max(1, int(wall_s) + 1))
         if callable(getattr(client, "with_cancellation", None)):

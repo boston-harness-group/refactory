@@ -32,7 +32,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, ClassVar, Mapping
+from typing import Any, Callable, ClassVar, Mapping, Sequence
 
 from refactory_dsh.paths import SOURCE_CLI_ENTRY, dsh_command, dsh_root, node_bin, project_for_nodes, venv_bin
 import importlib.metadata
@@ -1304,7 +1304,7 @@ class DshModelClient:
         client._node_wall_s = int(seconds)
         return client
 
-    def with_command_wall(self, seconds: int) -> DshModelClient:
+    def with_command_wall(self, seconds: int, commands: Sequence[str] = ()) -> DshModelClient:
         """A copy whose shell tool waits up to ``seconds`` for one command, by default
         and at most: for a session whose commands wait for the run that started it (the
         agentic proposer's try), so a command stays in the foreground until it answers.
@@ -1312,11 +1312,19 @@ class DshModelClient:
         ``BASH_DEFAULT_TIMEOUT_MS`` and ``BASH_MAX_TIMEOUT_MS``); on ``dsh`` the sandbox
         shell's own limit (`workers.write_patch` ``command_wall_ms``). Any other backend
         keeps its own. Only this copy: a pipeline step's client keeps the limits its
-        route declares."""
+        route declares.
+
+        ``commands`` names the session's own commands that answer only when their run
+        ends. A sealed Claude Code session then runs no command in the background, and
+        a call of one of them waits ``seconds`` whatever timeout the agent named for it
+        (`workers.write_patch` ``wait_for``, the adapter's tool hook). DSH's workspace
+        shell never runs one in the background; there a call that names a shorter
+        timeout is cut off at it."""
         client = copy.copy(self)
         wall_ms = max(1, int(seconds)) * 1000
         if self._worker_backend == "claude_code":
             client._bash_timeout_ms = str(wall_ms)
+            client._wait_for = tuple(commands)
         elif self._worker_backend == "dsh":
             client._command_wall_ms = wall_ms
         return client
@@ -1851,6 +1859,7 @@ class DshModelClient:
                                                     getattr(self, "_dsh_sessions", None)),
                         quiet_command_s=int(self._inactivity_limit()),
                         command_wall_ms=int(getattr(self, "_command_wall_ms", 0) or 0),
+                        wait_for=getattr(self, "_wait_for", ()),
                         run_fence=getattr(self, "_run_fence", None),
                         run_shield=getattr(self, "_run_shield", None),
                         tools_cover=getattr(self, "_tools_cover", None),

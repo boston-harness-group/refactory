@@ -2136,8 +2136,8 @@ class _Walled:
         self.walls["session"] = seconds
         return self
 
-    def with_command_wall(self, seconds: int) -> "_Walled":
-        self.walls["command"] = seconds
+    def with_command_wall(self, seconds: int, commands: tuple[str, ...] = ()) -> "_Walled":
+        self.walls["command"], self.waiting = seconds, commands
         return self
 
 
@@ -2158,6 +2158,8 @@ def test_a_turns_commands_may_wait_as_long_as_the_turn_and_a_turn_handed_back_ke
     proposer._turn(session, None, client, "p", tmp_path, 100.0, tokens)
     # No item time of the parent's: the wall is the working time twice.
     assert client.walls == {"session": 201, "command": 201 + int(agentic.GRACE_S)}
+    # The two commands that answer only when their run ends are named as waiting.
+    assert client.waiting == (TRY, agentic_workspace.RUN_STEP)
     until = time.monotonic() + 50.0
     proposer._turn(session, None, client, "p", tmp_path, 100.0, tokens, until=until)
     assert session.ends_at == until

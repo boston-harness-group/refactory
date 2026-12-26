@@ -17,7 +17,7 @@ overrides:
 packageExtensionsChecksum: sha256-U6kQfw8aZ8KipGDb/A6DiMsOWcUBbkRa12Mygw4KqGo=
 
 patchedDependencies:
-  '@deepseek-ai/dsh-subagent-claude-code@0.2.2-rc.5': 53937dbabd5d1bf29560d2c296cd5ed6d3cc37b23ebd26425795ffc6568457ce
+  '@deepseek-ai/dsh-subagent-claude-code@0.2.2-rc.5': 97d4dbb7930efec5bd24de394e5eb8d1def217608639d811b573aa6cc45cf187
   '@deepseek-ai/dsh-subagent-codex@0.2.2-rc.5': 8659c66a3681a5fdcb8465aeceb0a833530626a8197c23c7375b52756c12785b
   '@earendil-works/pi-ai@1.8.0': 041be83dcf23fd64d4a9b684c0bfe5b030d0dbeb07b8a84e9ae6870799f33916
 
@@ -134,7 +134,7 @@ importers:
     optionalDependencies:
       '@deepseek-ai/dsh-subagent-claude-code':
         specifier: 0.2.2-rc.5
-        version: 0.2.2-rc.5(patch_hash=53937dbabd5d1bf29560d2c296cd5ed6d3cc37b23ebd26425795ffc6568457ce)(2e3a3e73bd75db695d00d3d2ecdd39d0)
+        version: 0.2.2-rc.5(patch_hash=97d4dbb7930efec5bd24de394e5eb8d1def217608639d811b573aa6cc45cf187)(2e3a3e73bd75db695d00d3d2ecdd39d0)
       '@deepseek-ai/dsh-subagent-codex':
         specifier: 0.2.2-rc.5
         version: 0.2.2-rc.5(patch_hash=8659c66a3681a5fdcb8465aeceb0a833530626a8197c23c7375b52756c12785b)(b786a79f6cdd11bfbf0a2dcc2915d24f)
@@ -9708,7 +9708,7 @@ snapshots:
     dependencies:
       '@deepseek-ai/cordis': 4.1.0(@deepseek-ai/cordis-plugin-include@1.1.0)(@deepseek-ai/cordis-plugin-loader@1.1.0)
 
-  '@deepseek-ai/dsh-subagent-claude-code@0.2.2-rc.5(patch_hash=53937dbabd5d1bf29560d2c296cd5ed6d3cc37b23ebd26425795ffc6568457ce)(2e3a3e73bd75db695d00d3d2ecdd39d0)':
+  '@deepseek-ai/dsh-subagent-claude-code@0.2.2-rc.5(patch_hash=97d4dbb7930efec5bd24de394e5eb8d1def217608639d811b573aa6cc45cf187)(2e3a3e73bd75db695d00d3d2ecdd39d0)':
     dependencies:
       '@anthropic-ai/claude-agent-sdk': 0.3.281(@anthropic-ai/sdk@0.93.0(zod@4.6.6))(@modelcontextprotocol/sdk@1.32.2(zod@4.6.6))(zod@4.6.6)
       '@anthropic-ai/sdk': 0.93.0(zod@4.6.6)

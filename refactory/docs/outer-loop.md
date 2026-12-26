@@ -1466,7 +1466,13 @@ default and at most, so the command stays in the foreground and the agent has no
 poll: Claude Code's `BASH_DEFAULT_TIMEOUT_MS` and `BASH_MAX_TIMEOUT_MS` (the session's
 `bash_timeout_ms`), DSH's sandbox shell limit (`DshModelClient.with_command_wall`). Only
 the session's own client: the pipeline's steps keep the limits their routes declare. The
-wait is not working time, as before.
+wait is not working time, as before. An agent that names a shorter timeout on the call
+itself does not cut its try short on Claude Code: the session's worker runs no command
+in the background (`CLAUDE_CODE_DISABLE_BACKGROUND_TASKS`), and the adapter's tool hook
+gives a call of `refactory-try` or `refactory-run-step` the session's whole limit
+whatever the call named. On DSH such a call is cut off at the timeout it named (DSH's
+workspace shell never backgrounds one); the try runs on, and its answer, which no
+command took, is handed back as below.
 
 **A try whose answer never reached the agent is handed back.** Should the agent still
 submit and stop without the result of a try (it was running when the agent stopped, or
