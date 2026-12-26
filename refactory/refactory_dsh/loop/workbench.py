@@ -241,12 +241,17 @@ class Workbench:
         return json.loads(json.dumps({"candidates": candidates, "refusals": refusals},
                                      default=str))
 
-    def session_memory(self) -> list[dict[str, Any]]:
+    def session_memory(self) -> tuple[list[dict[str, Any]], list[dict[str, str]]]:
         """What the sessions before this one tried and noted (`optim.session_memory`):
         this run's, then those of the earlier runs ``memory_from`` names. What the run
         made of each submission is the loop's own memory (`Loop._structural_memory`, the
         changes that are not structural too), val items under this run's opaque keys;
-        a try's rows are train items of this run only."""
+        a try's rows are train items of this run only. An earlier run whose sessions
+        could see an item that is not a train item of this run, or whose items cannot be
+        read, is not carried at all (`session_memory.not_carried`): it is returned
+        apart with why, journaled and said once in the run's output."""
+        import sys
+
         from refactory_dsh.history import memory_paths
         from refactory_dsh.optim import session_memory
 
@@ -255,11 +260,23 @@ class Workbench:
         train = set(self.train_ids())
         entries = session_memory.session_entries(
             loop.root, [entry for entry in results if not entry.get("run")], train)
+        left_out = []
         for path in memory_paths(getattr(loop, "_memory_from", None) or ()):
+            why = session_memory.not_carried(path, train)
+            if why:
+                left_out.append({"run": str(path), "why": why})
+                continue
             entries += session_memory.session_entries(
                 path, [entry for entry in results if entry.get("run") == str(path)], train,
                 label=str(path))
-        return entries
+        said = loop.__dict__.setdefault("_sessions_not_carried", set())
+        for run in left_out:
+            if run["run"] not in said:
+                said.add(run["run"])
+                self.journal("sessions_not_carried", **run)
+                print(f"refactory: the sessions of the earlier run {run['run']} are not shown "
+                      f"to this run's proposer: {run['why']}.", file=sys.stderr)
+        return entries, left_out
 
     # ── where a session is kept, and the run's record of it ────────────────
     def session_dir(self) -> Path:

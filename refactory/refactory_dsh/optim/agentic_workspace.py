@@ -172,7 +172,8 @@ class Session:
     graders: Sequence[str] = ()
     frozen: Sequence[str] = ()
     #: Whether the session is told of the sessions before it and may leave its own notes
-    #: (`optim.session_memory`), and how many earlier sessions it was told of.
+    #: (`optim.session_memory`), and how many earlier sessions it was told of (with the
+    #: earlier runs it was told are not carried).
     memory: bool = False
     earlier: int = 0
     #: The parent's score on each train item (`session_memory.PARENT_ITEMS`).
@@ -261,8 +262,10 @@ class Session:
         self.files.write("items.json", _json(index))
         self.files.write("facts.json", _json(self.bench.facts()))
         if self.memory:
-            self.earlier = session_memory.write(
-                self.bench.session_memory(), self.files.write, set(self.bench.train_ids()))
+            entries, left_out = self.bench.session_memory()
+            session_memory.write(entries, self.files.write, set(self.bench.train_ids()),
+                                 left_out)
+            self.earlier = len(entries) + len(left_out)
         if self.reference:
             self.files.write(REFERENCE, self.reference)
         self.files.write("README.md", self._readme())

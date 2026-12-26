@@ -1405,8 +1405,16 @@ whatever becomes of the change, and when a session proposes none: a `submission.
 holding `learned` and no `edits` withdraws and keeps them. `earlier.md` holds at most
 6000 characters, newest session first; `earlier/` holds every session in full. With
 the structure step's `memory_from`, the sessions of the earlier runs it names are read
-the same way (their tries are shown for this run's train items only). This is the one
-place the workspace holds a val result: a score and opaque keys, never an item.
+the same way, whole or not at all: when any item an earlier run's sessions could see is
+not a train item of this run (a val or test item here), or what they saw cannot be
+read from its folder, none of that run's sessions is carried (their notes are free
+text), and the run says so once in its output, in its journal (`sessions_not_carried`)
+and in `earlier.md`. Text a session or its edits wrote is shown escaped onto one line,
+and notes quoted, so it never reads as the run's own line. The newest session is always
+in `earlier.md`, with its last tries only when it would not fit; a copied item record
+over 200,000 bytes, or past 2,000,000 in all, is named in `earlier/omitted.json`
+instead. This is the one place the workspace holds a val result: a score and opaque
+keys, never an item.
 
 **Budgets** are the optimizer's options (`optimizer_options` in a profile, or
 `LoopConfig(optimizer_options={...})`): `session_s` (1800), `max_tries` (8) and
