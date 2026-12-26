@@ -90,6 +90,7 @@
     "refactory_dsh.nn.executor.walker",
     "refactory_dsh.nn.fork",
     "refactory_dsh.nn.graph",
+    "refactory_dsh.nn.guards",
     "refactory_dsh.nn.knob",
     "refactory_dsh.nn.loops",
     "refactory_dsh.nn.mode",
