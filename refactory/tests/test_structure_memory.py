@@ -204,6 +204,79 @@ def test_memory_from_shows_the_real_cycle(tmp_path):
         f"{', '.join(down)}; same score 34."]
 
 
+def _earlier_scored_run(tmp_path: Path) -> Any:
+    """A default run with a val gate whose one structural candidate was scored on its
+    train part (t1..t6) and its val part: it fixed ``t2`` and one val item."""
+    def script(model: ComboModel, request: Any) -> list[dict[str, Any]]:
+        if request.index:
+            return []
+        return [{"edits": [AGENT, {"op": "set_knob", "name": "solve__system_prompt",
+                                   "patch": [{"kind": "append", "content": " fix:c2"}]}],
+                 "rationale": "a new step"}]
+
+    return _run("default", tmp_path / "earlier", ComboModel(script), val_gate=True,
+                epochs=2, batch_size=1)
+
+
+def _reading_run(tmp_path: Path, earlier: Any, parts: dict[str, list[str]] | None) -> tuple[Any, str]:
+    """A structure step given ``earlier`` as ``memory_from``, under the split ``parts``
+    (the Task's own when ``None``); the run and its first request's memory section."""
+    from combo_mode import Combo
+    from refactory_dsh import strategies
+    from refactory_dsh.loop import LoopConfig
+    from test_loop import _patch_mode
+
+    manifest = {}
+    if parts is not None:
+        (tmp_path / "parts.json").write_text(json.dumps(parts))
+        manifest = {"parts_manifest": str(tmp_path / "parts.json")}
+    model = StructureModel([[CODE_INSERT]])
+    with _patch_mode(Combo):
+        loop = strategies.create(
+            "structure_step", "fake/combo",
+            LoopConfig(epochs=1, batch_size=4, optimizer="autoresearch", seed=1,
+                       runs_root=tmp_path / "run", holdout=0.0, max_evaluations=20,
+                       strategy="structure_step", **manifest),
+            strategy_options={"variants": 1, "removals": 0, "memory_from": str(earlier.root)},
+            project=".", model=model)
+        loop.run()
+    return loop, _section(model.requests[0], SECTION).strip()
+
+
+def test_memory_from_never_names_an_item_that_is_not_a_train_item_here(tmp_path):
+    """The earlier run trained on t1..t6 and its entry says ``fixed t2``. A run that
+    holds t1..t6 out as its val part is shown that item under its opaque key, as its
+    own val items are: the id is in no request. (Before this rule the request read
+    ``fixed t2, <key>``: an earlier run's train ids were shown as they were.)"""
+    from combo_mode import TEST, TRAIN, VAL
+    from refactory_dsh.loop.config import opaque_item_key
+
+    earlier = _earlier_scored_run(tmp_path)
+    child = next(c for c in earlier.population if c.parent)
+    loop, section = _reading_run(tmp_path, earlier, {"train": VAL + TEST, "val": TRAIN, "test": []})
+    t2, v2 = (opaque_item_key(item, loop.item_key_secret) for item in ("t2", "v2"))
+    assert not re.search(r"\bt[1-6]\b", section)
+    assert section.splitlines() == [
+        f"From the earlier run `{earlier.root}`:",
+        f"- candidate `{child.id}`: insert_before `extra_check` (agent) target `solve`; "
+        "set_knob `solve__system_prompt`. Steps added: `extra_check` (agent). Status: "
+        "passed the trial on 1 item(s); in the population; scored, val 0.25 (its parent "
+        "0). Against its parent on the 10 items both were scored on (train 6, val 4): "
+        f"fixed {t2}, {v2}; broken none; unchanged 8."]
+
+
+def test_memory_from_with_the_same_split_names_train_items_as_before(tmp_path):
+    """With the earlier run's split (the Task's own, in both), its train ids stay as
+    they were and only its val item is keyed: the request is what it always was."""
+    from refactory_dsh.loop.config import opaque_item_key
+
+    earlier = _earlier_scored_run(tmp_path)
+    loop, section = _reading_run(tmp_path, earlier, None)
+    v2 = opaque_item_key("v2", loop.item_key_secret)
+    assert section.splitlines()[1].endswith(
+        f"(train 6, val 4): fixed t2, {v2}; broken none; unchanged 8.")
+
+
 def test_fixture_is_real_journal_lines():
     """The fixture holds only what the real run journaled: no rejection (it had none)."""
     events = [json.loads(line)["event"] for line in FIXTURE.read_text().splitlines()]

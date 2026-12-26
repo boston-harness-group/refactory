@@ -1219,7 +1219,8 @@ class _ContextMixin:
         records), then those of the earlier runs ``memory_from`` names, loaded when the
         strategy was configured (``StructureStep.configure``). This run only otherwise:
         never another run's history. Val items are shown under this run's opaque keys
-        (`opaque_item_key`), never by id. ``every`` is `structural_entries`' own (the
+        (`opaque_item_key`), never by id; so is every item of an earlier run's entry that
+        is not a train item of this run. ``every`` is `structural_entries`' own (the
         changes that are not structural too, read again from the earlier runs' journals):
         what a session is told of earlier sessions (`Workbench.session_memory`)."""
         from refactory_dsh.optim import structure_memory
@@ -1240,8 +1241,10 @@ class _ContextMixin:
         if not any(entry.get("per_item_effect") for entry in entries):
             return entries  # no item to key: the run's secret is not made for nothing
         secret = self.item_key_secret
+        # An earlier run's items are judged by this run's split, not the one it had.
+        train = set(self._train_ids()) if any(entry.get("run") for entry in entries) else None
         return structure_memory.key_val_items(
-            entries, lambda item: opaque_item_key(item, secret))
+            entries, lambda item: opaque_item_key(item, secret), train)
 
     def _edited_candidate(self, board: list[Candidate]) -> Candidate | None:
         """The candidate this step edits: the strategy's, else the one ``optimizer_step``

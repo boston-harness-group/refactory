@@ -91,16 +91,25 @@ def per_item_effect(parent_items: Mapping[str, Mapping[str, Any]],
     return effect
 
 
-def key_val_items(entries: Sequence[Mapping[str, Any]],
-                  key: Callable[[str], str]) -> list[dict[str, Any]]:
+def key_val_items(entries: Sequence[Mapping[str, Any]], key: Callable[[str], str],
+                  train: Collection[str] | None = None) -> list[dict[str, Any]]:
     """``entries`` as a proposer may see them: every val item of a per-item effect under
     ``key`` (the run's `loop.config.opaque_item_key`, as everywhere val items are shown)
-    in place of its id, so no val item can be named or targeted; train ids stay."""
+    in place of its id, so no val item can be named or targeted; train ids stay.
+
+    An entry of an earlier run (``run``, ``memory_from``) was scored under that run's
+    split: with ``train`` (the reading run's train part), every item of it that is not
+    a train item here (a val or test item here, whatever it was there) is keyed too."""
     keyed = []
     for entry in entries:
         effect = entry.get("per_item_effect")
         if effect is not None:
             val = set(effect["val_items"])
+            if train is not None and entry.get("run"):
+                val |= {item for name in ("fixed", "broken", "unchanged")
+                        for item in effect[name] if item not in train}
+                val |= {item for items in (effect.get("by_score") or {}).values()
+                        for item in items if item not in train}
 
             def shown(items: Sequence[str]) -> list[str]:
                 return [key(item) if item in val else item for item in items]
