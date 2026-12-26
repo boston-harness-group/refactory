@@ -180,23 +180,31 @@ def candidate_kind(
 _INSERTS = ("insert", "insert_after", "insert_before")
 
 
-def _added_kinds(parent_state: Mapping[str, Any], applied_state: Mapping[str, Any],
-                 edit: Mapping[str, Any] | None = None) -> list[str]:
-    """The kinds of the steps a change adds: ``agent``, ``code``, ``op`` (a step that
+#: How the platform marks a step it lays itself beside what a proposal adds (one that
+#: hands a step its inputs, picks a file, lists a map's elements, or any later one): the
+#: step calls one of the platform's own operator functions (`nn.operators`).
+PLATFORM_CALLS = "refactory_dsh.nn.operators:"
+
+
+def platform_step(node: Any) -> bool:
+    """Whether ``node`` is a step the platform added of its own (`PLATFORM_CALLS`), not
+    one a proposal wrote."""
+    return (isinstance(node, Mapping) and node.get("kind") == "op"
+            and str(node.get("call") or "").startswith(PLATFORM_CALLS))
+
+
+def _added_kinds(parent_state: Mapping[str, Any], applied_state: Mapping[str, Any]) -> list[str]:
+    """The kinds of the steps a proposal adds: ``agent``, ``code``, ``op`` (a step that
     calls a function); for a gate (a loop's or a route's judge) the kind of what
-    answers it: ``agent``, ``code`` or ``callable``. A fork and its join only route.
-    Where ``edit`` declares the step it adds (its ``id``, or its ``node``'s), the kind is
-    that step's alone: a step the platform lays beside it to hand it its inputs is not
-    what the change adds."""
+    answers it: ``agent``, ``code`` or ``callable``. A fork and its join only route,
+    and a step the platform adds of its own (`platform_step`) is not the proposal's:
+    neither counts."""
     from refactory_dsh import snippet
     from refactory_dsh.optim.feedback import PLUMBING_KINDS, _node_kind
 
     before, kinds = _nodes(parent_state), set()
-    node = (edit or {}).get("node")
-    declared = (edit or {}).get("id") or (node.get("id") if isinstance(node, Mapping) else None)
-    only = declared if declared in _nodes(applied_state) and declared not in before else None
     for node_id, node in _nodes(applied_state).items():
-        if node_id in before or not isinstance(node, Mapping) or only not in (None, node_id):
+        if node_id in before or not isinstance(node, Mapping) or platform_step(node):
             continue
         kind = _node_kind(node)
         if kind in PLUMBING_KINDS:
@@ -251,7 +259,7 @@ def change_place(edits: Sequence[Mapping[str, Any]], parent_state: Mapping[str, 
             f"before {named(at[1])}, after no step of the parent" if at[1] else
             "joined to no step of the parent")
     op = "insert" if anchor in _INSERTS else anchor
-    kind = _added_kinds(parent_state, applied_state, edit)
+    kind = _added_kinds(parent_state, applied_state)
     adds = f", adding {' and '.join(kind)}" if kind else ""
     return {"op": op, "at": at, "kind": kind, "said": f"`{op}` ({said}{adds})"}
 

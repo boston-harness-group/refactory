@@ -1171,3 +1171,93 @@ def test_best_of_n_still_works(tmp_path):
     loop.width = 4
     report = loop.run()
     assert report["bound"] == "samples_exhausted"
+
+
+_PLATFORM_CASES = {
+    "loop": ({"op": "loop", "step": "decide", "judge": "agent", "text": "Is it sound?"},
+             {"sees": []}, {"sees": ["left"]}),
+    "route": ({"op": "route", "after": "decide", "judge": "agent", "text": "Choose.",
+               "to": {"proceed": "done"}},
+              {"sees": [], "to": {"proceed": "done",
+                                  "revise": {"kind": "agent", "text": "Revise.", "sees": []}}},
+              {"sees": ["left"],
+               "to": {"proceed": "done",
+                      "revise": {"kind": "agent", "text": "Revise.", "sees": ["left"]}}}),
+    "insert": ({"op": "insert", "kind": "agent", "text": "Check.", "after": "right_a"},
+               {"sees": []}, {"sees": ["right_a"]}),
+}
+
+
+@pytest.mark.parametrize("name", sorted(_PLATFORM_CASES))
+def test_a_step_the_platform_adds_is_no_part_of_the_kind(name):
+    """The kind of a change is that of the steps the proposal added. The same change
+    repeated with a ``sees`` that makes the platform lay an input step of its own has
+    the same kind, so it is refused next to the kept one, whichever of the two was kept."""
+    from refactory_dsh.optim.structure_check import change_place, platform_step
+
+    seed = _seed()
+    base, bare, seeing = _PLATFORM_CASES[name]
+    bare, seeing = {**base, **bare}, {**base, **seeing}
+
+    def laid(edit: dict) -> list[str]:
+        applied = _nodes(_apply(edit, seed.state))
+        return sorted(n for n in applied if n not in _nodes(seed.state)
+                      and platform_step(applied[n]))
+
+    def place(edit: dict) -> dict:
+        return change_place([edit], seed.state, _apply(edit, seed.state))
+
+    assert laid(bare) == [] and laid(seeing), "only the second makes the platform add a step"
+    first, second = place(bare), place(seeing)
+    assert (first["op"], first["at"], first["kind"]) == (second["op"], second["at"], second["kind"])
+    assert "op" not in first["kind"] and first["said"] == second["said"]
+    for kept, edit in ((first, seeing), (second, bare)):
+        (reason,) = check_structure([edit], seed.state, _apply(edit, seed.state),
+                                    kept_places=[{**kept, "candidate": "c1"}])
+        assert reason.startswith(f"E-structure-place: this round already keeps a change by `{name}`")
+
+
+def test_a_different_change_at_a_kept_place_still_passes():
+    """What the proposal itself adds still tells changes apart: a code judge beside a kept
+    agent judge and a code step beside a kept agent step pass, whether the kept one came
+    with the platform's input step or without; a step that calls the proposal's own
+    function counts as the proposal's."""
+    from refactory_dsh.optim.structure_check import _added_kinds, change_place, platform_step
+
+    seed = _seed()
+
+    def place(edit: dict) -> dict:
+        return change_place([edit], seed.state, _apply(edit, seed.state))
+
+    def passes(edit: dict, kept: dict) -> bool:
+        return check_structure([edit], seed.state, _apply(edit, seed.state),
+                               kept_places=[{**kept, "candidate": "c1"}]) == []
+
+    loop = {"op": "loop", "step": "decide", "judge": "agent", "text": "Is it sound?"}
+    by_code = {"op": "loop", "step": "decide", "judge": "code",
+               "text": "def main(inp):\n    return {'verdict': 'pass'}\n"}
+    for kept in (place(loop), place({**loop, "sees": []})):
+        assert place(by_code)["at"] == kept["at"] and place(by_code)["kind"] == ["code"]
+        assert passes(by_code, kept)
+
+    agent = {"op": "insert", "kind": "agent", "id": "n1", "text": "Check.", "after": "right_a"}
+    own = {"op": "add_node", "position": {"after": "right_a"},
+           "node": {"id": "n2", "kind": "op", "call": "structure_fuzz_graphs:step",
+                    "reads": ["right_a.txt"], "writes": ["n2.txt"]}}
+    assert place(own)["kind"] == ["op"], "a step calling the proposal's function is its own"
+    assert place(own)["at"] == place(agent)["at"]
+    code = {"op": "insert", "kind": "code", "id": "n3", "after": "right_a",
+            "text": "def main(inp):\n    return {'files': {}}\n"}
+    assert place(code)["kind"] == ["code"] and place(code)["at"] == place(agent)["at"]
+    for kept in (place(agent), place({**agent, "sees": []})):
+        assert passes(code, kept)
+        assert passes({**agent, "id": "n4", "after": "setup"}, kept), "the same kind elsewhere"
+    assert not passes({**code, "id": "n5"}, place(code))
+
+    from refactory_dsh.nn import operators
+    assert platform_step({"kind": "op", "call": operators.COLLECT_CALL})
+    assert platform_step({"kind": "op", "call": operators.MAP_CALL})
+    assert not platform_step({"kind": "op", "call": "structure_fuzz_graphs:step"})
+    assert not platform_step({"kind": "agent"}) and not platform_step({"kind": "op", "code": "x"})
+    assert _added_kinds({"graph": {"nodes": {}}}, {"graph": {"nodes": {
+        "a": {"kind": "agent"}, "h": {"kind": "op", "call": operators.FILE_TEXT_CALL}}}}) == ["agent"]
