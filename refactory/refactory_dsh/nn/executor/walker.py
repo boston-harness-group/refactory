@@ -1458,7 +1458,8 @@ class Executor:
                 f"Claude Code's {', '.join(CLAUDE_CODE_TOOLS)}), in a 'scratch' workspace, "
                 "with no tool_policy"
             )
-        from refactory_dsh.agent_delivery import _path, fill_feedback, previous_output, with_feedback
+        from refactory_dsh.agent_delivery import (_path, earlier_outputs, fill_feedback,
+                                                  previous_output, with_feedback)
 
         # ASK-4a / gap 15: Refuse a node whose declared reads are missing,
         # matching the spine's worker_node.py:82-84; a sealed Claude Code step runs
@@ -1539,6 +1540,8 @@ class Executor:
         from refactory_dsh.lowering import judge_verdict
         from refactory_dsh.node_retry import deliver
 
+        feedback = self.record.feedback.get(node.id, "")
+
         def dispatch_workspace(retrying: bool, keep: bool = False, session: int | None = None):
             from refactory_dsh.attempt_processes import keeps_workspace
             kept = keeps_workspace(self.ctx.workdir, node.id, retrying=retrying, keep=keep,
@@ -1548,18 +1551,23 @@ class Executor:
                 route=route, budget=self.ctx.budget, fresh=retrying and not kept,
                 tools=node.tools if is_sealed(node) else (),
                 reads=present_reads(self.ctx.workdir, node.reads, _optional_reads, node.id),
+                # A sealed step a gate sent back gets the files of its previous visit too,
+                # from where they are now (`agent_delivery.earlier_outputs`).
+                earlier=earlier_outputs(self.ctx.workdir, node.id, node.writes, node.reads,
+                                        feedback) if is_sealed(node) else None,
                 runtime_root=Path(model_context["runtime_root"]) if (model_context or {}).get("runtime_root")
                 else None)
 
         # Bound template fields carry their knob's value, as lowering gives the spine.
         _spt = node.bound("system_prompt_template", self.ctx.knobs)
         _pt = node.bound("prompt_template", self.ctx.knobs)
-        feedback = self.record.feedback.get(node.id, "")
         # The step's own output from its previous visit, with the feedback, as
         # the spine's worker reads it (`agent_delivery.previous_output`).
         previous = previous_output(self.ctx.workdir, node.writes, node=node.id, sees_run_dir=(
             not tool_policies.no_effect(node.tool_policy) and not node.workspace)) if feedback else ""
-        prompt = with_feedback(render(_pt, self.ctx), feedback, previous)
+        _earlier = earlier_outputs(self.ctx.workdir, node.id, node.writes, node.reads,
+                                   feedback) if is_sealed(node) else {}
+        prompt = with_feedback(render(_pt, self.ctx), feedback, previous, list(_earlier))
         # A step the person's pause stopped mid-work is told so, with what it had changed
         # (`interruption`), as the spine's worker tells it.
         from refactory_dsh import interruption

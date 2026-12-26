@@ -138,7 +138,62 @@ def _delivered_before(workdir: Path, node: str) -> bool:
     return False
 
 
-def with_feedback(prompt: str, feedback: str, previous: str = '') -> str:
+#: Said once to a sealed step a gate sent back, naming the files of its previous visit
+#: that are in its workspace again (:func:`earlier_outputs`).
+EARLIER_FILES = ('The files you wrote on your previous visit are in your working directory, '
+                 'as you left them: {names}.')
+
+
+def earlier_outputs(workdir: Path, node: str, writes: Sequence[str], reads: Sequence[str],
+                    feedback: str) -> dict[str, str]:
+    """The files a step sent back by a gate (``feedback``) left on its previous visit,
+    each with where it is now, relative to ``workdir``: its declared writes after the
+    first (its reply, which its prompt quotes, :func:`previous_output`), less those it
+    reads anyway and its session log. A sealed step starts each visit in a fresh
+    workspace holding only what it reads, so both runtimes copy these in beside them
+    (`workspace.dispatched`) and say so (:func:`with_feedback`).
+
+    A file is in the run directory until this visit's bracket opens, then set aside
+    under the step's last receipt (:func:`_set_aside_stale_outputs`), where a retry of
+    this visit finds it. Nothing for a first visit, a visit with no feedback, or a file
+    the step never wrote."""
+    from refactory_dsh.workspace import is_session_log
+
+    workdir = Path(workdir)
+    if not (feedback or '').strip() or not _delivered_before(workdir, node):
+        return {}
+    receipts = []
+    for path in (workdir / ROOT).glob('*/receipt.json'):
+        try:
+            receipt = json.loads(path.read_text())
+        except (OSError, ValueError):
+            continue
+        if isinstance(receipt, dict) and receipt.get('node') == node:
+            receipts.append((str(receipt.get('started', '')), path.parent))
+    found: dict[str, str] = {}
+    for name in list(writes)[1:]:
+        if name in reads or is_session_log(name):
+            continue
+        try:
+            here = _path(workdir, name)
+        except ValueError:
+            continue
+        if here.is_file() and not here.is_symlink():
+            found[name] = name
+            continue
+        for _started, folder in sorted(receipts, reverse=True):
+            kept = sorted((folder / 'previous').glob(f'*/{name}'),
+                          key=lambda p: int(p.relative_to(folder / 'previous').parts[0])
+                          if p.relative_to(folder / 'previous').parts[0].isdigit() else -1)
+            kept = [p for p in kept if p.is_file() and not p.is_symlink()]
+            if kept:
+                found[name] = str(kept[-1].relative_to(workdir))
+                break
+    return found
+
+
+def with_feedback(prompt: str, feedback: str, previous: str = '',
+                  earlier: Sequence[str] = ()) -> str:
     """``prompt`` with the feedback a reloop left for this visit, said once, and the step's
     own output from its previous visit (``previous``, :func:`previous_output`) under
     :data:`PREVIOUS_HEADING`, so a step sent back sees what it wrote last.
@@ -150,15 +205,25 @@ def with_feedback(prompt: str, feedback: str, previous: str = '') -> str:
     :data:`FEEDBACK_HEADING` ahead of the prompt, unless the rendered prompt already
     says it (:func:`_rendered`). Both runtimes deliver through here: the spine's worker
     with the feedback file the spine wrote, the walker with the reason its gate gave.
+
+    ``earlier`` names the files of its previous visit that are in its workspace again
+    (:func:`earlier_outputs`): said in one line (:data:`EARLIER_FILES`) after the
+    feedback, or alone ahead of the prompt when the prompt already says the feedback.
     """
     feedback = (feedback or '').strip()
-    if not feedback or _rendered(feedback, prompt):
+    # The files of its previous visit that it was given again (:func:`earlier_outputs`).
+    files = EARLIER_FILES.format(names=', '.join(f'`{name}`' for name in earlier)) if earlier else ''
+    if not feedback:
         return prompt
+    if _rendered(feedback, prompt):
+        return f'{files}\n\n{prompt}' if files else prompt
     previous = (previous or '').strip()
     if previous:
         fence = '`' * max(3, 1 + max((len(run) for run in re.findall(r'`+', previous)),
                                      default=0))
         feedback = f'{feedback}\n\n{PREVIOUS_HEADING}\n{fence}\n{previous}\n{fence}'
+    if files:
+        feedback = f'{feedback}\n\n{files}'
     return f'{FEEDBACK_HEADING}\n\n{feedback}\n\n{prompt}'
 
 

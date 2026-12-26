@@ -2461,6 +2461,16 @@ state is promised, on any graph shape:
   copies go with the dispatch. Since `workspace.is_sealed` takes these tools, a step the
   search adds with them in a fresh workspace is judged as a sealed step on its route
   (`E-new-node-tools` when the run cannot run one, or when `new_step_tools` is off).
+- **A sealed step a gate sends back keeps the files it wrote.** Each visit of a sealed
+  step starts in a fresh workspace holding only the files it reads, and the files of its
+  previous visit are set aside before the new one runs. A visit a gate sent back
+  (it carries the gate's reason) is given them again: its declared writes after the
+  first (its reply, which the prompt already quotes), less those it reads anyway and its
+  session log, copied in as it left them (`agent_delivery.earlier_outputs`), on both
+  runtimes. Its prompt says so in one line after the feedback: "The files you wrote on
+  your previous visit are in your working directory, as you left them: ...". A first
+  visit, and a visit with no feedback, is as before. This holds for every sealed step,
+  a mode's own included, not only one the search added.
 - **Protected nodes are untouched.** A mode names them in `Mode.protected_nodes()`
   (default none). An edit that removes one, changes its declaration or out-edges, moves a
   knob it reads, or lets a run finish without one that every run used to visit is refused

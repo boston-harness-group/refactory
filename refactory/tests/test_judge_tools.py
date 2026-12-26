@@ -306,3 +306,158 @@ def test_a_maps_runs_take_their_neighbours_way_of_running_too():
     for node in runs:
         assert node["tools"] == ["Bash"] and node["retry"] == plan["retry"], node["id"]
         assert all(pair in [list(p) for p in node["field_bindings"]] for pair in _LIMITS)
+
+
+# ── a sealed step a gate sends back finds the files it wrote before ───────
+
+
+#: A stand-in DSH CLI. The sealed step (its patch names the sandbox) says what its
+#: workspace holds of ``notes.md`` and whether its prompt names the file, then adds a
+#: line to it; any other step answers.
+REDO_AGENT = """\
+import json, pathlib, subprocess, sys
+prompt = sys.stdin.read()
+patch = []
+if '--patch' in sys.argv:
+    last = max(i for i, arg in enumerate(sys.argv) if arg == '--patch')
+    patch = json.loads(pathlib.Path(sys.argv[last + 1]).read_text())
+runner = next((row['config']['runnerCommand'] for row in patch if row.get('id') == 'sandbox'),
+              None)
+if runner is None:
+    print('my answer')
+    raise SystemExit(0)
+def bash(script):
+    done = subprocess.run([*runner, '--ro-bind', '/', '/', '--', 'bash', '-c', script],
+                          cwd=pathlib.Path.cwd(), capture_output=True, text=True, timeout=120)
+    return done.stdout.strip() or 'DENIED: ' + done.stderr.strip()[-300:]
+found = bash('cat notes.md 2>/dev/null || echo NOTHING')
+visit = 1 if found == 'NOTHING' else 2
+bash('echo "line of visit %d" >> notes.md' % visit)
+print('visit %d found=[%s] told=%s' % (
+    visit, found.replace(chr(10), ' / '),
+    'The files you wrote on your previous visit are in your working directory, '
+    'as you left them: `notes.md`.' in prompt))
+"""
+#: Sends the step back once: until its reply says it is on its second visit.
+_ONCE = ("def main(inp):\n"
+         "    seen = ' '.join(str(v) for v in {**inp['facts'], **inp['files']}.values())\n"
+         "    return {'verdict': 'proceed' if 'visit 2' in seen else 'reloop',\n"
+         "            'reason': 'MARK-REASON'}\n")
+REDO = [POLISH,
+        {"op": "insert", "after": "solve", "kind": "agent", "id": "work", "text": "Work.",
+         "tools": ["bash"], "writes": ["work.txt", "notes.md"]},
+        {"op": "loop", "step": "work", "judge": "code", "text": _ONCE}]
+
+
+@pytest.mark.parametrize("runtime", RUNTIMES)
+def test_a_sealed_step_sent_back_finds_the_files_it_wrote_before_and_is_told(tmp_path, runtime):
+    """[walker; spine, through `worker_node`] The first visit starts with no file of its
+    own and is told nothing; the visit a gate sends it back to finds ``notes.md`` as it
+    left it, in a fresh workspace, and its prompt says so in one line."""
+    from test_sealed_tools import _sealable
+
+    from refactory_dsh.model import DshModelClient
+
+    _sealable()
+    seed_mode = ifo.AgentPass()
+    out = _attempt(REDO, mode=seed_mode)
+    assert isinstance(out, Candidate), out
+    mode = _code_mode(out, seed_mode)
+    script = tmp_path / "agent-cli"
+    script.write_text(f"#!{sys.executable}\n" + REDO_AGENT)
+    script.chmod(0o755)
+    client = DshModelClient(worker_backend="dsh", dsh_cli=str(script), attempts=1)
+    if runtime == "walker":
+        result = mode.run(tmp_path / "walker", model=client)
+        assert result.exit_ok, result.error
+    else:
+        state = mode.state_dict()
+        rc = _spine(Graph.from_state(state["graph"]), tmp_path / "spine", tmp_path,
+                    mode_state=state, agent_responses={},
+                    transform=lambda wf: workers.lower_workflow(
+                        wf, tmp_path / "specs", client.context(),
+                        lowering.node_declarations(state)))
+        assert rc == 0
+    items = sorted(tmp_path.glob(f"{runtime}/passes/*/*/"))
+    assert len(items) == 2, items
+    for item in items:
+        # The second visit's reply: what it found, and that it was told.
+        assert (item / "work.txt").read_text().strip() == (
+            "visit 2 found=[line of visit 1] told=True"), (item / "work.txt").read_text()
+        # What it left: its earlier line, then this visit's.
+        assert (item / "notes.md").read_text() == "line of visit 1\nline of visit 2\n"
+        # The first visit's reply was set aside, not lost: it found nothing, told nothing.
+        [first] = item.glob(".refactory/agent-delivery/*/previous/*/work.txt")
+        assert first.read_text().strip() == "visit 1 found=[NOTHING] told=False"
+
+
+def _receipt(run, name: str, node: str, started: str) -> None:
+    from refactory_dsh.agent_delivery import ROOT
+
+    folder = run / ROOT / name
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "receipt.json").write_text(
+        '{"id": "%s", "node": "%s", "status": "delivered", "started": "%s"}' % (name, node, started))
+
+
+def test_the_files_of_a_previous_visit_are_the_steps_own_and_only_on_a_redo(tmp_path):
+    from refactory_dsh.agent_delivery import ROOT, earlier_outputs
+
+    writes = ["reply.txt", "notes.md", "out.bin", "work/.refactory-session.json", "never.md"]
+    for name in ("reply.txt", "notes.md", "out.bin", "work/.refactory-session.json"):
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text(name)
+    # No visit of its own before: a file under its write's name is another step's.
+    assert earlier_outputs(tmp_path, "work", writes, [], "redo this") == {}
+    _receipt(tmp_path, "a1", "other", "2026-01-01")
+    assert earlier_outputs(tmp_path, "work", writes, [], "redo this") == {}
+    _receipt(tmp_path, "b1", "work", "2026-01-02")
+    # Sent back by no gate: nothing.
+    assert earlier_outputs(tmp_path, "work", writes, [], "  ") == {}
+    # Not its reply (the prompt quotes it), not what it reads anyway, not its session log,
+    # not a file it never wrote.
+    assert earlier_outputs(tmp_path, "work", writes, ["out.bin"], "redo this") == {
+        "notes.md": "notes.md"}
+    # Set aside when this visit's bracket opened: found beside its latest receipt.
+    _receipt(tmp_path, "b2", "work", "2026-01-03")
+    for folder, index, text in (("b1", "0", "older"), ("b2", "0", "old"), ("b2", "1", "newest")):
+        kept = tmp_path / ROOT / folder / "previous" / index / "notes.md"
+        kept.parent.mkdir(parents=True)
+        kept.write_text(text)
+    (tmp_path / "notes.md").unlink()
+    found = earlier_outputs(tmp_path, "work", writes, ["out.bin"], "redo this")
+    assert found == {"notes.md": f"{ROOT}/b2/previous/1/notes.md"}
+    assert (tmp_path / found["notes.md"]).read_text() == "newest"
+
+
+def test_the_line_about_earlier_files_is_said_once_and_only_with_them():
+    from refactory_dsh.agent_delivery import EARLIER_FILES, FEEDBACK_HEADING, with_feedback
+
+    line = EARLIER_FILES.format(names="`notes.md`, `out.bin`")
+    assert with_feedback("Do it.", "", "", ["notes.md"]) == "Do it."
+    assert with_feedback("Do it.", "why", "before") == with_feedback("Do it.", "why", "before", [])
+    said = with_feedback("Do it.", "why", "before", ["notes.md", "out.bin"])
+    assert said.count(line) == 1 and said.startswith(FEEDBACK_HEADING) and said.endswith("\n\nDo it.")
+    assert said.index("before") < said.index(line)
+    # A prompt that already says the feedback gets the line alone, ahead of it.
+    assert with_feedback("Do it.\nwhy\n", "why", "", ["notes.md", "out.bin"]) == f"{line}\n\nDo it.\nwhy\n"
+
+
+def test_an_earlier_file_never_replaces_a_read_and_one_that_is_gone_is_left_out(tmp_path):
+    from refactory_dsh import workspace as workspaces
+    from test_sealed_tools import _sealable
+
+    _sealable()
+    (tmp_path / "in.txt").write_text("read")
+    (tmp_path / "old.txt").write_text("earlier")
+    with workspaces.dispatched(tmp_path, "work", {"kind": "scratch"}, tools=("bash",),
+                               reads=["in.txt"],
+                               earlier={"in.txt": "old.txt", "notes.md": "old.txt",
+                                        "gone.md": "nowhere.md"}) as place:
+        assert (place.path / "in.txt").read_text() == "read"
+        assert (place.path / "notes.md").read_text() == "earlier"
+        assert not (place.path / "gone.md").exists()
+    with pytest.raises(workspaces.WorkspaceError):
+        with workspaces.dispatched(tmp_path, "work", {"kind": "scratch"}, tools=("bash",),
+                                   earlier={"notes.md": "../outside.txt"}):
+            pass
