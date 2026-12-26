@@ -670,6 +670,32 @@ def is_session_log(name: str) -> bool:
     return PurePosixPath(str(name)).name == SEALED_SESSION
 
 
+def own_session_log(node: str, writes: Sequence[str]) -> str | None:
+    """Where the session facts of a sealed step that declares no session log are kept:
+    ``<node>/.refactory-session.json``, where a mode's own steps declare theirs, so a
+    step an edit added leaves its tool calls beside them. None when it declares one, or
+    when its id is no plain name."""
+    if any(is_session_log(name) for name in writes) or not re.fullmatch(r"[A-Za-z0-9_.-]+", node) \
+            or node.strip(".") == "":
+        return None
+    return f"{node}/{SEALED_SESSION}"
+
+
+def _keep_own_session(workspace: "Workspace", workdir: Path, writes: Sequence[str],
+                      source: Path | None = None) -> None:
+    """Keep a sealed Claude Code step's session facts in its item's pass folder when it
+    declares no session log (`own_session_log`): on every dispatch, answered or not.
+    Nothing outside a data pass, where no item record reads them."""
+    from refactory_dsh.items import PASS_MARKER
+
+    if not workspace.runner or workspace.backend != "claude_code":
+        return
+    name = own_session_log(workspace.node, writes)
+    if name is not None and (Path(workdir) / PASS_MARKER).exists():
+        # ``source``: where the adapter wrote them, when the workspace has moved since.
+        _collect_session(source or session_path(workspace.path), Path(workdir) / name)
+
+
 def asked_writes(workspace: Any, writes: Sequence[str]) -> list[str]:
     """The declared ``writes`` a dispatch in ``workspace`` (a `Workspace`, or None in the run
     directory) is asked for, held to and collected: all of them for a sealed Claude Code
@@ -1578,6 +1604,7 @@ def collect(workspace: Workspace, workdir: Path, writes: list[str], *,
         copied = []
         left = optional_writes(workspace.describe(), writes)
         replies = workspace.runner and workspace.backend == "claude_code"
+        _keep_own_session(workspace, workdir, writes, session)
         # Reverse map: declared name -> built name the agent actually wrote.
         _built_as: dict[str, str] = {}
         if write_renames:
@@ -1670,6 +1697,7 @@ def salvage_session(workspace: Workspace, workdir: Path, writes: list[str]) -> N
     for name in writes[1:]:
         if is_session_log(name):
             _collect_session(source, _path(workdir, name))
+    _keep_own_session(workspace, workdir, writes)
 
 
 def optional_writes(workspace: Mapping[str, Any] | None, writes: list[str]) -> tuple[str, ...]:

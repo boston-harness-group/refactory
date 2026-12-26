@@ -1406,6 +1406,12 @@ class Executor:
         verdict_field = {}
         if node.kind == "gate" and result[1] is not None:
             verdict_field["verdict"] = str(result[1]).strip()
+            if getattr(result[1], "exhausted", False) and hasattr(result[1], "answered"):
+                # A reloop its cap refused: the verdict is what the gate answered, with
+                # what the run took instead, as the item's record says it
+                # (`items.mark_refused`).
+                verdict_field = {"verdict": result[1].answered, "exhausted": True,
+                                 "cap": int(result[1].cap), "took": verdict_field["verdict"]}
         emit(self.ctx.workdir, "node_completed", node_id=node.id, state="completed", summary=render(node.notes, self.ctx),
              **verdict_field)
         if self.ctx.budget is not None:
@@ -1795,7 +1801,7 @@ class Executor:
             if kept is not None:
                 from refactory_dsh import items
 
-                items.mark_refused(kept, _eff_mi)
+                items.mark_refused(kept, _eff_mi, self.graph.on_exhausted(node.id))
             exhausted = self.graph.on_exhausted(node.id)
             if exhausted == "continue":
                 # The item goes on with the last attempt: the gate's proceed edge.
@@ -1804,6 +1810,9 @@ class Executor:
                                  exhausted=True)
                 verdict_out = Verdict(PROCEED, reason=why)
                 verdict_out.exhausted = True
+                # What the gate answered and its cap, for the event log (`_visit`).
+                verdict_out.answered = str(verdict).strip()
+                verdict_out.cap = _eff_mi
                 return onward, verdict_out
             self.record.gate(self.graph, node.id, "halt", target=None, retry=False)
             if exhausted == "fail_item":

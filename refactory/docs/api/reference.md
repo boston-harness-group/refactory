@@ -1454,7 +1454,7 @@ The per-item half of a data node, from the command line.
 | function | `main` | `(argv: 'list[str] \| None' = None) -> 'int'` |
 | function | `make_item_record` | `(item_id: 'str', verdict: 'VerifyResult \| None', error: 'Exception \| None' = None, *, exchanges: 'list[dict[str, Any]] \| None' = None, prediction: 'str \| None' = None, label: 'str \| None' = None, label_text: 'str \| None' = None, fail_reason: 'str \| None' = None, metadata: 'dict[str, Any] \| None' = None, pass_dir: 'Path \| None' = None, outputs_of: 'Callable[[str], Iterable[str]] \| None' = None, task: 'Any' = None) -> 'dict[str, Any] \| None'` |
 | function | `mark_pass_complete` | `(pass_dir: 'Path', record: 'dict[str, Any] \| None' = None) -> 'None'` |
-| function | `mark_refused` | `(visit: 'dict[str, Any]', cap: 'Any') -> 'dict[str, Any]'` |
+| function | `mark_refused` | `(visit: 'dict[str, Any]', cap: 'Any', on_exhausted: 'Any' = None) -> 'dict[str, Any]'` |
 | function | `merge_pass_results` | `(run_dir: 'Path', pass_dir: 'Path', produces: 'tuple[str, ...]') -> 'None'` |
 | function | `missing_steps` | `(pass_dir: 'Path') -> 'dict[str, dict[str, Any]]'` |
 | function | `no_answer` | `(pass_dir: 'Path', error_text: 'str', outputs_of: 'Callable[[str], Iterable[str]]') -> 'dict[str, dict[str, Any]]'` |
@@ -1504,7 +1504,7 @@ The per-item half of a data node, from the command line.
 - **`live_dir`** — The folder of *node_id*'s per-item aliases (``data_parallel._live_alias``).
 - **`make_item_record`** — Build a per-item record for one evaluated item.
 - **`mark_pass_complete`** — Finish a pass: keep its item record (when there is one), then the ``.done`` marker.
-- **`mark_refused`** — ``visit`` marked as a reloop its cap of ``cap`` refused (`refused_at_cap`).
+- **`mark_refused`** — ``visit`` marked as a reloop its cap of ``cap`` refused (`refused_at_cap`): its
 - **`merge_pass_results`** — Merge declared produces from a pass directory back to the run.
 - **`missing_steps`** — The steps a pass went on without, each with why: ``cause`` (``output_limit``,
 - **`no_answer`** — The missing steps whose absent output is why a later step of the pass failed, or {}.

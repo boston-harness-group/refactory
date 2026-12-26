@@ -567,10 +567,20 @@ def refused_at_cap(earlier: Sequence[Mapping[str, Any]], visit: Mapping[str, Any
     return taken + 1 > int(reloop.get("max_iterations") or 0)
 
 
-def mark_refused(visit: dict[str, Any], cap: Any) -> dict[str, Any]:
-    """``visit`` marked as a reloop its cap of ``cap`` refused (`refused_at_cap`)."""
+#: What a gate out of reloops does, as a step visit and the event log name it (``took``),
+#: by the graph's `Graph.on_exhausted`.
+TOOK = {"continue": "proceed", "fail_item": "fail_item", "halt": "halt"}
+
+
+def mark_refused(visit: dict[str, Any], cap: Any, on_exhausted: Any = None) -> dict[str, Any]:
+    """``visit`` marked as a reloop its cap of ``cap`` refused (`refused_at_cap`): its
+    ``verdict`` stays what the gate answered, and ``took`` says what the run did instead
+    (``on_exhausted``, `TOOK`), the same four fields the walker's event log gives the
+    visit. No ``took`` when ``on_exhausted`` is not known."""
     visit["exhausted"] = True
     visit["cap"] = int(cap)
+    if on_exhausted in TOOK:
+        visit["took"] = TOOK[on_exhausted]
     return visit
 
 
@@ -585,7 +595,8 @@ def record_visit(workdir: Path, visit: dict[str, Any],
 
     def append(existing: list[Any]) -> None:
         if refused_at_cap(existing, visit, reloop):
-            mark_refused(visit, (reloop or {}).get("max_iterations"))
+            mark_refused(visit, (reloop or {}).get("max_iterations"),
+                         (reloop or {}).get("on_exhausted"))
         existing.append(visit)
 
     update_record_file(workdir / EXCHANGES_SIDECAR, append, list)

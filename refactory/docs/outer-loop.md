@@ -2570,6 +2570,17 @@ Undeclared, a gate inside a data pass continues (or fails its item when it has n
 `proceed` edge), and a gate outside one halts, as before. Outside a pass there is no item,
 so `fail_item` halts there too. So a check-and-retry loop the optimizer adds can never
 stop the evaluation of a whole candidate; only a graph that declares `halt` does that.
+
+**What the records say.** The item's record and the walker's event log say that visit
+the same way: `verdict` is what the gate answered, `exhausted` and `cap` say its cap
+refused it, and `took` says what the run did instead (`proceed`, `fail_item` or `halt`;
+`items.mark_refused`). What each step said on each visit is in the item's pass folder,
+which a proposer session reads: the latest visit's reply is the step's first write, and
+the reply of a visit a later one replaced is kept in `<step>/visit-<n>/`
+(`agent_delivery._keep_earlier_visit`), with its session log. A sealed Claude Code step
+that declares no session log (one the search added) still leaves its tool calls in
+`<step>/.refactory-session.json`, where a mode's own steps declare theirs
+(`workspace.own_session_log`); a step on another backend has no such log.
 Design mode's gates are outside any pass, so they halt as before.
 
 `loop` also works on the last step of a pass (a step with no out-edge): it first adds a

@@ -11,11 +11,12 @@ import importlib.metadata
 import json
 import os
 import re
+import shutil
 import sys
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any, Mapping, Sequence
 
 from refactory_dsh import target_guard
 from refactory_dsh.invocations import EVIDENCE, REVIEWERS, WORKTREE_RECORD
@@ -695,6 +696,44 @@ def _set_aside_stale_outputs(workdir: Path, node: str, reads: list[str],
     return {name: str(workdir / archive / name) for name in to_move}
 
 
+def _keep_earlier_visit(workdir: Path, node: str, writes: Sequence[str],
+                        set_aside: Mapping[str, str] | None) -> str | None:
+    """Keep what a step's previous visit said where an item's record is read: its reply
+    (its first write) and its session log, which this visit replaces, copied to
+    ``<node>/visit-<n>/`` in the item's pass folder (``n`` counts the step's visits from
+    1; the latest visit's are where they always were). The reply and a declared session
+    log are taken from where they were just set aside (``set_aside``,
+    :func:`_set_aside_stale_outputs`); a session log the platform kept for a step that
+    declares none (`workspace.own_session_log`) is moved. Returns the folder, or None
+    when there was nothing to keep. Only inside a data pass."""
+    from refactory_dsh.items import PASS_MARKER
+    from refactory_dsh.workspace import SEALED_SESSION, is_session_log, own_session_log
+
+    if not writes or not (workdir / PASS_MARKER).exists() \
+            or not re.fullmatch(r'[A-Za-z0-9_.-]+', node) or node.strip('.') == '':
+        return None
+    keep: list[tuple[Path, str, bool]] = []
+    for index, name in enumerate(writes):
+        if (index == 0 or is_session_log(name)) and name in (set_aside or {}):
+            keep.append((Path(set_aside[name]), SEALED_SESSION if is_session_log(name)
+                         else Path(name).name, False))
+    own = own_session_log(node, writes)
+    if own is not None and (workdir / own).is_file() and not (workdir / own).is_symlink():
+        keep.append((workdir / own, SEALED_SESSION, True))
+    keep = [(source, name, move) for source, name, move in keep if source.is_file()]
+    if not keep:
+        return None
+    number = 1 + sum(1 for _ in (workdir / node).glob('visit-*'))
+    folder = workdir / node / f'visit-{number}'
+    folder.mkdir(parents=True, exist_ok=True)
+    for source, name, move in keep:
+        if move:
+            source.rename(folder / name)
+        else:
+            shutil.copyfile(source, folder / name)
+    return str(folder.relative_to(workdir))
+
+
 def _attempt_failed(workdir: Path, record: dict[str, Any]) -> bool:
     """Whether a finish for this pending delivery already ran and refused it."""
     try:
@@ -807,6 +846,13 @@ def begin(workdir: Path, node: str, prompt: str, writes: list[str], *, reuse: bo
         annotated = prompt_with_ledger(prompt, ledger, entries=entries,
                                        tools=reads_run_dir(tool_policy, bool((workspace or {}).get('sealed'))))
     set_aside = _set_aside_stale_outputs(workdir, node, reads or [], writes) if previous is None else None
+    if previous is None and (no_effect(tool_policy) or (workspace or {}).get('sealed')):
+        # A step whose first write is its reply: what its previous visit said stays
+        # readable beside the item's files.
+        try:
+            _keep_earlier_visit(workdir, node, writes, set_aside)
+        except OSError:  # the item's evidence, never its outcome
+            pass
     annotated, execution = _execution_contract(workdir, node, annotated, reads or [], writes, model_context,
                                                set_aside=set_aside, workspace=workspace,
                                                tool_policy=tool_policy)

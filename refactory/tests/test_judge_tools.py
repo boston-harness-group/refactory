@@ -461,3 +461,170 @@ def test_an_earlier_file_never_replaces_a_read_and_one_that_is_gone_is_left_out(
         with workspaces.dispatched(tmp_path, "work", {"kind": "scratch"}, tools=("bash",),
                                    earlier={"notes.md": "../outside.txt"}):
             pass
+
+
+# ── what every step said, on every visit, is beside the item's files ──────
+
+
+@pytest.mark.parametrize("runtime", RUNTIMES)
+def test_the_reply_of_a_visit_a_later_one_replaces_is_kept_beside_the_item(tmp_path, runtime):
+    """[walker; spine] The step is sent back once: its second visit's reply is where its
+    reply always is, and its first visit's is in ``work/visit-1/``, in the pass folder a
+    proposer session is shown, not only under ``.refactory``."""
+    from test_sealed_tools import _sealable
+
+    from refactory_dsh.model import DshModelClient
+
+    _sealable()
+    seed_mode = ifo.AgentPass()
+    mode = _code_mode(_attempt(REDO, mode=seed_mode), seed_mode)
+    script = tmp_path / "agent-cli"
+    script.write_text(f"#!{sys.executable}\n" + REDO_AGENT)
+    script.chmod(0o755)
+    client = DshModelClient(worker_backend="dsh", dsh_cli=str(script), attempts=1)
+    if runtime == "walker":
+        assert mode.run(tmp_path / "walker", model=client).exit_ok
+    else:
+        state = mode.state_dict()
+        assert _spine(Graph.from_state(state["graph"]), tmp_path / "spine", tmp_path,
+                      mode_state=state, agent_responses={},
+                      transform=lambda wf: workers.lower_workflow(
+                          wf, tmp_path / "specs", client.context(),
+                          lowering.node_declarations(state))) == 0
+    items = sorted(tmp_path.glob(f"{runtime}/passes/*/*/"))
+    assert len(items) == 2
+    for item in items:
+        assert (item / "work.txt").read_text().startswith("visit 2 ")
+        assert sorted(p.name for p in (item / "work").iterdir()) == ["visit-1"]
+        assert (item / "work" / "visit-1" / "work.txt").read_text().startswith("visit 1 ")
+        # A step that ran once has no earlier visit to keep.
+        assert not (item / "solve").exists() and not (item / "polish").exists()
+
+
+def test_an_earlier_visits_reply_and_session_log_are_kept_by_visit(tmp_path):
+    from refactory_dsh.agent_delivery import ROOT, _keep_earlier_visit
+    from refactory_dsh.items import PASS_MARKER
+    from refactory_dsh.workspace import own_session_log
+
+    def aside(name: str, text: str) -> str:
+        path = tmp_path / ROOT / "r1" / "previous" / "0" / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+        return str(path)
+
+    declared = ["reply.txt", "out.bin", "judge/.refactory-session.json"]
+    moved = {name: aside(name, f"was {name}") for name in declared}
+    # Outside a data pass nothing is kept.
+    assert _keep_earlier_visit(tmp_path, "judge", declared, moved) is None
+    (tmp_path / PASS_MARKER).parent.mkdir(parents=True, exist_ok=True)
+    (tmp_path / PASS_MARKER).write_text("{}")
+    assert _keep_earlier_visit(tmp_path, "judge", declared, moved) == "judge/visit-1"
+    kept = tmp_path / "judge" / "visit-1"
+    # Its reply and its session log; never its other outputs.
+    assert sorted(p.name for p in kept.iterdir()) == [".refactory-session.json", "reply.txt"]
+    assert (kept / "reply.txt").read_text() == "was reply.txt"
+    assert _keep_earlier_visit(tmp_path, "judge", declared, moved) == "judge/visit-2"
+    # A step that declares no session log: the one the platform kept for it is moved.
+    assert own_session_log("judge", declared) is None
+    assert own_session_log("added", ["added.txt"]) == "added/.refactory-session.json"
+    assert own_session_log("../x", ["x.txt"]) is None
+    own = tmp_path / "added" / ".refactory-session.json"
+    own.parent.mkdir()
+    own.write_text('{"tool_calls": []}')
+    assert _keep_earlier_visit(tmp_path, "added", ["added.txt"], None) == "added/visit-1"
+    assert not own.exists()
+    assert (tmp_path / "added" / "visit-1" / ".refactory-session.json").read_text() == '{"tool_calls": []}'
+    # Nothing to keep: no folder.
+    assert _keep_earlier_visit(tmp_path, "other", ["other.txt"], None) is None
+    assert not (tmp_path / "other").exists()
+
+
+def test_a_sealed_claude_code_step_that_declares_no_session_log_leaves_one_in_its_pass(tmp_path):
+    from types import SimpleNamespace
+
+    from refactory_dsh import workspace as workspaces
+    from refactory_dsh.items import PASS_MARKER
+
+    place = tmp_path / "ws" / "scratch-1"
+    place.mkdir(parents=True)
+    workspaces.session_path(place).write_text('{"tool_calls": [{"tool": "Bash"}]}')
+    run = tmp_path / "run"
+    run.mkdir()
+
+    def step(node="judge", backend="claude_code", runner=("r",)):
+        return SimpleNamespace(node=node, path=place, runner=runner, backend=backend)
+
+    log = run / "judge" / ".refactory-session.json"
+    # Outside a data pass: nothing.
+    workspaces._keep_own_session(step(), run, ["judge.txt"])
+    assert not log.exists()
+    (run / PASS_MARKER).parent.mkdir(parents=True)
+    (run / PASS_MARKER).write_text("{}")
+    # Another backend, or a step that declares its log: nothing of the platform's.
+    workspaces._keep_own_session(step(backend="dsh"), run, ["judge.txt"])
+    workspaces._keep_own_session(step(), run, ["judge.txt", "j/.refactory-session.json"])
+    assert not log.exists()
+    workspaces._keep_own_session(step(), run, ["judge.txt"])
+    assert log.read_text() == '{"tool_calls": [{"tool": "Bash"}]}'
+    # A failed dispatch keeps it too.
+    log.unlink()
+    workspaces.salvage_session(step(), run, ["judge.txt"])
+    assert log.exists()
+
+
+def test_a_reloop_the_cap_refuses_reads_the_same_in_the_record_and_the_event_log(tmp_path):
+    """The gate answers ``reloop`` once more than its cap: the item's record and the
+    event log both say the verdict it answered, that the cap refused it, and what the
+    run took instead."""
+    import json
+
+    from refactory_dsh import items
+    from test_strict_wiring import _run
+    from test_platform_wiring import BASE, KnobPolished, _applied
+
+    always = ("def main(inp):\n    return {'verdict': 'reloop', 'reason': 'MARK-REASON'}\n")
+    state = _applied([{"op": "loop", "step": "solve", "judge": "code", "text": always}],
+                     KnobPolished)
+    _dsh, item, error = _run("walker", state, tmp_path, BASE)
+    assert error is None, error
+    events = [json.loads(line) for line in (item / ".refactory/events.jsonl").read_text().splitlines()]
+    said = [{k: e[k] for k in ("verdict", "exhausted", "cap", "took") if k in e}
+            for e in events if e.get("kind") == "node_completed" and e.get("node_id") == "solve_check"]
+    cap = said[-1]["cap"]
+    assert said == [*([{"verdict": "reloop"}] * cap),
+                    {"verdict": "reloop", "exhausted": True, "cap": cap, "took": "proceed"}]
+    record = json.loads((item / ".item_record.json").read_text())
+    kept = [{k: s[k] for k in ("verdict", "exhausted", "cap", "took") if k in s}
+            for s in record["steps"] if s.get("node") == "solve_check"]
+    assert kept == said
+    # The spine's runner marks its record the same way, from the gate's declaration.
+    visit = items.mark_refused(items.gate_visit("g", "reloop"), 2, "fail_item")
+    assert (visit["verdict"], visit["exhausted"], visit["cap"], visit["took"]) == (
+        "reloop", True, 2, "fail_item")
+    assert "took" not in items.mark_refused(items.gate_visit("g", "reloop"), 2)
+    from refactory_dsh import lowering as lower
+    declared = lower.node_declarations(state)["solve_check"]["reloop"]
+    assert declared["on_exhausted"] == "continue" and items.TOOK["continue"] == "proceed"
+    # ... and its record of a visit carries what the declaration says the run takes.
+    (tmp_path / "pass" / ".refactory").mkdir(parents=True)
+    items.record_visit(tmp_path / "pass", items.gate_visit("g", "reloop"),
+                       {"verdicts": ["reloop"], "max_iterations": 0, **{"on_exhausted": "continue"}})
+    [visit] = json.loads((tmp_path / "pass" / items.EXCHANGES_SIDECAR).read_text())
+    assert (visit["verdict"], visit["exhausted"], visit["cap"], visit["took"]) == (
+        "reloop", True, 0, "proceed")
+
+
+def test_collecting_a_sealed_claude_code_step_keeps_the_session_log_it_did_not_declare(tmp_path):
+    from refactory_dsh import workspace as workspaces
+    from refactory_dsh.items import PASS_MARKER
+    from test_sealed_tools import _sealable
+
+    _sealable()
+    (tmp_path / PASS_MARKER).parent.mkdir(parents=True)
+    (tmp_path / PASS_MARKER).write_text("{}")
+    with workspaces.dispatched(tmp_path, "judge", {"kind": "scratch"}, tools=("Bash",)) as place:
+        assert place.backend == "claude_code"
+        workspaces.session_path(place.path).write_text('{"tool_calls": [{"tool": "Bash"}]}')
+        workspaces.collect(place, tmp_path, ["judge.txt"], final_response="ok")
+    assert (tmp_path / "judge" / ".refactory-session.json").read_text() == (
+        '{"tool_calls": [{"tool": "Bash"}]}')
