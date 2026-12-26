@@ -335,8 +335,8 @@ visit = 1 if found == 'NOTHING' else 2
 bash('echo "line of visit %d" >> notes.md' % visit)
 print('visit %d found=[%s] told=%s' % (
     visit, found.replace(chr(10), ' / '),
-    'The files you wrote on your previous visit are in your working directory, '
-    'as you left them: `notes.md`.' in prompt))
+    'only these files are in your working directory again: `notes.md`. Nothing else '
+    'from that visit is there.' in prompt))
 """
 #: Sends the step back once: until its reply says it is on its second visit.
 _ONCE = ("def main(inp):\n"
@@ -401,39 +401,47 @@ def _receipt(run, name: str, node: str, started: str) -> None:
 
 
 def test_the_files_of_a_previous_visit_are_the_steps_own_and_only_on_a_redo(tmp_path):
-    from refactory_dsh.agent_delivery import ROOT, earlier_outputs
+    from refactory_dsh.agent_delivery import ROOT, earlier_file, earlier_outputs
 
     writes = ["reply.txt", "notes.md", "out.bin", "work/.refactory-session.json", "never.md"]
     for name in ("reply.txt", "notes.md", "out.bin", "work/.refactory-session.json"):
         (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path / name).write_text(name)
     # No visit of its own before: a file under its write's name is another step's.
-    assert earlier_outputs(tmp_path, "work", writes, [], "redo this") == {}
+    assert earlier_outputs(tmp_path, "work", writes, [], "redo this") == []
     _receipt(tmp_path, "a1", "other", "2026-01-01")
-    assert earlier_outputs(tmp_path, "work", writes, [], "redo this") == {}
+    assert earlier_outputs(tmp_path, "work", writes, [], "redo this") == []
     _receipt(tmp_path, "b1", "work", "2026-01-02")
     # Sent back by no gate: nothing.
-    assert earlier_outputs(tmp_path, "work", writes, [], "  ") == {}
+    assert earlier_outputs(tmp_path, "work", writes, [], "  ") == []
     # Not its reply (the prompt quotes it), not what it reads anyway, not its session log,
     # not a file it never wrote.
-    assert earlier_outputs(tmp_path, "work", writes, ["out.bin"], "redo this") == {
-        "notes.md": "notes.md"}
+    assert earlier_outputs(tmp_path, "work", writes, ["out.bin"], "redo this") == ["notes.md"]
+    assert earlier_file(tmp_path, "work", "notes.md") == tmp_path / "notes.md"
     # Set aside when this visit's bracket opened: found beside its latest receipt.
     _receipt(tmp_path, "b2", "work", "2026-01-03")
-    for folder, index, text in (("b1", "0", "older"), ("b2", "0", "old"), ("b2", "1", "newest")):
+    for folder, index, text in (("b1", "0", "older"), ("b2", "0", "old"), ("b2", "1", "newest"),
+                                ("a1", "5", "another step's")):
         kept = tmp_path / ROOT / folder / "previous" / index / "notes.md"
         kept.parent.mkdir(parents=True)
         kept.write_text(text)
     (tmp_path / "notes.md").unlink()
-    found = earlier_outputs(tmp_path, "work", writes, ["out.bin"], "redo this")
-    assert found == {"notes.md": f"{ROOT}/b2/previous/1/notes.md"}
-    assert (tmp_path / found["notes.md"]).read_text() == "newest"
+    assert earlier_outputs(tmp_path, "work", writes, ["out.bin"], "redo this") == ["notes.md"]
+    found = earlier_file(tmp_path, "work", "notes.md")
+    assert found == tmp_path / ROOT / "b2" / "previous" / "1" / "notes.md"
+    assert found.read_text() == "newest"
+    # A name that leaves the run directory is no file of the step's.
+    assert earlier_file(tmp_path, "work", "../notes.md") is None
 
 
 def test_the_line_about_earlier_files_is_said_once_and_only_with_them():
     from refactory_dsh.agent_delivery import EARLIER_FILES, FEEDBACK_HEADING, with_feedback
 
     line = EARLIER_FILES.format(names="`notes.md`, `out.bin`")
+    # It names the files that are back, and says nothing else of that visit is.
+    assert line == ("Of what you made on your previous visit, only these files are in your "
+                    "working directory again: `notes.md`, `out.bin`. Nothing else from that "
+                    "visit is there.")
     assert with_feedback("Do it.", "", "", ["notes.md"]) == "Do it."
     assert with_feedback("Do it.", "why", "before") == with_feedback("Do it.", "why", "before", [])
     said = with_feedback("Do it.", "why", "before", ["notes.md", "out.bin"])
@@ -445,22 +453,28 @@ def test_the_line_about_earlier_files_is_said_once_and_only_with_them():
 
 def test_an_earlier_file_never_replaces_a_read_and_one_that_is_gone_is_left_out(tmp_path):
     from refactory_dsh import workspace as workspaces
+    from refactory_dsh.agent_delivery import ROOT
     from test_sealed_tools import _sealable
 
     _sealable()
     (tmp_path / "in.txt").write_text("read")
-    (tmp_path / "old.txt").write_text("earlier")
+    _receipt(tmp_path, "w1", "work", "2026-01-02")
+    for name, text in (("notes.md", "earlier"), ("in.txt", "an older copy")):
+        kept = tmp_path / ROOT / "w1" / "previous" / "0" / name
+        kept.parent.mkdir(parents=True, exist_ok=True)
+        kept.write_text(text)
     with workspaces.dispatched(tmp_path, "work", {"kind": "scratch"}, tools=("bash",),
                                reads=["in.txt"],
-                               earlier={"in.txt": "old.txt", "notes.md": "old.txt",
-                                        "gone.md": "nowhere.md"}) as place:
+                               earlier=["in.txt", "notes.md", "gone.md", "../outside.txt"]) as place:
         assert (place.path / "in.txt").read_text() == "read"
         assert (place.path / "notes.md").read_text() == "earlier"
-        assert not (place.path / "gone.md").exists()
-    with pytest.raises(workspaces.WorkspaceError):
-        with workspaces.dispatched(tmp_path, "work", {"kind": "scratch"}, tools=("bash",),
-                                   earlier={"notes.md": "../outside.txt"}):
-            pass
+        assert sorted(p.name for p in place.path.iterdir() if not p.name.startswith(".")) == [
+            "in.txt", "notes.md"]
+        assert not (place.path.parent / "outside.txt").exists()
+    # Another step's set-aside file of that name is not this step's.
+    with workspaces.dispatched(tmp_path, "other", {"kind": "scratch"}, tools=("bash",),
+                               earlier=["notes.md"]) as place:
+        assert not (place.path / "notes.md").exists()
 
 
 # ── what every step said, on every visit, is beside the item's files ──────
@@ -781,3 +795,175 @@ def test_an_item_file_the_step_already_reads_a_copy_of_is_not_given_twice():
     added = _nodes(_attempt([POLISH, {"op": "insert", "after": "solve", "kind": "agent",
                                       "id": "pre", "text": "Prepare.", "tools": ["bash"]}]))
     assert ifo.INPUT in added["pre"]["reads"]
+
+
+# ── a redo that leaves its earlier file as it was is recorded as that ─────
+
+
+#: `REDO_AGENT`, but its second visit writes nothing: the file it was given again stays.
+REDO_NOTHING = REDO_AGENT.replace(
+    """bash('echo "line of visit %d" >> notes.md' % visit)""",
+    """if visit == 1:
+    bash('echo "line of visit 1" >> notes.md')""")
+
+
+@pytest.mark.parametrize("runtime", RUNTIMES)
+@pytest.mark.parametrize("writes_again", [False, True])
+def test_a_redo_that_leaves_its_earlier_file_is_delivered_and_said_to_be_unchanged(
+        tmp_path, runtime, writes_again):
+    """[walker; spine] The step is sent back and writes nothing. Its file is the one it
+    was given again: the visit is delivered and the item goes on, and its receipt, the
+    item's record and the visits beside the item's files say the file is unchanged since
+    visit 1. A redo that does write it says nothing of the kind."""
+    import json
+
+    from test_sealed_tools import _sealable
+
+    from refactory_dsh import items
+    from refactory_dsh.agent_delivery import ROOT
+    from refactory_dsh.model import DshModelClient
+
+    assert REDO_NOTHING != REDO_AGENT
+    _sealable()
+    seed_mode = ifo.AgentPass()
+    mode = _code_mode(_attempt(REDO, mode=seed_mode), seed_mode)
+    script = tmp_path / "agent-cli"
+    script.write_text(f"#!{sys.executable}\n" + (REDO_AGENT if writes_again else REDO_NOTHING))
+    script.chmod(0o755)
+    client = DshModelClient(worker_backend="dsh", dsh_cli=str(script), attempts=1)
+    if runtime == "walker":
+        assert mode.run(tmp_path / "walker", model=client).exit_ok
+    else:
+        state = mode.state_dict()
+        assert _spine(Graph.from_state(state["graph"]), tmp_path / "spine", tmp_path,
+                      mode_state=state, agent_responses={},
+                      transform=lambda wf: workers.lower_workflow(
+                          wf, tmp_path / "specs", client.context(),
+                          lowering.node_declarations(state))) == 0
+    passes = sorted(tmp_path.glob(f"{runtime}/passes/*/*/"))
+    assert len(passes) == 2
+    same = {} if writes_again else {"notes.md": 1}
+    for item in passes:
+        assert (item / "notes.md").read_text() == (
+            "line of visit 1\nline of visit 2\n" if writes_again else "line of visit 1\n")
+        receipts = sorted((json.loads(path.read_text())
+                           for path in (item / ROOT).glob("*/receipt.json")),
+                          key=lambda receipt: receipt["started"])
+        work = [receipt for receipt in receipts if receipt["node"] == "work"]
+        assert [receipt["status"] for receipt in work] == ["delivered", "delivered"]
+        assert [receipt["missing_or_unchanged"] for receipt in work] == [[], []]
+        assert [receipt.get("unchanged_since", {}) for receipt in work] == [{}, same]
+        # Where the first visit's reply was kept is said on its receipt.
+        assert [receipt.get("kept_at") for receipt in work] == ["work/visit-1", None]
+        assert (item / "work/visit-1/work.txt").read_text().startswith("visit 1 ")
+        # The item's record, and what a reader of the item's files is given.
+        record = json.loads((item / items.PASS_RECORD).read_text())
+        assert record.get("unchanged", []) == (
+            [] if writes_again else [{"step": "work", "visit": 2, "files": same}])
+        visits = json.loads((item / items.STEP_VISITS).read_text())
+        assert visits == items.agent_visits(item)
+        assert [(visit["step"], visit["visit"]) for visit in visits] == [
+            ("solve", 1), ("work", 1), ("work", 2), ("polish", 1)]
+        assert [visit["reply"].split(" found")[0] for visit in visits if visit["step"] == "work"] == [
+            "visit 1", "visit 2"]
+        assert [visit.get("unchanged_since", {}) for visit in visits] == [{}, {}, same, {}]
+
+
+def test_every_visit_is_listed_with_its_reply_and_tool_calls_from_the_platforms_records(tmp_path):
+    """Receipts and session logs alone: a step the pipeline had and one an edit added,
+    a visit a later one replaced (its files kept in ``<step>/visit-<n>/``), a failed
+    attempt (the same visit as the one that then delivered) and a step with no log."""
+    import json
+
+    from refactory_dsh import items
+    from refactory_dsh.agent_delivery import ROOT
+
+    def receipt(name, node, started, status="delivered", writes=(), reply=None, **more):
+        folder = tmp_path / ROOT / name
+        folder.mkdir(parents=True)
+        (folder / "receipt.json").write_text(json.dumps({
+            "id": name, "node": node, "status": status, "started": started,
+            "writes": list(writes), **more}))
+        if reply is not None:
+            (folder / "final-response.txt").write_text(reply)
+
+    def log(path, tool, turns):
+        (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / path).write_text(json.dumps(
+            {"tool_calls": [{"tool": tool}, "not a call"], "num_turns": turns,
+             "turn_limit_reached": turns > 5, "max_turns": 50}))
+
+    own = ["work_reply.txt", "out.bin", "work/.refactory-session.json"]
+    receipt("r1", "work", "01", writes=own, reply="first", kept_at="work/visit-1")
+    log("work/visit-1/.refactory-session.json", "A", 2)
+    receipt("r2", "judge", "02", writes=["judge.txt"], reply="reloop", kept_at="judge/visit-1")
+    log("judge/visit-1/.refactory-session.json", "B", 1)
+    receipt("r3", "work", "03", status="failed", writes=own)
+    receipt("r4", "work", "04", writes=own, reply="second", unchanged_since={"out.bin": 1})
+    log("work/.refactory-session.json", "C", 9)
+    receipt("r5", "judge", "05", writes=["judge.txt"])
+    (tmp_path / "judge.txt").write_text("proceed")
+    log("judge/.refactory-session.json", "D", 1)
+    receipt("r6", "plain", "06", writes=["plain.txt"], reply="no tools")
+    receipt("r7", "plain", "07", status="pending", writes=["plain.txt"])
+    assert items.agent_visits(tmp_path) == [
+        {"step": "work", "visit": 1, "status": "delivered", "reply": "first",
+         "tool_calls": [{"tool": "A"}], "num_turns": 2, "turn_limit_reached": False},
+        {"step": "judge", "visit": 1, "status": "delivered", "reply": "reloop",
+         "tool_calls": [{"tool": "B"}], "num_turns": 1, "turn_limit_reached": False},
+        {"step": "work", "visit": 2, "status": "failed", "reply": ""},
+        {"step": "work", "visit": 2, "status": "delivered", "reply": "second",
+         "tool_calls": [{"tool": "C"}], "num_turns": 9, "turn_limit_reached": True,
+         "unchanged_since": {"out.bin": 1}},
+        {"step": "judge", "visit": 2, "status": "delivered", "reply": "proceed",
+         "tool_calls": [{"tool": "D"}], "num_turns": 1, "turn_limit_reached": False},
+        {"step": "plain", "visit": 1, "status": "delivered", "reply": "no tools"},
+    ]
+    assert items.unchanged_outputs(tmp_path) == [
+        {"step": "work", "visit": 2, "files": {"out.bin": 1}}]
+    assert items.unchanged_outputs(None) == [] and items.agent_visits(tmp_path / "none") == []
+    # Finishing the pass leaves them beside the item's files; a pass with none, no file.
+    items.mark_pass_complete(tmp_path)
+    assert json.loads((tmp_path / items.STEP_VISITS).read_text()) == items.agent_visits(tmp_path)
+    (tmp_path / "none").mkdir()
+    items.mark_pass_complete(tmp_path / "none")
+    assert not (tmp_path / "none" / items.STEP_VISITS).exists()
+
+    # What a package writes of them for an item that ran more than its own steps.
+    from refactory_packages.spreadsheetbench_v2 import swe_ops
+    from types import SimpleNamespace
+
+    ctx = SimpleNamespace(workdir=tmp_path)
+    visits = swe_ops.every_visit(ctx, ("work", "plain"))
+    assert [(v["step"], v["visit"]) for v in visits] == [
+        ("work", 1), ("judge", 1), ("work", 2), ("judge", 2), ("plain", 1)]
+    assert swe_ops.visits_conversation(visits)[2] == {
+        "role": "assistant", "step": "work", "visit": 2, "content": "second"}
+    assert swe_ops.visits_calls(visits)[0] == {
+        "step": "work", "visit": 1, "n_turns": 2, "turn_limit_reached": False,
+        "calls": [{"tool": "A"}]}
+    assert len(swe_ops.visits_calls(visits)) == 4
+    # The pipeline as built, each of its steps once in order: nothing to add.
+    for name in ("r2", "r3", "r4", "r5"):
+        (tmp_path / ROOT / name / "receipt.json").unlink()
+    assert swe_ops.every_visit(ctx, ("work", "plain")) is None
+    assert swe_ops.every_visit(ctx, ("plain", "work")) is not None
+
+
+def test_a_file_left_alone_over_several_visits_is_unchanged_since_the_first_of_them(tmp_path):
+    import json
+
+    from refactory_dsh.agent_delivery import ROOT, _restored
+
+    (tmp_path / "notes.md").write_text("kept")
+    for name, more in (("v1", {}), ("v2", {}), ("v3", {"unchanged_since": {"notes.md": 2}})):
+        folder = tmp_path / ROOT / name
+        folder.mkdir(parents=True)
+        (folder / "receipt.json").write_text(json.dumps(
+            {"id": name, "node": "work", "status": "delivered", "started": name, **more}))
+    held = _restored(tmp_path, "work", ["notes.md", "gone.md"])
+    assert list(held) == ["notes.md"] and held["notes.md"]["since"] == 2
+    # Changed on the visit before this one: unchanged since that visit at most.
+    (tmp_path / ROOT / "v3" / "receipt.json").write_text(json.dumps(
+        {"id": "v3", "node": "work", "status": "delivered", "started": "v3"}))
+    assert _restored(tmp_path, "work", ["notes.md"])["notes.md"]["since"] == 3

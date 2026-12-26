@@ -42,7 +42,8 @@ def finalize(ctx: Any) -> dict[str, Any]:
     absent when it ran (``missing_inputs``, `workspace.absent_reads`: it ran without them)
     and the steps that left no reply (``steps_without_reply``: missing after their
     retries, or a reply with no text); the conversation is every step's final message in
-    order, and `TOOL_CALLS` every step's calls. An item where no step answered ends with no
+    order, and `TOOL_CALLS` every step's calls (every visit of every step the item ran,
+    when it ran more than these steps once each: `swe_ops.every_visit`). An item where no step answered ends with no
     answer (`ops.NoReply`), as swe's does."""
     turn = ctx.read_json(TURN, {}) or {}
     fail_reason, extra = "", {}
@@ -78,12 +79,18 @@ def finalize(ctx: Any) -> dict[str, Any]:
                      "turn_limit_reached": sessions[step]["turn_limit_reached"],
                      "calls": sessions[step]["tool_calls"]}
                     for step in STEPS if sessions[step]]
+        # An item that ran a step an edit added, or sent a step back: every visit, under
+        # the step that made it (`swe_ops.every_visit`).
+        visits = swe_ops.every_visit(ctx, STEPS)
+        if visits:
+            recorded = swe_ops.visits_calls(visits)
         if recorded:
             ctx.write_json(TOOL_CALLS, {"n_turns": n_turns, "steps": recorded})
         last = replies[[step for step in STEPS if step in replies][-1]]
         ctx.write_text(ops.RAW, last)
-        ctx.write_json(ops.CONVERSATION, [{"role": "assistant", "step": step, "content": text}
-                                          for step, text in replies.items()])
+        ctx.write_json(ops.CONVERSATION, swe_ops.visits_conversation(visits) if visits else [
+            {"role": "assistant", "step": step, "content": text}
+            for step, text in replies.items()])
         if ctx.exists(swe_port.OUTPUT_PATH):
             ctx._note_write(PRED)  # noqa: SLF001 - a declared write, copied in place
             shutil.copyfile(ctx.path(swe_port.OUTPUT_PATH), ctx._writable(PRED))  # noqa: SLF001

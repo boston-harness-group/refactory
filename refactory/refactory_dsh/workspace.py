@@ -346,16 +346,16 @@ def dispatched(workdir: Path, node: str, declaration: Any, *, knobs: dict[str, A
                facts: dict[str, Any] | None = None, route: dict[str, Any] | None = None,
                runtime_root: Path | None = None, budget: Any = None,
                fresh: bool = False, tools: Any = (), reads: Any = (),
-               earlier: Mapping[str, str] | None = None) -> Iterator[Workspace | None]:
+               earlier: Sequence[str] = ()) -> Iterator[Workspace | None]:
     """Prepare ``node``'s workspace for one dispatch and hold it until the block ends.
 
     Yields None when the node declares none, and the caller dispatches as before. The
     node's workspace is locked for the block: one dispatch at a time works in it.
     ``fresh`` discards only this node's previous workspace under that same lock, for
     a retry after a settled timeout. Ordinary dispatches retain their clone reuse.
-    ``earlier`` are the files a sealed step sent back by a gate wrote on its previous
-    visit, each with where it is in the run directory now
-    (`agent_delivery.earlier_outputs`): copied in beside its reads.
+    ``earlier`` names the files a sealed step sent back by a gate wrote on its previous
+    visit (`agent_delivery.earlier_outputs`): copied in beside its reads, from where
+    each is now.
     """
     declared = workspace_declaration(declaration)
     if declared is None:
@@ -410,7 +410,7 @@ def dispatched(workdir: Path, node: str, declaration: Any, *, knobs: dict[str, A
 def prepare(workdir: Path, node: str, declaration: Any, *, knobs: dict[str, Any] | None = None,
             facts: dict[str, Any] | None = None, route: dict[str, Any] | None = None,
             runtime_root: Path | None = None, budget: Any = None, tools: Any = (),
-            reads: Any = (), earlier: Mapping[str, str] | None = None) -> Workspace | None:
+            reads: Any = (), earlier: Sequence[str] = ()) -> Workspace | None:
     """``node``'s workspace, made ready for a dispatch; None when it declares none.
 
     A scratch folder is made afresh. With ``tools`` the node runs sealed (`is_sealed`):
@@ -574,15 +574,15 @@ def _check_sealed(node: str, declared: dict[str, str], tools: tuple[str, ...],
 
 
 def _seal(workspace: Workspace, workdir: Path, tools: tuple[str, ...], reads: Any,
-          earlier: Mapping[str, str] | None = None) -> None:
+          earlier: Sequence[str] = ()) -> None:
     """Make ``workspace`` sealed: copy in the files the node reads (by their names, inside
     the run directory only; a folder, the run directory itself, or a file the run
     directory lacks is refused), keep its temporary files inside it, and set its runner.
 
-    ``earlier`` (`agent_delivery.earlier_outputs`) are the node's own files from its
-    previous visit, each with where it is in the run directory now: copied in under
-    their names, held to the same rules; one that is gone, or that a read already put
-    there, is left out."""
+    ``earlier`` (`agent_delivery.earlier_outputs`) names the node's own files from its
+    previous visit: each copied in under its name from where it is in the run directory
+    now (`agent_delivery.earlier_file`), held to the same rules; one that is gone, or
+    that a read already put there, is left out."""
     from refactory_dsh import seal
 
     workdir = Path(workdir).resolve()
@@ -629,8 +629,13 @@ def _seal(workspace: Workspace, workdir: Path, tools: tuple[str, ...], reads: An
 
     for name in reads or ():
         copy_in(name, name, required=True)
-    for name, where in (earlier or {}).items():
-        copy_in(name, where, required=False)
+    if earlier:
+        from refactory_dsh.agent_delivery import earlier_file
+
+        for name in earlier:
+            where = earlier_file(workdir, workspace.node, name)
+            if where is not None:
+                copy_in(name, str(where.relative_to(workdir)), required=False)
     workspace.tools = tools
     workspace.backend = sealed_backend(tools)
     tool_path = _tool_path(workspace, workdir)

@@ -140,57 +140,80 @@ def _delivered_before(workdir: Path, node: str) -> bool:
 
 
 #: Said once to a sealed step a gate sent back, naming the files of its previous visit
-#: that are in its workspace again (:func:`earlier_outputs`).
-EARLIER_FILES = ('The files you wrote on your previous visit are in your working directory, '
-                 'as you left them: {names}.')
+#: that are in its workspace again (:func:`earlier_outputs`): those, and no other.
+EARLIER_FILES = ('Of what you made on your previous visit, only these files are in your '
+                 'working directory again: {names}. Nothing else from that visit is there.')
 
 
-def earlier_outputs(workdir: Path, node: str, writes: Sequence[str], reads: Sequence[str],
-                    feedback: str) -> dict[str, str]:
-    """The files a step sent back by a gate (``feedback``) left on its previous visit,
-    each with where it is now, relative to ``workdir``: its declared writes after the
-    first (its reply, which its prompt quotes, :func:`previous_output`), less those it
-    reads anyway and its session log. A sealed step starts each visit in a fresh
-    workspace holding only what it reads, so both runtimes copy these in beside them
-    (`workspace.dispatched`) and say so (:func:`with_feedback`).
-
-    A file is in the run directory until this visit's bracket opens, then set aside
-    under the step's last receipt (:func:`_set_aside_stale_outputs`), where a retry of
-    this visit finds it. Nothing for a first visit, a visit with no feedback, or a file
-    the step never wrote."""
-    from refactory_dsh.workspace import is_session_log
-
-    workdir = Path(workdir)
-    if not (feedback or '').strip() or not _delivered_before(workdir, node):
-        return {}
-    receipts = []
-    for path in (workdir / ROOT).glob('*/receipt.json'):
+def _finished(workdir: Path, node: str) -> list[tuple[dict[str, Any], Path]]:
+    """``node``'s finished receipts in ``workdir`` with their folders, oldest first."""
+    found = []
+    for path in (Path(workdir) / ROOT).glob('*/receipt.json'):
         try:
             receipt = json.loads(path.read_text())
         except (OSError, ValueError):
             continue
-        if isinstance(receipt, dict) and receipt.get('node') == node:
-            receipts.append((str(receipt.get('started', '')), path.parent))
-    found: dict[str, str] = {}
-    for name in list(writes)[1:]:
-        if name in reads or is_session_log(name):
+        if isinstance(receipt, dict) and receipt.get('node') == node and receipt.get(
+                'status') in ('delivered', 'failed', 'superseded'):
+            found.append((receipt, path.parent))
+    return sorted(found, key=lambda pair: str(pair[0].get('started', '')))
+
+
+def earlier_file(workdir: Path, node: str, name: str) -> Path | None:
+    """Where the file ``name`` that ``node`` wrote on an earlier visit is now: in the
+    run directory until the next visit's bracket opens, then set aside under the
+    receipt of the visit that wrote it (:func:`_set_aside_stale_outputs`), where a retry
+    of that next visit finds it. None when there is none."""
+    workdir = Path(workdir)
+    try:
+        here = _path(workdir, name)
+    except ValueError:
+        return None
+    if here.is_file() and not here.is_symlink():
+        return here
+    for _receipt, folder in reversed(_finished(workdir, node)):
+        kept = [p for p in (folder / 'previous').glob(f'*/{name}')
+                if p.is_file() and not p.is_symlink()
+                and p.relative_to(folder / 'previous').parts[0].isdigit()]
+        if kept:
+            return max(kept, key=lambda p: int(p.relative_to(folder / 'previous').parts[0]))
+    return None
+
+
+def earlier_outputs(workdir: Path, node: str, writes: Sequence[str], reads: Sequence[str],
+                    feedback: str) -> list[str]:
+    """The files a step sent back by a gate (``feedback``) left on its previous visit and
+    is given again: its declared writes after the first (its reply, which its prompt
+    quotes, :func:`previous_output`), less those it reads anyway and its session log,
+    that are still to be found (:func:`earlier_file`). A sealed step starts each visit in
+    a fresh workspace holding only what it reads, so both runtimes copy these in beside
+    them (`workspace.dispatched`), say so (:func:`with_feedback`), and note what they
+    held (:func:`begin`), so a visit that leaves one as it was is recorded as that.
+    Nothing for a first visit, a visit with no feedback, or a file the step never wrote."""
+    from refactory_dsh.workspace import is_session_log
+
+    if not (feedback or '').strip() or not _delivered_before(Path(workdir), node):
+        return []
+    return [name for name in list(writes)[1:]
+            if name not in reads and not is_session_log(name)
+            and earlier_file(workdir, node, name) is not None]
+
+
+def _restored(workdir: Path, node: str, names: Sequence[str]) -> dict[str, dict[str, Any]]:
+    """What each file of ``names`` that ``node`` is given again holds now, and the visit
+    it has held it since: the visit before this one, or the one the last receipt says it
+    was already unchanged since."""
+    delivered = [receipt for receipt, _folder in _finished(workdir, node)
+                 if receipt.get('status') == 'delivered']
+    last = delivered[-1] if delivered else {}
+    held: dict[str, dict[str, Any]] = {}
+    for name in names:
+        path = earlier_file(workdir, node, name)
+        if path is None:
             continue
-        try:
-            here = _path(workdir, name)
-        except ValueError:
-            continue
-        if here.is_file() and not here.is_symlink():
-            found[name] = name
-            continue
-        for _started, folder in sorted(receipts, reverse=True):
-            kept = sorted((folder / 'previous').glob(f'*/{name}'),
-                          key=lambda p: int(p.relative_to(folder / 'previous').parts[0])
-                          if p.relative_to(folder / 'previous').parts[0].isdigit() else -1)
-            kept = [p for p in kept if p.is_file() and not p.is_symlink()]
-            if kept:
-                found[name] = str(kept[-1].relative_to(workdir))
-                break
-    return found
+        since = (last.get('unchanged_since') or {}).get(name) or len(delivered)
+        held[name] = {'sha256': hashlib.sha256(path.read_bytes()).hexdigest(), 'since': since}
+    return held
 
 
 def with_feedback(prompt: str, feedback: str, previous: str = '',
@@ -774,8 +797,13 @@ def _save_checkout_baselines(directory: Path, checkouts: dict[str, Any] | None) 
 def begin(workdir: Path, node: str, prompt: str, writes: list[str], *, reuse: bool = False,
           reads: list[str] | None = None, model_context: dict[str, Any] | None = None,
           workspace: dict[str, Any] | None = None,
-          tool_policy: str = "", owner_pid: int | None = None) -> dict[str, Any]:
+          tool_policy: str = "", owner_pid: int | None = None,
+          earlier: Sequence[str] = ()) -> dict[str, Any]:
     """Snapshot outputs and supply the current ledger before dispatching one agent.
+
+    ``earlier`` names the files of its previous visit the node is given again
+    (:func:`earlier_outputs`): what each holds is noted beside the snapshot, so the
+    receipt says which of them this visit left as it was (``unchanged_since``).
 
     ``owner_pid`` names the process that runs the node, which owns its watches of
     refactory's checkouts (`target_guard._owner`): this process when None.
@@ -845,13 +873,21 @@ def begin(workdir: Path, node: str, prompt: str, writes: list[str], *, reuse: bo
     else:
         annotated = prompt_with_ledger(prompt, ledger, entries=entries,
                                        tools=reads_run_dir(tool_policy, bool((workspace or {}).get('sealed'))))
+    # Before anything is set aside: what the files it is given again hold.
+    restored = (previous.get('restored') if previous is not None
+                else _restored(workdir, node, earlier)) or {}
     set_aside = _set_aside_stale_outputs(workdir, node, reads or [], writes) if previous is None else None
     if previous is None and (no_effect(tool_policy) or (workspace or {}).get('sealed')):
         # A step whose first write is its reply: what its previous visit said stays
         # readable beside the item's files.
         try:
-            _keep_earlier_visit(workdir, node, writes, set_aside)
-        except OSError:  # the item's evidence, never its outcome
+            kept_at = _keep_earlier_visit(workdir, node, writes, set_aside)
+            if kept_at:
+                # Said on the receipt of the visit they are of, for `items.agent_visits`.
+                last, folder = _finished(workdir, node)[-1]
+                (folder / 'receipt.json').write_text(
+                    json.dumps({**last, 'kept_at': kept_at}, indent=2) + '\n')
+        except (OSError, IndexError):  # the item's evidence, never its outcome
             pass
     annotated, execution = _execution_contract(workdir, node, annotated, reads or [], writes, model_context,
                                                set_aside=set_aside, workspace=workspace,
@@ -896,6 +932,7 @@ def begin(workdir: Path, node: str, prompt: str, writes: list[str], *, reuse: bo
               'started': previous['started'] if previous is not None else context['at'], 'writes': writes,
               **({'optional': optional} if optional else {}),
               'before': before, 'run_dir_files': run_dir_before,
+              **({'restored': restored} if restored else {}),
               'prompt': annotated, 'entries': entries, 'contexts': contexts,
               'execution': execution, 'target': target, 'checkouts': checkouts, 'prompt_hash': prompt_hash,
               'receipt': str(ROOT / identifier / 'receipt.json')}
@@ -936,6 +973,10 @@ def finish(workdir: Path, node: str, *, final_response: str | None = None,
     writes = record['writes']
     after = {name: _fingerprint(workdir, name) for name in writes}
     fresh = {name for name in writes if after[name] is not None and after[name] != record['before'][name]}
+    # A file of its previous visit it was given again and left as it was: delivered (the
+    # gate that sent it back may have been wrong), and said to be unchanged since then.
+    unchanged = {name: held['since'] for name, held in (record.get('restored') or {}).items()
+                 if (after.get(name) or {}).get('sha256') == held['sha256']}
     captured = None
     if capture_final and writes and writes[0] not in fresh and final_response is not None:
         first = _path(workdir, writes[0])
@@ -1001,7 +1042,8 @@ def finish(workdir: Path, node: str, *, final_response: str | None = None,
                    delivery='context supplied; semantic compliance not verified',
                    artifacts=after, captured_final=captured,
                    final_response=str(ROOT / record['id'] / 'final-response.txt') if final_response is not None else None,
-                   missing_or_unchanged=missing, **({'target_changes': all_changes} if all_changes else {}),
+                   missing_or_unchanged=missing, **({'unchanged_since': unchanged} if unchanged else {}),
+                   **({'target_changes': all_changes} if all_changes else {}),
                    **({'checkout_changes': checkout_changes} if checkout_changes else {}),
                    **({'set_aside': set_aside} if set_aside else {}))
     (directory / 'receipt.json').write_text(json.dumps(receipt, indent=2) + '\n')

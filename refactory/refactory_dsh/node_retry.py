@@ -42,7 +42,7 @@ import time
 from collections.abc import Callable
 from contextlib import AbstractContextManager, nullcontext
 from pathlib import Path
-from typing import Any
+from typing import Any, Sequence
 
 #: The event a retry is recorded as, in the run's `.refactory/events.jsonl`.
 RETRY_EVENT = "node_retried"
@@ -696,8 +696,12 @@ def deliver(
     keeps_tool_markup: bool = False,
     verdict: dict[str, Any] | None = None,
     write_renames: dict[str, str] | None = None,
+    earlier: Sequence[str] = (),
 ) -> tuple[str, dict[str, Any]]:
     """Run one agent node's model work through the delivery bracket, honouring ``rule``.
+
+    ``earlier`` names the files of its previous visit a step sent back was given again
+    (`agent_delivery.earlier_outputs`), for the receipt (`agent_delivery.begin`).
 
     ``workspace(retrying)`` prepares and locks a workspace afresh for each attempt; without
     it the node works in the run directory. ``ask(client, prompt, place)`` makes one
@@ -776,7 +780,7 @@ def deliver(
                 delivery = begin(workdir, node, attempt_prompt, asked, reads=list(reads),
                                  model_context=_context(attempt_client),
                                  **({"workspace": place.describe()} if place is not None else {}),
-                                 tool_policy=tool_policy)
+                                 tool_policy=tool_policy, earlier=earlier)
                 started = _clock()
                 try:
                     output = ask(attempt_client, delivery["prompt"], place)

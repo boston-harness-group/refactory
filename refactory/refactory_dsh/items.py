@@ -42,6 +42,7 @@ import re
 import shutil
 import sys
 import time
+import warnings
 from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
 from datetime import datetime
@@ -329,12 +330,106 @@ def detach_read_through(workdir: Path, name: str) -> None:
             return
 
 
+#: Every agent visit of an item's pass, in run order, beside the item's files
+#: (`agent_visits`): what a reader of the pass folder is given of each step's replies
+#: and tool calls, whichever steps the pipeline has and however often each ran.
+STEP_VISITS = "step_visits.json"
+
+
+def agent_visits(pass_dir: Path) -> list[dict[str, Any]]:
+    """Every finished agent visit of an item's pass, oldest first, from the platform's
+    own record of each (its delivery receipt, `agent_delivery`): the ``step``, which
+    ``visit`` of that step it was (from 1), how it ended (``status``), its ``reply``,
+    and, where the step's backend keeps a session log (`workspace.is_session_log`,
+    `workspace.own_session_log`), its ``tool_calls`` with ``num_turns`` and
+    ``turn_limit_reached``. A visit that left a file of its previous visit as it was
+    says so (``unchanged_since``: the file, and the visit it has not changed since).
+    Steps an edit added and visits a later one replaced are there like any other."""
+    from refactory_dsh.agent_delivery import ROOT
+    from refactory_dsh.workspace import SEALED_SESSION, is_session_log, own_session_log
+
+    pass_dir = Path(pass_dir)
+    receipts = []
+    for path in (pass_dir / ROOT).glob("*/receipt.json"):
+        try:
+            receipt = json.loads(path.read_text())
+        except (OSError, ValueError):
+            continue
+        if isinstance(receipt, dict) and receipt.get("node") and receipt.get("status") in (
+                "delivered", "failed", "superseded"):
+            receipts.append((str(receipt.get("started", "")), receipt, path.parent))
+    receipts.sort(key=lambda entry: entry[0])
+
+    def text(path: Path) -> str | None:
+        try:
+            return path.read_text() if path.is_file() and not path.is_symlink() else None
+        except (OSError, UnicodeDecodeError):
+            return None
+
+    # The log in the run directory is of each step's last dispatch; an earlier one's is
+    # where its visit's files were kept (``kept_at``), or gone.
+    last = {str(receipt["node"]): folder for _started, receipt, folder in receipts}
+    seen: dict[str, int] = {}
+    visits: list[dict[str, Any]] = []
+    for _started, receipt, folder in receipts:
+        node = str(receipt["node"])
+        # Attempts of one visit share its number: it goes up once the step delivered.
+        number = seen.get(node, 0) + 1
+        if receipt["status"] == "delivered":
+            seen[node] = number
+        writes = [str(name) for name in receipt.get("writes") or ()]
+        kept = pass_dir / str(receipt["kept_at"]) if receipt.get("kept_at") else None
+        reply = text(folder / "final-response.txt")
+        if reply is None and writes:
+            reply = text(kept / Path(writes[0]).name if kept else pass_dir / writes[0])
+        declared = next((name for name in writes if is_session_log(name)), None)
+        log = text(kept / SEALED_SESSION) if kept else text(
+            pass_dir / (declared or own_session_log(node, writes) or SEALED_SESSION)
+        ) if last[node] == folder else None
+        try:
+            session = json.loads(log) if log else None
+        except ValueError:
+            session = None
+        visit: dict[str, Any] = {"step": node, "visit": number,
+                                 "status": receipt["status"], "reply": reply or ""}
+        if isinstance(session, dict):
+            visit["tool_calls"] = [call for call in session.get("tool_calls") or ()
+                                   if isinstance(call, dict)]
+            for key in ("num_turns", "turn_limit_reached"):
+                if key in session:
+                    visit[key] = session[key]
+        if receipt.get("unchanged_since"):
+            visit["unchanged_since"] = dict(receipt["unchanged_since"])
+        visits.append(visit)
+    return visits
+
+
+def unchanged_outputs(pass_dir: Path | None) -> list[dict[str, Any]]:
+    """The visits of an item's pass that left a file of the step's previous visit as it
+    was (`agent_visits`), for the item's record: the step, the visit, and each such file
+    with the visit it is unchanged since."""
+    if pass_dir is None:
+        return []
+    try:
+        return [{"step": visit["step"], "visit": visit["visit"], "files": visit["unchanged_since"]}
+                for visit in agent_visits(pass_dir) if visit.get("unchanged_since")]
+    except OSError:
+        return []
+
+
 def mark_pass_complete(pass_dir: Path, record: dict[str, Any] | None = None) -> None:
-    """Finish a pass: keep its item record (when there is one), then the ``.done`` marker.
+    """Finish a pass: keep every agent visit beside the item's files (`STEP_VISITS`), its
+    item record (when there is one), then the ``.done`` marker.
 
     The record is written first, so a ``.done`` pass always has the score a
     resume needs (an interrupted write leaves an unfinished pass, rerun).
     """
+    try:
+        visits = agent_visits(pass_dir)
+        if visits:
+            (pass_dir / STEP_VISITS).write_text(json.dumps(visits, indent=2, default=str))
+    except OSError as exc:  # the item's evidence, never its outcome
+        warnings.warn(f"could not write {STEP_VISITS}: {exc}", RuntimeWarning, stacklevel=2)
     if record is not None:
         pending = pass_dir / f"{PASS_RECORD}.tmp"
         pending.write_text(json.dumps(record, indent=2, default=str))
@@ -871,6 +966,8 @@ def make_item_record(
         "metadata": dict(metadata or {}),
         **({"duration_s": duration} if (duration := item_duration(pass_dir)) is not None
            else {}),
+        # A visit that left a file of its previous visit as it was (`unchanged_outputs`).
+        **({"unchanged": same} if (same := unchanged_outputs(pass_dir)) else {}),
     }
     if error is not None and pass_dir is not None and outputs_of is not None:
         unanswered = no_answer(pass_dir, str(error), outputs_of)

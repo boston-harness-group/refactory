@@ -1431,6 +1431,7 @@ The per-item half of a data node, from the command line.
 |---|---|---|
 | class | `AllItemsFailedError` | `` |
 | class | `ItemsError` | `` |
+| function | `agent_visits` | `(pass_dir: 'Path') -> 'list[dict[str, Any]]'` |
 | function | `clear_live` | `(workdir: 'Path', node_id: 'str') -> 'None'` |
 | function | `command_begin` | `(node: 'Node', workdir: 'Path', index: 'int', *, concurrent: 'bool' = False, task: "'Task \| None'" = None) -> 'dict[str, Any]'` |
 | function | `command_end` | `(node: 'Node', workdir: 'Path', index: 'int', *, failed_reason: 'str \| None' = None, failed_kind: 'str \| None' = None, concurrent: 'bool' = False, task: "'Task \| None'" = None) -> 'dict[str, Any]'` |
@@ -1474,6 +1475,7 @@ The per-item half of a data node, from the command line.
 | function | `source_override` | `(workdir: 'Path', node_id: 'str') -> 'dict[str, Any]'` |
 | function | `strict_code` | `(workdir: 'Path', step: 'str') -> 'bool'` |
 | function | `strict_gate` | `(workdir: 'Path', gate: 'str') -> 'bool'` |
+| function | `unchanged_outputs` | `(pass_dir: 'Path \| None') -> 'list[dict[str, Any]]'` |
 | function | `unfilled_slots` | `(template: 'str', values: 'Mapping[str, Any]', refilled: 'Iterable[str]' = ()) -> 'list[str]'` |
 | function | `unfilled_slots_refusal` | `(workdir: 'Path', step: 'str', slots: 'Iterable[str]') -> 'str \| None'` |
 | function | `update_record_file` | `(path: 'Path', change: 'Callable[[Any], Any]', empty: 'Callable[[], Any]') -> 'Any'` |
@@ -1483,6 +1485,7 @@ The per-item half of a data node, from the command line.
 
 - **`AllItemsFailedError`** — Raised when every item in a data pass failed (the all-fail rule).
 - **`ItemsError`** — A data node cannot be iterated: named, because the node id alone is not a reason.
+- **`agent_visits`** — Every finished agent visit of an item's pass, oldest first, from the platform's
 - **`clear_live`** — Remove *node_id*'s per-item aliases, and anything an abandoned phase left there.
 - **`command_begin`** — Materialise one item and prepare the workspace for its pass.
 - **`command_end`** — The Task's verdict on one pass, folded into the run's facts.
@@ -1505,7 +1508,7 @@ The per-item half of a data node, from the command line.
 - **`items_of`** — The data node's items, loaded the one way both runtimes load them.
 - **`live_dir`** — The folder of *node_id*'s per-item aliases (``data_parallel._live_alias``).
 - **`make_item_record`** — Build a per-item record for one evaluated item.
-- **`mark_pass_complete`** — Finish a pass: keep its item record (when there is one), then the ``.done`` marker.
+- **`mark_pass_complete`** — Finish a pass: keep every agent visit beside the item's files (`STEP_VISITS`), its
 - **`mark_refused`** — ``visit`` marked as a reloop its cap of ``cap`` refused (`refused_at_cap`): its
 - **`merge_pass_results`** — Merge declared produces from a pass directory back to the run.
 - **`missing_steps`** — The steps a pass went on without, each with why: ``cause`` (``output_limit``,
@@ -1525,6 +1528,7 @@ The per-item half of a data node, from the command line.
 - **`source_override`** — What this run says the data node should read, or an empty answer.
 - **`strict_code`** — Whether the run holds code step ``step`` to returning every fact it declares: a
 - **`strict_gate`** — Whether the run holds ``gate`` to a verdict its judge names: a structure step's
+- **`unchanged_outputs`** — The visits of an item's pass that left a file of the step's previous visit as it
 - **`unfilled_slots`** — The slots of ``template`` that ``values`` (the knobs and facts a step is filled
 - **`unfilled_slots_refusal`** — Why ``step`` cannot run with ``slots`` of its prompt unfilled, when the run
 - **`update_record_file`** — Read, change and rewrite the JSON record file ``path`` under an exclusive lock

@@ -2467,10 +2467,15 @@ state is promised, on any graph shape:
   (it carries the gate's reason) is given them again: its declared writes after the
   first (its reply, which the prompt already quotes), less those it reads anyway and its
   session log, copied in as it left them (`agent_delivery.earlier_outputs`), on both
-  runtimes. Its prompt says so in one line after the feedback: "The files you wrote on
-  your previous visit are in your working directory, as you left them: ...". A first
-  visit, and a visit with no feedback, is as before. This holds for every sealed step,
-  a mode's own included, not only one the search added.
+  runtimes. Its prompt says so in one line after the feedback, naming them and saying
+  nothing else of that visit is there: "Of what you made on your previous visit, only
+  these files are in your working directory again: ... Nothing else from that visit is
+  there." (a script or a note it never declared is not). What each held is noted with
+  the visit's snapshot, so a visit that leaves one as it was is still delivered (the
+  gate may have been wrong) and its receipt says `unchanged_since`: the file, and the
+  visit it has not changed since. A first visit, and a visit with no feedback, is as
+  before. This holds for every sealed step, a mode's own included, not only one the
+  search added.
 - **Protected nodes are untouched.** A mode names them in `Mode.protected_nodes()`
   (default none). An edit that removes one, changes its declaration or out-edges, moves a
   knob it reads, or lets a run finish without one that every run used to visit is refused
@@ -2580,7 +2585,15 @@ the reply of a visit a later one replaced is kept in `<step>/visit-<n>/`
 (`agent_delivery._keep_earlier_visit`), with its session log. A sealed Claude Code step
 that declares no session log (one the search added) still leaves its tool calls in
 `<step>/.refactory-session.json`, where a mode's own steps declare theirs
-(`workspace.own_session_log`); a step on another backend has no such log.
+(`workspace.own_session_log`); a step on another backend has no such log. When the
+pass ends the platform writes `step_visits.json` there (`items.agent_visits`): every
+agent visit in run order, from its delivery receipt, with the step, the visit's number,
+how it ended, its reply, its tool calls where there is a log, and `unchanged_since` for
+a visit that left a file of its previous visit as it was (the item's record lists those
+visits under `unchanged`). A package that writes files of its own about the steps can
+build them from the same list: SpreadsheetBench V2's `conversation.json` and
+`tool_calls.json` name every visit under the step that made it once an item ran more
+than the mode's own steps once each, and are as before otherwise.
 A code step's visit says, for each file it declares, whether the visit left other bytes
 than it found (`files`: `new`, `changed`, `unchanged` or `missing`; `items.op_visit`),
 so a step that wrote a file again as it was, or a file that is no text, does not read

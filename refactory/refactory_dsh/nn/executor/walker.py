@@ -1550,6 +1550,11 @@ class Executor:
         from refactory_dsh.node_retry import deliver
 
         feedback = self.record.feedback.get(node.id, "")
+        # The files of its previous visit a sealed step a gate sent back is given again
+        # (`agent_delivery.earlier_outputs`): found once, for its workspace, its prompt
+        # and its receipt.
+        _earlier = earlier_outputs(self.ctx.workdir, node.id, node.writes, node.reads,
+                                   feedback) if is_sealed(node) else []
 
         def dispatch_workspace(retrying: bool, keep: bool = False, session: int | None = None):
             from refactory_dsh.attempt_processes import keeps_workspace
@@ -1560,10 +1565,8 @@ class Executor:
                 route=route, budget=self.ctx.budget, fresh=retrying and not kept,
                 tools=node.tools if is_sealed(node) else (),
                 reads=present_reads(self.ctx.workdir, node.reads, _optional_reads, node.id),
-                # A sealed step a gate sent back gets the files of its previous visit too,
-                # from where they are now (`agent_delivery.earlier_outputs`).
-                earlier=earlier_outputs(self.ctx.workdir, node.id, node.writes, node.reads,
-                                        feedback) if is_sealed(node) else None,
+                # A sealed step a gate sent back gets the files of its previous visit too.
+                earlier=_earlier,
                 runtime_root=Path(model_context["runtime_root"]) if (model_context or {}).get("runtime_root")
                 else None)
 
@@ -1574,9 +1577,7 @@ class Executor:
         # the spine's worker reads it (`agent_delivery.previous_output`).
         previous = previous_output(self.ctx.workdir, node.writes, node=node.id, sees_run_dir=(
             not tool_policies.no_effect(node.tool_policy) and not node.workspace)) if feedback else ""
-        _earlier = earlier_outputs(self.ctx.workdir, node.id, node.writes, node.reads,
-                                   feedback) if is_sealed(node) else {}
-        prompt = with_feedback(render(_pt, self.ctx), feedback, previous, list(_earlier))
+        prompt = with_feedback(render(_pt, self.ctx), feedback, previous, _earlier)
         # A step the person's pause stopped mid-work is told so, with what it had changed
         # (`interruption`), as the spine's worker tells it.
         from refactory_dsh import interruption
@@ -1664,7 +1665,8 @@ class Executor:
                 timeout_s=node.timeout_s, budget=self.ctx.budget, workspace=dispatch_workspace,
                 tool_policy=tool_policy, keeps_tool_markup=node.keeps_tool_markup,
                 verdict=judge_verdict(self.graph, node.id),
-                write_renames=dict((node.renames or {}).get("files") or {}) or None)
+                write_renames=dict((node.renames or {}).get("files") or {}) or None,
+                earlier=_earlier)
         finally:
             # SWEEP-6: clean up temporarily injected refilled keys, even on error.
             for k, prev in _refilled_snap.items():
