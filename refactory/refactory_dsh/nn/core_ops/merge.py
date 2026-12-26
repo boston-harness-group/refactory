@@ -7,7 +7,7 @@ from refactory_dsh.nn.graph import Node
 
 from ._common import _Refused, _edits
 from .state import _available, _consumed, _data_ends, _forks_naming, _fresh, _outputs, _sealed, _sole_out, _text_of, _uses_tools
-from .build import _Steps, _add_chain, _carried_knobs, _drop_orphans, _frozen_settings, _shared_knobs, _spec, _step_nodes
+from .build import _Steps, _add_chain, _carried_knobs, _drop_orphans, _frozen_settings, _handed, _shared_knobs, _spec, _step_nodes
 from .checks import _inputs_helper, _plain_step
 from .remove import _bypass
 from .parallelize import _chain_of
@@ -67,8 +67,8 @@ def _pre_merge(edit: dict, state: dict) -> str | None:
         raise _Refused(f"{', '.join(readers)} read(s) what {a.id!r} makes, which a merged step "
                        "would no longer make")
     kind = _merge_kind(edit, a, b)
-    if kind == "agent" and len(b.writes) != 1 and not _merge_tools(edit, a, b):
-        raise _Refused(f"{b.id!r} writes {list(b.writes) or 'no file'}; a merged agent writes "
+    if kind == "agent" and len(_handed(b.writes)) != 1 and not _merge_tools(edit, a, b):
+        raise _Refused(f"{b.id!r} writes {_handed(b.writes) or 'no file'}; a merged agent writes "
                        "one file")
     if (graph.start == a.id or "entry" in _data_ends(graph, a.id)) \
             and "exit" in _data_ends(graph, b.id):

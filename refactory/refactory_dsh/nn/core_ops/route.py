@@ -8,7 +8,7 @@ from refactory_dsh.nn.graph import Graph, GraphError, Node
 from ._common import MAX_ROUTES, NEUTRAL_REVIEW, NEUTRAL_ROUTE, _Refused, _edits
 from .state import _available, _downstream, _fresh, _outputs, _sole_out
 from .visibility import _not_on_every_path_hint, _readable, _seen
-from .build import _Steps, _add_chain, _add_detached, _copy_spec, _spec, _step_nodes
+from .build import _Steps, _add_chain, _add_detached, _copy_spec, _handed, _spec, _step_nodes
 from . import placement
 from .placement import _file_writer, _new_facts, _new_files, _place, _place_all, _readers_from
 from .checks import _head, _plain_step, _upstream
@@ -117,8 +117,8 @@ def _route_take_over(graph: Graph, state: Mapping[str, Any], anchor: Node,
         raise _Refused(f"{target_id!r} does not run before the route on every path "
                        f"({hint}); a way's "
                        "new step takes over a step every run passes before it")
-    if spec["kind"] == "agent" and not spec.get("tools") and len(target.writes) > 1:
-        raise _Refused(f"{target_id!r} writes {len(target.writes)} files, and a new agent step "
+    if spec["kind"] == "agent" and not spec.get("tools") and len(_handed(target.writes)) > 1:
+        raise _Refused(f"{target_id!r} writes {len(_handed(target.writes))} files, and a new agent step "
                        "without tools writes only its reply; take it over with a code step")
     succ = _route_next(graph, anchor.id)
     unscored = _unscored_take_over(graph, state, target,

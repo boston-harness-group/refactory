@@ -6,7 +6,7 @@ from refactory_dsh.nn.graph import Graph, Node
 
 from ._common import TOOLS_HINTS, _Refused, _edits
 from .state import _available, _consumed, _fresh, _sole_out
-from .build import _Steps, _add_detached, _chain, _respec, _spec, _step_nodes
+from .build import _Steps, _add_detached, _chain, _handed, _respec, _spec, _step_nodes
 from .loop import _pass_of
 from .split_op import _verdict_read
 from .visibility import _seen
@@ -15,8 +15,8 @@ from .checks import _plain_step
 
 def _fallback_spec(edit: dict, step: Node) -> dict:
     spec = _spec({k: v for k, v in edit.items() if k not in ("op", "step")})
-    if spec["kind"] == "agent" and not spec.get("tools") and len(step.writes) > 1:
-        raise _Refused(f"{step.id!r} writes {len(step.writes)} files, and a new agent step "
+    if spec["kind"] == "agent" and not spec.get("tools") and len(_handed(step.writes)) > 1:
+        raise _Refused(f"{step.id!r} writes {len(_handed(step.writes))} files, and a new agent step "
                        "without tools writes only its reply; give it a code step"
                        f"{TOOLS_HINTS[1]}")
     return spec

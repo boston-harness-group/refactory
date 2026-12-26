@@ -91,10 +91,14 @@ def _blank(path: Path) -> bool:
 
 def output_refusals(step: str, writes: Sequence[str], after: Path, item: str) -> list[str]:
     """``E-trial-audit`` for each declared output the step's visit left absent or
-    empty on ``item`` (``after``: what its visit left, `items.STEP_SNAPSHOTS`)."""
+    empty on ``item`` (``after``: what its visit left, `items.STEP_SNAPSHOTS`). Never
+    its session log (`workspace.is_session_log`): the platform's record, not its work."""
+    from refactory_dsh.workspace import is_session_log
+
     return [f"{TRIAL_AUDIT_CODE}: the added step {step!r} left its declared output {name!r} "
             f"{'absent' if not (after / name).exists() else 'empty'} on trial item {item!r}"
-            for name in writes if not (after / name).exists() or _blank(after / name)]
+            for name in writes if not is_session_log(name)
+            and (not (after / name).exists() or _blank(after / name))]
 
 
 def plumbing(node: Any) -> bool:

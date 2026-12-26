@@ -7,7 +7,7 @@ from refactory_dsh.nn.graph import Graph, Node
 
 from ._common import NEUTRAL_STEP, TOOLS_HINTS, _Refused, _edits
 from .state import _available, _consumed, _downstream, _fresh, _outputs, _require_step, _sole_out
-from .build import _Steps, _add_chain, _chain, _copy_spec, _output_renames, _renamed, _respec, _spec, _step_nodes
+from .build import _Steps, _add_chain, _chain, _copy_spec, _handed, _output_renames, _renamed, _respec, _spec, _step_nodes
 from . import placement
 from .code_reads import code_reads
 from .placement import _file_writer, _new_facts, _new_files, _place_all
@@ -94,8 +94,8 @@ def _pre_insert(edit: dict, state: dict) -> str | None:
                 raise _Refused("a selective 'takes_over' ([step, output, ...]) adds files the new "
                                "step must write besides its own reply; an agent step without tools "
                                f"writes only its reply: use a code step{TOOLS_HINTS[0]}")
-        elif spec["kind"] == "agent" and not spec.get("tools") and len(target.writes) > 1:
-            raise _Refused(f"{target.id!r} writes {len(target.writes)} files, and a new agent "
+        elif spec["kind"] == "agent" and not spec.get("tools") and len(_handed(target.writes)) > 1:
+            raise _Refused(f"{target.id!r} writes {len(_handed(target.writes))} files, and a new agent "
                            "step without tools writes only its reply; take it over with a "
                            f"code step{TOOLS_HINTS[0]}")
         # A take-over step makes the taken names itself and is handed the old step's
@@ -337,6 +337,9 @@ def _take_over_plan(graph: Graph, state: Mapping[str, Any], target_id: Any, side
                                ("fact", target.produces, target_id)):
         for index, name in enumerate(outputs):
             if only is not None and name not in only:
+                continue
+            if kind == "file" and not _handed([name]):
+                # Its session log stays its own, under its own name (`_handed`).
                 continue
             new = own if index == 0 and (kind, own) not in made else f"{target_id}_own_{name}"
             names[(kind, name)] = new

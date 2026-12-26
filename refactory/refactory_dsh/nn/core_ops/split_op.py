@@ -6,7 +6,7 @@ from refactory_dsh.nn.graph import Graph, Node
 
 from ._common import NEUTRAL_REVIEW, _Refused, _edits
 from .state import _available, _consumed, _data_ends, _forks_naming, _fresh, _sole_out
-from .build import _Steps, _add_chain, _carried_knobs, _copy_spec, _drop_orphans, _frozen_settings, _shared_knobs, _spec, _step_nodes
+from .build import _Steps, _add_chain, _carried_knobs, _copy_spec, _drop_orphans, _frozen_settings, _handed, _shared_knobs, _spec, _step_nodes
 from .visibility import _seen
 from .checks import _plain_step
 from . import placement
@@ -60,8 +60,8 @@ def _pre_split_line(edit: dict, state: dict) -> str | None:
         raise _Refused(f"{node.id!r} is a fork's branch or a join's source; insert a step before "
                        "or after it instead")
     last = specs[-1]
-    if last["kind"] == "agent" and len(node.writes) != 1:
-        raise _Refused(f"{node.id!r} writes {list(node.writes) or 'no file'}; a new agent writes "
+    if last["kind"] == "agent" and len(_handed(node.writes)) != 1:
+        raise _Refused(f"{node.id!r} writes {_handed(node.writes) or 'no file'}; a new agent writes "
                        "one file (its reply), so the step taking its place should be code")
     ends = _data_ends(graph, node.id)
     if len(specs) == 1 and "exit" in ends and ("entry" in ends or node.id == graph.start):

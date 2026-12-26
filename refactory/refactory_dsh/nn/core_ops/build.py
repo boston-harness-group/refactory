@@ -163,6 +163,16 @@ def _anchor_instructions(anchor: Node, state: Mapping[str, Any]
     return f"## What `{anchor.id}` was asked to do\n{refs}", list(live)
 
 
+def _handed(writes: Sequence[str]) -> list[str]:
+    """The files of a step that another step may be given to write in its place: all but
+    its session log (`workspace.is_session_log`). That is the platform's record of one
+    step's own session, which only the Claude Code adapter writes: the step keeps it, and
+    no step that takes over, replaces or stands in for it is asked for one."""
+    from refactory_dsh.workspace import is_session_log
+
+    return [name for name in writes if not is_session_log(name)]
+
+
 def _default_facts(spec: Mapping[str, Any], node_id: str, writes: Sequence[str] | None,
                    produces: Sequence[str] | None, *, code: bool = False) -> list[str]:
     """The facts a new step makes: those given (``produces``, a step it takes over) or
@@ -200,6 +210,8 @@ def _step_nodes(graph: Graph, state: Mapping[str, Any], spec: dict, node_id: str
 
     from refactory_dsh.nn.operators import COLLECT_CALL, collect_node
 
+    if writes is not None:
+        writes = _handed(writes)
     facts = [name for kind, name in seen if kind == "fact"]
     files = [name for kind, name in seen if kind == "file"]
     kind = spec["kind"]

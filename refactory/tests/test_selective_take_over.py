@@ -144,12 +144,16 @@ def test_full_take_over_still_works():
     new_step = nodes["rewriter"]
     impl_after = nodes["implement"]
 
-    # Full takeover: new step gets ALL of implement's original writes.
-    for w in step_writes("implement"):
-        assert w in new_step["writes"], f"{w} should be in new step's writes"
+    from refactory_dsh.workspace import is_session_log
 
-    # implement's writes are all renamed.
+    # Full takeover: new step gets ALL of implement's original writes, but never its
+    # session log, which stays implement's own under its own name.
     for w in step_writes("implement"):
+        if is_session_log(w):
+            assert w not in new_step["writes"] and w in impl_after["writes"]
+            continue
+        assert w in new_step["writes"], f"{w} should be in new step's writes"
+        # implement's writes are all renamed.
         assert w not in impl_after["writes"], f"{w} should be renamed on implement"
 
 

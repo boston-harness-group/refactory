@@ -34,6 +34,7 @@ left of the node's envelope and of the run's wall, and it is recorded as a
 
 from __future__ import annotations
 
+import shutil
 import json
 import math
 import subprocess
@@ -653,6 +654,30 @@ def _keep_counts(root: Path, kept: dict[str, Any]) -> None:
         temp.unlink(missing_ok=True)
 
 
+def _file_bytes(workdir: Path, name: str) -> bytes | None:
+    from refactory_dsh.agent_delivery import _path
+
+    path = _path(workdir, name)
+    return path.read_bytes() if path.is_file() and not path.is_symlink() else None
+
+
+def _put_back(workdir: Path, name: str, was: bytes | None) -> None:
+    """Leave the run directory's ``name`` as it was before a session (``was``, None when it
+    was not there): what the session wrote under that name goes."""
+    from refactory_dsh.agent_delivery import _path
+
+    path = _path(workdir, name)
+    if _file_bytes(workdir, name) == was and not path.is_symlink():
+        return
+    if path.is_dir() and not path.is_symlink():
+        shutil.rmtree(path)
+    else:
+        path.unlink(missing_ok=True)
+    if was is not None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(was)
+
+
 def deliver(
     workdir: Path,
     node: str,
@@ -742,7 +767,13 @@ def deliver(
                 if keep_now and place is not None and place.synced in KEPT_SYNCS:
                     attempt_prompt = f"{attempt_prompt}\n\n{KEEP_WORKSPACE_NOTE}"
                 keep_now, stale_session = False, None
-                delivery = begin(workdir, node, attempt_prompt, list(writes), reads=list(reads),
+                # A session log is asked only of a sealed Claude Code step, whose adapter
+                # writes it (`workspace.asked_writes`). One already in the run directory
+                # (the step this one takes over left it) is put back as it was after the
+                # session, so nothing this agent writes under that name is taken.
+                asked = workspaces.asked_writes(place, writes)
+                logs = {name: _file_bytes(workdir, name) for name in writes if name not in asked}
+                delivery = begin(workdir, node, attempt_prompt, asked, reads=list(reads),
                                  model_context=_context(attempt_client),
                                  **({"workspace": place.describe()} if place is not None else {}),
                                  tool_policy=tool_policy)
@@ -753,9 +784,12 @@ def deliver(
                     if place is not None:
                         workspaces.salvage_session(place, workdir, writes)
                     raise
+                finally:
+                    for name, was in logs.items():
+                        _put_back(workdir, name, was)
                 invented = invented_tool_calls(output) if markup else []
                 if place is not None and not invented:
-                    workspaces.collect(place, workdir, writes, final_response=output,
+                    workspaces.collect(place, workdir, asked, final_response=output,
                                        write_renames=write_renames)
         except Exception as error:
             kind = failure_kind(error)
