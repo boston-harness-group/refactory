@@ -621,3 +621,59 @@ def test_sessions_that_do_not_all_fit_whole_list_fewer_tries_and_none_is_dropped
         assert (f"- its first {total - listed[number]} of {total} tries are not listed: see "
                 f"`{FOLDER}/run/{number}/session.json`" in text) is (listed[number] < total)
         assert f"- try {total}: the change it submitted: `t1` failed 0 (parent failed 0): shape 0.5 (0.25)" in text or not listed[number]
+
+
+def test_with_many_sessions_the_newest_keep_their_last_try_and_the_oldest_are_counted(tmp_path):
+    """Thirty sessions of three tries: they cannot all be in the summary even with no try
+    listed. The newest ones are, each with its last try; the oldest are counted and left
+    to their folders. None is shown stripped of every try to make room for an older one."""
+    edit = {"op": "set_knob", "name": "solve__system_prompt"}
+    rows = [{"id": "t1", "score": 0.0, "passed": False, "components": {"shape": 0.5},
+             "parent": {"recorded": True, "score": 0.0, "passed": False,
+                        "components": {"shape": 0.25}}}]
+    for number in range(1, 31):
+        _kept(tmp_path, number, {"submitted": [edit]}, [{"edits": [edit], "items": rows}] * 3)
+    entries = session_memory.session_entries(tmp_path, [], {"t1"})
+    text = session_memory.summary(entries, {"": "run"})
+    assert len(text) <= session_memory.SUMMARY_CHARS
+    shown = [int(number) for number in re.findall(r"^## Session (\d+) ", text, re.M)]
+    assert 5 < len(shown) < 30 and shown == list(range(30, 30 - len(shown), -1))
+    assert f"\n{30 - len(shown)} older session(s) are not summarised here" in text
+    assert text.count("- try 3: the change it submitted: `t1` failed 0 (parent failed 0): "
+                      "shape 0.5 (0.25)\n") == len(shown)
+    assert text.count("- its first 2 of 3 tries are not listed") == len(shown)
+    assert "3 of 3 tries are not listed" not in text
+
+
+def test_a_last_try_is_given_up_only_where_that_lets_every_session_in(tmp_path, monkeypatch):
+    """As the room shrinks: first fewer tries each, down to the last one; then the oldest
+    sessions give that one up too, while every session still fits; only then is a session
+    left out. The newest alone, too long with its last try, is shown without it, not cut."""
+    edit = {"op": "set_knob", "name": "solve__system_prompt"}
+    rows = [{"id": "t1", "score": 0.0, "passed": False, "components": {"shape": 0.5},
+             "parent": {"recorded": False}}]
+    for number in (1, 2, 3):
+        _kept(tmp_path, number, {"submitted": [edit]}, [{"edits": [edit], "items": rows}] * 2)
+    entries = session_memory.session_entries(tmp_path, [], {"t1"})
+    states = []
+    for limit in range(2600, 1200, -10):
+        monkeypatch.setattr(session_memory, "SUMMARY_CHARS", limit)
+        text = session_memory.summary(entries, {"": "run"})
+        assert len(text) <= limit
+        state = tuple(len(re.findall(r"^- try \d+:", block, re.M)) for block in
+                      re.findall(r"^## Session \d+ .*?(?=^## |\Z)", text, re.M | re.S))
+        if not states or states[-1] != state:
+            states.append(state)
+    # Newest first: the oldest gives a try up first, its last one too while all three
+    # are still there; once they cannot all be, each one shown keeps its last try.
+    assert states == [(2, 2, 2), (2, 2, 1), (2, 1, 1), (1, 1, 0), (1, 0, 0), (0, 0, 0),
+                      (1, 1), (1,), (0,)]
+    # One session whose one try does not fit: there without the try, whole.
+    big = [{"id": "t1", "score": 0.0, "passed": False,
+            "components": {"c" * 40 + str(n): 0.5 for n in range(40)}, "parent": {"recorded": False}}]
+    _kept(tmp_path / "one", 1, {"submitted": [edit]}, [{"edits": [edit], "items": big}])
+    monkeypatch.setattr(session_memory, "SUMMARY_CHARS", 2000)
+    text = session_memory.summary(session_memory.session_entries(tmp_path / "one", [], {"t1"}),
+                                  {"": "run"})
+    assert "- its first 1 of 1 tries are not listed" in text and "[cut here" not in text
+    assert "- it submitted: set_knob `solve__system_prompt`" in text

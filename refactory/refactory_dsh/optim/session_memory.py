@@ -386,9 +386,10 @@ def summary(entries: Sequence[Mapping[str, Any]], runs: Mapping[str, str],
     each earlier run's, within `SUMMARY_CHARS`. Every session is there while it can be:
     when they do not all fit whole, they list fewer of their tries (their last ones,
     saying how many are left out; the session listing the most gives one up first, the
-    oldest of those), down to none. Should they still not fit,
-    the oldest are counted and left to their folders; the newest is always there, cut
-    if it must be, and saying so. ``left_out`` names the earlier runs none of whose
+    oldest of those), down to none when that lets every session in. Should they not all
+    fit even so, each keeps its last try and the oldest sessions are counted and left to
+    their folders; the newest is always there, without its tries and then cut if it
+    must be, and saying so. ``left_out`` names the earlier runs none of whose
     sessions is carried, with why."""
     order = sorted(entries, key=lambda e: (list(runs).index(e["run"]), -e["session"]))
     text = HEAD.format(record=RECORD_BYTES, records=RECORDS_BYTES, folder=FOLDER,
@@ -407,15 +408,33 @@ def summary(entries: Sequence[Mapping[str, Any]], runs: Mapping[str, str],
                                                listed[index]))
 
     blocks = [block(index) for index in range(len(order))]
-    while len(text) + sum(map(len, blocks)) > room and any(listed):
-        # The session listing the most tries lists one fewer: the oldest of those.
-        index = max(range(len(order)), key=lambda at: (listed[at], at))
-        listed[index] -= 1
-        blocks[index] = block(index)
+
+    def shorten(least: int) -> bool:
+        """While they do not all fit, the session listing the most tries lists one fewer
+        (the oldest of those), none going below ``least``. Whether they fit."""
+        while len(text) + sum(map(len, blocks)) > room:
+            more = [at for at in range(len(order)) if listed[at] > least]
+            if not more:
+                return False
+            index = max(more, key=lambda at: (listed[at], at))
+            listed[index] -= 1
+            blocks[index] = block(index)
+        return True
+
+    if not shorten(1):
+        last = list(listed)
+        if not shorten(0):
+            # Not all of them even with no try listed: each keeps its last try, and the
+            # oldest sessions are the ones left to their folders below.
+            listed[:] = last
+            blocks = [block(index) for index in range(len(order))]
     said = 0
     for index, entry in enumerate(order):
         if not said and len(text) + len(blocks[index]) > room:
             place = _place(entry, runs)
+            listed[index] = 0
+            blocks[index] = block(index)
+        if not said and len(text) + len(blocks[index]) > room:
             cut = f"\n[cut here to keep this file short: the rest is in `{place}/`]\n"
             blocks[index] = blocks[index][:max(0, room - len(text) - len(cut))] + cut
         elif len(text) + len(blocks[index]) > room:

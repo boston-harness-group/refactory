@@ -1421,7 +1421,9 @@ and in `earlier.md`. Text a session or its edits wrote is shown escaped onto one
 and notes quoted, so it never reads as the run's own line. Every session stays in
 `earlier.md` while it can: when they do not all fit whole they list fewer of their tries
 (their last ones, saying how many are left out) before any session is left to its
-folder, and the newest is always there; a copied item record
+folder; when not all would fit even with no try listed, each keeps its last try and
+the oldest sessions are the ones counted and left to their folders. The newest is
+always there; a copied item record
 over 200,000 bytes, or past 2,000,000 in all, is named in `earlier/omitted.json`
 instead. This is the one place the workspace holds a val result: a score and opaque
 keys, never an item.
