@@ -7,7 +7,7 @@ from refactory_dsh.nn.graph import Graph, Node
 
 from ._common import TASK, _IN_PROPOSAL, _PROPOSAL_PARENT, _Refused, _edits
 from .state import _available, _consumed, _kind_of, _knob_values, _system_of, _task_knob
-from .visibility import _readable, _seen, _strip_unseen, _with_sections, _without_sections
+from .visibility import _readable, _seen, _strip_unseen, _with_sections
 from .build import _Steps, _renamed, _respec
 from .checks import _owned, _plain_step
 from .remove import _bypass, _replace_hint
@@ -19,8 +19,7 @@ def _rewire_seen(graph: Graph, state: Mapping[str, Any], edit: Mapping[str, Any]
     """A rewire's collect-step name, the collect step it made before (if any), what the
     step sees now and what it will see: what 'sees' names (default ``"task"``), or --
     when only 'text' is given -- what it sees now, so new instructions alone keep its
-    inputs. With neither, an input a prompt it keeps names stays with it
-    (`_prompt_inputs`)."""
+    inputs."""
     gather = f"{node.id}_inputs"
     helper = gather if gather in _owned(graph, node.id, state) else None
     there = set(_available(graph).get(helper or node.id, set()))
@@ -31,61 +30,7 @@ def _rewire_seen(graph: Graph, state: Mapping[str, Any], edit: Mapping[str, Any]
         seen = _seen(graph, state, there, _readable(graph, state, now), None)
     else:
         seen = _seen(graph, state, there, set(), edit.get("sees", [TASK]))
-        # A rewire that names nothing ('sees' left to its default) takes away no input
-        # the prompts it keeps are written around; one that names 'sees' is held to it.
-        used = set() if "sees" in edit else _prompt_inputs(
-            graph, node, state, edit, _readable(graph, state, now) & there)
-        if used - set(seen):
-            seen = sorted(set(seen) | used, key=lambda key: (key[0] != "fact", key[1]))
     return gather, helper, now, seen
-
-
-def _prompt_inputs(graph: Graph, node: Node, state: Mapping[str, Any],
-                   edit: Mapping[str, Any], given: set[tuple[str, str]]
-                   ) -> set[tuple[str, str]]:
-    """The inputs in ``given`` that the prompts a rewired agent keeps name: its system
-    prompt, and its task prompt unless the rewire gives it new 'text', each as the step
-    gets it, its knob slots filled with the knobs' values (`_filled`). A fact is named
-    by its slot -- one that is not an input's own section (a heading with the slot alone
-    under it, which goes with the input, `_without_sections`) -- and a file by its name
-    in the text. An input its maker declares to carry a knob a named one from that step
-    carries too (``knob_outputs``: one setting in two forms, a fact that says to read a
-    file) stays with it. A rewire that names no 'sees' gives the step these as before,
-    beside the task's inputs."""
-    from refactory_dsh.nn.validate import template_names
-
-    if node.kind != "agent":
-        return set()
-    values = _knob_values(state)
-    system = _filled(_system_of(node, state), values)
-    names, texts = set(template_names(system)), [system]
-    if edit.get("text") is None:
-        knob = _task_knob(node)
-        text = _filled(str(values.get(knob) if knob else node.prompt_template), values)
-        names |= set(template_names(_without_sections(text, set(template_names(text)))))
-        texts.append(text)
-    named = {(kind, name) for kind, name in given
-             if (name in names if kind == "fact" else any(name in text for text in texts))}
-    for maker in graph.nodes.values():
-        carried = {name: set(knobs) for name, knobs in (maker.knob_outputs or {}).items()}
-        held = set().union(*(carried.get(name, set()) for _kind, name in named), set())
-        named |= {(kind, name) for kind, name in given if carried.get(name, set()) & held}
-    return named
-
-
-def _filled(text: str, values: Mapping[str, Any]) -> str:
-    """``text`` with each ``{{knob}}`` slot filled with the knob's text value, slots
-    inside a value too."""
-    import re
-
-    for _ in range(8):
-        out = re.sub(r"\{\{\s*([\w.]+)\s*\}\}",
-                     lambda m: values[m.group(1)] if isinstance(values.get(m.group(1)), str)
-                     else m.group(0), text)
-        if out == text:
-            break
-        text = out
-    return text
 
 
 def _own_text_slots(graph: Graph, state: Mapping[str, Any], node: Node, text: str,
@@ -153,6 +98,20 @@ def _given_in_proposal(edit: Mapping[str, Any], node: Node, seen: Any) -> bool:
     return _readable(before, parent, was) != set(seen)
 
 
+def _sources(graph: Graph, state: Mapping[str, Any], now: set[tuple[str, str]],
+             keep: set[str]) -> str:
+    """The step that makes each fact a rewired step reads now and would not see, as a
+    refusal says it: " (`fact` is made by `step`; ...)", or "" when none is known."""
+    from refactory_dsh.nn.operators import made_by
+
+    makers = made_by(graph)
+    lost = sorted(name for kind, name in _readable(graph, state, now)
+                  if kind == "fact" and name not in keep and makers.get((kind, name)))
+    made = "; ".join(f"{{{{{name}}}}} is made by {', '.join(sorted(makers[('fact', name)]))}"
+                     for name in lost)
+    return f" ({made})" if made else ""
+
+
 def _pre_rewire(edit: dict, state: dict) -> str | None:
     graph = _edits()._graph(state)
     node = _plain_step(graph, edit.get("step"), "rewire")
@@ -172,6 +131,10 @@ def _pre_rewire(edit: dict, state: dict) -> str | None:
         if not isinstance(own, str) or not own.strip():
             raise _Refused("'text' is the step's new instructions: a non-empty string")
     gather, _helper, now, seen = _rewire_seen(graph, state, edit, node)
+    if own is None and "sees" not in edit:
+        reads = ", ".join(sorted(name for _k, name in _readable(graph, state, now)))
+        raise _Refused(f"a rewire names in 'sees' everything {node.id!r} should read; it "
+                       f"reads now: {reads or 'nothing'}")
     if own is None and set(seen) == _readable(graph, state, now) \
             and not _given_in_proposal(edit, node, seen):
         raise _Refused(f"{node.id!r} already sees exactly that "
@@ -196,7 +159,7 @@ def _pre_rewire(edit: dict, state: dict) -> str | None:
             # step of the rewire, when that would leave a slot unfilled.
             _strip_unseen(text, keep, proposal=True, step_id=node.id, inherited=True,
                           system=_system_of(node, state),
-                          fix="name its source in 'sees', or "
+                          fix=f"name its source in 'sees'{_sources(graph, state, now, keep)}, or "
                               f"{_own_text_hint(node, state, edit.get('sees', [TASK]))}")
     return None
 

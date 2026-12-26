@@ -742,7 +742,7 @@ DEFAULTS = [
     ("fuzz_draft_review", {"op": "parallelize", "steps": ["draft"], "copies": 1}),
     ("fuzz_fork_join", {"op": "serialize", "fork": "split"}),
     ("livemath_skill_graph", {"op": "branch", "fork": "step_fork"}),
-    ("fuzz_draft_review", {"op": "rewire", "step": "review"}),
+    ("fuzz_draft_review", {"op": "rewire", "step": "review", "sees": ["task"]}),
     ("fuzz_draft_review", {"op": "loop", "step": "draft"}),
     ("fuzz_draft_review", {"op": "route", "after": "review"}),
     ("fuzz_draft_review", {"op": "split", "step": "finalize"}),

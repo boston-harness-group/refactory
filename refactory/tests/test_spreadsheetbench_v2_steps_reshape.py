@@ -75,24 +75,6 @@ def test_a_made_step_runs_with_every_binding_of_the_step_it_replaces(shape):
         assert out.state["knobs"][name] == before["knobs"][name]
 
 
-def test_a_bare_rewire_keeps_the_files_the_kept_prompt_names():
-    """A rewire that names nothing keeps every input the step's own prompt names: the
-    hand-off file by its name, and the skill file with the skill fact its slot names (the
-    two outputs of one knob). One whose 'text' replaces that prompt is held to 'sees'."""
-    seed = steps_mode.Steps().state_dict()
-    assert "inspect_notes.md" in seed["knobs"]["plan__task"]["value"]
-    assert "SKILL.md" not in seed["knobs"]["plan__task"]["value"]
-    with pytest.raises(nn_edits.EditError) as same:
-        nn_edits.apply({"op": "rewire", "step": "plan"}, seed)
-    assert str(same.value) == (
-        "'plan' already sees exactly that (instruction, output_path, skill_section, "
-        "spreadsheet_path, SKILL.md, input.xlsx, inspect_notes.md), so rewiring would "
-        "change nothing")
-    told = nn_edits.apply({"op": "rewire", "step": "plan", "sees": ["task"], "text": "Plan it."},
-                          seed)["graph"]["nodes"]["plan"]
-    assert told["reads"] == ["input.xlsx"]
-
-
 @pytest.mark.parametrize("step", STEPS)
 def test_a_split_without_into_of_a_step_that_writes_files_is_refused(step):
     """The copy's files would reach no step: the refusal says to name the two pieces."""

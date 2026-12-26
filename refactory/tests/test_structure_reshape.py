@@ -216,46 +216,68 @@ def test_a_split_that_names_no_tools_keeps_the_sealed_step_s_own():
     assert isinstance(_attempt([SPLIT_AGENTS], mode=_steps()), Candidate)
 
 
-def test_a_rewire_that_names_nothing_keeps_what_the_step_s_prompt_names():
-    """The step's prompt names facts inside its sentences and a hand-off file, and its
-    skill fact goes with the skill file (one knob's two outputs). A rewire with neither
-    'sees' nor 'text' keeps all of them, so here it would change nothing and says so;
-    one that names 'sees' is held to what it names, as before."""
-    edit = {"op": "rewire", "step": "plan"}
-    (same,) = _attempt([edit], mode=_steps())
-    assert same == (
-        "E-precondition: 'plan' already sees exactly that (instruction, output_path, "
-        "skill_section, spreadsheet_path, SKILL.md, input.xlsx, inspect_notes.md), so "
-        "rewiring would change nothing")
-    (refused,) = _attempt([{**edit, "sees": ["inspect"]}], mode=_steps())
+def test_a_rewire_that_names_neither_sees_nor_text_is_refused():
+    """What a step should read is said, never guessed from its prompt: the refusal lists
+    what it reads now. On the steps pipeline and on a plain graph."""
+    from reshape_mode import Chain
+
+    for step, reads in (
+            ("verify", "SKILL.md, input.xlsx, inspect_notes.md, instruction, output.xlsx, "
+                       "output_path, plan.md, skill_section, spreadsheet_path"),
+            ("plan", "SKILL.md, input.xlsx, inspect_notes.md, instruction, output_path, "
+                     "skill_section, spreadsheet_path")):
+        assert _attempt([{"op": "rewire", "step": step}], mode=_steps()) == [
+            f"E-precondition: a rewire names in 'sees' everything {step!r} should read; it "
+            f"reads now: {reads}"]
+    assert _attempt([{"op": "rewire", "step": "draft"}], mode=Chain()) == [
+        "E-precondition: a rewire names in 'sees' everything 'draft' should read; it reads "
+        "now: note, question"]
+
+
+def test_a_rewire_that_leaves_an_input_out_says_so_and_a_refusal_names_the_source():
+    """Leaving out what the step reads now is a rewire's point, and the candidate's notes
+    say what it no longer reads. A slot of the kept prompt that would go unfilled is
+    refused with the step that makes it."""
+    out = _made({"op": "rewire", "step": "verify", "sees": ["task", "prepare", "inspect", "plan"]})
+    assert "output.xlsx" not in out.state["graph"]["nodes"]["verify"]["reads"]
+    assert any("took output.xlsx away from verify" in note for note in out.notes), out.notes
+    (refused,) = _attempt([{"op": "rewire", "step": "plan", "sees": ["task", "inspect"]}],
+                          mode=_steps())
+    assert refused.startswith(
+        "E-precondition: the prompt of step 'plan' names {{skill_section}}, which the step "
+        "will not receive (not in its reads or available facts); name its source in 'sees' "
+        "({{skill_section}} is made by prepare), or ")
+    (refused,) = _attempt([{"op": "rewire", "step": "plan", "sees": ["inspect"]}], mode=_steps())
     assert refused.startswith(
         "E-precondition: the prompt of step 'plan' names {{instruction}}, {{output_path}}, "
         "{{skill_section}}, {{spreadsheet_path}}, which the step will not receive")
 
 
-@pytest.mark.parametrize("tone, nested, kept", [
-    ("Use note.txt.", None, True), ("{{how}}", "See note.txt.", True),
-    ("Be brief.", None, False), ("{{how}}", "Be brief.", False)])
-def test_a_bare_rewire_reads_the_prompt_with_its_knobs_filled_in(tone, nested, kept):
-    """On a plain graph: the file a knob's value names, a knob inside that value too, is
-    an input the kept prompt names; a knob that names no file keeps none. The note's own
-    section goes either way."""
-    from reshape_mode import Chain
+def test_the_pieces_of_an_unsealed_tool_step_keep_its_tools_unless_one_says_otherwise():
+    from structure_fuzz_graphs import ToolStep
 
-    state = nn_edits.apply({"op": "add_knob", "name": "tone",
-                            "spec": {"kind": "str", "default": tone}}, Chain().state_dict())
-    draft = state["graph"]["nodes"]["draft"]
-    draft["prompt_template"] = "Draft {{question}} {{tone}}\n\n## Note\n{{note}}\n"
-    draft["reads"], draft["knobs"] = ["note.txt"], [*draft.get("knobs", ()), "tone"]
-    if nested is not None:
-        state = nn_edits.apply({"op": "add_knob", "name": "how",
-                                "spec": {"kind": "str", "default": nested}}, state)
-        state["graph"]["nodes"]["draft"]["knobs"].append("how")
-    nodes = nn_edits.apply({"op": "rewire", "step": "draft"}, state)["graph"]["nodes"]
-    assert "{{note}}" not in nodes["draft"]["prompt_template"]
-    assert ("draft_inputs" in nodes) == kept
-    if kept:
-        assert nodes["draft_inputs"]["reads"] == ["note.txt"]
+    seed = ToolStep().state_dict()["graph"]["nodes"]["gather"]
+    assert (seed.get("tool_policy"), seed["workspace"]["kind"]) == (None, "scratch")
+    pieces = [{"kind": "agent", "id": "g1", "text": "Look: {{brief}}"},
+              {"kind": "agent", "id": "g2", "text": "Write found.txt."}]
+    out = _attempt([{"op": "split", "step": "gather", "into": pieces}], mode=ToolStep(),
+                   sealed=False)
+    assert isinstance(out, Candidate), out
+    nodes = out.state["graph"]["nodes"]
+    for piece in ("g1", "g2"):
+        assert (nodes[piece].get("tool_policy"), nodes[piece].get("tools") or [],
+                nodes[piece]["workspace"]) == (None, [], seed["workspace"])
+    out = _attempt([{"op": "split", "step": "gather", "into": [
+        {**pieces[0], "tools": ["bash"]}, pieces[1]]}], mode=ToolStep())
+    assert isinstance(out, Candidate), out
+    nodes = out.state["graph"]["nodes"]
+    assert nodes["g1"]["tools"] == ["bash"] and not nodes["g2"].get("tools")
+    # A step with a tool list of its own: the piece that names tools has those.
+    state = ToolStep().state_dict()
+    state["graph"]["nodes"]["gather"]["tools"] = ["web_search"]
+    nodes = nn_edits.apply({"op": "split", "step": "gather", "into": [
+        {**pieces[0], "tools": ["bash"]}, pieces[1]]}, state)["graph"]["nodes"]
+    assert (nodes["g1"]["tools"], nodes["g2"]["tools"]) == (["bash"], ["web_search"])
 
 
 # ── what a proposer is shown ───────────────────────────────────────────────────
@@ -858,9 +880,10 @@ def test_every_edit_a_request_writes_out_is_taken_by_the_step(tmp_path, reshape)
 
 @pytest.mark.parametrize("reshape", [True, False])
 def test_a_rewire_that_only_hands_on_what_the_addition_makes_is_part_of_it(reshape):
-    """An insert and the rewire giving the step after it the new step's output are one
-    change, as a request's example writes it. A rewire that also takes an input away,
-    or adds one the proposal did not make, is a change of its own."""
+    """With the option, an insert and the rewire giving the step after it the new step's
+    output are one change, as a request's example writes it; a rewire that also takes an
+    input away, or adds one the proposal did not make, is a change of its own. Without
+    it a rewire is a second change, as before the option."""
     from reshape_mode import Chain
 
     seed = Chain().state_dict()
@@ -873,13 +896,14 @@ def test_a_rewire_that_only_hands_on_what_the_addition_makes_is_part_of_it(resha
         return check_structure(out.own_edits(), seed, out.state, reshape=reshape)
 
     two = ["E-structure: a structure step allows exactly one logical change, got 2"]
-    assert reasons({"op": "rewire", "step": "draft", "sees": ["note", "question", "look"]}) == []
+    one = [] if reshape else two
+    assert reasons({"op": "rewire", "step": "draft", "sees": ["note", "question", "look"]}) == one
     assert reasons({"op": "rewire", "step": "draft", "sees": ["question", "look"],
                     "text": "Draft from {{question}} and {{look}}."}) == two
     # On the steps pipeline, where a step reads files a rewire can take away.
     look = {"op": "insert", "after": "inspect", "kind": "agent", "text": "Look.", "id": "look"}
     facts = ["instruction", "output_path", "skill_section", "spreadsheet_path"]
-    for sees, expected in ((["SKILL.md", "input.xlsx", "inspect_notes.md", "look"], []),
+    for sees, expected in ((["SKILL.md", "input.xlsx", "inspect_notes.md", "look"], one),
                            (["inspect_notes.md", "look"], two)):
         out = _made_all([look, {"op": "rewire", "step": "plan", "sees": [*facts, *sees]}])
         assert check_structure(out.own_edits(), _steps().state_dict(), out.state,

@@ -227,6 +227,14 @@ def _inherited(sources: Sequence[Node], state: Mapping[str, Any]) -> dict[str, A
     retries = [n.retry for n in agents if n.retry]
     if retries:
         out["retry"] = dict(max(retries, key=lambda r: int(r.get("times") or 0)))
+    loose = next((n for n in agents if _uses_tools(n) and not _sealed(n) and n.workspace), None)
+    if loose is not None:
+        # Tools it used in a workspace of its own stay with the step made from it, there.
+        # (In the run directory they go with it, as a new step never works there.)
+        out["tool_policy"] = loose.tool_policy
+        if loose.tools:
+            out["tools"] = list(loose.tools)
+        out["workspace"] = loose.workspace
     if first.resource_role and all(n.resource_role == first.resource_role for n in agents):
         out["resource_role"] = first.resource_role
     if bound:
@@ -382,7 +390,8 @@ def _step_nodes(graph: Graph, state: Mapping[str, Any], spec: dict, node_id: str
                 node["reads"] = files
         # How the steps it replaces ran; a route or tools the edit names are its own.
         for key, value in had.items():
-            if key != "system" and not (key == "route" and spec.get("route")):
+            if key != "system" and not (key == "route" and spec.get("route")) and not (
+                    key in ("tool_policy", "tools", "workspace") and "tools" in spec):
                 node[key] = value
         if (tools or (like is not None and _uses_tools(like))) and spec.get("sees") is None \
                 and not spec.get("reads"):

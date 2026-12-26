@@ -1475,10 +1475,12 @@ edit's `text` (a merge without one keeps the two prompts), in a knob of its own:
 knob of a step that is gone is read on. Two merged steps that ran differently keep the
 looser limit (the longer timeout, the retry with more tries, the larger of two bound
 numbers); steps with different roles or routes are not merged. A `rewire` that names
-neither `sees` nor `text` gives the step the task's inputs and keeps every input its
-prompts name, a fact by its slot and a file by its name, read from the prompts with
-their knobs' values filled in; an input its maker declares to carry the same knob as a
-named one (`knob_outputs`) stays with it. A `split` without `into` of a
+neither `sees` nor `text` is refused, listing what the step reads now: what it should
+read is named in `sees`, never guessed from its prompt. One whose `sees` leaves out
+something the step reads is taken, and the candidate's notes say what it no longer
+reads; a slot of its kept prompt that would go unfilled is refused with the step that
+makes it. An agent that used tools unsealed in a workspace of its own hands them to
+the steps made from it, unless a piece names its own `tools`. A `split` without `into` of a
 step that writes its files with tools is refused (the copy's files would reach no
 step): name the two pieces, and a file the first writes besides its reply is read by
 the second. A route of its own that a replaced step had stays with the steps made from
@@ -1486,8 +1488,8 @@ it.
 
 A `rewire` that only hands an existing step what the steps the same proposal adds
 make, taking nothing away, goes with that addition as an edge to a new step does: the
-two are one change, with the option or without. In a structure step an edit a refusal
-names in the refused one's place is held to the step's own check, so no request shows
+two are one change with the option; without it a `rewire` stays a change of its
+own. In a structure step an edit a refusal names in the refused one's place is held to the step's own check, so no request shows
 one the step would refuse, and a worked example is written only with operators the
 request lists.
 

@@ -370,7 +370,8 @@ def _without_wiring(edits: Sequence[Mapping[str, Any]], parent_state: Mapping[st
     one with no 'text', of a step of the parent, after which that step is given all it
     was and besides only what the added steps make. It goes with the addition, as an
     edge to a new step does (`edit_count`), so the two are one change -- the form a
-    request's own examples and the operators' hints write an addition in."""
+    request's own examples and the operators' hints write an addition in. With the
+    ``reshape`` option only: without it a rewire is a change the step does not take."""
     edits = list(edits)
     before, after = _nodes(parent_state), _nodes(applied_state)
     made = {str(name) for node_id, node in after.items()
@@ -465,7 +466,8 @@ def check_structure(
     by one `RESHAPE_OPS` operator is checked by `_check_reshape` in place of the
     addition's rules, and held to the same rule about the places kept.
     """
-    edits_list = _without_wiring(edits_list, parent_state, applied_state)
+    if reshape:
+        edits_list = _without_wiring(edits_list, parent_state, applied_state)
     tally = edit_count(list(edits_list), parent_state)
 
     # 1. logical == 1
