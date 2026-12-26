@@ -724,6 +724,10 @@ def _seed_with(tools: list[str]):
     return Candidate.from_state(state)
 
 
+_FORK = {"op": "parallelize", "after": "plan", "new": [
+    {"kind": "agent", "text": "One way.", "tools": ["bash"]},
+    {"kind": "agent", "text": "Another.", "tools": ["bash"]}]}
+
 #: Each operator that adds agent steps: the edit, the step they take their way of
 #: running from, and the steps it adds that run tools.
 _ADDING = {
@@ -746,6 +750,12 @@ _ADDING = {
         {"kind": "agent", "text": "First half.", "tools": ["bash"]},
         {"kind": "agent", "text": "Second half.", "tools": ["bash"]}]},
         "implement", ["implement_a", "implement_b"]),
+    # A branch beside two others: a copy of one, and one with its own text.
+    "branch copy": ([_FORK, {"op": "branch", "fork": "plan_fork"}],
+                    "plan", ["plan_branch1", "plan_branch2", "plan_fork_branch"]),
+    "branch own text": ([_FORK, {"op": "branch", "fork": "plan_fork", "kind": "agent",
+                                 "text": "A third way.", "tools": ["bash"]}],
+                        "plan", ["plan_branch1", "plan_branch2", "plan_fork_branch"]),
     "map": ({"op": "map", "after": "plan", "over": "plan.md", "text": "Check this line.",
              "tools": ["bash"], "max": 2, "combine": {"kind": "agent", "text": "Combine.", "tools": ["bash"]}},
             "plan", ["plan_map_1", "plan_map_2", "plan_map_combine"]),
@@ -763,7 +773,7 @@ def test_every_operators_added_agent_step_runs_as_its_source_does(operator, thei
     mode, seed_cand = _steps(), _seed_with(theirs)
     optimizer = Optimizer()
     optimizer.sealed_tools = (True, "")
-    out = optimizer.attempt(Proposal(edits=[edit]), seed_cand, mode.invariants(), True, (),
+    out = optimizer.attempt(Proposal(edits=edit if isinstance(edit, list) else [edit]), seed_cand, mode.invariants(), True, (),
                             protected=mode.edit_protected(), record=False)
     nodes = _nodes(out)
     seed = seed_cand.state["graph"]["nodes"]
@@ -779,6 +789,23 @@ def test_every_operators_added_agent_step_runs_as_its_source_does(operator, thei
         bound = [list(pair) for pair in new["field_bindings"]]
         assert [pair for pair in bound if pair[0].startswith("route.")] == _LIMITS, name
         assert {knob for _field, knob in _LIMITS} <= set(new["knobs"]), name
+
+
+def test_a_new_branch_runs_as_a_branch_beside_it_rather_than_the_step_before_the_fork():
+    import copy
+
+    mode, optimizer = _steps(), Optimizer()
+    optimizer.sealed_tools = (True, "")
+
+    def attempt(edits, parent):
+        return optimizer.attempt(Proposal(edits=edits), parent, mode.invariants(), True, (),
+                                 protected=mode.edit_protected(), record=False)
+
+    state = copy.deepcopy(attempt([_FORK], _seed_with(["Bash"])).state)
+    state["graph"]["nodes"]["plan_branch1"]["timeout_s"] = 77
+    out = attempt([{"op": "branch", "fork": "plan_fork", "kind": "agent",
+                    "text": "A third way.", "tools": ["bash"]}], Candidate.from_state(state))
+    assert _nodes(out)["plan_fork_branch"]["timeout_s"] == 77
 
 
 
@@ -860,8 +887,11 @@ def test_a_redo_that_leaves_its_earlier_file_is_delivered_and_said_to_be_unchang
         record = json.loads((item / items.PASS_RECORD).read_text())
         assert record.get("unchanged", []) == (
             [] if writes_again else [{"step": "work", "visit": 2, "files": same}])
-        visits = json.loads((item / items.STEP_VISITS).read_text())
-        assert visits == items.agent_visits(item)
+        listed = json.loads((item / "step_visits.json").read_text())
+        visits = items.agent_visits(item)
+        # The file holds every visit, less the replies the record's exchanges hold.
+        assert listed == [{k: v for k, v in visit.items() if k != "reply"} for visit in visits]
+        assert [e["response"] for e in record["exchanges"]] == [v["reply"] for v in visits]
         assert [(visit["step"], visit["visit"]) for visit in visits] == [
             ("solve", 1), ("work", 1), ("work", 2), ("polish", 1)]
         assert [visit["reply"].split(" found")[0] for visit in visits if visit["step"] == "work"] == [
@@ -924,10 +954,18 @@ def test_every_visit_is_listed_with_its_reply_and_tool_calls_from_the_platforms_
     assert items.unchanged_outputs(None) == [] and items.agent_visits(tmp_path / "none") == []
     # Finishing the pass leaves them beside the item's files; a pass with none, no file.
     items.mark_pass_complete(tmp_path)
-    assert json.loads((tmp_path / items.STEP_VISITS).read_text()) == items.agent_visits(tmp_path)
+    assert json.loads((tmp_path / "step_visits.json").read_text()) == [
+        {k: v for k, v in visit.items() if k != "reply"} for visit in items.agent_visits(tmp_path)]
     (tmp_path / "none").mkdir()
     items.mark_pass_complete(tmp_path / "none")
-    assert not (tmp_path / "none" / items.STEP_VISITS).exists()
+    assert not (tmp_path / "none" / "step_visits.json").exists()
+    # Its name is its own: a step snapshot's visit counter keeps the name it had.
+    assert (items.AGENT_VISITS, items.STEP_VISITS) == ("step_visits.json", "visits")
+    from refactory_dsh.optim import step_run
+
+    (tmp_path / "snapshot").mkdir()
+    (tmp_path / "snapshot" / "visits").write_text("2")
+    assert step_run._visits(tmp_path / "snapshot") == " (visit 2 of 2)"
 
     # What a package writes of them for an item that ran more than its own steps.
     from refactory_packages.spreadsheetbench_v2 import swe_ops

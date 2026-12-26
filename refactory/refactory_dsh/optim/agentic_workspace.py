@@ -453,6 +453,12 @@ reads and writes this folder only, and has no network.
 - `parent/<item>/record.json`: the parent's result on that item (score, the task's
   feedback, each step's exchange); `parent/<item>/files/`: what the item's steps read and
   wrote, the item's input among them.
+- `files/step_visits.json`, in each item's `files/`: every model step's visits in run
+  order, with the step, the visit's number, how it ended, and its tool calls where the
+  step keeps a log. Replies are in `record.json`.
+- `unchanged` in `record.json` and `unchanged_since` in `step_visits.json`: a visit
+  that left a file of the step's previous visit as it was, with the visit the file has
+  not changed since.
 - `facts.json`: what this run already tried: its candidates with their edits and train
   scores, and the proposals it refused, with why. Empty lists when nothing was tried yet.
 {earlier}- `tries/<n>/`: each try you ran: `summary.json`, and per item `record.json` and `files/`.

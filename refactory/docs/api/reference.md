@@ -1508,7 +1508,7 @@ The per-item half of a data node, from the command line.
 - **`items_of`** — The data node's items, loaded the one way both runtimes load them.
 - **`live_dir`** — The folder of *node_id*'s per-item aliases (``data_parallel._live_alias``).
 - **`make_item_record`** — Build a per-item record for one evaluated item.
-- **`mark_pass_complete`** — Finish a pass: keep every agent visit beside the item's files (`STEP_VISITS`), its
+- **`mark_pass_complete`** — Finish a pass: keep every agent visit beside the item's files (`AGENT_VISITS`), its
 - **`mark_refused`** — ``visit`` marked as a reloop its cap of ``cap`` refused (`refused_at_cap`): its
 - **`merge_pass_results`** — Merge declared produces from a pass directory back to the run.
 - **`missing_steps`** — The steps a pass went on without, each with why: ``cause`` (``output_limit``,

@@ -827,5 +827,6 @@ def test_the_items_files_name_every_visit_under_the_step_that_made_it(
     said = [(step, visit, f"(call {number})") for number, (step, visit) in enumerate(ran, 1)]
     conversation = json.loads((pass_dir / "conversation.json").read_text())
     assert [(m["step"], m["visit"], m["content"].split(" ", 2)[2]) for m in conversation] == said
-    visits = json.loads((pass_dir / items.STEP_VISITS).read_text())
-    assert [(v["step"], v["visit"], v["reply"].split(" ", 2)[2]) for v in visits] == said
+    visits = json.loads((pass_dir / "step_visits.json").read_text())
+    assert [(v["step"], v["visit"]) for v in visits] == ran
+    assert all("reply" not in v for v in visits)

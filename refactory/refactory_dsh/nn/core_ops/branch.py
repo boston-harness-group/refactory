@@ -60,9 +60,12 @@ def _expand_branch(edit: dict, state: dict) -> list[dict]:
             if graph.nodes[pred].kind == "agent":
                 br_anchor = graph.nodes[pred]
                 break
+    # It runs the way a branch beside it does, else the agent before the fork.
+    beside = next((graph.nodes[name] for name in [*fork.targets, *preds]
+                   if name in graph.nodes and graph.nodes[name].kind == "agent"), None)
     nodes = _step_nodes(graph, state, spec, node_id,
                         _seen(graph, state, there, view, spec.get("sees")),
-                        anchor=br_anchor)
+                        settings_from=beside, anchor=br_anchor)
     head, end = _chain(nodes)
     # Given at all, 'optional' is a setting the search can move: the branch's first step
     # binds it to a knob of its own (`Graph.optional_targets_of`), and what reads the

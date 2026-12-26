@@ -710,10 +710,6 @@ def _resolve_fact_renames(names: set[str], node: Node) -> set[str]:
     return {mapping.get(n, n) for n in names}
 
 
-#: ``{{name | filled}}``: a knob's text, pasted with its own slots filled
-#: (``nn.executor.render``).
-
-
 def filled_texts(template: str, knob_values: Mapping[str, Any]) -> dict[str, str]:
     """The knob texts the renderer fills on the way into ``template``, by knob: each
     text knob it names as ``{{name | filled}}``, and those such a text names in turn.

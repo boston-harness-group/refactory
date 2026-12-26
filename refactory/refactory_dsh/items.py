@@ -331,9 +331,10 @@ def detach_read_through(workdir: Path, name: str) -> None:
 
 
 #: Every agent visit of an item's pass, in run order, beside the item's files
-#: (`agent_visits`): what a reader of the pass folder is given of each step's replies
-#: and tool calls, whichever steps the pipeline has and however often each ran.
-STEP_VISITS = "step_visits.json"
+#: (`agent_visits`), less their replies, which the item's record holds (``exchanges``):
+#: what a reader of the pass folder is given of each step's visits and tool calls,
+#: whichever steps the pipeline has and however often each ran.
+AGENT_VISITS = "step_visits.json"
 
 
 def agent_visits(pass_dir: Path) -> list[dict[str, Any]]:
@@ -345,20 +346,11 @@ def agent_visits(pass_dir: Path) -> list[dict[str, Any]]:
     ``turn_limit_reached``. A visit that left a file of its previous visit as it was
     says so (``unchanged_since``: the file, and the visit it has not changed since).
     Steps an edit added and visits a later one replaced are there like any other."""
-    from refactory_dsh.agent_delivery import ROOT
+    from refactory_dsh.agent_delivery import finished_receipts
     from refactory_dsh.workspace import SEALED_SESSION, is_session_log, own_session_log
 
     pass_dir = Path(pass_dir)
-    receipts = []
-    for path in (pass_dir / ROOT).glob("*/receipt.json"):
-        try:
-            receipt = json.loads(path.read_text())
-        except (OSError, ValueError):
-            continue
-        if isinstance(receipt, dict) and receipt.get("node") and receipt.get("status") in (
-                "delivered", "failed", "superseded"):
-            receipts.append((str(receipt.get("started", "")), receipt, path.parent))
-    receipts.sort(key=lambda entry: entry[0])
+    receipts = finished_receipts(pass_dir)
 
     def text(path: Path) -> str | None:
         try:
@@ -368,10 +360,10 @@ def agent_visits(pass_dir: Path) -> list[dict[str, Any]]:
 
     # The log in the run directory is of each step's last dispatch; an earlier one's is
     # where its visit's files were kept (``kept_at``), or gone.
-    last = {str(receipt["node"]): folder for _started, receipt, folder in receipts}
+    last = {str(receipt["node"]): folder for receipt, folder in receipts}
     seen: dict[str, int] = {}
     visits: list[dict[str, Any]] = []
-    for _started, receipt, folder in receipts:
+    for receipt, folder in receipts:
         node = str(receipt["node"])
         # Attempts of one visit share its number: it goes up once the step delivered.
         number = seen.get(node, 0) + 1
@@ -418,7 +410,7 @@ def unchanged_outputs(pass_dir: Path | None) -> list[dict[str, Any]]:
 
 
 def mark_pass_complete(pass_dir: Path, record: dict[str, Any] | None = None) -> None:
-    """Finish a pass: keep every agent visit beside the item's files (`STEP_VISITS`), its
+    """Finish a pass: keep every agent visit beside the item's files (`AGENT_VISITS`), its
     item record (when there is one), then the ``.done`` marker.
 
     The record is written first, so a ``.done`` pass always has the score a
@@ -427,9 +419,12 @@ def mark_pass_complete(pass_dir: Path, record: dict[str, Any] | None = None) -> 
     try:
         visits = agent_visits(pass_dir)
         if visits:
-            (pass_dir / STEP_VISITS).write_text(json.dumps(visits, indent=2, default=str))
+            # Without the replies: the item's record holds each one (``exchanges``).
+            (pass_dir / AGENT_VISITS).write_text(json.dumps(
+                [{key: value for key, value in visit.items() if key != "reply"}
+                 for visit in visits], indent=2, default=str))
     except OSError as exc:  # the item's evidence, never its outcome
-        warnings.warn(f"could not write {STEP_VISITS}: {exc}", RuntimeWarning, stacklevel=2)
+        warnings.warn(f"could not write {AGENT_VISITS}: {exc}", RuntimeWarning, stacklevel=2)
     if record is not None:
         pending = pass_dir / f"{PASS_RECORD}.tmp"
         pending.write_text(json.dumps(record, indent=2, default=str))

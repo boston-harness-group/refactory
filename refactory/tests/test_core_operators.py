@@ -1369,6 +1369,15 @@ def test_a_file_named_inside_a_quote_is_the_quoted_steps_not_the_new_ones():
     import dataclasses
     named = dataclasses.replace(judge, prompt_template="Open emit.txt.\n\n" + judge.prompt_template)
     assert validate._file_references_in_text(named, {}, graph) == {"emit.txt"}
+    # The same for a prompt bound to a knob, read from the knob's text.
+    knobs = {name: (entry or {}).get("value") if isinstance(entry, dict) else entry
+             for name, entry in looped["knobs"].items()}
+    bound = judge.bound_knob("prompt_template")
+    assert bound and "emit.txt" in knobs[bound]
+    lone = dataclasses.replace(judge, prompt_template="Check.")
+    assert validate._file_references_in_text(lone, knobs, graph) == set()
+    assert validate._file_references_in_text(
+        lone, {**knobs, bound: "Open emit.txt.\n\n" + knobs[bound]}, graph) == {"emit.txt"}
 
 
 def test_the_quoted_steps_own_feedback_is_shown_only_when_there_is_some():

@@ -2588,7 +2588,7 @@ that declares no session log (one the search added) still leaves its tool calls 
 (`workspace.own_session_log`); a step on another backend has no such log. When the
 pass ends the platform writes `step_visits.json` there (`items.agent_visits`): every
 agent visit in run order, from its delivery receipt, with the step, the visit's number,
-how it ended, its reply, its tool calls where there is a log, and `unchanged_since` for
+how it ended, its tool calls where there is a log (its reply is in the item's record), and `unchanged_since` for
 a visit that left a file of its previous visit as it was (the item's record lists those
 visits under `unchanged`). A package that writes files of its own about the steps can
 build them from the same list: SpreadsheetBench V2's `conversation.json` and
@@ -2986,7 +2986,8 @@ on one backend (`workspace.sealed_backend`). A tool the neighbour's backend does
 have is refused, naming the tools that are allowed. Beside a step that runs no sealed
 tools a tool list is taken as written. A new tool step is given the item's input files
 by default, except one it already reads a file of the same name of (the pipeline's
-working copy). A code step takes no timeout from its neighbour.
+working copy). A code step takes no timeout from its neighbour. A new branch of a
+fork runs the way a branch beside it does, else the agent before the fork.
 
 **Wiring.** Facts reach a model step as `{{slots}}` in its own prompt knob, files through
 a `collect` step in front of it (so a missing or binary file is said, not a crash); a

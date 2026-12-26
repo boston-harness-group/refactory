@@ -128,15 +128,7 @@ def _delivered_before(workdir: Path, node: str) -> bool:
     """Whether ``node`` was delivered in ``workdir`` before: a finished receipt of its
     own (not the one this visit opened), as :func:`_set_aside_stale_outputs` tells a
     step's own output from another step's."""
-    for path in (workdir / ROOT).glob('*/receipt.json'):
-        try:
-            receipt = json.loads(path.read_text())
-            if receipt.get('node') == node and receipt.get('status') in (
-                    'delivered', 'failed', 'superseded'):
-                return True
-        except (OSError, ValueError, AttributeError):
-            continue
-    return False
+    return bool(finished_receipts(workdir, node))
 
 
 #: Said once to a sealed step a gate sent back, naming the files of its previous visit
@@ -145,16 +137,18 @@ EARLIER_FILES = ('Of what you made on your previous visit, only these files are 
                  'working directory again: {names}. Nothing else from that visit is there.')
 
 
-def _finished(workdir: Path, node: str) -> list[tuple[dict[str, Any], Path]]:
-    """``node``'s finished receipts in ``workdir`` with their folders, oldest first."""
+def finished_receipts(workdir: Path, node: str | None = None
+                      ) -> list[tuple[dict[str, Any], Path]]:
+    """The finished receipts in ``workdir`` with their folders, oldest first: ``node``'s,
+    or every node's."""
     found = []
     for path in (Path(workdir) / ROOT).glob('*/receipt.json'):
         try:
             receipt = json.loads(path.read_text())
         except (OSError, ValueError):
             continue
-        if isinstance(receipt, dict) and receipt.get('node') == node and receipt.get(
-                'status') in ('delivered', 'failed', 'superseded'):
+        if isinstance(receipt, dict) and receipt.get('node') and receipt.get('status') in (
+                'delivered', 'failed', 'superseded') and node in (None, receipt['node']):
             found.append((receipt, path.parent))
     return sorted(found, key=lambda pair: str(pair[0].get('started', '')))
 
@@ -171,7 +165,7 @@ def earlier_file(workdir: Path, node: str, name: str) -> Path | None:
         return None
     if here.is_file() and not here.is_symlink():
         return here
-    for _receipt, folder in reversed(_finished(workdir, node)):
+    for _receipt, folder in reversed(finished_receipts(workdir, node)):
         kept = [p for p in (folder / 'previous').glob(f'*/{name}')
                 if p.is_file() and not p.is_symlink()
                 and p.relative_to(folder / 'previous').parts[0].isdigit()]
@@ -203,7 +197,7 @@ def _restored(workdir: Path, node: str, names: Sequence[str]) -> dict[str, dict[
     """What each file of ``names`` that ``node`` is given again holds now, and the visit
     it has held it since: the visit before this one, or the one the last receipt says it
     was already unchanged since."""
-    delivered = [receipt for receipt, _folder in _finished(workdir, node)
+    delivered = [receipt for receipt, _folder in finished_receipts(workdir, node)
                  if receipt.get('status') == 'delivered']
     last = delivered[-1] if delivered else {}
     held: dict[str, dict[str, Any]] = {}
@@ -884,7 +878,7 @@ def begin(workdir: Path, node: str, prompt: str, writes: list[str], *, reuse: bo
             kept_at = _keep_earlier_visit(workdir, node, writes, set_aside)
             if kept_at:
                 # Said on the receipt of the visit they are of, for `items.agent_visits`.
-                last, folder = _finished(workdir, node)[-1]
+                last, folder = finished_receipts(workdir, node)[-1]
                 (folder / 'receipt.json').write_text(
                     json.dumps({**last, 'kept_at': kept_at}, indent=2) + '\n')
         except (OSError, IndexError):  # the item's evidence, never its outcome
