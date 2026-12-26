@@ -2499,13 +2499,13 @@ the step that declares the fact (a slot the parent's prompt already had, and any
 any other run, stays a run warning; a slot inside an `{% if %}` that is not met is not
 unfilled; of an added step, only a slot the proposal named itself, in a text it wrote
 or a `sees` (in any form: a name, a list, a step id, `"task"`), or whose fact a step it added makes, is held: an input the platform copied
-to the new step from the steps beside it is not); a code step the proposal added or changed that declares a fact and does not
+to the new step from the steps beside it is not); a code step the proposal added or changed that declares a fact or a file and does not
 return it fails (`snippet.checked_result`; any other code step, and any other run, leaves
-the fact unset); and a judge whose answer names none of its gate's verdicts, also when
+the fact unset and the file unwritten); and a judge whose answer names none of its gate's verdicts, also when
 asked again, fails a gate the proposal added (`items.strict_gate`; any other gate takes its
 declared way on). A held code step that fails while everything it reads was there is
 the trial's failure, also when it is the fallback of a step that crashed; when a crashed
-step made one of its inputs, the item has no answer, as for any step after a crashed one
+step made one of its inputs, or an input of a step that makes one, however far back, the item has no answer, as for any step after a crashed one
 (`items.no_answer`). An item a step stopped at its own declared
 `timeout_s` is a miss, not an error: it does not refuse the candidate (its train score
 counts it). An interrupted run, a harness timeout or
