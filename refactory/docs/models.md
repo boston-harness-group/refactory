@@ -53,6 +53,34 @@ A provider declared in the project's `refactory.workers.json` (`provider_config`
 
 A local OpenAI-compatible server works through the same route, and still needs *a* key — pi-ai's OpenAI protocol asks for one, so name a dummy variable and export any value (`apiKeyEnv: LOCAL_TEST_KEY`, then `LOCAL_TEST_KEY=dummy`), or set an `Authorization` header.
 
+### Claude on Google Cloud Vertex AI
+
+pi-ai's `google-vertex` route serves Claude as well as Gemini, through a compatibility patch (see [Upstream compatibility](upstream-compatibility.md)). It offers `claude-opus-5-5`, `claude-opus-5`, `claude-opus-4-8`, `claude-opus-4-7`, `claude-opus-4-6`, `claude-sonnet-5-5`, `claude-sonnet-5`, `claude-sonnet-4-6` and `claude-haiku-5-5`. It needs no key: it signs in with Google Application Default Credentials.
+
+1. Sign in once: `gcloud auth application-default login`, or use a service-account file.
+2. Put the project, the location and the credentials file in `$DSH_HOME/.env`:
+
+   ```bash
+   GOOGLE_CLOUD_PROJECT=your-project
+   GOOGLE_CLOUD_LOCATION=global
+   GOOGLE_APPLICATION_CREDENTIALS=/home/you/.config/gcloud/application_default_credentials.json
+   ```
+
+   Give the credentials file's absolute path. A workspace worker's `HOME` is its own folder, so gcloud's default location is not found there. The location can be `global`, a multi-region location (`us` or `eu`), or a region such as `us-east5`. A sign-in through DSH's provider login (Application Default Credentials, or a service-account file) stores the same three settings in its credential record, and works in place of `.env`.
+3. Declare the route in each profile's `llm-pi-ai` row (`headless`, `graph`, and the GUI's `refactory`):
+
+   ```yaml
+   - id: llm-pi-ai
+     name: '@deepseek-ai/dsh-llm-pi-ai'
+     config:
+       providers:
+         google-vertex: {}
+   ```
+
+4. Choose the model: `uv run refactory model set --provider google-vertex --model claude-opus-5-5`.
+
+Workers get these settings the way they get a key. A confined run's model worker and a sandboxed check's workers are given them, and when no credentials file is named, gcloud's default file under your home is named for them. A package's code and an agent's commands never see them. `refactory doctor` reports the route as `native-auth-unverified`, because no key reference is involved.
+
 ## Choose a model for a run
 
 Every run uses the stored model choice unless it says otherwise. Above it, unchanged: `--provider` and `--model` on the command line, then the project's `refactory.workers.json` and the environment, then `node_routes`, which override `role_routes`, which override the run's route. Refactory hands the result to every DSH process it starts — the CEO and each worker — as `--provider` and `--model`, and never consults a DSH profile's own default.

@@ -6,6 +6,7 @@ Each release lists what changed, and the behaviour changes a user would notice. 
 
 ### Added
 - **An agentic proposer for the outer loop (`--optimizer agentic`, off by default).** Each proposal is one agent session in a sealed workspace (its files only, no network) that holds the parent pipeline, its results on the train items and this run's history. The agent edits the pipeline with `refactory-graph-op`, tries the change on train items it names with `refactory-try`, and submits one change, which the loop validates and scores as any other. Budgets (`session_s`, `max_tries`, `try_items`) are set in a profile's `optimizer_options`. See `docs/outer-loop.md`, "The agentic proposer".
+- **Claude on Google Cloud Vertex AI.** DSH's `google-vertex` route now serves Claude (`claude-opus-5-5` and the other current Claude models), signed in with Google Application Default Credentials instead of a key: `uv run refactory model set --provider google-vertex --model claude-opus-5-5`. A compatibility patch backports the change from pi-ai, the model library DSH uses, until a release includes it. Confined and sandboxed model workers are given the route's Google project, location and credentials file the way they are given a key, and an agent's commands are not. See [Models](refactory/docs/models.md#claude-on-google-cloud-vertex-ai).
 
 ### Restored
 - **The `v1/` tree (remote-factory) is back on main**, byte for byte as it was before #856 removed it. Its release builds and pull requests work from main again. Refactory does not import it.
