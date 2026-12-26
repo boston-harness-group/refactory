@@ -333,6 +333,80 @@ def test_an_added_step_whose_input_a_crashed_step_made_is_not_at_fault(
     assert audit["verdict"] == "inconclusive", audit
 
 
+def _with_mids(monkeypatch: Any) -> None:
+    """The toy mode with two code steps of its own between ``solve`` and ``polish``:
+    ``mid1`` makes ``m1.txt`` from the answer and ``mid2`` makes ``m2.txt`` from that, each
+    writing nothing when its input is not there."""
+    from refactory_dsh import nn
+    from trial_audit_mode import Polished
+
+    build = Polished.build
+
+    def copy(source: str, target: str) -> str:
+        return ("def main(inp):\n"
+                f"    text = inp['files'].get({source!r})\n"
+                f"    return {{'files': {{{target!r}: text}}}} if text else {{}}\n")
+
+    def with_mids(self: Any) -> nn.Graph:
+        graph = build(self)
+        graph.add(nn.Node("mid1", "op", call=snippet.RUN, reads=("answer.txt",),
+                          writes=("m1.txt",), code=copy("answer.txt", "m1.txt")))
+        graph.add(nn.Node("mid2", "op", call=snippet.RUN, reads=("m1.txt",),
+                          writes=("m2.txt",), code=copy("m1.txt", "m2.txt")))
+        graph.edges = [edge for edge in graph.edges if (edge.source, edge.target) != ("solve", "polish")]
+        graph.connect("solve", "mid1")
+        graph.connect("mid1", "mid2")
+        graph.connect("mid2", "polish")
+        return graph
+
+    monkeypatch.setattr(Polished, "build", with_mids)
+
+
+@pytest.mark.parametrize("runtime", RUNTIMES)
+def test_an_added_step_is_not_at_fault_for_a_crash_further_back(tmp_path, monkeypatch, runtime):
+    """[walker] / [spine] ``solve`` crashes on the trial item; two of the mode's own steps
+    later, the added code step's input is not there and its code fails over it. What it
+    reads goes back to ``solve`` through the steps between, so the item has no answer and
+    the candidate is kept."""
+    _with_mids(monkeypatch)
+    reader = {"edit": {"op": "insert", "after": "mid2", "kind": "code", "id": "reader",
+                       "sees": ["m2.txt"], "to": "polish",
+                       "text": "def main(inp):\n    return {'facts': {'reader': 'saw ' + "
+                               "inp['files']['m2.txt']}}\n"},
+              "rationale": "read what mid2 made"}
+    loop = _trial(tmp_path, monkeypatch, runtime, CrashingOnTrial([[reader]], []),
+                  answers=_TRIAL_CRASH, train=("t1",))
+    _kept_first_time(loop)
+
+
+def _reporter(body: str) -> dict[str, Any]:
+    return {"edit": {"op": "insert", "after": "solve", "kind": "code", "id": "reporter",
+                     "writes": ["report.md"], "to": "polish", "text": f"def main(inp):\n{body}"},
+            "rationale": "write a report"}
+
+
+@pytest.mark.parametrize("runtime", RUNTIMES)
+def test_a_declared_file_not_written_fails_the_trial_and_is_repaired(
+        tmp_path, monkeypatch, runtime):
+    """[walker] / [spine] The added code step declares a file and returns none: the trial
+    fails at that step, in the same words on both runtimes. Sent back once; the repaired
+    step writes the file and is kept."""
+    model = RepairingModel([[_reporter("    return {}\n")]],
+                           [_reporter("    return {'files': {'report.md': 'fine'}}\n")["edit"]])
+    loop = _trial(tmp_path, monkeypatch, runtime, model)
+    _sent_back_once_and_kept(
+        loop, model, "ExecutionError at node reporter (item t1): code op 'reporter' declares "
+                     "the file(s) ['report.md'] and did not return them; returned files: []")
+
+
+def test_only_a_held_code_step_is_refused_a_declared_file_it_does_not_return():
+    assert snippet.checked_result("quiet", {}, ["report.md"], []) == ({}, {})
+    assert snippet.checked_result("sealed", {}, ["report.md"], [], every_fact=True,
+                                  written=["report.md"]) == ({}, {})
+    with pytest.raises(ExecutionError, match="declares the file"):
+        snippet.checked_result("held", {}, ["report.md"], [], every_fact=True)
+
+
 # ── 2. unfilled slots ─────────────────────────────────────────────────────
 
 

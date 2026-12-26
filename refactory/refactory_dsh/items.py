@@ -1033,8 +1033,9 @@ def watching_steps(run_dir: Path, steps: Iterable[str]) -> Iterator[None]:
 #: `optim.feedback.trial_holds`), on both runtimes: ``slots`` (by agent step, the prompt
 #: slots the proposal put there: one left unfilled fails the item at that step,
 #: `unfilled_slots_refusal`), ``fillers`` (the step that declares each fact), ``code``
-#: (the code steps it added or changed: a declared fact one does not return fails it,
-#: `strict_code`), ``needs`` (what each of those code steps reads: one that fails with
+#: (the code steps it added or changed: a declared fact or file one does not return fails it,
+#: `strict_code`), ``needs`` (what each of those code steps reads, followed back through
+#: the steps that make it: one that fails with
 #: its inputs there is the trial's failure, `no_answer`) and ``gates`` (the gates it added: a judge that names no verdict fails
 #: one, `strict_gate`). A file, since the spine's steps run in processes of their own.
 #: Any other run has none: an unfilled slot stays a warning, a fact not returned is left
@@ -1326,10 +1327,11 @@ def no_answer(pass_dir: Path, error_text: str,
         # The step that failed is a code step the trial's proposal added or changed. When
         # everything it reads was there (a fallback's inputs are, when the step it answers
         # for crashed), the failure is its own and the trial's. When a missing step made
-        # one of its inputs, the item goes as it does for any later step, below.
+        # one of its inputs, or an input of a step that makes one (`needs` follows them
+        # back), the step could not do its work: the item has no answer.
         needs = set((held.get("needs") or {}).get(failed.group(1)) or ())
-        if not needs & {name for step in missing for name in outputs_of(step) if name}:
-            return {}
+        gone = {name for step in missing for name in outputs_of(step) if name}
+        return missing if needs & gone else {}
     names = {name for step in missing for name in outputs_of(step) if name}
     if any(_names(error_text, name) for name in names):
         return missing

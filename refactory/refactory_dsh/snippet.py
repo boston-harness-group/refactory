@@ -1183,13 +1183,15 @@ def _label(found: dict[str, Any], label: Any, node_id: str) -> str:
 
 
 def checked_result(node_id: str, result: Any, writes: Any, facts: Any, *,
-                   every_fact: bool = False) -> tuple[dict[str, Any], dict[str, str]]:
+                   every_fact: bool = False,
+                   written: Any = ()) -> tuple[dict[str, Any], dict[str, str]]:
     """A code op's ``main(inp)`` result as ``(facts, files)``, refused as its runtime
     refuses it: not ``{'facts': {...}, 'files': {...}}``, a file that is not text or not
     declared in ``writes``, a fact not declared in ``facts``; and with ``every_fact`` (a
     structure step's trial, for a code step its proposal added or changed,
     `items.strict_code`) a declared fact it does not return (a step after it would be
-    filled with nothing). Shared by the code op (`run`, on the walker and under the
+    filled with nothing) and a declared file it does not return (``written``: the
+    declared files it made another way, a sealed script's own). Shared by the code op (`run`, on the walker and under the
     spine's runner) and the attempt path's dry run (`optim.checks`)."""
     from refactory_dsh.nn import ExecutionError
 
@@ -1218,6 +1220,10 @@ def checked_result(node_id: str, result: Any, writes: Any, facts: Any, *,
     if absent:
         raise ExecutionError(f"code op {node_id!r} declares the fact(s) {absent} and did not "
                              f"return them; returned facts: {sorted(made)}")
+    unwritten = sorted(declared_writes - set(files) - set(written or ())) if every_fact else []
+    if unwritten:
+        raise ExecutionError(f"code op {node_id!r} declares the file(s) {unwritten} and did not "
+                             f"return them; returned files: {sorted(files)}")
     return dict(made), dict(files)
 
 
@@ -1266,7 +1272,7 @@ def run(ctx: Any) -> dict[str, Any]:
     """The code op: run the node's code on its declared inputs; write the files it
     returns (each a declared write) and return the facts it returns (each declared; on
     a structure step's trial a step its proposal added or changed returns every declared
-    one, `items.strict_code`)."""
+    one, and every declared file, `items.strict_code`)."""
     found = _spec(ctx)
     result = _renamed_result(_execute_code(ctx, found), found.get("renames") or {})
     sealed_files = set()
@@ -1276,7 +1282,9 @@ def run(ctx: Any) -> dict[str, Any]:
 
     facts, files = checked_result(ctx.node_id, result, ctx._declared,  # noqa: SLF001
                                   ctx._declared_facts,  # noqa: SLF001
-                                  every_fact=strict_code(getattr(ctx, "workdir", None), ctx.node_id))
+                                  every_fact=strict_code(getattr(ctx, "workdir", None), ctx.node_id),
+                                  # A sealed script writes its files itself (held below).
+                                  written=ctx._declared if found.get("sealed_script") else ())  # noqa: SLF001
     for name, text in files.items():
         ctx.write_text(name, text)
     for name in sealed_files:

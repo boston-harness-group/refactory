@@ -965,7 +965,7 @@ Code nodes: an op or a gate whose Python an optimizer writes, run sandboxed.
 | function | `available` | `() -> 'tuple[bool, str]'` |
 | function | `check_claim` | `(code: 'str', inp: 'Any', *, timeout_s: 'float' = 10, hide: 'tuple[str, ...]' = ()) -> 'str'` |
 | function | `check_claim_sealed` | `(code: 'str', inp: 'Any', *, workdir: 'Path', node_id: 'str' = 'check', reads: 'Sequence[str]' = (), timeout_s: 'float' = 300) -> 'str'` |
-| function | `checked_result` | `(node_id: 'str', result: 'Any', writes: 'Any', facts: 'Any', *, every_fact: 'bool' = False) -> 'tuple[dict[str, Any], dict[str, str]]'` |
+| function | `checked_result` | `(node_id: 'str', result: 'Any', writes: 'Any', facts: 'Any', *, every_fact: 'bool' = False, written: 'Any' = ()) -> 'tuple[dict[str, Any], dict[str, str]]'` |
 | function | `checked_verdict` | `(node_id: 'str', result: 'Any', found: 'dict[str, Any]') -> 'tuple[str, str]'` |
 | function | `execute` | `(code: 'str', inp: 'Any', *, timeout_s: 'float' = 10, hide: 'tuple[str, ...]' = ()) -> 'Any'` |
 | function | `gate` | `(ctx: 'Any') -> 'Any'` |

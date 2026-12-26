@@ -687,7 +687,8 @@ def trial_holds(parent_state: Mapping[str, Any] | None,
     named itself (``edits``: in a text it wrote, or a 'sees') or whose fact a step it added
     makes -- not an input the platform copied to the new step from a step of the parent;
     ``fillers``: the step that declares each fact of the child; ``code``: the code steps
-    it added or changed (their declaration or their code), and ``needs``: what each reads; ``gates``: the gates it added.
+    it added or changed (their declaration or their code), and ``needs``: what each reads, and what
+    the steps that make that read, back to the start; ``gates``: the gates it added.
     Nothing for a state whose graph does not parse."""
     from refactory_dsh import snippet
     from refactory_dsh.nn.graph import Graph
@@ -730,12 +731,31 @@ def trial_holds(parent_state: Mapping[str, Any] | None,
             fillers.setdefault(fact, node.id)
     from refactory_dsh.nn.validate import consumed
 
+    def reads(node: Any) -> set[str]:
+        try:
+            return {name for _kind, name in consumed(node, new)}
+        except Exception:  # noqa: BLE001 - a node that cannot be read is the validator's to say
+            return set()
+
+    makers: dict[str, list[Any]] = {}
+    for node in after.nodes.values():
+        for name in (*node.writes, *node.produces):
+            makers.setdefault(name, []).append(node)
     needs: dict[str, list[str]] = {}
     for step in changed:
-        try:
-            needs[step] = sorted({name for _kind, name in consumed(after.nodes[step], new)})
-        except Exception:  # noqa: BLE001 - a node that cannot be read is the validator's to say
-            needs[step] = []
+        # What it reads, and what the steps that make that read, and so on back: a step
+        # that crashed anywhere before its inputs leaves it without them.
+        found, queue, asked = set(), list(reads(after.nodes[step])), {step}
+        while queue:
+            name = queue.pop()
+            if name in found:
+                continue
+            found.add(name)
+            for maker in makers.get(name, ()):
+                if maker.id not in asked:
+                    asked.add(maker.id)
+                    queue.extend(reads(maker))
+        needs[step] = sorted(found)
     return {"slots": put, "fillers": fillers, "code": sorted(changed), "needs": needs,
             "gates": added_gates(parent_state, child_state)}
 
