@@ -120,9 +120,7 @@ the workspace; work only there.
 5. Check that each step you add does what it claims: on every item of your tries, read
    what it wrote and check its claims against the files themselves, and check that the
    step after it uses it. A step whose output is false, or that nothing uses, is broken
-   even when the score holds: fix it or drop it. `bin/{run_step}` runs one code step you
-   added alone on training items, in seconds and without spending a try, and shows
-   what went into it and what it returned and wrote.
+   even when the score holds: fix it or drop it.{run_step}
 6. Keep what works. Drop what does not, and try something else.
 
 ## Budgets
@@ -160,6 +158,10 @@ the fixed change. If it cannot be fixed, submit nothing and say so in one line.
 """
 
 #: The most working time of a session's last turn, in seconds (never more than its own).
+#: Said of the step run where the parent's run kept the records it needs.
+RUN_STEP_OFFER = (" `bin/{run_step}` runs one code step you\n"
+                  "   added alone on training items, in seconds and without spending a try, and shows\n"
+                  "   what went into it and what it returned and wrote.")
 LAST_TURN_S = 300.0
 
 #: What a session that left edits applied and submitted nothing is asked, once.
@@ -453,7 +455,8 @@ class AgenticOptimizer(Optimizer):
         prompt = INSTRUCTIONS.format(
             task=str((ctx.strategy or {}).get("purpose") or DEFAULT_TASK), start=start,
             mode=ctx.mode_name, reference=REFERENCE, graph_op=GRAPH_OP, try_=TRY,
-            run_step=RUN_STEP, reset=RESET,
+            run_step=RUN_STEP_OFFER.format(run_step=RUN_STEP) if session.step_records() else "",
+            reset=RESET,
             submission=SUBMISSION, submit=SUBMIT, minutes=max(1, round(think_s / 60)),
             max_tries=max_tries, try_items=self.try_items)
         (folder / "prompt.md").write_text(prompt)

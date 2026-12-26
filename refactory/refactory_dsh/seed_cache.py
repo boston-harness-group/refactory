@@ -28,6 +28,10 @@ A cached result is used only when all of these hold:
   than the run's, so a cache from a gated run serves an ungated run's val and test
   but not its train part, which is measured for real and journaled as
   ``seed_cache_miss``.
+* under a proposer that runs added steps on what the parent's steps read and wrote
+  (``optimizer: agentic``, `optim.step_run`), the cached train run kept that record
+  (`items.STEP_SNAPSHOTS`). One that did not is measured for real, journaled as
+  ``seed_cache_miss`` and said once on stderr; val and test are still served.
 
 A mismatched context stops the run instead of quietly evaluating, so a cache
 that was meant to apply never silently doesn't. So does a run whose seed is not

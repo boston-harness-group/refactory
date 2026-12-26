@@ -304,6 +304,11 @@ class Session:
             return float("inf")
         return self.think_s - (time.monotonic() - self.started - self.waited)
 
+    def step_records(self) -> bool:
+        """Whether the parent's train run kept what its steps read and wrote on any item
+        (`step_run.kept_records`): without it no added step can be run alone."""
+        return any(step_run.kept_records(folder) for folder in self.folders.values())
+
     def _state(self) -> dict[str, Any]:
         return (self.candidate or self.parent).state
 
@@ -342,10 +347,25 @@ class Session:
   every edit is checked against. An edit there is the JSON object `bin/{GRAPH_OP}` takes
   as its operator and `--args`; where it says "above", see `pipeline/view.txt`.
 """ if self.reference else ""
+        # Offered only where the parent's run kept what its steps read and wrote.
+        step_runs = f"""- `step_runs/<n>/`: each run of one step alone (`bin/{RUN_STEP}`): `summary.json`, and
+  per item `<item>.json`: what went in and where it was taken from, and what the step
+  returned and wrote, or its error; and `<item>/`, the files a sealed step wrote.
+""" if self.step_records() else ""
+        run_step = f"""- `bin/{RUN_STEP} <step> [<item> ...]` runs one code step or code gate your edits added,
+  alone, on training items (at most {step_run.MAX_ITEMS}; with none named, the first
+  {step_run.MAX_ITEMS}): on the files and facts that reached the step's place in the
+  parent's run of each item, in the sandbox and under the rules of a real run. It
+  takes seconds, runs nothing else of the pipeline, scores nothing, and is not a try.
+  For each item it shows what went in, and what the step returned and wrote or the
+  error it raised, and writes `step_runs/<n>/`. A sealed step runs sealed, with the
+  files it reads laid beside it; a file it wrote is kept in `step_runs/<n>/<item>/`. Where what reached the step's place is
+  not known for an item, it says so and why, and does not run the step on it.
+""" if self.step_records() else ""
         return f"""# This workspace
 
 It holds one pipeline (`{self.mode_id}`, "the parent"), the parent's results on the
-training items, and five commands in `bin/`. Run them from this folder. Your shell
+training items, and its commands in `bin/`. Run them from this folder. Your shell
 reads and writes this folder only, and has no network.
 
 ## Files
@@ -361,10 +381,7 @@ reads and writes this folder only, and has no network.
 - `facts.json`: what this run already tried: its candidates with their edits and train
   scores, and the proposals it refused, with why. Empty lists when nothing was tried yet.
 - `tries/<n>/`: each try you ran: `summary.json`, and per item `record.json` and `files/`.
-- `step_runs/<n>/`: each run of one step alone (`bin/{RUN_STEP}`): `summary.json`, and
-  per item `<item>.json`: what went in and where it was taken from, and what the step
-  returned and wrote, or its error; and `<item>/`, the files a sealed step wrote.
-
+{step_runs}
 ## Commands
 
 - `bin/{GRAPH_OP} {self.mode_id} <operator> --args '<json>'` applies one edit to the pipeline:
@@ -380,16 +397,7 @@ reads and writes this folder only, and has no network.
   pipeline takes on those items; that time is not counted as your working time. It
   does not start when the session would end before it could finish. If your shell stops waiting first, the try still runs to its end:
   `tries/<n>/summary.json` appears when it is done.
-- `bin/{RUN_STEP} <step> [<item> ...]` runs one code step or code gate your edits added,
-  alone, on training items (at most {step_run.MAX_ITEMS}; with none named, the first
-  {step_run.MAX_ITEMS}): on the files and facts that reached the step's place in the
-  parent's run of each item, in the sandbox and under the rules of a real run. It
-  takes seconds, runs nothing else of the pipeline, scores nothing, and is not a try.
-  For each item it shows what went in, and what the step returned and wrote or the
-  error it raised, and writes `step_runs/<n>/`. A sealed step runs sealed, with the
-  files it reads laid beside it; a file it wrote is kept in `step_runs/<n>/<item>/`. Where what reached the step's place is
-  not known for an item, it says so and why, and does not run the step on it.
-- `bin/{RESET}` returns the pipeline to the parent (no edits applied).
+{run_step}- `bin/{RESET}` returns the pipeline to the parent (no edits applied).
 - `bin/{SUBMIT}` checks `{SUBMISSION}` as the run will check it when the session ends.
   A refused submission says why: fix it and run the command again.
 
@@ -654,6 +662,12 @@ propose nothing.
             self.budget_hits.append("wall")
             return BUDGET, "", (f"{RUN_STEP}: not started: this session's time is over; write "
                                 f"{SUBMISSION} with the change you propose\n")
+        if not self.step_records():
+            return USAGE, "", (
+                f"{RUN_STEP}: the parent's run kept no record of what its steps read and "
+                "wrote, on any item (it ran on the spine, or before this run kept them, or "
+                "its results came from another run), so no step can be run alone in this "
+                "session; a try runs the changed pipeline; nothing ran\n")
         step, items = argv[0], list(dict.fromkeys(argv[1:]))
         train = [str(item) for item in self.bench.train_ids()]
         outside = [item for item in items if item not in train]

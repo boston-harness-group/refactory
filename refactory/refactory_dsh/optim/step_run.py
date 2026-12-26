@@ -270,6 +270,16 @@ def way(parent_state: Mapping[str, Any], graph: Any, parent_ids: set[str], body:
                        f"{edge.condition!r} for this item")
 
 
+def kept_records(folder: Path) -> bool:
+    """Whether the parent's run kept what its steps read and wrote on the item in
+    ``folder`` (`items.STEP_SNAPSHOTS`): it does under a proposer that works in a
+    workspace, on the walker. A run on the spine, one made before they were kept, and
+    a train part reused from another run's results keep none."""
+    from refactory_dsh.items import STEP_SNAPSHOTS
+
+    return (Path(folder) / STEP_SNAPSHOTS).is_dir()
+
+
 def reached(graph: Any, parent_ids: set[str], body: set[str], step: str, folder: Path) -> bool:
     """Whether the parent's run of the item in ``folder`` got to ``step``'s place and
     kept what its steps did: the pass starts there, or a parent step right before it
@@ -376,9 +386,11 @@ def inputs_at(graph: Any, parent_ids: set[str], body: set[str], step: str, folde
         went, why = way(parent_state, graph, parent_ids, body, step, folder, set(bad))
         if went:
             return {"not_this_way" if went == "no" else "unknown": [why]}
+    if not kept_records(folder):
+        return {"unknown": ["the parent's run kept no record of what its steps read and "
+                            "wrote on this item"]}
     if not reached(graph, parent_ids, body, step, folder):
-        return {"unknown": ["the parent's run of this item did not get to this place, or "
-                            "kept no record of what its steps read and wrote"]}
+        return {"unknown": ["the parent's run of this item did not get to this place"]}
     inp: dict[str, dict[str, Any]] = {"files": {}, "facts": {}}
     paths: dict[str, Path] = {}
     sources: dict[str, str] = {}

@@ -65,18 +65,94 @@ class PolishedModel(AgentModel):
         return super().complete(prompt, system=system, **kwargs)
 
 
-def _loop(tmp_path: Path, script: Script) -> tuple[Loop, PolishedModel]:
+#: The run every test here makes.
+CONFIG: dict[str, Any] = {"epochs": 1, "batch_size": 1, "seed": 3, "holdout": 0.0,
+                          "max_evaluations": 20, "strategy": "default",
+                          "integrity_judge": "off"}
+
+
+def _loop(tmp_path: Path, script: Script, **config: Any) -> tuple[Loop, PolishedModel]:
     _sealable()
     model = PolishedModel(script)
     with _patch_mode(Polished):
         loop = strategies.create(
             "default", MODE,
-            LoopConfig(epochs=1, batch_size=1, optimizer="agentic", seed=3,
-                       runs_root=tmp_path / "run", holdout=0.0, max_evaluations=20,
-                       strategy="default", integrity_judge="off"),
+            LoopConfig(**{**CONFIG, "optimizer": "agentic", "runs_root": tmp_path / "run",
+                          **config}),
             project=Path("."), model=model)
         loop.run()
     return loop, model
+
+
+def test_a_start_from_another_runs_results_measures_train_so_the_step_run_can_answer(
+        tmp_path, capsys):
+    """A run started from ``--seed-results`` of a run that kept no step records: the
+    train part is not reused but measured here, journaled as a miss with the reason
+    and said once in the run's output, so the session's step run has the parent's
+    records and answers."""
+    from refactory_dsh import seed_cache
+    from refactory_dsh.outerloop import Run
+
+    with _patch_mode(Polished):
+        source = Loop(MODE, LoopConfig(**{**CONFIG, "optimizer": "random",
+                                          "runs_root": tmp_path / "source"}),
+                      project=Path("."), model=PolishedModel(lambda shell: ""))
+        source.init()
+        Run(_loop=source).evaluate(source.population[0], seed=3)
+        cache = seed_cache.export(tmp_path / "source", project=Path("."))
+    assert not list((tmp_path / "source").glob(f"runs/*/passes/data/*/{STEP_SNAPSHOTS}"))
+    cache["parts"]["train"]["result"]["score"] = 0.125  # a cached score would show
+    path = tmp_path / "seed-results.json"
+    path.write_text(json.dumps(cache))
+    seen: dict[str, Any] = {}
+
+    def checks(shell: Shell) -> str:
+        seen["readme"] = (shell.cwd / "README.md").read_text()
+        assert shell.run(GRAPH_OP, MODE, "insert", "--args", json.dumps(ADD_CHECK)).returncode == OK
+        seen["ran"] = shell.run(RUN_STEP, "check", "t1")
+        seen["t1"] = shell.json("step_runs/1/t1.json")
+        assert shell.run(RESET).returncode == OK
+        return "looked"
+
+    loop, model = _loop(tmp_path, checks, seed_results=str(path))
+    _session_ok(model)
+    (miss,) = [row for row in _journal(loop, "seed_cache_miss") if row["part"] == "train"]
+    assert miss["reason"].startswith("the cached train run kept no record of what its steps")
+    assert not [row for row in _journal(loop, "seed_cache_hit") if row["part"] == "train"]
+    assert loop.population[0].score != 0.125
+    said = capsys.readouterr().err
+    assert said.count("the seed's train part is measured here, not reused from --seed-results") == 1
+    assert seen["ran"].returncode == OK, seen["ran"].stderr
+    assert seen["t1"]["inputs"] == {"files": {"answer.txt": "draft:t1"}, "facts": {"question": "t1"}}
+    assert f"bin/{RUN_STEP} <step>" in seen["readme"] and RUN_STEP in model.sessions[0]["prompt"]
+
+
+def test_where_the_parents_run_kept_no_step_records_the_command_says_so_and_is_not_offered(
+        tmp_path, monkeypatch):
+    """A parent whose train run kept nothing of what its steps read and wrote (here:
+    nothing asked it to): the README and the instructions do not offer the step run,
+    and the command says why once, for the whole call, and runs nothing."""
+    from refactory_dsh import items
+
+    monkeypatch.setattr(items, "snapshot_step", lambda *args, **kwargs: None)
+    seen: dict[str, Any] = {}
+
+    def asks(shell: Shell) -> str:
+        seen["readme"] = (shell.cwd / "README.md").read_text()
+        assert shell.run(GRAPH_OP, MODE, "insert", "--args", json.dumps(ADD_CHECK)).returncode == OK
+        seen["ran"] = shell.run(RUN_STEP, "check", "t1", "t2")
+        assert shell.run(RESET).returncode == OK
+        return "looked"
+
+    loop, model = _loop(tmp_path, asks)
+    _session_ok(model)
+    assert seen["ran"].returncode == USAGE
+    assert seen["ran"].stderr.count("kept no record of what its steps read and wrote") == 1
+    assert "no step can be run alone in this session" in seen["ran"].stderr
+    assert RUN_STEP not in seen["readme"].replace("refactory-run-step,", "")
+    assert RUN_STEP not in model.sessions[0]["prompt"]
+    (session,) = _journal(loop, "agentic_session")
+    assert session["step_runs"] == 0
 
 
 def _run_dir(shell: Shell) -> Path:
@@ -129,7 +205,8 @@ def test_an_added_step_runs_alone_on_what_reached_its_place(tmp_path):
     assert t1["returned"] == {"facts": {"check": "draft:t1|t1"}, "files": {}} and "error" not in t1
     assert "t1: went in: answer.txt as 'solve' left it; question as 'prep' left it" in seen["said"]
     assert "facts check: draft:t1|t1" in seen["said"]
-    assert set(seen["t3"]) == {"item", "unknown"} and "did not get to this place" in seen["t3"]["unknown"][0]
+    assert seen["t3"] == {"item": "t3", "unknown": [
+        "the parent's run kept no record of what its steps read and wrote on this item"]}
     assert "t3: not run: what reached this place is not known" in seen["said"]
     assert seen["summary"]["items"] == [{"id": "t1", "outcome": "ran"},
                                         {"id": "t3", "outcome": "unknown"}]

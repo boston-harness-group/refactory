@@ -983,8 +983,15 @@ class _EvaluateMixin:
         costed = all(isinstance(c, (int, float)) and not isinstance(c, bool) for c in costs)
         uncosted = (not costed and self.declared is not None
                     and "cost" in self.declared.objective.limits)
+        # A proposer that runs a step it adds on what the parent's steps read and wrote
+        # (`optim.step_run`) needs the train run to have kept that (`items.STEP_SNAPSHOTS`):
+        # a cached train run without it is measured here, where it is kept.
+        from refactory_dsh.items import STEP_SNAPSHOTS
+        unrecorded = (part == task_module.TRAIN and getattr(self.optimizer, "uses_tools", False)
+                      and not any(Path(entry.get("workdir") or "").glob(
+                          f"passes/*/*/{STEP_SNAPSHOTS}")))
         if (set(entry.get("items") or ()) != expected_ids or other_seed or other_feedback
-                or len(trials) != self.config.repeats or died or uncosted):
+                or len(trials) != self.config.repeats or died or uncosted or unrecorded):
             # The cache's own candidate on a part it covers, measured on other items
             # (a train minibatch), with another rollout seed, or with items that died:
             # said once per part, so the run shows why the cache was not used.
@@ -1000,9 +1007,15 @@ class _EvaluateMixin:
                               else "cached items died with their run's processes" if killed
                               else "cached items had a harness incident" if died
                               else "the objective limits cost and the cached result "
-                                   "recorded none")
+                                   "recorded none" if uncosted
+                              else "the cached train run kept no record of what its steps "
+                                   "read and wrote, which this run's proposer runs added "
+                                   "steps on")
                     self._journal("seed_cache_miss", id=candidate.id, part=part, reason=reason,
                                   cached_items=len(entry.get("items") or ()), items=len(expected_ids))
+                    if unrecorded and reason.startswith("the cached train run kept no record"):
+                        print(f"refactory: the seed's {part} part is measured here, not reused "
+                              f"from --seed-results: {reason}.", file=sys.stderr)
             return None
         # Claim the part under the state lock: concurrent evaluations
         # (``Run.evaluate_many``) must not both replay the same entry.
