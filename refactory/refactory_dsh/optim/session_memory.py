@@ -74,15 +74,27 @@ def quoted(text: Any) -> str:
 
 
 def seen_items(run: Path) -> set[str] | None:
-    """Every item the sessions of the run folder ``run`` could see: its train part
-    (``parts.json``, when the run kept one), and every item its journal has a train
-    record or a try of, and its kept sessions name. ``None`` when none of them says
-    anything: what its sessions saw cannot be read."""
+    """Every item the sessions of the run folder ``run`` could see, or ``None`` when
+    its records do not establish that.
+
+    They establish it in one of two ways: the run kept its split (``parts.json`` with a
+    train list: what every session of it was given), or every kept session has its own
+    list of the items its workspace held (`PARENT_ITEMS`, written with each session).
+    Anything less (a journal's tries or train records alone) names some items a
+    session saw, never all of them, so it establishes nothing: ``None``. Where it is
+    established, every other item the records name is added (the journal's train
+    records and tries, the sessions' tries)."""
     run = Path(run)
     seen: set[str] = set()
     parts = _read(run / "parts.json")
-    if isinstance(parts, dict) and isinstance(parts.get("train"), list):
+    split = isinstance(parts, dict) and isinstance(parts.get("train"), list)
+    if split:
         seen.update(str(item) for item in parts["train"])
+    sessions = [folder for folder in (run / _SESSIONS).glob("*")
+                if (folder / "session.json").is_file()] if (run / _SESSIONS).is_dir() else []
+    listed = [_read(folder / PARENT_ITEMS) for folder in sessions]
+    if not split and not (sessions and all(isinstance(held, dict) and held for held in listed)):
+        return None
     try:
         lines = (run / "journal.jsonl").read_text().splitlines()
     except OSError:
@@ -113,7 +125,11 @@ def seen_items(run: Path) -> set[str] | None:
 
 def not_carried(run: Path, train: Collection[str]) -> str:
     """Why none of the sessions of the earlier run ``run`` is carried into a run whose
-    train part is ``train``, or "" when they are (module docstring)."""
+    train part is ``train``, or "" when they are (module docstring), or when it kept no
+    session at all: there is nothing of it to carry."""
+    root = Path(run) / _SESSIONS
+    if not (root.is_dir() and any(root.glob("*/session.json"))):
+        return ""
     seen = seen_items(run)
     if seen is None:
         return "which items its sessions could see cannot be read from its folder"

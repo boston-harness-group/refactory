@@ -1406,8 +1406,9 @@ holding `learned` and no `edits` withdraws and keeps them. `earlier.md` holds at
 6000 characters, newest session first; `earlier/` holds every session in full. With
 the structure step's `memory_from`, the sessions of the earlier runs it names are read
 the same way, whole or not at all: when any item an earlier run's sessions could see is
-not a train item of this run (a val or test item here), or what they saw cannot be
-read from its folder, none of that run's sessions is carried (their notes are free
+not a train item of this run (a val or test item here), or its records do not
+establish what they saw (that takes its `parts.json`, or every session's own list of
+its workspace's items; tries and train records alone do not), none of that run's sessions is carried (their notes are free
 text), and the run says so once in its output, in its journal (`sessions_not_carried`)
 and in `earlier.md`. Text a session or its edits wrote is shown escaped onto one line,
 and notes quoted, so it never reads as the run's own line. The newest session is always

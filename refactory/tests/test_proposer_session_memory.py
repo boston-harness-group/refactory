@@ -11,6 +11,7 @@ from typing import Any
 import pytest
 
 from refactory_dsh.loop.config import opaque_item_key
+from refactory_dsh.loop.workbench import Workbench
 from refactory_dsh.optim import agentic, session_memory
 from refactory_dsh.optim.agentic_workspace import GRAPH_OP, OK, REFUSED, SUBMISSION, SUBMIT, TRY
 from refactory_dsh.optim.structure_memory import IN_POPULATION, structural_entries
@@ -43,7 +44,8 @@ def _tries_then_submits(shell: Shell) -> None:
     shell.submit(learned=NOTES)
 
 
-def test_the_second_session_of_a_run_reads_the_firsts_tries_result_and_notes(tmp_path):
+def test_the_second_session_of_a_run_reads_the_firsts_tries_result_and_notes(
+        tmp_path, monkeypatch):
     """Two sessions in one run. The second one's workspace holds the first one's tries
     (the dropped one too) with each item's result beside the parent's, the change it
     submitted and what the run made of it, and, apart, its notes; its prompt points
@@ -62,6 +64,11 @@ def test_the_second_session_of_a_run_reads_the_firsts_tries_result_and_notes(tmp
             record=shell.json(f"{FOLDER}/run/1/tries/3/t2.json"))
         return ""
 
+    # The parent has no result on one train item: the workspace still names it.
+    results = Workbench.results
+    monkeypatch.setattr(Workbench, "results", lambda self, candidate: (
+        [r for r in results(self, candidate)[0] if r.get("id") != "t6"],
+        results(self, candidate)[1]))
     loop, model = _loop(tmp_path, agent, epochs=2)
     _session_ok(model)
     first, second = seen
@@ -101,6 +108,11 @@ def test_the_second_session_of_a_run_reads_the_firsts_tries_result_and_notes(tmp
     assert second["facts"]["result"]["candidate"] == child.id
     assert second["record"]["id"] == "t2" and second["record"]["passed"] is True
     assert _journal(loop, "agentic_session")[0]["learned"] == NOTES
+    # What the run keeps of a session lists every item its workspace named.
+    held = json.loads((loop.root / "proposer/sessions/1" / session_memory.PARENT_ITEMS).read_text())
+    assert sorted(held) == sorted(loop._train_ids())
+    assert (held["t1"], held["t6"]) == ({"score": 0.0, "passed": False},
+                                        {"score": None, "passed": None})
 
 
 def test_a_session_that_withdraws_leaves_its_notes(tmp_path):
@@ -151,6 +163,10 @@ def test_a_run_given_an_earlier_runs_history_reads_its_sessions(tmp_path):
                            strategy_options=options)
     _session_ok(model)
     kept = earlier.population[1]
+    # Its kept list names every item its workspace named, with a parent result or not.
+    held = json.loads((earlier.root / "proposer/sessions/1"
+                       / session_memory.PARENT_ITEMS).read_text())
+    assert sorted(held) == sorted(earlier._train_ids())
     seen: list[dict[str, Any]] = []
 
     def reads(shell: Shell) -> str:
@@ -224,12 +240,35 @@ def test_an_earlier_run_that_saw_items_held_out_here_is_not_carried_at_all(tmp_p
 
 
 def test_an_earlier_run_whose_items_cannot_be_read_is_not_carried(tmp_path):
-    """No ``parts.json``, no train record, no try, no kept session naming an item: what
-    its sessions saw is not known, which is treated as a leak. One whose items are all
-    train items here is carried."""
+    """What an earlier run's sessions could see is established by its split
+    (``parts.json``) or by every session's own list of its workspace's items; tries and
+    train records alone name some of them only, so they establish nothing, and nothing
+    is carried. One whose items are all train items here is carried."""
+    unknown = "which items its sessions could see cannot be read from its folder"
+    stripped = tmp_path / "stripped"
+    _kept(stripped, 1, {"learned": "the answer of v2 is OK:v2"},
+          [{"edits": [], "items": [{"id": "t1", "score": 0.0, "passed": False}]}])
+    (stripped / "journal.jsonl").write_text(
+        json.dumps({"event": "try", "items": ["t1"]}) + "\n"
+        + json.dumps({"event": "train_records", "id": "c", "records": [{"id": "t1"}]}) + "\n")
+    assert session_memory.seen_items(stripped) is None
+    assert session_memory.not_carried(stripped, {"t1", "t2"}) == unknown
+    # Each session's own list establishes it: all of them, or none.
+    _kept(stripped, 2, {})
+    held = stripped / "proposer/sessions/1" / session_memory.PARENT_ITEMS
+    held.write_text(json.dumps({"t1": {}, "v2": {}}))
+    assert session_memory.not_carried(stripped, {"t1", "t2"}) == unknown
+    (stripped / "proposer/sessions/2" / session_memory.PARENT_ITEMS).write_text(
+        json.dumps({"t1": {}}))
+    assert session_memory.not_carried(stripped, {"t1", "t2"}) == (
+        "1 of the 2 item(s) its sessions could see are not training items of this run")
+    held.write_text(json.dumps({"t1": {}}))
+    assert session_memory.not_carried(stripped, {"t1", "t2"}) == ""
     _kept(tmp_path / "blank", 1, {"learned": "x"})
-    assert session_memory.not_carried(tmp_path / "blank", {"t1"}) == (
-        "which items its sessions could see cannot be read from its folder")
+    assert session_memory.not_carried(tmp_path / "blank", {"t1"}) == unknown
+    # A run that kept no session has nothing to carry, and nothing is said of it.
+    (tmp_path / "none").mkdir()
+    assert session_memory.not_carried(tmp_path / "none", {"t1"}) == ""
     (tmp_path / "blank" / "parts.json").write_text(json.dumps({"train": ["t1"], "val": ["t9"]}))
     assert session_memory.not_carried(tmp_path / "blank", {"t1", "t2"}) == ""
     (tmp_path / "blank" / "journal.jsonl").write_text(

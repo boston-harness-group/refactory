@@ -176,7 +176,8 @@ class Session:
     #: earlier runs it was told are not carried).
     memory: bool = False
     earlier: int = 0
-    #: The parent's score on each train item (`session_memory.PARENT_ITEMS`).
+    #: Every train item the workspace names, with the parent's score on it where it has
+    #: one (`session_memory.PARENT_ITEMS`): what this session could see.
     parent_items: dict[str, dict[str, Any]] = field(default_factory=dict)
     #: The session's budgets: how many tries, and how many items one may name.
     max_tries: int = 8
@@ -259,6 +260,9 @@ class Session:
         known = {entry["id"] for entry in index}
         index += [{"id": item, "folder": None, "parent_score": None, "parent_passed": None}
                   for item in self.bench.train_ids() if item not in known]
+        # Every item this workspace names, with or without a result of the parent's.
+        for entry in index:
+            self.parent_items.setdefault(entry["id"], {"score": None, "passed": None})
         self.files.write("items.json", _json(index))
         self.files.write("facts.json", _json(self.bench.facts()))
         if self.memory:
