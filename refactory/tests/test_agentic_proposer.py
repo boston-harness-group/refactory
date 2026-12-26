@@ -1726,11 +1726,234 @@ def test_a_turn_does_not_end_while_a_try_runs(tmp_path, monkeypatch):
         threading.Timer(1.0, release.set).start()
         return "left while the try ran"
 
-    loop, model = _loop(tmp_path, agent)
+    loop, model = _loop(tmp_path, _turns(agent, lambda shell: "kept"))
     _session_ok(model)
     (session,) = _journal(loop, "agentic_session")
     assert session["tries"] == 1 and session["tried"]["items"] == ["t2"]
     assert "tries/1" in session["kept"] and session["waited_s"] >= 1.0
+
+
+# ── a try still running when the agent stopped is handed back ──────────────
+
+def _leaves_with_a_try_running(started: threading.Event, release: threading.Event,
+                               tried: dict[str, Any] = FIX) -> Script:
+    """Submits `FIX`, starts a try of ``tried`` and stops while it runs."""
+    def agent(shell: Shell) -> str:
+        assert shell.run(GRAPH_OP, MODE, "set_knob", "--args", json.dumps(FIX)).returncode == OK
+        shell.submit()
+        if tried is not FIX:
+            assert shell.run(GRAPH_OP, MODE, "set_knob", "--args", json.dumps(tried)).returncode == OK
+        _background(shell, TRY, "t2", "t1")
+        assert started.wait(30)
+        threading.Timer(0.5, release.set).start()
+        return "submitted; the try is still running"
+    return agent
+
+
+def test_a_try_of_the_submission_still_running_is_handed_back_to_the_session(tmp_path, monkeypatch):
+    """The agent submits and stops while a try of that change runs. The run waits for
+    the try and gives the same session its result, once: what the try's command printed,
+    and the time and tries it has left. It keeps its submission, which becomes the
+    candidate."""
+    started, release = _held_try(monkeypatch)
+    seen: dict[str, Any] = {}
+
+    def reads(shell: Shell) -> str:
+        seen["summary"] = shell.json("tries/1/summary.json")
+        seen["submission"] = shell.json(SUBMISSION)
+        return "kept"
+
+    loop, model = _loop(tmp_path, _turns(_leaves_with_a_try_running(started, release), reads))
+    _session_ok(model)
+    assert len(model.sessions) == 2
+    asked = model.sessions[1]["prompt"]
+    assert asked.startswith("# Improve a pipeline: a try finished after you stopped")
+    assert "ended while try 1 was\nstill running" in asked
+    assert ("refactory-try: try 1 ran the pipeline (1 edit(s) applied) on 2 training item(s); "
+            "results in tries/1/\n  t2: score 1.0, passed") in asked
+    assert "tries left: 7" in asked and "7 tries left in this session" in asked
+    assert seen["summary"]["try"] == 1 and seen["submission"]["edits"] == [{"op": "set_knob", **FIX}]
+    (session,) = _journal(loop, "agentic_session")
+    assert session["handed_back"] == {"try": 1, "read": True, "ended": "done",
+                                      "submission": "kept"}
+    assert session["outcome"] == "proposal" and session["submitted"] == [{"op": "set_knob", **FIX}]
+    assert len(loop.population) == 2
+    folder = loop.root / session["session"]
+    assert (folder / "handed_back_prompt.md").read_text() == asked
+    assert (folder / "handed_back_reply.md").read_text() == "kept"
+    assert (folder / "reply.md").read_text() == "submitted; the try is still running"
+
+
+def test_a_session_handed_its_try_back_may_change_or_withdraw_its_submission(tmp_path, monkeypatch):
+    started, release = _held_try(monkeypatch)
+
+    def changes(shell: Shell) -> str:
+        assert shell.run(RESET).returncode == OK
+        assert shell.run(GRAPH_OP, MODE, "set_knob", "--args", json.dumps(FIX3)).returncode == OK
+        shell.submit()
+        assert shell.run(SUBMIT).returncode == OK
+        return "changed"
+
+    loop, model = _loop(tmp_path / "a", _turns(_leaves_with_a_try_running(started, release), changes))
+    _session_ok(model)
+    (session,) = _journal(loop, "agentic_session")
+    assert session["handed_back"]["submission"] == "changed"
+    assert session["submitted"] == [{"op": "set_knob", **FIX3}] and len(loop.population) == 2
+
+    started.clear(), release.clear()
+
+    def withdraws(shell: Shell) -> str:
+        (shell.cwd / SUBMISSION).unlink()
+        return "withdrawn"
+
+    loop, model = _loop(tmp_path / "b", _turns(_leaves_with_a_try_running(started, release), withdraws))
+    _session_ok(model)
+    session = _no_proposal(loop)
+    assert session["handed_back"] == {"try": 1, "read": True, "ended": "done",
+                                      "submission": "withdrawn"}
+
+
+def test_a_try_of_another_change_than_the_submission_is_not_handed_back(tmp_path, monkeypatch):
+    """The try that was running ran other edits than the ones submitted: the submission
+    is final as it is, and the session gets no further turn."""
+    started, release = _held_try(monkeypatch)
+    loop, model = _loop(tmp_path, _leaves_with_a_try_running(started, release, tried=FIX3))
+    _session_ok(model)
+    assert len(model.sessions) == 1
+    (session,) = _journal(loop, "agentic_session")
+    assert "handed_back" not in session and session["outcome"] == "proposal"
+    assert session["tries"] == 1 and session["submitted"] == [{"op": "set_knob", **FIX}]
+
+
+def test_a_try_that_finished_while_the_agent_worked_is_not_handed_back(tmp_path):
+    loop, model = _loop(tmp_path, _fix_try_submit)
+    _session_ok(model)
+    assert len(model.sessions) == 1
+    assert "handed_back" not in _journal(loop, "agentic_session")[0]
+
+
+def test_a_failed_try_is_not_handed_back_and_the_submission_stands(tmp_path, monkeypatch):
+    started, release = _held_try(monkeypatch)
+    held = Workbench.try_items
+    monkeypatch.setattr(Workbench, "try_items", lambda self, *a, **k: {
+        **held(self, *a, **k), "exit_ok": False, "error": "the evaluator stopped"})
+    loop, model = _loop(tmp_path, _leaves_with_a_try_running(started, release))
+    _session_ok(model)
+    assert len(model.sessions) == 1
+    (session,) = _journal(loop, "agentic_session")
+    assert session["handed_back"] == {"try": 1, "read": False,
+                                      "why": "the try failed: the evaluator stopped"}
+    assert session["outcome"] == "proposal" and len(loop.population) == 2
+
+
+@pytest.mark.parametrize("budgets, why", [
+    (dict(over="session_s", left_s=-1.0, wall_ends=None), "the session's working time was spent"),
+    (dict(over="", left_s=0.0, wall_ends=None), "the session's working time was spent"),
+    (dict(over="wall", left_s=50.0, wall_ends=None), "the session's wall was over"),
+    (dict(over="", left_s=50.0, wall_ends=0.0), "the session's wall was over"),
+])
+def test_a_session_with_a_budget_spent_is_not_handed_its_try_back(tmp_path, monkeypatch, budgets, why):
+    """With no working time or no wall left the submission stands, and the record says
+    the try's result was not read and why. With both, the turn runs inside them."""
+    session = _bare_session(tmp_path)
+    session.files.write(SUBMISSION, json.dumps({"edits": [{"op": "set_knob", **FIX}],
+                                                "rationale": "scripted"}))
+    session.tries.append({"try": 1, "edits": [{"op": "set_knob", **FIX}], "exit_ok": True,
+                          "error": None})
+    late = {"try": 1, "code": OK, "output": "refactory-try: try 1 ran\n"}
+    proposer = AgenticOptimizer(object())
+    turns: list[dict[str, Any]] = []
+
+    def turn(session, place, client, prompt, folder, think_s, tokens, *, until=None):
+        turns.append({"think_s": think_s, "until": until, "prompt": prompt})
+        return {"ended": "done", "over": "", "reply": "kept", "error": None, "spent": None,
+                "alive": False}
+
+    monkeypatch.setattr(proposer, "_turn", turn)
+    ctx = SimpleNamespace(mode_name=MODE)
+    back = proposer._hand_back(ctx, session, None, None, tmp_path, {}, late, **budgets)
+    assert back == {"record": {"try": 1, "read": False, "why": why}} and turns == []
+    ends = time.monotonic() + 500.0
+    back = proposer._hand_back(ctx, session, None, None, tmp_path, {}, late, over="",
+                               left_s=90.0, wall_ends=ends)
+    assert back["record"] == {"try": 1, "read": True, "ended": "done", "submission": "kept"}
+    assert [(t["think_s"], t["until"]) for t in turns] == [(90.0, ends)]
+    assert "2 minute(s) of working time" in turns[0]["prompt"]
+
+
+def test_a_turn_handed_back_ends_inside_the_sessions_wall(tmp_path, monkeypatch):
+    """`_turn` with ``until``: its wall ends no later than the session's own did."""
+    from refactory_dsh import workspace as workspaces
+
+    session = _bare_session(tmp_path)
+    proposer = AgenticOptimizer(object())
+    proposer.workbench = SimpleNamespace(account=lambda folder, check=True: {
+        "tokens": None, "status": "unavailable"})
+    monkeypatch.setattr(workspaces, "ask", lambda place, client, prompt, workdir=None: "done")
+    until = time.monotonic() + 5.0
+    tokens = {"used": {"tokens": None, "status": "unavailable"}, "seen": "never"}
+    proposer._turn(session, None, object(), "p", tmp_path, 100.0, tokens, until=until)
+    assert session.ends_at == until
+    proposer._turn(session, None, object(), "p", tmp_path, 100.0, tokens)
+    assert session.ends_at > until + 50.0
+
+
+# ── a try's rows show the parent's result beside the change's ──────────────
+
+def test_a_trys_summary_and_output_show_the_parents_result_on_each_item(tmp_path):
+    """Per item: the change's score, passed and the Task's own metrics and components,
+    and the parent's on the same item; where the parent has no record, that is said."""
+    session = _bare_session(tmp_path)
+    grade = {"metrics": {"accuracy": 1.0}, "components": {"format": 1.0, "value": 1.0}}
+    session.parent_results = {"t1": agentic_workspace._result(
+        {"id": "t1", "score": 0.0, "passed": False, "metrics": {"accuracy": 0.0},
+         "components": {"format": 1.0, "value": 0.0}, "exchanges": ["not copied"]})}
+    session.bench = SimpleNamespace(
+        try_items=lambda candidate, parent, items, until=None: {
+            "records": [{"id": item, "score": 1.0, "passed": True, **grade} for item in items],
+            "folders": {}, "seed": 3, "exit_ok": True, "error": None, "workdir": tmp_path},
+        relative=lambda path: "runs/x")
+    code, out, _err = session._try(["t1", "t9"])
+    assert code == OK
+    one, nine = json.loads((session.path / "tries/1/summary.json").read_text())["items"]
+    assert one == {"id": "t1", "folder": "tries/1/t1", "score": 1.0, "passed": True, **grade,
+                   "parent": {"recorded": True, "score": 0.0, "passed": False,
+                              "metrics": {"accuracy": 0.0},
+                              "components": {"format": 1.0, "value": 0.0}}}
+    assert nine["parent"] == {"recorded": False} and nine["score"] == 1.0
+    assert out.splitlines()[1:5] == [
+        "  t1: score 1.0, passed [accuracy 1.0, format 1.0, value 1.0]",
+        "    the parent on this item: score 0.0, failed [accuracy 0.0, format 1.0, value 0.0]",
+        "  t9: score 1.0, passed [accuracy 1.0, format 1.0, value 1.0]",
+        "    the parent on this item: no record"]
+
+
+def test_a_real_try_shows_the_parents_own_train_record_beside_it(tmp_path):
+    seen: dict[str, Any] = {}
+
+    def agent(shell: Shell) -> str:
+        assert shell.run(GRAPH_OP, MODE, "set_knob", "--args", json.dumps(FIX)).returncode == OK
+        seen["out"] = shell.run(TRY, "t2", "t1").stdout
+        seen["rows"] = shell.json("tries/1/summary.json")["items"]
+        seen["parent"] = {row["id"]: shell.json(f"{row['folder'].replace('tries/1', 'parent')}"
+                                                "/record.json") for row in seen["rows"]}
+        shell.submit()
+        return "submitted"
+
+    loop, model = _loop(tmp_path, agent)
+    _session_ok(model)
+    for row in seen["rows"]:
+        record = seen["parent"][row["id"]]
+        assert row["parent"]["recorded"] is True
+        assert (row["parent"]["score"], row["parent"]["passed"]) == (record["score"], record["passed"])
+        for key in ("metrics", "components"):
+            assert row["parent"].get(key) == (record.get(key) or None)
+    assert "  t2: score 1.0, passed" in seen["out"]
+    assert seen["out"].count("    the parent on this item: score ") == 2
+    # What the run keeps of the session reads as before for the sessions after it.
+    (session,) = _journal(loop, "agentic_session")
+    kept = json.loads((loop.root / session["session"] / "tries/1/summary.json").read_text())
+    assert kept["items"] == seen["rows"]
 
 
 def test_a_running_try_is_not_counted_as_working_time(tmp_path):

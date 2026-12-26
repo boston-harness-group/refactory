@@ -197,6 +197,24 @@ with one the check refuses, you propose nothing.
 """
 
 
+#: What a session is told when a try of the change it submitted was still running as it
+#: stopped: the try's own output, and that the submission may be kept, changed or
+#: withdrawn. Once per session, in what is left of its working time and its wall.
+HANDED_BACK = """# Improve a pipeline: a try finished after you stopped
+
+Your session on the pipeline `{mode}` in this workspace ended while try {number} was
+still running. That try ran the change you submitted (`{submission}`). It has finished;
+`tries/{number}/` holds its result, and this is what its command printed:
+
+{output}
+
+Your submission stands as you left it. You have {minutes} minute(s) of working time and
+{tries} tries left in this session. You may leave `{submission}` as it is, change it (and
+run `bin/{submit}` to have it checked), or withdraw it (remove `{submission}`{notes}).
+Then stop, with one short line saying which.
+"""
+
+
 class SessionFailed(RuntimeError):
     """A session that ended in no proposal; the message says why."""
 
@@ -369,20 +387,27 @@ class AgenticOptimizer(Optimizer):
             raise SessionFailed(f"its workspace could not be prepared: {exc}") from exc
 
     def _turn(self, session: Session, place: Any, client: Any, prompt: str, folder: Path,
-              think_s: float, tokens: dict[str, Any]) -> dict[str, Any]:
+              think_s: float, tokens: dict[str, Any], *,
+              until: float | None = None) -> dict[str, Any]:
         """One completion in the workspace ``place`` while the session's commands are
         answered: how it ``ended`` (``done``, ``wall``, ``budget``, ``failed``), which
         clock was ``over`` (``session_s``: its ``think_s`` of working time, the waits for
         a try or a step run not counted; ``wall``: the wall over the whole turn), its
         ``reply`` or ``error``, the run's budget when that was ``spent``, and whether
         its worker is still ``alive``. ``tokens`` is counted toward the run's budget as
-        it goes (``used``, and when they were first ``seen``)."""
+        it goes (``used``, and when they were first ``seen``). ``until`` ends the turn's
+        wall no later than that moment (``time.monotonic()``): a turn inside the wall of
+        the one before it."""
         from refactory_dsh import workspace as workspaces
 
         session.begin(think_s)
+        wall_s = session.overall_s()
+        if until is not None and session.ends_at is not None:
+            session.ends_at = min(session.ends_at, until)
+            wall_s = max(0.0, session.ends_at - time.monotonic())
         cancel = threading.Event()
         if callable(getattr(client, "with_wall", None)):
-            client = client.with_wall(max(1, int(session.overall_s()) + 1))
+            client = client.with_wall(max(1, int(wall_s) + 1))
         if callable(getattr(client, "with_cancellation", None)):
             client = client.with_cancellation(cancel)
         answer: dict[str, Any] = {}
@@ -425,7 +450,7 @@ class AgenticOptimizer(Optimizer):
                 session.closed = (
                     f"the run's budget is spent ({spent})" if spent is not None else
                     f"this session's {think_s:g} working seconds are over" if over == "session_s"
-                    else f"this session's {session.overall_s():g} seconds are over")
+                    else f"this session's {wall_s:g} seconds are over")
                 until = time.monotonic() + GRACE_S
                 while worker.is_alive() and time.monotonic() < until:
                     session.serve()  # each is answered that its time is over
@@ -454,6 +479,66 @@ class AgenticOptimizer(Optimizer):
             ended, over = ("wall", "wall") if _timed_out(error) else ("failed", "")
         return {"ended": ended, "over": over, "reply": answer.get("reply"), "error": error,
                 "spent": spent, "alive": worker.is_alive()}
+
+    def _hand_back(self, ctx: ProposalContext, session: Session, place: Any, client: Any,
+                   folder: Path, tokens: dict[str, Any], late: dict[str, Any], *,
+                   over: str, left_s: float, wall_ends: float | None) -> dict[str, Any] | None:
+        """Give the session the result of the try that was still running when it stopped
+        (``late``, `Session.settle`), where that try ran the change it submitted: one more
+        turn in what is left of its working time (``left_s``) and inside its wall
+        (``wall_ends``), in which it may keep, change or withdraw the submission. Once per
+        session. ``None`` when the try was not of the submission (or there is none).
+        Else its ``record``: the ``try``, whether its result was ``read``, and ``why``
+        not: the try failed, or a budget of the session was spent (``over``: the clock
+        that ended it); the submission then stands as it was. With the turn, how it
+        ``ended`` and what became of the ``submission``."""
+        try:
+            before = session.submission()
+        except SubmissionError:
+            return None
+        number = late["try"]
+        summary = next((s for s in session.tries if s["try"] == number), None)
+        if summary is not None and not _same(summary["edits"], before.steps):
+            return None
+        said: dict[str, Any] = {"try": number, "read": False}
+        if summary is None or late["code"] != 0 or summary.get("error") \
+                or not summary.get("exit_ok"):
+            said["why"] = ("the session's wall ended during the try"
+                           if summary and summary.get("timed_out") else "the try failed" + (
+                               f": {summary['error']}" if summary and summary.get("error")
+                               else ""))
+            return {"record": said}
+        wall_left = wall_ends - time.monotonic() if wall_ends is not None else left_s
+        if over or left_s <= 0 or wall_left <= 0:
+            said["why"] = ("the session's working time was spent" if over == "session_s"
+                           or (not over and left_s <= 0) else "the session's wall was over")
+            return {"record": said}
+        prompt = HANDED_BACK.format(
+            mode=ctx.mode_name, number=number, submission=SUBMISSION, submit=SUBMIT,
+            output=late["output"].rstrip(), minutes=max(1, round(left_s / 60)),
+            tries=max(0, session.max_tries - len(session.tries)),
+            notes=(f", or leave in it `{session_memory.LEARNED}` and no `edits`"
+                   if session.memory else ""))
+        (folder / "handed_back_prompt.md").write_text(prompt)
+        turn = self._turn(session, place, client, prompt, folder, left_s, tokens,
+                          until=wall_ends)
+        (folder / "handed_back_reply.md").write_text(str(turn["reply"] or ""))
+        try:
+            after: Proposal | None = session.submission()
+        except SubmissionError:
+            after = None
+        said.update(
+            read=True, ended=turn["ended"],
+            submission=("withdrawn" if after is None else
+                        "kept" if _same(after.steps, before.steps) else "changed"),
+            **({"error": f"{type(turn['error']).__name__}: {turn['error']}"}
+               if turn["error"] is not None else {}),
+            # One hand-back for a session: a try still running as this turn ended was
+            # waited for, and its result was not read.
+            **({"later_try_not_read": session.late["try"]} if session.late else {}))
+        session.late = None
+        return {"record": said, "waited": session.waited, "spent": turn["spent"],
+                "alive": turn["alive"], "error": turn["error"]}
 
     def _work(self, ctx: ProposalContext, parent: Candidate, folder: Path,
               record: dict[str, Any], place: Any, client: Any,
@@ -535,6 +620,18 @@ class AgenticOptimizer(Optimizer):
                     "why": str(exc), "ended": last["ended"],
                     **({"error": f"{type(last['error']).__name__}: {last['error']}"}
                        if last["error"] is not None else {})}
+        back: dict[str, Any] | None = None
+        late, wall_ends, session.late = session.late, session.ends_at, None
+        if late is not None and last is None and spent is None and not turn["alive"]:
+            # A try was still running when the agent stopped, and was waited for: where
+            # it ran the change submitted, the session is given its result once.
+            back = self._hand_back(ctx, session, place, client, folder, tokens, late,
+                                   over=turn["over"] if ended == "wall" else "",
+                                   left_s=session.left(), wall_ends=wall_ends)
+            if back is not None:
+                record["handed_back"] = back.pop("record")
+                waited += back.get("waited", 0.0)
+                spent = back.get("spent")
         used, seen = tokens["used"], tokens["seen"]
         record.update(
             ended=ended, seconds=round(time.monotonic() - started, 1),
@@ -549,7 +646,8 @@ class AgenticOptimizer(Optimizer):
                                *(["run budget"] if ended == "budget" else []),
                                *session.budget_hits}),
             **({"command_failures": list(session.failures)} if session.failures else {}),
-            **({"left_running": True} if turn["alive"] or (last or {}).get("alive") else {}))
+            **({"left_running": True} if turn["alive"] or (last or {}).get("alive")
+               or (back or {}).get("alive") else {}))
         if session.learned():
             # Its own words for the sessions after it: kept whatever it submitted.
             record[session_memory.LEARNED] = session.learned()
@@ -561,10 +659,10 @@ class AgenticOptimizer(Optimizer):
             if isinstance(error, BudgetExhausted) or not isinstance(error, Exception):
                 raise error  # the run's own budget, or a person's stop: the loop's to handle
             raise SessionFailed(f"the session failed: {type(error).__name__}: {error}")
-        stopped = (last or {}).get("error")
+        stopped = (last or back or {}).get("error")
         if stopped is not None and (isinstance(stopped, BudgetExhausted)
                                     or not isinstance(stopped, Exception)):
-            raise stopped  # the same, in its last turn
+            raise stopped  # the same, in its last turn or the one its try was handed back in
         how = "its wall clock ended" if ended == "wall" else "the session ended"
         used = (f" (its {max_tries} tries were spent)"
                 if "max_tries" in session.budget_hits else "")

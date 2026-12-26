@@ -197,6 +197,9 @@ class Session:
     #: Every train item the workspace names, with the parent's score on it where it has
     #: one (`session_memory.PARENT_ITEMS`): what this session could see.
     parent_items: dict[str, dict[str, Any]] = field(default_factory=dict)
+    #: The parent's result on each train item it has a record of, as a try's rows show an
+    #: item's result (`_result`): shown beside the change's on the same item (`_try`).
+    parent_results: dict[str, dict[str, Any]] = field(default_factory=dict)
     #: The session's budgets: how many tries, and how many items one may name.
     max_tries: int = 8
     try_items: int = 4
@@ -247,6 +250,11 @@ class Session:
     #: The try or step run in progress, if any (`_start`): its ``command``, ``request``,
     #: ``thread``, when it started (``since``), and its ``answer`` or what it ``raised``.
     running: dict[str, Any] | None = None
+    #: The try that was still running when a turn ended, once it was waited for
+    #: (`settle`): its number (``None`` when it wrote no summary), its command's exit
+    #: ``code`` and its ``output``. The agent's completion had ended, so nothing of it
+    #: reached the agent; `optim.agentic` hands it back.
+    late: dict[str, Any] | None = None
 
     # ── filling the folder ─────────────────────────────────────────────────
     def build(self) -> None:
@@ -271,6 +279,7 @@ class Session:
                           "parent_passed": record.get("passed")})
             self.parent_items[item] = {"score": record.get("score"),
                                        "passed": record.get("passed")}
+            self.parent_results[item] = _result(record)
         if self.think_s is not None:
             # A command waits as long as the whole session may last, and its end's grace.
             self.wait_s = int(self.overall_s() + self.grace_s) + 1
@@ -447,6 +456,9 @@ reads and writes this folder only, and has no network.
 - `facts.json`: what this run already tried: its candidates with their edits and train
   scores, and the proposals it refused, with why. Empty lists when nothing was tried yet.
 {earlier}- `tries/<n>/`: each try you ran: `summary.json`, and per item `record.json` and `files/`.
+  Each item's row in `summary.json` holds its score, whether it passed and the task's own
+  metrics and components, and under `parent` the same for the parent's result on that
+  item (`"recorded": false` where the parent has none).
 {step_runs}
 ## Commands
 
@@ -559,7 +571,7 @@ propose nothing.{learned}
         view.edits, view.running = list(self.edits), None
         handler = view._try if command == TRY else view._run_step  # noqa: SLF001
         job: dict[str, Any] = {"command": command, "request": request.rsplit("/", 1)[-1],
-                               "since": time.monotonic()}
+                               "since": time.monotonic(), "tries": len(self.tries)}
 
         def work() -> None:
             try:
@@ -588,9 +600,14 @@ propose nothing.{learned}
     def settle(self) -> None:
         """Wait for the try or step run in progress to end, and answer it: a turn does
         not end, and nothing is read or kept of the session, while one runs."""
-        if self.running is not None:
-            self.running["thread"].join()
+        job = self.running
+        if job is not None:
+            job["thread"].join()
             self._collect()
+            if job["command"] == TRY and "answer" in job:
+                code, out, err = job["answer"]
+                self.late = {"try": self.tries[-1]["try"] if len(self.tries) > job["tries"]
+                             else None, "code": code, "output": out + err}
 
     def _busy(self) -> str:
         """What is running, since when, and where its result will be."""
@@ -769,7 +786,9 @@ propose nothing.{learned}
             folder = f"tries/{number}/{_folder_name(item)}"
             if record is not None:
                 _write_item(self.files, folder, record, ran["folders"].get(item))
-            rows.append({"id": item, "folder": folder, **_outcome(record)})
+            # Beside it, the parent's result on the same item, or that it has none.
+            rows.append({"id": item, "folder": folder, **_outcome(record),
+                         "parent": self.parent_results.get(item) or dict(NO_PARENT_RECORD)})
         scores = [row["score"] for row in rows if isinstance(row.get("score"), (int, float))]
         summary = {"try": number, "edits": list(self.edits), "candidate": candidate.id,
                    "seed": ran.get("seed"),
@@ -785,10 +804,11 @@ propose nothing.{learned}
                 else "the parent (no edit applied)")
         lines = [f"{TRY}: try {number} ran {what} "
                  f"on {len(items)} training item(s); results in tries/{number}/"]
-        lines += [f"  {row['id']}: " + (
-            "no result" if row.get("score") is None else
-            f"score {row['score']}, {'passed' if row.get('passed') else 'failed'}")
-            + (f" ({row['feedback']})" if row.get("feedback") else "") for row in rows]
+        for row in rows:
+            lines.append(f"  {row['id']}: {_said(row)}"
+                         + (f" ({row['feedback']})" if row.get("feedback") else ""))
+            lines.append("    the parent on this item: " + (
+                _said(row["parent"]) if row["parent"].get("recorded") else "no record"))
         if ran["error"]:
             lines.append(f"  the run ended with an error: {ran['error']}")
         lines.append(f"tries left: {self.max_tries - len(self.tries)}")
@@ -1189,13 +1209,42 @@ class _Beneath:
             shutil.rmtree(name, dir_fd=fd)
 
 
+#: What a try's row says of the parent on an item the parent has no record of.
+NO_PARENT_RECORD = {"recorded": False}
+
+
+def _graded(record: dict[str, Any]) -> dict[str, Any]:
+    """An item's score, whether it passed, and the Task's own parts of the grade where
+    its record has them: its ``metrics`` and their ``components``, as the Task named them."""
+    return {"score": record.get("score"), "passed": record.get("passed"),
+            **{key: dict(record[key]) for key in ("metrics", "components")
+               if isinstance(record.get(key), dict) and record[key]}}
+
+
+def _result(record: dict[str, Any]) -> dict[str, Any]:
+    """The parent's result on an item, as a try's row holds it beside the change's."""
+    return {"recorded": True, **_graded(record)}
+
+
 def _outcome(record: dict[str, Any] | None) -> dict[str, Any]:
-    """An item's score, whether it passed, and the task's feedback or the error."""
+    """An item's score, whether it passed, the Task's own parts of the grade, and the
+    task's feedback or the error."""
     if record is None:
         return {"score": None, "passed": None, "feedback": "the run recorded no result"}
     feedback = record.get("fail_reason") or record.get("error_text")
-    return {"score": record.get("score"), "passed": record.get("passed"),
+    return {**_graded(record),
             **({"feedback": str(feedback).splitlines()[0][:300]} if feedback else {})}
+
+
+def _said(row: dict[str, Any]) -> str:
+    """One result in a command's output: score, passed or failed, then each metric and
+    component by name."""
+    if row.get("score") is None:
+        return "no result"
+    parts = [f"{name} {value}" for key in ("metrics", "components")
+             for name, value in sorted((row.get(key) or {}).items())]
+    return (f"score {row['score']}, {'passed' if row.get('passed') else 'failed'}"
+            + (f" [{', '.join(parts)}]" if parts else ""))
 
 
 def _write_item(files: _Beneath, folder: str, record: dict[str, Any],

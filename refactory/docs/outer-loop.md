@@ -1451,6 +1451,25 @@ its result will be in; `refactory-submit` checks the submission as ever;
 the run in progress keeps the pipeline it started with. A turn does not end while one
 runs: the session waits for it.
 
+**A try still running when the agent stopped is handed back.** The command itself waits
+as long as the session may last; a shell tool that stops waiting sooner (its own limit on
+one call) leaves the try running, and an agent that then submits and stops has not seen
+its result. When that try ran exactly the edits submitted, the run waits for it and gives
+the same session one more turn with what the try's command printed, in what is left of
+its working time and inside its wall, with the tries it has left: it may keep, change or
+withdraw its submission (`handed_back_prompt.md`, `handed_back_reply.md`). Once per
+session. When the try failed, or the working time or the wall was spent, the submission
+stands as it was. The session's record says which under `handed_back`: the `try`,
+whether its result was `read`, `why` not, and what became of the `submission` (`kept`,
+`changed`, `withdrawn`). A try of other edits than the submission is not handed back.
+
+**A try's rows show the parent beside the change.** Each item's row in
+`tries/<n>/summary.json` holds its score, whether it passed and the Task's own `metrics`
+and `components` where its record has them, and under `parent` the same from the parent's
+train record of that item, or `{"recorded": false}` where the parent has none; the
+command prints both lines per item. Facts only. A session folder kept before this has
+rows without `parent`, and reads as before.
+
 **Budgets** are the optimizer's options (`optimizer_options` in a profile, or
 `LoopConfig(optimizer_options={...})`): `session_s` (1800), `max_tries` (8) and
 `try_items` (4). `session_s` is the session's working time: the time a try or a step
