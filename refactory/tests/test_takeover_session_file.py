@@ -53,13 +53,74 @@ def test_no_operator_hands_a_session_log_to_the_step_it_adds(name):
     assert [w for w in nodes["verify"]["writes"] if is_session_log(w)] == [LOG]
 
 
-def test_a_step_replaced_outright_leaves_no_step_declaring_its_session_log():
-    """A split puts new steps in ``verify``'s place: none of them is given its session log
-    to write, so the edit is refused for what `finalize` would no longer find (V6), not
-    kept with a code step writing a log of a session that never ran."""
-    out = _attempt([{"op": "split", "step": "verify",
-                     "into": [{"kind": "code"}, {"kind": "code"}]}], mode=_steps())
-    assert isinstance(out, list) and "V6 [finalize]" in out[0] and LOG in out[0], out
+@pytest.mark.parametrize("step", ["inspect", "plan", "implement", "verify"])
+@pytest.mark.parametrize("first", ["code", "agent"])
+def test_a_split_is_taken_though_nothing_writes_the_replaced_steps_session_log(step, first):
+    """A split puts new steps in a step's place: none is given its session log to write,
+    and `finalize`, which reads it, finds none. That is no reason to refuse the edit."""
+    into = [{"kind": "code"} if first == "code" else
+            {"kind": "agent", "text": "Do the first part.", "tools": ["bash"]}, {"kind": "code"}]
+    nodes = _nodes(_attempt([{"op": "split", "step": step, "into": into}], mode=_steps()))
+    log = f"{step}/{SEALED_SESSION}"
+    assert step not in nodes and log in nodes["finalize"]["reads"]
+    assert not [w for n in nodes.values() for w in (n.get("writes") or ()) if w == log]
+
+
+def test_only_an_ops_read_of_a_session_log_may_have_no_writer():
+    """V6 still refuses any other read nothing writes, and an agent's read of a session
+    log (an agent's reads are required)."""
+    from refactory_dsh import nn
+    from refactory_dsh.nn.validate import read_issues
+
+    def graph(reader: nn.Node) -> nn.Graph:
+        g = nn.Graph()
+        g.add(nn.Node("first", "agent", prompt_template="x", writes=("first.txt",)))
+        g.add(reader)
+        g.connect("first", reader.id)
+        return g
+
+    def op(*reads: str) -> nn.Node:
+        return nn.Node("last", "op", call="m:f", reads=reads, writes=("last.txt",))
+
+    assert read_issues(graph(op("first.txt", LOG))) == []
+    (issue,) = read_issues(graph(op("first.txt", "gone.md", LOG)))
+    assert issue.code == "V6" and "'gone.md'" in issue.message
+    agent = nn.Node("last", "agent", prompt_template="x", reads=(LOG,), writes=("last.txt",))
+    (issue,) = read_issues(graph(agent))
+    assert issue.code == "V6" and LOG in issue.message
+
+
+def test_a_split_ending_in_an_agent_needs_tools_to_write_the_steps_several_files():
+    """As an insert that takes a step over: an agent without tools writes its reply only,
+    so it cannot stand where a step that writes two files stood; one with tools can, and
+    is given those files, not the session log."""
+    first = {"kind": "agent", "text": "Do the first part.", "tools": ["Bash"]}
+    out = _attempt([{"op": "split", "step": "plan",
+                     "into": [first, {"kind": "agent", "text": "Then the rest."}]}], mode=_steps())
+    assert isinstance(out, list) and "should be code" in out[0], out
+    nodes = _nodes(_attempt([{"op": "split", "step": "plan", "into": [
+        first, {"kind": "agent", "id": "new", "text": "Then the rest.", "tools": ["Bash"]}]}],
+        mode=_steps()))
+    assert nodes["new"]["writes"] == ["plan_reply.txt", "plan.md"]
+
+
+def test_a_merge_is_not_refused_for_the_first_steps_session_log():
+    """`finalize` reads each step's reply and session log. With the reply's read gone, only
+    implement's session log is left that the merged step would not make: no reason to
+    refuse, and the merged step is given neither step's log."""
+    import copy
+
+    from refactory_dsh.nn import edits as nn_edits
+
+    state = copy.deepcopy(_steps().state_dict())
+    final = state["graph"]["nodes"]["finalize"]
+    edit = {"op": "merge", "steps": ["implement", "verify"], "kind": "code"}
+    with pytest.raises(Exception, match="finalize read.s. what 'implement' makes"):
+        nn_edits.apply(edit, state)
+    final["reads"] = [name for name in final["reads"] if name != "implement_reply.txt"]
+    nodes = nn_edits.apply(edit, state)["graph"]["nodes"]
+    assert nodes["implement_verify"]["writes"] == VERIFY
+    assert f"implement/{SEALED_SESSION}" in nodes["finalize"]["reads"]
 
 
 def test_the_several_files_refusal_does_not_count_the_session_log():

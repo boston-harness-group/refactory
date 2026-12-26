@@ -75,7 +75,10 @@ beside the workspace only, never a file of that name inside it; it goes with the
 and nothing else reads it. It is that step's own record: an operator that gives a new step
 another step's outputs (`takes_over`, a fallback, a split, a merge, a route's way) never gives
 it the session log, and the step taken over keeps its own under its own name
-(`core_ops.build._handed`). Any other dispatch (another backend, or not sealed) that
+(`core_ops.build._handed`). When an edit puts other steps in that step's place (a split, a
+merge), an op or gate that reads its log finds none: that read is no V6 and no reason to
+refuse the edit (any other read nothing writes still is; SpreadsheetBench V2's `finalize`
+then records the step's turns as unknown, and the item is scored as before). Any other dispatch (another backend, or not sealed) that
 declares one is not asked for it, is not failed for leaving none, and a file of that name
 its agent wrote is not taken: the run directory's is left as it was
 (`workspace.asked_writes`, on both runtimes).

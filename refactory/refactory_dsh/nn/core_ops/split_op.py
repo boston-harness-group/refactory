@@ -60,7 +60,10 @@ def _pre_split_line(edit: dict, state: dict) -> str | None:
         raise _Refused(f"{node.id!r} is a fork's branch or a join's source; insert a step before "
                        "or after it instead")
     last = specs[-1]
-    if last["kind"] == "agent" and len(_handed(node.writes)) != 1:
+    # With tools the new agent writes each of the step's files, as an insert that takes a
+    # step over does; without, its reply only.
+    if last["kind"] == "agent" and len(_handed(node.writes)) != 1 \
+            and not (last.get("tools") and _handed(node.writes)):
         raise _Refused(f"{node.id!r} writes {_handed(node.writes) or 'no file'}; a new agent writes "
                        "one file (its reply), so the step taking its place should be code")
     ends = _data_ends(graph, node.id)

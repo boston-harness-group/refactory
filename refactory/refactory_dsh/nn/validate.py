@@ -1269,12 +1269,22 @@ def read_issues(graph: Graph) -> list[Issue]:
     Only that: an op or a gate may read a file that is not there yet (neither runtime
     checks an op's reads, and shipped modes read an optional file or the last round's
     feedback that way). An agent's reads are required, and V15 holds them to every
-    path that reaches it.
+    path that reaches it. An op's or gate's read of a session log is left out: no step
+    is given another's to write (`core_ops.build._handed`), so one whose step an edit
+    replaced is absent, never a reason to refuse the edit.
     """
+    from refactory_dsh.workspace import is_session_log
+
     issues: list[Issue] = []
     produced = produced_on_path(graph)
     for node_id in sorted(graph.nodes):
-        for name in graph.nodes[node_id].reads:
+        node = graph.nodes[node_id]
+        for name in node.reads:
+            if node.kind != "agent" and is_session_log(name):
+                # A step's session log is the platform's record of its session
+                # (`workspace.is_session_log`): when an edit put other steps in that
+                # step's place, the op or gate that reads it finds none, which is true.
+                continue
             if name not in produced:
                 issues.append(Issue(
                     "V6", f"reads {name!r}, which no node on a path from {graph.start!r} to a "

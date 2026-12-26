@@ -61,8 +61,11 @@ def _pre_merge(edit: dict, state: dict) -> str | None:
     # The steps' own collect steps go with them (`_expand_merge`).
     own = {a.id, b.id} | {h for h in (_inputs_helper(graph, a.id, state),
                                       _inputs_helper(graph, b.id, state)) if h}
+    # Its session log goes with it: a reader of that finds none (`_handed`).
+    lost = {key for key in _outputs(a) - _outputs(b)
+            if not (key[0] == "file" and not _handed([key[1]]))}
     readers = sorted(n.id for n in graph.nodes.values()
-                     if n.id not in own and _consumed(n, state) & (_outputs(a) - _outputs(b)))
+                     if n.id not in own and _consumed(n, state) & lost)
     if readers:
         raise _Refused(f"{', '.join(readers)} read(s) what {a.id!r} makes, which a merged step "
                        "would no longer make")
