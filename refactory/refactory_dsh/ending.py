@@ -748,14 +748,22 @@ def record_lines(workdir: Path, said: str) -> list[str]:
         lines.append(f"Builds and checks: {checks}")
     from refactory_dsh import success_author
 
-    # A case the success author wrote that the tool failed is shown here in full and
-    # never run again (`success_author._retire`): the checks line above is silent on it.
-    retired = sorted(path.name for path in (workdir / success_author.RETIRED).glob("*")
-                     if path.is_dir())
-    if retired:
-        lines.append(f"Failed earlier and not run again: {len(retired)} authored case(s), "
-                     f"{', '.join(retired)} (advisory; see {success_author.RETIRED}/ in the "
-                     "run folder)")
+    # A case the success author wrote is retired -- shown here in full and never run
+    # again -- when the tool failed it, or unjudged when the package's code held its
+    # text (`success_author._retire`): the checks line above is silent on both. A run
+    # from before the reason was kept says only that they were retired.
+    retired: dict[str, list[str]] = {}
+    for path in sorted((workdir / success_author.RETIRED).glob("*")):
+        if path.is_dir():
+            why = str(_json(path / success_author.RETIRED_WHY).get("why") or "")
+            retired.setdefault(why, []).append(path.name)
+    where = f"(advisory; see {success_author.RETIRED}/ in the run folder)"
+    for why, names in retired.items():
+        said_as = {"failed": "Failed earlier and not run again",
+                   "leaked": "Retired without being judged, because the package's code "
+                             "already held the case's text"}.get(why, "Retired earlier and "
+                                                                 "not run again")
+        lines.append(f"{said_as}: {len(names)} authored case(s), {', '.join(names)} {where}")
     _approval, given = gate_corrections_due(workdir)
     judged = [item for item in _json(workdir / judges.OVERWATCH_VERDICT).get("corrections") or []
               if isinstance(item, dict)]

@@ -249,15 +249,29 @@ def test_the_report_says_what_delivery_did_with_the_result(tmp_path):
     assert "> Delivery: opened, https://example.test/pull/7\n" in (run / ending.FINAL_REPORT).read_text()
 
 
-def test_the_report_names_the_authored_cases_that_failed_and_were_not_run_again(tmp_path):
+def test_the_report_says_why_each_authored_case_was_retired(tmp_path):
+    from types import SimpleNamespace
+
+    from refactory_dsh import success_author
+
     run = _design_run(tmp_path)
     _write(run / ".refactory" / "run-config.json", {"mode": "default_pack/create"})
     _write(run / "create.json", {"package": "tool", "install_result": "installed"})
-    for name in ("c2", "c1"):
-        _write(run / "authored-cases" / name / "case.json", {"id": name})
+    ctx = SimpleNamespace(workdir=run)
+    for name, why in (("c2", "failed"), ("c1", "failed"), ("c3", "leaked")):
+        _write(tmp_path / "sealed" / name / "case.json", {"id": name})
+        entry = {"id": name, "path": str(tmp_path / "sealed" / name)}
+        success_author._retire(ctx, entry, why)
+        assert entry["retired"] is True
+    _write(run / "authored-cases" / "c0" / "case.json", {"id": "c0"})  # an older run's
     ending.say(run)
-    assert ("> Failed earlier and not run again: 2 authored case(s), c1, c2 (advisory; see "
-            "authored-cases/ in the run folder)") in (run / ending.FINAL_REPORT).read_text()
+    text = (run / ending.FINAL_REPORT).read_text()
+    where = "(advisory; see authored-cases/ in the run folder)"
+    assert f"> Failed earlier and not run again: 2 authored case(s), c1, c2 {where}" in text
+    assert ("> Retired without being judged, because the package's code already held the "
+            f"case's text: 1 authored case(s), c3 {where}") in text
+    assert f"> Retired earlier and not run again: 1 authored case(s), c0 {where}" in text
+    assert text.count("c3") == 1 and text.count("c0") == 1
 
 
 def test_the_check_gate_declares_the_fact_its_send_back_rewords():
