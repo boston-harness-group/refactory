@@ -13,6 +13,7 @@ import dataclasses
 import json
 import re
 import subprocess
+import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -24,7 +25,7 @@ from refactory_dsh import optim, profiles, strategies
 from refactory_dsh.loop import Loop, LoopConfig, LoopError
 from refactory_dsh.loop.workbench import TryRefused, Workbench
 from refactory_dsh.optim import AgenticOptimizer, AutoresearchOptimizer, Candidate
-from refactory_dsh.optim import agentic
+from refactory_dsh.optim import agentic, agentic_workspace
 from refactory_dsh.optim.repair import REPAIR_CALLS_PER_EPOCH, REPAIR_CALLS_PER_PROPOSAL
 from refactory_dsh.optim.agentic_workspace import (
     BUDGET, EDITS, FAILED, GRAPH_OP, OK, REFUSED, RESET, SUBMISSION, SUBMIT, TRY, USAGE, Session)
@@ -1627,3 +1628,117 @@ def test_a_proposer_that_never_proposes_is_asked_once_per_wanted_slot(tmp_path):
     _session_ok(model)
     assert len(model.sessions) == 2  # as many as wanted, and no more
     assert loop.strategy_state_dict()["additions_kept"] == 0
+
+
+# ── commands while a try is running ────────────────────────────────────────
+
+
+def _background(shell: Shell, command: str, *args: str) -> subprocess.Popen:
+    """One of the workspace's commands, sealed, left running: a shell that moved on."""
+    runner = [*shell.seal["runner"], "--ro-bind", "/", "/", "--bind", str(shell.cwd),
+              str(shell.cwd), "--"]
+    return subprocess.Popen([*runner, f"bin/{command}", *args], cwd=shell.cwd, text=True,
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+
+
+def _held_try(monkeypatch) -> tuple[threading.Event, threading.Event]:
+    """The loop's try, held until ``release`` is set; ``started`` says it began."""
+    started, release = threading.Event(), threading.Event()
+    real = Workbench.try_items
+
+    def held(self, *args: Any, **kwargs: Any) -> Any:
+        started.set()
+        assert release.wait(60), "the try was never released"
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(Workbench, "try_items", held)
+    return started, release
+
+
+def test_commands_answer_at_once_while_a_try_runs_and_do_not_change_it(tmp_path, monkeypatch):
+    """A try is still running (its shell moved on). Another try and a step run are not
+    started and say at once that one runs, since when and where its result will be;
+    submit checks the submission; reset and graph-op change the pipeline for what comes
+    next. The running try keeps the edits it started with, and is the only try spent."""
+    started, release = _held_try(monkeypatch)
+    seen: dict[str, Any] = {}
+
+    def agent(shell: Shell) -> str:
+        assert shell.run(GRAPH_OP, MODE, "set_knob", "--args", json.dumps(FIX)).returncode == OK
+        running = _background(shell, TRY, "t2")
+        assert started.wait(30)
+        began = time.monotonic()
+        seen["try"] = shell.run(TRY, "t1")
+        seen["step"] = shell.run(agentic_workspace.RUN_STEP, "solve")
+        shell.submit()
+        seen["submit"] = shell.run(SUBMIT)
+        seen["reset"] = shell.run(RESET)
+        seen["edits_after_reset"] = shell.json(EDITS)
+        seen["knob"] = shell.run(GRAPH_OP, MODE, "set_knob", "--args", json.dumps(FIX3))
+        seen["took"] = time.monotonic() - began
+        assert not (shell.cwd / "tries/1/summary.json").exists(), "the try is still running"
+        release.set()
+        seen["out"], seen["err"] = running.communicate(timeout=60)
+        seen["code"] = running.returncode
+        seen["summary"] = shell.json("tries/1/summary.json")
+        return ""
+
+    loop, model = _loop(tmp_path, agent)
+    _session_ok(model)
+    assert seen["took"] < 20, "none of them waited for the try"
+    where = "; its result is in tries/1/summary.json when it is done"
+    for name, command in (("try", TRY), ("step", agentic_workspace.RUN_STEP)):
+        done = seen[name]
+        assert done.returncode == agentic_workspace.BUSY and done.stdout == ""
+        assert re.fullmatch(
+            re.escape(f"{command}: not started: a try started ") + r"\d+ seconds ago is still "
+            r"running \(try 1\)" + re.escape(where) + r"\. Wait for that file, then run this "
+            r"again; nothing else is held up\n", done.stderr), done.stderr
+    assert seen["submit"].returncode == OK and "passes the run's checks" in seen["submit"].stdout
+    note = re.compile(r"note: a try started \d+ seconds ago is still running \(try 1\)"
+                      + re.escape(where) + "; it runs on the pipeline as it was when it started")
+    assert note.search(seen["submit"].stdout) and "The submission was checked as it stands." in (
+        seen["submit"].stdout)
+    for name in ("reset", "knob"):
+        assert seen[name].returncode == OK and note.search(seen[name].stdout)
+        assert "changed for what comes next, not for that run" in seen[name].stdout
+    assert seen["edits_after_reset"] == []
+    # The try ran what it started with, and answered its own command when it was done.
+    assert seen["code"] == OK and "try 1 ran the pipeline (1 edit(s) applied)" in seen["out"]
+    assert seen["summary"]["edits"] == [{"op": "set_knob", **FIX}]
+    assert [(row["id"], row["passed"]) for row in seen["summary"]["items"]] == [("t2", True)]
+    (session,) = _journal(loop, "agentic_session")
+    assert session["tries"] == 1 and len(_journal(loop, "try")) == 1
+    assert session["edits_applied"] == [{"op": "set_knob", **FIX3}]
+
+
+def test_a_turn_does_not_end_while_a_try_runs(tmp_path, monkeypatch):
+    """The agent ends its turn with a try still running: the session waits for it, so
+    the try is in the session's record and nothing of the session is read before."""
+    started, release = _held_try(monkeypatch)
+
+    def agent(shell: Shell) -> str:
+        assert shell.run(GRAPH_OP, MODE, "set_knob", "--args", json.dumps(FIX)).returncode == OK
+        shell.submit()
+        _background(shell, TRY, "t2")
+        assert started.wait(30)
+        threading.Timer(1.0, release.set).start()
+        return "left while the try ran"
+
+    loop, model = _loop(tmp_path, agent)
+    _session_ok(model)
+    (session,) = _journal(loop, "agentic_session")
+    assert session["tries"] == 1 and session["tried"]["items"] == ["t2"]
+    assert "tries/1" in session["kept"] and session["waited_s"] >= 1.0
+
+
+def test_a_running_try_is_not_counted_as_working_time(tmp_path):
+    """While a try runs beside the serving, its time is the run's: the working time
+    left does not go down with it."""
+    session = _bare_session(tmp_path)
+    session.begin(10.0)
+    session.started -= 100.0  # the turn began 100 seconds ago, and so did a try
+    session.running = {"since": session.started}
+    assert 9.0 < session.left() <= 10.0
+    session.running = None
+    assert session.left() < -80.0

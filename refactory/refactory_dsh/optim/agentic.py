@@ -422,6 +422,13 @@ class AgenticOptimizer(Optimizer):
                 while worker.is_alive() and time.monotonic() < until:
                     session.serve()  # each is answered that its time is over
                     worker.join(POLL_S)
+        try:
+            # A try still running when the turn ends is waited for: it ends at the
+            # session's wall at the latest, and nothing of the session is read before.
+            session.settle()
+        except BudgetExhausted as exc:
+            if spent is None:
+                ended, spent = "budget", exc
         if spent is None and not worker.is_alive():
             # Once more now that it has ended: a worker that reports its tokens only at
             # its end (a native backend's estimate) is counted here, and a budget it

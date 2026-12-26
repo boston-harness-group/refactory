@@ -41,6 +41,15 @@ or file of the workspace is ever loaded by the run: the pipeline the commands ch
 the parent's state plus the edits applied, held here, never the files under
 ``pipeline/`` (which are written for reading).
 
+**A try or a step run does not hold the other commands up.** It runs beside the
+session's serving (`Session._start`), on the pipeline as it was when it started, and
+its own command gets its answer when it is done. Meanwhile (the agent's shell may have
+stopped waiting for it): another try or step run is not started and says at once that
+one is running, since when and where its result will be (`BUSY`); `refactory-submit`
+checks the submission as ever; `refactory-graph-op` and `refactory-reset` change the
+pipeline for what comes next, never the run in progress; each says that one is running.
+A turn does not end while one runs (`Session.settle`).
+
 **The agent owns the folder while the session runs, and the run is not sealed.** So the
 run reaches every file of the workspace one name at a time from its root, never
 following a link (`_Beneath`): a link the agent left where the run writes is replaced by
@@ -101,8 +110,10 @@ BOX = ".commands"
 
 #: Exit codes of a command: applied or ran; refused (the reasons are printed, nothing
 #: changed); nothing to apply it to or a wrong call; a budget of the session is spent;
-#: the run failed to answer.
+#: the run failed to answer. `BUSY`: a try or a step run of this session is still running,
+#: so this one was not started.
 OK, REFUSED, USAGE, BUDGET, FAILED = 0, 1, 2, 3, 70
+BUSY = 4
 
 #: Files of an item's pass folder that are the harness's, not a step's: never copied.
 _HARNESS_FILES = (".refactory", ".done", ".item_record.json", "subset.json", "manifest.json")
@@ -226,6 +237,9 @@ class Session:
     #: Why the session takes no more commands, once it does not: each command that still
     #: arrives is answered with it.
     closed: str = ""
+    #: The try or step run in progress, if any (`_start`): its ``command``, ``request``,
+    #: ``thread``, when it started (``since``), and its ``answer`` or what it ``raised``.
+    running: dict[str, Any] | None = None
 
     # ── filling the folder ─────────────────────────────────────────────────
     def build(self) -> None:
@@ -324,7 +338,9 @@ class Session:
         not counted. Infinite when no clock runs."""
         if self.think_s is None or self.started is None:
             return float("inf")
-        return self.think_s - (time.monotonic() - self.started - self.waited)
+        now = time.monotonic()
+        waiting = now - self.running["since"] if self.running is not None else 0.0
+        return self.think_s - (now - self.started - self.waited - waiting)
 
     def step_records(self) -> bool:
         """Whether the parent's train run kept what its steps read and wrote on any item
@@ -434,6 +450,12 @@ reads and writes this folder only, and has no network.
   pipeline takes on those items; that time is not counted as your working time. It
   does not start when the session would end before it could finish. If your shell stops waiting first, the try still runs to its end:
   `tries/<n>/summary.json` appears when it is done.
+- While a try or a step run is still running, every other command answers at once
+  and says that one is running and since when. Another try or step run is not started
+  (exit code {BUSY}): wait for the running one's `summary.json`, then run it again.
+  `bin/{SUBMIT}` checks `{SUBMISSION}` as ever. `bin/{GRAPH_OP}` and `bin/{RESET}`
+  change the pipeline for what you run next; the run in progress keeps the pipeline
+  it started with.
 {run_step}- `bin/{RESET}` returns the pipeline to the parent (no edits applied).
 - `bin/{SUBMIT}` checks `{SUBMISSION}` as the run will check it when the session ends.
   A refused submission says why: fix it and run the command again.
@@ -464,11 +486,12 @@ propose nothing.{learned}
         request the agent's shell did not make as a command does (a link, a name of its
         own) is removed unanswered."""
         files = self.files
+        answered = self._collect()
         waiting = sorted((name for name in files.names(BOX) if name.startswith("request-")),
                          key=lambda name: files.mtime(f"{BOX}/{name}"))
-        answered = 0
         for request in waiting:
-            if request in self.unhandled:
+            if request in self.unhandled or (
+                    self.running is not None and self.running["request"] == request):
                 continue
             try:
                 answered += self._handle(request)
@@ -487,7 +510,16 @@ propose nothing.{learned}
         if not re.fullmatch(r"[A-Za-z0-9]{1,40}", name):
             files.remove(f"{BOX}/{request}")
             return 0
-        code, out, err = self._answer(f"{BOX}/{request}")
+        answer = self._answer(f"{BOX}/{request}")
+        if answer is None:
+            return 0  # a try or a step run: started, answered when it is done (`_collect`)
+        self._reply(request, *answer)
+        return 1
+
+    def _reply(self, request: str, code: int, out: str, err: str) -> None:
+        """Write a request's answer where its command waits for it, and remove the request."""
+        files = self.files
+        name = request.removeprefix("request-")
         left = self.left()
         if (not self.told_left and not self.closed and self.think_s
                 and 0 < left <= NEARLY_OVER * self.think_s):
@@ -502,9 +534,63 @@ propose nothing.{learned}
         for part, text in (("stdout", out), ("stderr", err), ("code", str(code))):
             files.write(f"{BOX}/answering-{name}/{part}", text)
         files.rename(f"{BOX}/answering-{name}", f"{BOX}/answer-{name}")
+
+    def _start(self, request: str, command: str, argv: list[str]) -> None:
+        """Run a try or a step run beside the serving, on the pipeline as it is now: a
+        view of this session with the edits and the candidate of this moment, so an edit
+        applied or a reset while it runs changes what comes next, never this run."""
+        import copy
+        import threading
+
+        view = copy.copy(self)
+        view.edits, view.running = list(self.edits), None
+        handler = view._try if command == TRY else view._run_step  # noqa: SLF001
+        job: dict[str, Any] = {"command": command, "request": request.rsplit("/", 1)[-1],
+                               "since": time.monotonic()}
+
+        def work() -> None:
+            try:
+                job["answer"] = self._call(command, handler, argv)
+            except BaseException as exc:  # noqa: BLE001 - raised where it is collected
+                job["raised"] = exc
+
+        job["thread"] = threading.Thread(target=work, name="agentic-" + command, daemon=True)
+        self.running = job
+        job["thread"].start()
+
+    def _collect(self) -> int:
+        """Answer the try or step run that has finished, if one has; 1 when it did. The
+        run's own budget ending in it is raised here, where the loop handles it."""
+        job = self.running
+        if job is None or job["thread"].is_alive():
+            return 0
+        self.running = None
+        # The run's time, not the agent's: not counted as its working time.
+        self.waited += time.monotonic() - job["since"]
+        if "raised" in job:
+            raise job["raised"]
+        self._reply(job["request"], *job["answer"])
         return 1
 
-    def _answer(self, request: str) -> tuple[int, str, str]:
+    def settle(self) -> None:
+        """Wait for the try or step run in progress to end, and answer it: a turn does
+        not end, and nothing is read or kept of the session, while one runs."""
+        if self.running is not None:
+            self.running["thread"].join()
+            self._collect()
+
+    def _busy(self) -> str:
+        """What is running, since when, and where its result will be."""
+        job = self.running
+        ago = time.monotonic() - job["since"]
+        if job["command"] == TRY:
+            return (f"a try started {ago:.0f} seconds ago is still running (try "
+                    f"{len(self.tries) + 1}); its result is in tries/{len(self.tries) + 1}/"
+                    "summary.json when it is done")
+        return (f"a step run started {ago:.0f} seconds ago is still running; its result is in "
+                f"step_runs/{len(self.step_runs) + 1}/summary.json when it is done")
+
+    def _answer(self, request: str) -> tuple[int, str, str] | None:
         try:
             command = self.files.read(f"{request}/command")
             names = sorted((name for name in self.files.names(request)
@@ -521,9 +607,26 @@ propose nothing.{learned}
             return USAGE, "", f"refactory: no command {command!r} here\n"
         if self.closed:
             return BUDGET, "", f"{command}: {self.closed}\n"
+        if command in (TRY, RUN_STEP):
+            if self.running is not None:
+                # Said at once: it waits behind nothing, and nothing is spent.
+                return BUSY, "", (f"{command}: not started: {self._busy()}. Wait for that "
+                                  "file, then run this again; nothing else is held up\n")
+            self._start(request, command, argv)
+            return None
+        code, out, err = self._call(command, handler, argv)
+        if self.running is not None:
+            what = ("checked as it stands" if command == SUBMIT else
+                    "changed for what comes next, not for that run")
+            out += (f"note: {self._busy()}; it runs on the pipeline as it was when it "
+                    f"started. {'The submission was' if command == SUBMIT else 'The pipeline was'} "
+                    f"{what}.\n")
+        return code, out, err
+
+    def _call(self, command: str, handler: Any, argv: list[str]) -> tuple[int, str, str]:
+        """One command's answer; what it could not answer is said and kept."""
         from refactory_dsh.budgets import BudgetExhausted
 
-        began = time.monotonic()
         try:
             return handler(argv)
         except BudgetExhausted:
@@ -532,10 +635,6 @@ propose nothing.{learned}
             detail = f"{command} could not be answered: {type(exc).__name__}: {exc}"
             self.failures.append(detail)
             return FAILED, "", f"refactory: {detail}\n"
-        finally:
-            if command in (TRY, RUN_STEP):
-                # The run's time, not the agent's: not counted as its working time.
-                self.waited += time.monotonic() - began
 
     def _operators(self) -> str:
         """The operators this run permits, each with its fields, as the catalogue has them."""

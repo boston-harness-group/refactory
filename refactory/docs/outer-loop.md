@@ -1417,6 +1417,14 @@ over 200,000 bytes, or past 2,000,000 in all, is named in `earlier/omitted.json`
 instead. This is the one place the workspace holds a val result: a score and opaque
 keys, never an item.
 
+**While a try or a step run is still running** (the agent's shell may have stopped
+waiting for it), the other commands answer at once and say that one is running and
+since when. Another try or step run is not started (exit code 4) and names the file
+its result will be in; `refactory-submit` checks the submission as ever;
+`refactory-graph-op` and `refactory-reset` change the pipeline for what runs next, and
+the run in progress keeps the pipeline it started with. A turn does not end while one
+runs: the session waits for it.
+
 **Budgets** are the optimizer's options (`optimizer_options` in a profile, or
 `LoopConfig(optimizer_options={...})`): `session_s` (1800), `max_tries` (8) and
 `try_items` (4). `session_s` is the session's working time: the time a try or a step
