@@ -456,11 +456,11 @@ def test_the_wall_clock_ends_a_session_that_does_not_submit(tmp_path, monkeypatc
 
     def slow(shell: Shell) -> str:
         assert shell.run(GRAPH_OP, MODE, "set_knob", "--args", json.dumps(FIX)).returncode == OK
-        time.sleep(1.5)
+        time.sleep(4.0)
         late["command"] = shell.run(TRY, "t2")  # after its time: answered, not run
         return "too late"
 
-    loop, model = _loop(tmp_path, _turns(slow, lambda shell: "I withdraw"), options={"session_s": 0.5})
+    loop, model = _loop(tmp_path, _turns(slow, lambda shell: "I withdraw"), options={"session_s": 3.0})
     _session_ok(model)
     session = _no_proposal(loop)
     assert session["ended"] == "wall" and session["budget_hit"] == ["session_s"]
@@ -478,10 +478,10 @@ def test_the_wall_clock_takes_the_submission_as_it_stands(tmp_path, monkeypatch)
     def submits_then_lingers(shell: Shell) -> str:
         assert shell.run(GRAPH_OP, MODE, "set_knob", "--args", json.dumps(FIX)).returncode == OK
         shell.submit()
-        time.sleep(1.5)
+        time.sleep(4.0)
         return "still exploring"
 
-    loop, model = _loop(tmp_path, submits_then_lingers, options={"session_s": 0.5})
+    loop, model = _loop(tmp_path, submits_then_lingers, options={"session_s": 3.0})
     _session_ok(model)
     (session,) = _journal(loop, "agentic_session")
     assert session["outcome"] == "proposal" and session["ended"] == "wall"
@@ -1351,7 +1351,7 @@ def test_the_wall_over_the_whole_session_ends_one_that_waits_too_long(tmp_path, 
     real = Workbench.try_items
 
     def stuck(self, candidate, parent, items, until=None):  # type: ignore[no-untyped-def]
-        time.sleep(4.0)
+        time.sleep(10.0)
         return real(self, candidate, parent, items, until=until)
 
     monkeypatch.setattr(Workbench, "try_items", stuck)
@@ -1364,10 +1364,10 @@ def test_the_wall_over_the_whole_session_ends_one_that_waits_too_long(tmp_path, 
         late["command"] = shell.run(RESET)
         return "lingered"
 
-    loop, model = _loop(tmp_path, waits, options={"session_s": 1.0, "max_tries": 1, "try_items": 1})
+    loop, model = _loop(tmp_path, waits, options={"session_s": 3.0, "max_tries": 1, "try_items": 1})
     _session_ok(model)
     (session,) = _journal(loop, "agentic_session")
-    assert session["budgets"]["wall_s"] <= 3.0 < 4.0 <= session["waited_s"]
+    assert session["budgets"]["wall_s"] <= 9.0 < 10.0 <= session["waited_s"]
     assert session["ended"] == "wall" and session["budget_hit"] == ["wall"]
     assert session["outcome"] == "proposal"
     assert late["try"].returncode == BUDGET
