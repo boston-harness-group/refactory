@@ -23,6 +23,7 @@ so nothing a person reads here stands in for it truncated.
 from __future__ import annotations
 
 import json
+import re
 import shlex
 import shutil
 from pathlib import Path
@@ -724,30 +725,85 @@ def say_draft(workdir: Path, *, stream: Any = None) -> bool:
     return bool(line)
 
 
-#: The markers around the outcome `stamp_report` puts first in the CEO's report.
+#: The markers around the record `stamp_report` puts first in the run's report.
 _OUTCOME_START = "<!-- run-outcome -->"
 _OUTCOME_END = "<!-- /run-outcome -->"
 
 
+def record_lines(workdir: Path, said: str) -> list[str]:
+    """What the run's records say that its ending (``said``) does not already: the builds
+    and checks (`checks_line`), the authored cases that failed on an earlier attempt and
+    were not run again, and the corrections the person gave with how many of their
+    points the judge found met (a message the person numbered counts once for each
+    number), and what delivery did with the result
+    (`delivery.RECORD`): a pull request opened, or the work kept local and why."""
+    from refactory_dsh import delivery, judges
+    from refactory_dsh.design_ops import gate_corrections_due
+
+    workdir = Path(workdir)
+    lines: list[str] = []
+    facts = _json(workdir / "facts.json")
+    checks = checks_line(workdir, facts, _json(workdir / "create.json"))
+    if checks != "no check recorded" and checks not in said:
+        lines.append(f"Builds and checks: {checks}")
+    from refactory_dsh import success_author
+
+    # A case the success author wrote is retired -- shown here in full and never run
+    # again -- when the tool failed it, or unjudged when the package's code held its
+    # text (`success_author._retire`): the checks line above is silent on both. A run
+    # from before the reason was kept says only that they were retired.
+    retired: dict[str, list[str]] = {}
+    for path in sorted((workdir / success_author.RETIRED).glob("*")):
+        if path.is_dir():
+            why = str(_json(path / success_author.RETIRED_WHY).get("why") or "")
+            retired.setdefault(why, []).append(path.name)
+    where = f"(advisory; see {success_author.RETIRED}/ in the run folder)"
+    for why, names in retired.items():
+        said_as = {"failed": "Failed earlier and not run again",
+                   "leaked": "Retired without being judged, because the package's code "
+                             "already held the case's text"}.get(why, "Retired earlier and "
+                                                                 "not run again")
+        lines.append(f"{said_as}: {len(names)} authored case(s), {', '.join(names)} {where}")
+    _approval, given = gate_corrections_due(workdir)
+    judged = [item for item in _json(workdir / judges.OVERWATCH_VERDICT).get("corrections") or []
+              if isinstance(item, dict)]
+    if given or judged:
+        met = sum(1 for item in judged if item.get("met") is True)
+        count = sum(len(re.findall(r"(?m)^\d+[.)]\s", text)) or 1 for _key, text in given)
+        lines.append(f"Corrections: {count} given by the person"
+                     + (f"; the judge found {met} of {len(judged)} points met"
+                        if judged else "; the judge judged none"))
+    delivered = _json(workdir / delivery.RECORD)
+    if delivered.get("status"):
+        pull = str(delivered.get("pull_request") or "")
+        why = " ".join(str(delivered.get("why") or "").split())
+        lines.append(f"Delivery: {delivered['status']}" + (f", {pull}" if pull else "")
+                     + (f" ({why[:300]}{'…' if len(why) > 300 else ''})" if why else ""))
+    return lines
+
+
 def stamp_report(workdir: Path, said: str) -> None:
-    """Put the run's own ending first in the CEO's report (`FINAL_REPORT`) when the run
-    delivered a draft, so the report cannot say other than the ending does: a model's
-    summary may read a kept-aside draft as installed. ``said`` is the ending (`ending`);
-    a report stamped before is re-stamped, never stamped twice."""
+    """Put the run's own record first in its report (`FINAL_REPORT`), writing the report
+    when the run has none (no CEO drove it), so every run that ends has one and its facts
+    -- how it ended, the builds and checks, the corrections, where the result is -- are
+    read from the records, not from a model's summary: that summary is written from the
+    warnings of every attempt and may tell an earlier attempt's as the outcome. ``said``
+    is the ending (`ending`); a report stamped before is re-stamped, never stamped twice."""
     report = Path(workdir) / FINAL_REPORT
-    if not said or not report.is_file() or not delivered_draft(workdir):
+    if not said:
         return
-    text = report.read_text()
+    text = report.read_text() if report.is_file() else ""
     if _OUTCOME_START in text and _OUTCOME_END in text:
         text = text[text.index(_OUTCOME_END) + len(_OUTCOME_END):].lstrip("\n")
-    quoted = [f"> {line.strip()}" for line in said.splitlines()
+    quoted = [f"> {line.strip()}" for line in [*said.splitlines(), *record_lines(workdir, said)]
               if line.strip() and str(report) not in line]
     if not quoted:
         return
     quoted[0] = quoted[0].replace("> refactory: ", "> ", 1)
     block = "\n".join([_OUTCOME_START, "**How the run ended** (the run's own record; it "
                         "decides where this report differs):", "", *quoted, _OUTCOME_END])
-    report.write_text(f"{block}\n\n{text}")
+    report.parent.mkdir(parents=True, exist_ok=True)
+    report.write_text(f"{block}\n\n{text}" if text else f"{block}\n")
 
 
 def say(workdir: Path, *, stream: Any = None) -> bool:
@@ -764,7 +820,8 @@ def say(workdir: Path, *, stream: Any = None) -> bool:
     else:
         try:
             stamp_report(workdir, said)
-        except OSError:
+            said = ending(workdir)  # names the report this call may have written
+        except Exception:  # noqa: BLE001 -- the report is not the run
             pass  # the report stays as the CEO wrote it; the ending is still said
     if said:
         print(said, file=out, flush=True)

@@ -57,6 +57,8 @@ from typing import Any
 RECEIPT = "authored-cases.json"
 #: Where a retired case is shown to the builder in full, in the run directory.
 RETIRED = "authored-cases"
+#: Why a retired case was retired, in its folder there: ``failed`` or ``leaked``.
+RETIRED_WHY = "retired.json"
 #: The author's status, in its root.
 STATUS = "status.json"
 #: The agent's node id, for its route and its receipts.
@@ -584,7 +586,7 @@ def run_cases(ctx: Any, *, project: Path | None, guard: Path, identifier: str,
     for entry in leaked:
         rows.append({**_row(entry), "status": "leaked",
                      "reason": "the package's code holds this case's own text word for word"})
-        _retire(ctx, entry)
+        _retire(ctx, entry, "leaked")
         target_guard.warn(f"the package's code holds the text of the sealed case "
                           f"{entry['id']} word for word; it is retired and a new one asked for")
     ready = [entry for entry in ready if entry not in leaked]
@@ -620,7 +622,7 @@ def run_cases(ctx: Any, *, project: Path | None, guard: Path, identifier: str,
             if status_ == "finding":
                 found.append(listed)
         for entry in found:
-            _retire(ctx, entry)
+            _retire(ctx, entry, "failed")
             target_guard.warn(f"the tool failed the authored case {entry['id']} "
                               f"({entry.get('family')}, {entry.get('form')}); see {RETIRED}/"
                               f"{entry['id']} in the run directory")
@@ -674,14 +676,16 @@ def _row(entry: dict[str, Any]) -> dict[str, Any]:
                                                  "status", "reason")}
 
 
-def _retire(ctx: Any, entry: dict[str, Any]) -> None:
+def _retire(ctx: Any, entry: dict[str, Any], why: str) -> None:
     """Show the case to the builder in full, in the run directory: found once, it is
-    spent as a sealed case."""
+    spent as a sealed case. ``why`` -- the tool ``failed`` it, or it ``leaked`` and was
+    never judged -- is kept beside it (`RETIRED_WHY`) for the run's report."""
     target = Path(ctx.workdir) / RETIRED / entry["id"]
     if target.exists():
         shutil.rmtree(target)
     shutil.copytree(entry["path"], target, symlinks=True,
                     ignore=shutil.ignore_patterns("__pycache__"))
+    (target / RETIRED_WHY).write_text(json.dumps({"why": why}) + "\n")
     entry["retired"] = True
 
 
