@@ -1304,6 +1304,23 @@ class DshModelClient:
         client._node_wall_s = int(seconds)
         return client
 
+    def with_command_wall(self, seconds: int) -> DshModelClient:
+        """A copy whose shell tool waits up to ``seconds`` for one command, by default
+        and at most: for a session whose commands wait for the run that started it (the
+        agentic proposer's try), so a command stays in the foreground until it answers.
+        On ``claude_code`` it is the route's ``bash_timeout_ms`` (Claude Code's
+        ``BASH_DEFAULT_TIMEOUT_MS`` and ``BASH_MAX_TIMEOUT_MS``); on ``dsh`` the sandbox
+        shell's own limit (`workers.write_patch` ``command_wall_ms``). Any other backend
+        keeps its own. Only this copy: a pipeline step's client keeps the limits its
+        route declares."""
+        client = copy.copy(self)
+        wall_ms = max(1, int(seconds)) * 1000
+        if self._worker_backend == "claude_code":
+            client._bash_timeout_ms = str(wall_ms)
+        elif self._worker_backend == "dsh":
+            client._command_wall_ms = wall_ms
+        return client
+
     def with_retry_wall(self, seconds: int) -> DshModelClient:
         """A copy whose node session runs for exactly ``seconds``: a declared retry's
         longer limit (`node_retry.deliver`), which may exceed the route's envelope."""
@@ -1833,6 +1850,7 @@ class DshModelClient:
                         session_store=session_store(self._worker_receipt,
                                                     getattr(self, "_dsh_sessions", None)),
                         quiet_command_s=int(self._inactivity_limit()),
+                        command_wall_ms=int(getattr(self, "_command_wall_ms", 0) or 0),
                         run_fence=getattr(self, "_run_fence", None),
                         run_shield=getattr(self, "_run_shield", None),
                         tools_cover=getattr(self, "_tools_cover", None),

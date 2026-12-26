@@ -12,6 +12,7 @@ from __future__ import annotations
 import dataclasses
 import json
 import re
+import shutil
 import subprocess
 import threading
 import time
@@ -1733,10 +1734,10 @@ def test_a_turn_does_not_end_while_a_try_runs(tmp_path, monkeypatch):
     assert "tries/1" in session["kept"] and session["waited_s"] >= 1.0
 
 
-# ── a try still running when the agent stopped is handed back ──────────────
+# ── a try whose answer never reached the agent is handed back ──────────────
 
 def _leaves_with_a_try_running(started: threading.Event, release: threading.Event,
-                               tried: dict[str, Any] = FIX) -> Script:
+                               tried: dict[str, Any] = FIX, held_s: float = 0.5) -> Script:
     """Submits `FIX`, starts a try of ``tried`` and stops while it runs."""
     def agent(shell: Shell) -> str:
         assert shell.run(GRAPH_OP, MODE, "set_knob", "--args", json.dumps(FIX)).returncode == OK
@@ -1745,72 +1746,125 @@ def _leaves_with_a_try_running(started: threading.Event, release: threading.Even
             assert shell.run(GRAPH_OP, MODE, "set_knob", "--args", json.dumps(tried)).returncode == OK
         _background(shell, TRY, "t2", "t1")
         assert started.wait(30)
-        threading.Timer(0.5, release.set).start()
+        threading.Timer(held_s, release.set).start()
         return "submitted; the try is still running"
     return agent
 
 
+def _handed_back(loop: Loop) -> dict[str, Any]:
+    (session,) = _journal(loop, "agentic_session")
+    return session["handed_back"]
+
+
 def test_a_try_of_the_submission_still_running_is_handed_back_to_the_session(tmp_path, monkeypatch):
     """The agent submits and stops while a try of that change runs. The run waits for
-    the try and gives the same session its result, once: what the try's command printed,
-    and the time and tries it has left. It keeps its submission, which becomes the
-    candidate."""
+    the try and gives the same session its result, once: where it is, what the try's
+    command printed, and the time and tries it has left, counted from what the first
+    turn used. It keeps its submission, which becomes the candidate."""
     started, release = _held_try(monkeypatch)
     seen: dict[str, Any] = {}
+
+    def leaves(shell: Shell) -> str:
+        time.sleep(3.0)
+        return _leaves_with_a_try_running(started, release)(shell)
 
     def reads(shell: Shell) -> str:
         seen["summary"] = shell.json("tries/1/summary.json")
         seen["submission"] = shell.json(SUBMISSION)
         return "kept"
 
-    loop, model = _loop(tmp_path, _turns(_leaves_with_a_try_running(started, release), reads))
+    loop, model = _loop(tmp_path, _turns(leaves, reads), options={"session_s": 200.0})
     _session_ok(model)
     assert len(model.sessions) == 2
     asked = model.sessions[1]["prompt"]
-    assert asked.startswith("# Improve a pipeline: a try finished after you stopped")
-    assert "ended while try 1 was\nstill running" in asked
+    assert asked.startswith("# Improve a pipeline: the result of your try")
+    assert "ended before the answer of try 1 reached\nyou" in asked
+    assert "You are in the same workspace, as you left it" in asked
+    assert f"the change you\nsubmitted (`{SUBMISSION}`)" in asked
     assert ("refactory-try: try 1 ran the pipeline (1 edit(s) applied) on 2 training item(s); "
             "results in tries/1/\n  t2: score 1.0, passed") in asked
     assert "tries left: 7" in asked and "7 tries left in this session" in asked
+    assert "You have 3 minute(s) of working time" in asked
     assert seen["summary"]["try"] == 1 and seen["submission"]["edits"] == [{"op": "set_knob", **FIX}]
     (session,) = _journal(loop, "agentic_session")
-    assert session["handed_back"] == {"try": 1, "read": True, "ended": "done",
-                                      "submission": "kept"}
+    back = session["handed_back"]
+    # The working time left: the session's, less what its first turn used (not the try).
+    assert 150.0 < back.pop("left_s") < 197.5
+    assert back == {"try": 1, "read": True, "conversation": "new", "ended": "done",
+                    "submission": "kept"}
     assert session["outcome"] == "proposal" and session["submitted"] == [{"op": "set_knob", **FIX}]
-    assert len(loop.population) == 2
+    assert "last_turn" not in session and len(loop.population) == 2
     folder = loop.root / session["session"]
     assert (folder / "handed_back_prompt.md").read_text() == asked
     assert (folder / "handed_back_reply.md").read_text() == "kept"
     assert (folder / "reply.md").read_text() == "submitted; the try is still running"
 
 
-def test_a_session_handed_its_try_back_may_change_or_withdraw_its_submission(tmp_path, monkeypatch):
+def test_a_try_answered_while_the_agent_worked_but_never_returned_to_it_is_handed_back(
+        tmp_path, monkeypatch):
+    """The try's command gave up waiting (its shell's own limit); the try finished while
+    the agent was still at work, and the answer lies where the command would have taken
+    it. The agent submitted without it: the result is handed back all the same."""
     started, release = _held_try(monkeypatch)
 
-    def changes(shell: Shell) -> str:
-        assert shell.run(RESET).returncode == OK
-        assert shell.run(GRAPH_OP, MODE, "set_knob", "--args", json.dumps(FIX3)).returncode == OK
+    def gives_up(shell: Shell) -> str:
+        assert shell.run(GRAPH_OP, MODE, "set_knob", "--args", json.dumps(FIX)).returncode == OK
+        waiting = _background(shell, TRY, "t2")
+        assert started.wait(30)
+        waiting.kill()
+        waiting.wait()
+        release.set()
+        box = shell.cwd / agentic_workspace.BOX
+        until = time.monotonic() + 30
+        while not any(p.name.startswith("answer-") for p in box.iterdir()):
+            assert time.monotonic() < until, "the try never answered"
+            time.sleep(0.05)
         shell.submit()
-        assert shell.run(SUBMIT).returncode == OK
-        return "changed"
+        return "submitted without the try's answer"
 
-    loop, model = _loop(tmp_path / "a", _turns(_leaves_with_a_try_running(started, release), changes))
+    loop, model = _loop(tmp_path, _turns(gives_up, lambda shell: "kept"))
     _session_ok(model)
+    assert len(model.sessions) == 2 and "  t2: score 1.0, passed" in model.sessions[1]["prompt"]
+    assert _handed_back(loop)["read"] is True and _handed_back(loop)["submission"] == "kept"
+
+
+@pytest.mark.parametrize("does, became, proposes", [
+    ("changes", "changed", True), ("removes", "withdrawn", False),
+    ("leaves notes", "withdrawn", False), ("breaks", "unreadable", False)])
+def test_what_a_session_handed_its_try_back_made_of_its_submission(
+        tmp_path, monkeypatch, does, became, proposes):
+    """Changed: the new change is the proposal. Withdrawn (the file removed, or left with
+    notes and no edit) and unreadable (not what it was asked for) propose nothing, and
+    the record tells the two apart."""
+    started, release = _held_try(monkeypatch)
+
+    def second(shell: Shell) -> str:
+        path = shell.cwd / SUBMISSION
+        if does == "changes":
+            assert shell.run(RESET).returncode == OK
+            assert shell.run(GRAPH_OP, MODE, "set_knob", "--args", json.dumps(FIX3)).returncode == OK
+            shell.submit()
+            assert shell.run(SUBMIT).returncode == OK
+        elif does == "removes":
+            path.unlink()
+        elif does == "leaves notes":
+            path.write_text(json.dumps({"learned": "the try shows no gain"}))
+        else:
+            path.write_text("{not json")
+        return does
+
+    loop, model = _loop(tmp_path, _turns(_leaves_with_a_try_running(started, release), second))
+    _session_ok(model)
+    assert len(model.sessions) == 2
+    back = _handed_back(loop)
+    assert (back["read"], back["submission"]) == (True, became)
     (session,) = _journal(loop, "agentic_session")
-    assert session["handed_back"]["submission"] == "changed"
-    assert session["submitted"] == [{"op": "set_knob", **FIX3}] and len(loop.population) == 2
-
-    started.clear(), release.clear()
-
-    def withdraws(shell: Shell) -> str:
-        (shell.cwd / SUBMISSION).unlink()
-        return "withdrawn"
-
-    loop, model = _loop(tmp_path / "b", _turns(_leaves_with_a_try_running(started, release), withdraws))
-    _session_ok(model)
-    session = _no_proposal(loop)
-    assert session["handed_back"] == {"try": 1, "read": True, "ended": "done",
-                                      "submission": "withdrawn"}
+    assert (session["outcome"] == "proposal") is proposes
+    assert "last_turn" not in session  # one further turn, never two
+    if proposes:
+        assert session["submitted"] == [{"op": "set_knob", **FIX3}] and len(loop.population) == 2
+    else:
+        assert len(loop.population) == 1
 
 
 def test_a_try_of_another_change_than_the_submission_is_not_handed_back(tmp_path, monkeypatch):
@@ -1825,64 +1879,273 @@ def test_a_try_of_another_change_than_the_submission_is_not_handed_back(tmp_path
     assert session["tries"] == 1 and session["submitted"] == [{"op": "set_knob", **FIX}]
 
 
-def test_a_try_that_finished_while_the_agent_worked_is_not_handed_back(tmp_path):
+def test_a_try_whose_answer_reached_the_agent_is_not_handed_back(tmp_path):
     loop, model = _loop(tmp_path, _fix_try_submit)
     _session_ok(model)
     assert len(model.sessions) == 1
     assert "handed_back" not in _journal(loop, "agentic_session")[0]
 
 
-def test_a_failed_try_is_not_handed_back_and_the_submission_stands(tmp_path, monkeypatch):
+def test_a_try_without_a_submission_is_not_handed_back_and_the_last_turn_is_given(
+        tmp_path, monkeypatch):
+    started, release = _held_try(monkeypatch)
+
+    def leaves(shell: Shell) -> str:
+        assert shell.run(GRAPH_OP, MODE, "set_knob", "--args", json.dumps(FIX)).returncode == OK
+        _background(shell, TRY, "t2")
+        assert started.wait(30)
+        threading.Timer(0.5, release.set).start()
+        return "left with edits, a try running and no submission"
+
+    loop, model = _loop(tmp_path, _turns(leaves, lambda shell: "I withdraw"))
+    _session_ok(model)
+    assert model.sessions[1]["prompt"].startswith("# Improve a pipeline: the last turn")
+    (session,) = _journal(loop, "agentic_session")
+    assert "handed_back" not in session and session["last_turn"]["ended"] == "done"
+
+
+@pytest.mark.parametrize("ran, why", [
+    ({"exit_ok": False, "error": "the evaluator stopped"}, "the try failed: the evaluator stopped"),
+    ({"exit_ok": False}, "the try failed: its run did not end well"),
+    ({"timed_out": True}, "the session's wall ended during the try"),
+])
+def test_a_try_that_did_not_end_well_is_not_handed_back_and_the_submission_stands(
+        tmp_path, monkeypatch, ran, why):
     started, release = _held_try(monkeypatch)
     held = Workbench.try_items
-    monkeypatch.setattr(Workbench, "try_items", lambda self, *a, **k: {
-        **held(self, *a, **k), "exit_ok": False, "error": "the evaluator stopped"})
+    monkeypatch.setattr(Workbench, "try_items", lambda self, *a, **k: {**held(self, *a, **k), **ran})
     loop, model = _loop(tmp_path, _leaves_with_a_try_running(started, release))
     _session_ok(model)
     assert len(model.sessions) == 1
+    assert _handed_back(loop) == {"try": 1, "read": False, "why": why}
     (session,) = _journal(loop, "agentic_session")
-    assert session["handed_back"] == {"try": 1, "read": False,
-                                      "why": "the try failed: the evaluator stopped"}
     assert session["outcome"] == "proposal" and len(loop.population) == 2
 
 
-@pytest.mark.parametrize("budgets, why", [
-    (dict(over="session_s", left_s=-1.0, wall_ends=None), "the session's working time was spent"),
-    (dict(over="", left_s=0.0, wall_ends=None), "the session's working time was spent"),
-    (dict(over="wall", left_s=50.0, wall_ends=None), "the session's wall was over"),
-    (dict(over="", left_s=50.0, wall_ends=0.0), "the session's wall was over"),
-])
-def test_a_session_with_a_budget_spent_is_not_handed_its_try_back(tmp_path, monkeypatch, budgets, why):
-    """With no working time or no wall left the submission stands, and the record says
-    the try's result was not read and why. With both, the turn runs inside them."""
+def test_a_try_command_that_was_refused_is_not_a_try_and_changes_nothing_of_the_last_one(tmp_path):
+    """Whether the last try that ran reached the agent is that try's own matter: a later
+    try command that ran nothing (refused) neither replaces it nor makes it unread."""
+    box = agentic_workspace.BOX
+
+    def job(session: Session, request: str, tries: int, answer: tuple) -> None:
+        (session.path / box / request).mkdir(parents=True, exist_ok=True)
+        session.running = {
+            "command": TRY, "request": request, "since": time.monotonic(), "tries": tries,
+            "thread": SimpleNamespace(is_alive=lambda: False, join=lambda: None), "answer": answer}
+
+    refused = (agentic_workspace.USAGE, "", "refactory-try: nothing ran\n")
+    # Answered while the agent worked, and taken by its command: read.
+    session = _bare_session(tmp_path / "a")
+    session.tries.append({"try": 1, "edits": []})
+    job(session, "request-a1", 0, (OK, "try 1 ran\n", ""))
+    assert session._collect() == 1
+    shutil.rmtree(session.path / box / "answer-a1")
+    assert session.unread_try() is None
+    job(session, "request-b2", 1, refused)
+    session.settle()
+    assert session.unread_try() is None
+    # Answered only after the turn had ended: not read, before and after the refusal.
+    session = _bare_session(tmp_path / "b")
+    session.tries.append({"try": 1, "edits": []})
+    job(session, "request-a1", 0, (OK, "try 1 ran\n", ""))
+    session.settle()
+    shutil.rmtree(session.path / box / "answer-a1")
+    assert session.unread_try() == {"try": 1, "output": "try 1 ran\n"}
+    job(session, "request-b2", 1, refused)
+    session.settle()
+    assert session.unread_try() == {"try": 1, "output": "try 1 ran\n"}
+
+
+def test_a_session_whose_own_turn_failed_is_not_handed_its_try_back(tmp_path, monkeypatch):
+    started, release = _held_try(monkeypatch)
+    leaves = _leaves_with_a_try_running(started, release)
+
+    def crashes(shell: Shell) -> str:
+        leaves(shell)
+        raise RuntimeError("the worker crashed")
+
+    loop, model = _loop(tmp_path, _turns(crashes, lambda shell: "kept"))
+    assert len(model.sessions) == 1
+    (session,) = _journal(loop, "agentic_session")
+    assert "handed_back" not in session and session["ended"] == "failed"
+
+
+class _Resumes:
+    """A client on the dsh backend: it can continue an earlier session of its own."""
+
+    _node_id = "proposer"
+
+    def __init__(self, backend: str = "dsh") -> None:
+        self.backend, self.resumed = backend, None
+
+    def route(self) -> dict[str, str]:
+        return {"worker_backend": self.backend}
+
+    def with_resume(self, receipt: Path) -> "_Resumes":
+        self.resumed = receipt
+        return self
+
+
+def _unread(tmp_path: Path) -> tuple[Session, AgenticOptimizer, list[dict[str, Any]], Any]:
+    """A session whose try 1 of its submission was answered after its turn had ended, a
+    proposer whose further turn is recorded and not run, and the request context."""
     session = _bare_session(tmp_path)
-    session.files.write(SUBMISSION, json.dumps({"edits": [{"op": "set_knob", **FIX}],
-                                                "rationale": "scripted"}))
-    session.tries.append({"try": 1, "edits": [{"op": "set_knob", **FIX}], "exit_ok": True,
-                          "error": None})
-    late = {"try": 1, "code": OK, "output": "refactory-try: try 1 ran\n"}
+    edits = [{"op": "set_knob", **FIX}]
+    session.files.write(SUBMISSION, json.dumps({"edits": edits, "rationale": "scripted"}))
+    session.tries.append({"try": 1, "edits": edits, "exit_ok": True, "error": None})
+    session.answered = {"try": 1, "request": "request-a1", "output": "refactory-try: try 1 ran\n",
+                        "settled": True}
     proposer = AgenticOptimizer(object())
     turns: list[dict[str, Any]] = []
 
     def turn(session, place, client, prompt, folder, think_s, tokens, *, until=None):
-        turns.append({"think_s": think_s, "until": until, "prompt": prompt})
+        turns.append({"think_s": think_s, "until": until, "prompt": prompt, "client": client})
         return {"ended": "done", "over": "", "reply": "kept", "error": None, "spent": None,
                 "alive": False}
 
-    monkeypatch.setattr(proposer, "_turn", turn)
-    ctx = SimpleNamespace(mode_name=MODE)
-    back = proposer._hand_back(ctx, session, None, None, tmp_path, {}, late, **budgets)
-    assert back == {"record": {"try": 1, "read": False, "why": why}} and turns == []
+    proposer._turn = turn
+    return session, proposer, turns, SimpleNamespace(mode_name=MODE)
+
+
+@pytest.mark.parametrize("left_s, wall_s, why", [
+    (59.0, 500.0, "59 seconds of the session's working time were left, fewer than the 60 a "
+                  "turn is started with"),
+    (-4.0, 500.0, "0 seconds of the session's working time were left, fewer than the 60 a "
+                  "turn is started with"),
+    (90.0, 30.0, "30 seconds of the session's wall were left, fewer than the 60 a turn is "
+                 "started with"),
+])
+def test_a_session_with_too_little_time_left_is_not_handed_its_try_back(tmp_path, left_s, wall_s, why):
+    """The submission stands, and the record says the result was not read and why."""
+    session, proposer, turns, ctx = _unread(tmp_path)
+    place = SimpleNamespace(path=session.path)
+    said, turn = proposer._hand_back(ctx, session, place, object(), tmp_path, {}, left_s=left_s,
+                                     wall_ends=time.monotonic() + wall_s + 0.5)
+    assert said == {"try": 1, "read": False, "why": why} and turn is None and turns == []
+
+
+def test_a_turn_handed_back_runs_in_the_time_left_and_inside_the_wall(tmp_path):
+    session, proposer, turns, ctx = _unread(tmp_path)
+    place = SimpleNamespace(path=session.path)
     ends = time.monotonic() + 500.0
-    back = proposer._hand_back(ctx, session, None, None, tmp_path, {}, late, over="",
-                               left_s=90.0, wall_ends=ends)
-    assert back["record"] == {"try": 1, "read": True, "ended": "done", "submission": "kept"}
-    assert [(t["think_s"], t["until"]) for t in turns] == [(90.0, ends)]
-    assert "2 minute(s) of working time" in turns[0]["prompt"]
+    said, turn = proposer._hand_back(ctx, session, place, object(), tmp_path, {}, left_s=60.0,
+                                     wall_ends=ends)
+    assert said == {"try": 1, "read": True, "left_s": 60.0, "conversation": "new",
+                    "ended": "done", "submission": "kept"}
+    assert [(t["think_s"], t["until"]) for t in turns] == [(60.0, ends)] and turn["reply"] == "kept"
+    assert "1 minute(s) of working time" in turns[0]["prompt"]
+    # No wall at all (a session without a clock): the working time alone decides.
+    session, proposer, turns, ctx = _unread(tmp_path / "b")
+    said, _turn = proposer._hand_back(ctx, session, SimpleNamespace(path=session.path), object(),
+                                      tmp_path, {}, left_s=600.0, wall_ends=None)
+    assert said["read"] is True and "10 minute(s) of working time" in turns[0]["prompt"]
 
 
-def test_a_turn_handed_back_ends_inside_the_sessions_wall(tmp_path, monkeypatch):
-    """`_turn` with ``until``: its wall ends no later than the session's own did."""
+@pytest.mark.parametrize("backend, receipt, conversation", [
+    ("dsh", True, "continued"), ("dsh", False, "new"), ("claude_code", True, "new")])
+def test_the_turn_continues_the_sessions_conversation_where_the_backend_can(
+        tmp_path, backend, receipt, conversation):
+    """DSH continues its own earlier session (the receipt that names one); any other
+    backend, or no such receipt, starts a new conversation, and the record says which."""
+    session, proposer, turns, ctx = _unread(tmp_path)
+    workers = tmp_path / ".refactory" / "workers"
+    workers.mkdir(parents=True)
+    if receipt:
+        (workers / "worker-1.json").write_text(json.dumps({
+            "node_id": "proposer", "state": "completed", "runtime_session_id": "s-1",
+            "finished": "2026-01-01T00:00:00Z"}))
+    client = _Resumes(backend)
+    said, _turn = proposer._hand_back(ctx, session, SimpleNamespace(path=session.path), client,
+                                      tmp_path, {}, left_s=120.0, wall_ends=None)
+    assert said["conversation"] == conversation and turns[0]["client"] is client
+    assert client.resumed == (workers / "worker-1.json" if conversation == "continued" else None)
+
+
+def test_a_turn_handed_back_that_fails_did_not_read_and_the_submission_stands(tmp_path, monkeypatch):
+    started, release = _held_try(monkeypatch)
+
+    def crashes(shell: Shell) -> str:
+        raise RuntimeError("the worker crashed")
+
+    loop, model = _loop(tmp_path, _turns(_leaves_with_a_try_running(started, release), crashes))
+    assert len(model.sessions) == 2
+    back = _handed_back(loop)
+    assert back["read"] is False and "submission" not in back and back["ended"] == "failed"
+    assert back["why"] == "the turn failed: RuntimeError: the worker crashed"
+    (session,) = _journal(loop, "agentic_session")
+    assert session["outcome"] == "proposal" and len(loop.population) == 2
+
+
+def test_one_hand_back_per_session_and_a_later_try_is_recorded_as_not_read(tmp_path, monkeypatch):
+    """In the turn it is handed its try back, the session starts another try of the same
+    change and stops again. That try is waited for (its time is not the session's
+    working time), its result is not handed back, and the record says so."""
+    started, release = _held_try(monkeypatch)
+
+    def again(shell: Shell) -> str:
+        started.clear(), release.clear()
+        _background(shell, TRY, "t2")
+        assert started.wait(30)
+        threading.Timer(1.5, release.set).start()
+        return "left again while a try ran"
+
+    loop, model = _loop(tmp_path, _turns(
+        _leaves_with_a_try_running(started, release, held_s=1.0), again))
+    _session_ok(model)
+    assert len(model.sessions) == 2
+    (session,) = _journal(loop, "agentic_session")
+    back = session["handed_back"]
+    assert back["read"] is True and back["later_try_not_read"] == 2
+    assert session["tries"] == 2 and session["waited_s"] >= 2.4
+    assert session["outcome"] == "proposal"
+
+
+@pytest.mark.parametrize("how", ["its worker says so", "its tokens pass the budget"])
+def test_the_runs_budget_spent_in_the_turn_handed_back_ends_the_run(tmp_path, monkeypatch, how):
+    """As in any turn of the session: the run's own budget, spent in the further turn, is
+    the loop's to handle, not a submission to judge."""
+    from refactory_dsh.budgets import BudgetExhausted
+
+    started, release = _held_try(monkeypatch)
+
+    def spends(shell: Shell) -> str:
+        if how == "its worker says so":
+            raise BudgetExhausted("token budget exhausted: said by the worker")
+        receipts = shell.workdir / ".refactory" / "workers"
+        receipts.mkdir(parents=True, exist_ok=True)
+        (receipts / "session.json").write_text(json.dumps({
+            "worker_id": "agentic-session-1", "node_id": "proposer",
+            "usage": {"status": "measured", "tokens": 5000}}))
+        return "kept"
+
+    loop, _model = _loop(tmp_path, _turns(_leaves_with_a_try_running(started, release), spends),
+                         max_tokens=1000)
+    (session,) = _journal(loop, "agentic_session")
+    assert session["outcome"] == "none" and len(loop.population) == 1
+    assert "token budget exhausted" in session["reason"]
+    assert session["handed_back"]["try"] == 1
+
+
+class _Walled:
+    """A client that records the walls a turn gives it."""
+
+    def __init__(self) -> None:
+        self.walls: dict[str, int] = {}
+
+    def with_wall(self, seconds: int) -> "_Walled":
+        self.walls["session"] = seconds
+        return self
+
+    def with_command_wall(self, seconds: int) -> "_Walled":
+        self.walls["command"] = seconds
+        return self
+
+
+def test_a_turns_commands_may_wait_as_long_as_the_turn_and_a_turn_handed_back_keeps_the_wall(
+        tmp_path, monkeypatch):
+    """Each turn's client lets one shell command wait as long as the turn may last (and
+    its end's grace), so a command of the session blocks until the run answers it. A turn
+    given ``until`` ends its wall, its session and its commands' wait no later."""
     from refactory_dsh import workspace as workspaces
 
     session = _bare_session(tmp_path)
@@ -1890,12 +2153,16 @@ def test_a_turn_handed_back_ends_inside_the_sessions_wall(tmp_path, monkeypatch)
     proposer.workbench = SimpleNamespace(account=lambda folder, check=True: {
         "tokens": None, "status": "unavailable"})
     monkeypatch.setattr(workspaces, "ask", lambda place, client, prompt, workdir=None: "done")
-    until = time.monotonic() + 5.0
     tokens = {"used": {"tokens": None, "status": "unavailable"}, "seen": "never"}
-    proposer._turn(session, None, object(), "p", tmp_path, 100.0, tokens, until=until)
+    client = _Walled()
+    proposer._turn(session, None, client, "p", tmp_path, 100.0, tokens)
+    # No item time of the parent's: the wall is the working time twice.
+    assert client.walls == {"session": 201, "command": 201 + int(agentic.GRACE_S)}
+    until = time.monotonic() + 50.0
+    proposer._turn(session, None, client, "p", tmp_path, 100.0, tokens, until=until)
     assert session.ends_at == until
-    proposer._turn(session, None, object(), "p", tmp_path, 100.0, tokens)
-    assert session.ends_at > until + 50.0
+    assert client.walls["session"] in (50, 51)
+    assert client.walls["command"] in (50 + int(agentic.GRACE_S), 51 + int(agentic.GRACE_S))
 
 
 # ── a try's rows show the parent's result beside the change's ──────────────

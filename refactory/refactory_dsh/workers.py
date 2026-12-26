@@ -753,6 +753,7 @@ def write_patch(path: Path, runtime_root: Path, route: dict[str, Any],
                 system_prompt: str = "", tool_policy: str = "",
                 seal: dict[str, Any] | None = None,
                 session_store: Path | None = None, quiet_command_s: int = 0,
+                command_wall_ms: int = 0,
                 run_fence: Path | None = None,
                 run_shield: tuple[str, ...] | list[str] | None = None,
                 tools_cover: dict[str, Any] | None = None,
@@ -768,6 +769,8 @@ def write_patch(path: Path, runtime_root: Path, route: dict[str, Any],
     None keeps DSH's shared store.
     ``quiet_command_s`` (the session's inactivity limit; 0 is none) stops a shell command
     that prints nothing for that long (`QUIET_PLUGIN`), on the dsh backend outside a seal.
+    ``command_wall_ms`` is how long the workspace's shell waits for one command, by default
+    and at most, in place of `WORKSPACE_COMMAND_TIMEOUT_MS` (`DshModelClient.with_command_wall`).
     ``seal`` (``tools``, ``runner``) seals the agent (`refactory_dsh.seal`): DSH's local
     sandbox provider runs each command under ``runner``, and the agent has ``tools`` only.
     On the claude_code backend (``seal["backend"]``, Claude Code's own tools) the adapter
@@ -806,6 +809,9 @@ def write_patch(path: Path, runtime_root: Path, route: dict[str, Any],
             # it keeps the 10-minute wall.
             from refactory_dsh.model import DEFAULT_BACKSTOP_S
             wall_ms = DEFAULT_BACKSTOP_S * 1000 if quiet else WORKSPACE_COMMAND_TIMEOUT_MS
+            if command_wall_ms > 0:
+                # A session whose commands wait for the run (`with_command_wall`).
+                wall_ms = max(wall_ms, int(command_wall_ms))
             rows.extend([
                 {'id': 'bash-sandbox', 'config': {'timeoutMs': wall_ms, 'maxTimeoutMs': wall_ms}},
                 {'id': 'tool-bash', 'config': {

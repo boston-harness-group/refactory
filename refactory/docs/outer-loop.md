@@ -1451,17 +1451,29 @@ its result will be in; `refactory-submit` checks the submission as ever;
 the run in progress keeps the pipeline it started with. A turn does not end while one
 runs: the session waits for it.
 
-**A try still running when the agent stopped is handed back.** The command itself waits
-as long as the session may last; a shell tool that stops waiting sooner (its own limit on
-one call) leaves the try running, and an agent that then submits and stops has not seen
-its result. When that try ran exactly the edits submitted, the run waits for it and gives
-the same session one more turn with what the try's command printed, in what is left of
-its working time and inside its wall, with the tries it has left: it may keep, change or
-withdraw its submission (`handed_back_prompt.md`, `handed_back_reply.md`). Once per
-session. When the try failed, or the working time or the wall was spent, the submission
-stands as it was. The session's record says which under `handed_back`: the `try`,
-whether its result was `read`, `why` not, and what became of the `submission` (`kept`,
-`changed`, `withdrawn`). A try of other edits than the submission is not handed back.
+**The session's commands block until they answer.** A try takes as long as the pipeline
+does. Each turn's shell tool waits for one command as long as the turn may last, by
+default and at most, so the command stays in the foreground and the agent has nothing to
+poll: Claude Code's `BASH_DEFAULT_TIMEOUT_MS` and `BASH_MAX_TIMEOUT_MS` (the session's
+`bash_timeout_ms`), DSH's sandbox shell limit (`DshModelClient.with_command_wall`). Only
+the session's own client: the pipeline's steps keep the limits their routes declare. The
+wait is not working time, as before.
+
+**A try whose answer never reached the agent is handed back.** Should the agent still
+submit and stop without the result of a try (it was running when the agent stopped, or
+its command had stopped waiting and never took the answer), and that try ran exactly the
+edits submitted, the run waits for it and gives the session one more turn: where it is,
+what the try's command printed, the working time and tries it has left. It may keep,
+change or withdraw its submission (`handed_back_prompt.md`, `handed_back_reply.md`). The
+turn continues the session's own conversation where the backend can (DSH); elsewhere it
+is a new conversation in the same workspace. Once per session, in what is left of its
+working time and inside its wall, and only with at least 60 seconds of each. The
+session's record says what happened under `handed_back`: the `try`; whether its result
+was `read`, and `why` not (the try failed, too little time was left, or the turn failed:
+the submission then stands as it was); the `conversation` (`continued` or `new`); how
+the turn `ended`; what became of the `submission` (`kept`, `changed`, `withdrawn`, or
+`unreadable`); and `later_try_not_read`, a try started in that turn whose answer did not
+reach the agent either. A try of other edits than the submission is not handed back.
 
 **A try's rows show the parent beside the change.** Each item's row in
 `tries/<n>/summary.json` holds its score, whether it passed and the Task's own `metrics`

@@ -250,11 +250,11 @@ class Session:
     #: The try or step run in progress, if any (`_start`): its ``command``, ``request``,
     #: ``thread``, when it started (``since``), and its ``answer`` or what it ``raised``.
     running: dict[str, Any] | None = None
-    #: The try that was still running when a turn ended, once it was waited for
-    #: (`settle`): its number (``None`` when it wrote no summary), its command's exit
-    #: ``code`` and its ``output``. The agent's completion had ended, so nothing of it
-    #: reached the agent; `optim.agentic` hands it back.
-    late: dict[str, Any] | None = None
+    #: The last try that ran, as its command was answered (`_collect`): its number, the
+    #: ``request`` it answered, what its command printed (``output``), and whether it was
+    #: answered only after the turn had ended (``settled``, `settle`). `unread_try` says
+    #: whether that answer ever reached the agent.
+    answered: dict[str, Any] | None = None
 
     # ── filling the folder ─────────────────────────────────────────────────
     def build(self) -> None:
@@ -595,6 +595,10 @@ propose nothing.{learned}
         if "raised" in job:
             raise job["raised"]
         self._reply(job["request"], *job["answer"])
+        if job["command"] == TRY and len(self.tries) > job["tries"]:
+            _code, out, err = job["answer"]
+            self.answered = {"try": self.tries[-1]["try"], "request": job["request"],
+                             "output": out + err, "settled": False}
         return 1
 
     def settle(self) -> None:
@@ -604,10 +608,22 @@ propose nothing.{learned}
         if job is not None:
             job["thread"].join()
             self._collect()
-            if job["command"] == TRY and "answer" in job:
-                code, out, err = job["answer"]
-                self.late = {"try": self.tries[-1]["try"] if len(self.tries) > job["tries"]
-                             else None, "code": code, "output": out + err}
+            if self.answered is not None and self.answered["request"] == job["request"]:
+                self.answered["settled"] = True
+
+    def unread_try(self) -> dict[str, Any] | None:
+        """The last try that ran, when its answer never reached the agent: it was
+        answered only after the turn had ended (`settle`), or its answer still lies where
+        its command would have taken it (the agent's shell had stopped waiting). Its
+        number and what its command printed; ``None`` when the agent got the answer, or
+        no try ran."""
+        last = self.answered
+        if last is None:
+            return None
+        waiting = "answer-" + last["request"].removeprefix("request-")
+        if last["settled"] or waiting in self.files.names(BOX):
+            return {"try": last["try"], "output": last["output"]}
+        return None
 
     def _busy(self) -> str:
         """What is running, since when, and where its result will be."""
