@@ -51,11 +51,11 @@ Mapping to refactory:
   would eat into them ends the search instead. ``max_evaluations`` (64 by default)
   counts ``Run.evaluate`` calls, about two per iteration; the run warns at the start
   when it would bind first, and the report's ``stopped_by`` says which budget did.
-- Refactory refuses every rollout, test included, once ``max_rollouts`` is spent, so
-  a search that spends it leaves the test phase ``incomplete`` (SkillOpt's too). Set
-  ``max_metric_calls`` below ``max_rollouts`` to keep headroom for test: twice the test
-  part's size (the seed and the result; once when the seed is the result), plus a
-  minibatch or a val rollout for the last iteration's overshoot.
+- ``max_rollouts`` caps the search only: once it is spent Refactory refuses the
+  search's rollouts, but the final val and test scoring still runs outside the cap
+  (``Run.final_scoring``; its rollouts count). For a hard total, lower the cap by twice
+  the test part's size (the seed and the result; once when the seed is the result),
+  plus a minibatch or a val rollout for the last iteration's overshoot.
 
 Defaults (``api.py:46-103``):
   - seed = the run's ``--seed``    (GEPA's is 0, ``api.py:94``; the ``seed`` option sets it)
@@ -643,7 +643,11 @@ class GepaLoop(OuterLoop):
         if self.finished or not self.pool.candidate_ids:
             return
         self.search_rollouts = run.rollouts_spent()
-        best = self.pool.candidate_ids[self.pool.best()]
+        # A program that broke a limit of the run's objective is never the result
+        # (``ValidationGate.eligible``); with none within the limits the report says so.
+        within = [index for index, cid in enumerate(self.pool.candidate_ids)
+                  if self.gate.eligible(run.candidate(cid))]
+        best = self.pool.candidate_ids[self.pool.best(within)]
         if self.pareto_set == "train" and best != self.pool.candidate_ids[0]:
             candidate = _held(run, best)
             try:
@@ -676,7 +680,7 @@ class GepaLoop(OuterLoop):
         score = self.gate.cache.get(self.best_id or "")
         if score is None:
             score = self.pool.aggregate(best) if best is not None else 0.0
-        self.gate.adopt(self.best_id, score)  # type: ignore[arg-type]
+        self.gate.adopt(self.best_id, score, run=run)  # type: ignore[arg-type]
         self.final.run(run, self.gate, seed=self.base_seed, save=save)
 
     def _final_eval_skip(self, run: Run) -> str:

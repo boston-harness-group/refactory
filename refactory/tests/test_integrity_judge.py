@@ -561,6 +561,10 @@ def test_a_past_runs_proposals_replay_with_the_prompt_the_run_used(tmp_path, mon
     assert [e["candidate"] for e in entries] == [c.id for c in loop.population if c.parent]
     assert all(e["integrity_judge"] == "flag" for e in entries), "the run's own setting"
     assert [integrity.entry_prompt(e) for e in entries] == _proposal_prompts(judge)
+    # Each says what the run's score measures, as the run's other requests do.
+    assert all(e["objective"].startswith("- The score is `") for e in entries)
+    assert all(prompt.count("## What the score measures\n- The score is `") == 1
+               for prompt in _proposal_prompts(judge))
     assert [e["live"]["verdict"] for e in entries] == ["clean", "clean"]
 
 

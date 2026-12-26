@@ -71,6 +71,19 @@ class ConsoleError(RuntimeError):
     """The request cannot be served, and why."""
 
 
+def adopted_line(payload: dict[str, Any], report: dict[str, Any]) -> str:
+    """The one line ``refactory adopt`` prints: the winner's score against the seed's, on
+    one split (a gated winner's score is its val score, so the seed's val score)."""
+    on_val = payload.get("score_basis") == "val"
+    # A val winner beside the seed's train score would mix splits: n/a when the run kept
+    # no seed val score (SkillOpt, GEPA).
+    started = report.get("seed_val") if on_val else report.get("seed_score")
+    return (f"Adopted as {payload['package']}: {'val ' if on_val else ''}score {payload['score']}"
+            + (f" vs {'n/a' if started is None else started}"
+               if started is not None or on_val else "")
+            + f". Run it: refactory run {payload['mode']}")
+
+
 # ── the catalogue ──────────────────────────────────────────────────────────
 
 
@@ -1619,6 +1632,11 @@ def _parser() -> argparse.ArgumentParser:
         help="render the winner's build() and declare() whole, instead of writing it "
              "as the smallest change to the searched mode's code",
     )
+    take.add_argument(
+        "--candidate", default=None, metavar="ID",
+        help="adopt a named candidate instead of the winner; allowed only for "
+             "structure_step runs. No holdout.json needed.",
+    )
 
     add(sub.add_parser("stop", help="ask a run to stop"))
 
@@ -2254,17 +2272,17 @@ def main(argv: list[str] | None = None) -> int:
 
                 project = person_project()
             run_root = _root_for(args, project)
-            audit = holdout(run_root) or {}
+            cand = getattr(args, "candidate", None)
             payload = adopt_winner(
                 run_root, as_name=args.as_name, project=project,
                 allow_overfit=args.allow_overfit, flatten=args.flatten,
+                candidate=cand,
             )
-            payload["holdout"] = audit or None
+            if cand is None:
+                payload["holdout"] = holdout(run_root) or None
             # One line a person reads; stdout stays the one JSON object a caller parses.
-            started = (_read_json(run_root / "report.json") or {}).get("seed_score")
-            print(f"Adopted as {payload['package']}: score {payload['score']}"
-                  + (f" vs {started}" if started is not None else "")
-                  + f". Run it: refactory run {payload['mode']}", file=sys.stderr)
+            print(adopted_line(payload, _read_json(run_root / "report.json") or {}),
+                  file=sys.stderr)
         elif args.verb == "stop":
             payload = stop(_root_for(args, project))
         elif args.verb == "registry":

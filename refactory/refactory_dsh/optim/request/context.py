@@ -443,6 +443,10 @@ class ProposalContext:
     #: Whether "How nodes compose" says what makes a new step pay off
     #: (``LoopConfig.structure_guidance``; ``feedback.STRUCTURE_GUIDANCE``).
     structure_guidance: bool = False
+    #: Structural candidates this run proposed, for the "Structural changes tried"
+    #: section (correction 11: this run only, not cross-run).  Each entry:
+    #: ``{"edits", "refused", "refusal_text", "per_item_effect", "val"}``.
+    structural_memory: list[dict[str, Any]] = field(default_factory=list)
     #: The analyst stage's settings (``LoopConfig.analysts``; `optim.analysts.settings`):
     #: ``{"group_size", "merge_batch_size", "max_batches"}``; empty is off. A model
     #: proposer then runs failure and success analysts over ``item_records`` and merges
@@ -470,10 +474,12 @@ class ProposalContext:
     #: What a new agent step may choose for its own route, field by field
     #: (`workers.StepRoutes.offered`); empty offers no route, and the request says none.
     step_routes: dict[str, list[str]] = field(default_factory=dict)
-    #: Time, in numbers, for "Time per item" (`time_lines`): ``per_item_median_s``/
-    #: ``per_item_p90_s``/``per_item_max_s`` (the edited candidate's items' own times,
-    #: `loop.item_time_spread`); empty says nothing.
-    time_facts: dict[str, Any] = field(default_factory=dict)
+    #: The run's objective, in the lines "What the score measures" states
+    #: (`refactory_dsh.objective.said`, from what the run's Tasks declare); empty says
+    #: nothing.
+    objective: list[str] = field(default_factory=list)
+    #: Whether that objective has limits: the selection rule then says what they do.
+    objective_limits: bool = False
     #: Proposals already made earlier in this round (each: ``{"edits", "rationale",
     #: "parent"}``), so the model does not duplicate them. Shown as facts, not
     #: instructions.
@@ -612,7 +618,7 @@ class ProposalContext:
             "## Evidence from the traces",
             _table(["what", "value"], _evidence_rows(_trace_rows(
                 self.traces, omit=UNSCORED_TRACE_KEYS
-                if self.score_is_item_mean else (),
+                if self.objective or self.score_is_item_mean else (),
                 current={k.get("name"): k.get("value") for k in self.knobs},
                 seed=self.seed_knob_values),
                 [] if self.history_truncated else self.history)),
@@ -642,6 +648,10 @@ class ProposalContext:
                     ],
                 ),
             ]
+        if self.structural_memory:
+            struct_lines = _structural_memory_lines(self.structural_memory)
+            if struct_lines:
+                lines += ["", "## Structural changes tried", *struct_lines]
         if self.rejections:
             lines += [
                 "",
@@ -703,61 +713,17 @@ class ProposalContext:
             room -= over
         return text
 
-    def _render_request(self) -> str:
-        """`render`'s request at the context's ``shown_items_room``."""
-        from .composition import REFERENCE_HEADING, REFERENCE_POINTER, _blocks_section, _fit_state, _item_count, composition_section, operation_lines, pipeline_view_lines
-        from .edits import _available_section
-        from .items import _item_evidence, _trajectories
-        from .objective import _rules_text, _table, answer_instructions, bundle_instructions, fmt_score, generalisation_lines, objective_lines, time_lines
-        self.omissions.clear()
-        self.fit_sizes.clear()
-        sections = [
-            f"# Update request — generation {self.generation}, epoch {self.epoch}",
-            "",
-            f"Mode: `{self.mode_name}`. "
-            + (f"Best score so far: {fmt_score(self.best_score)}. " if not self.selection else
-               # Under checkpoint the current candidate's: which one is best on val only
-               # picks the winner, and is never said.
-               f"Train score of the current candidate, the one being trained: "
-               f"{fmt_score(self.best_score)}. " if self.selection == "checkpoint" else
-               f"Train score of the candidate the validation gate ranks first: "
-               f"{fmt_score(self.best_score)}. ")
-            + (f"Mean over the {self.mean_over} candidate(s) scored so far: "
-               f"{fmt_score(self.mean_score)}."
-             if self.mean_over else f"Mean score so far: {fmt_score(self.mean_score)}."),
-            "",
-            *objective_lines(self.parsimony, item_mean=self.score_is_item_mean,
-                             gated=self.selection),
-            *generalisation_lines(gated=self.selection),
-            *time_lines(self.time_facts),
-            *([self.steering, ""] if self.steering.strip() else []),
-            *_summary_section(self.summary),
-            *_strategy_section(self.strategy, self.strategy_name),
-            # 1-2: the score (above), then the pipeline once, in the view's lines.
-            "## The pipeline you may edit",
-            _levers_line(self.catalogue),
-            *([f"Note: {self.graph_note}"] if self.graph_note else []),
-            *([f"Protected nodes: {', '.join(f'`{n}`' for n in self.protected)}. An edit may "
-               "not remove them, change their declarations or out-edges, move a knob they "
-               "read, or let a run finish without them; a new node may go in front of one."]
-              if self.protected else []),
-            *pipeline_view_lines(self.node_states, self.edges, self.knobs, self.protected,
-                                 self.graders),
-            *(["Wiring warnings (the graph runs, but likely not as meant; not refusals):",
-                *(f"- {w}" for w in self.wiring_warnings)] if self.wiring_warnings else []),
-            REFERENCE_POINTER,
-            "",
-            # 3: what this run has tried, and how each attempt did.
-            *self._tried_lines(),
-        ]
-        # 4: what the analysts found, failures and successes.
-        if self.analysis is not None:
-            from ..analysts import section_lines
-            sections += ["", *section_lines(self.analysis, self.proposal_targets)]
-        # 5: the steps' settings, what the author says, the blocks it may insert.
-        sections += [
-            "",
-            *_settings_lines(self.knobs),
+    def wiring_lines(self) -> list[str]:
+        """The wiring warnings of the pipeline being edited, as the request says them;
+        none without a warning."""
+        return (["Wiring warnings (the graph runs, but likely not as meant; not refusals):",
+                 *(f"- {w}" for w in self.wiring_warnings)] if self.wiring_warnings else [])
+
+    def about_lines(self) -> list[str]:
+        """"About this mode": what its author says, the operations the author suggests,
+        and the blocks an edit may insert."""
+        from .composition import _blocks_section, _fit_state
+        return [
             "## About this mode",
             self.guidance or "(the mode's author offered no guidance)",
             (
@@ -770,31 +736,25 @@ class ProposalContext:
             *(["`score_effect: none` on a block means inserting it cannot change the "
                "score. It is available and it may be worth having, but it is not a way "
                "to improve the number.", ""] if self.insertable else []),
-            *_blocks_section(self.insertable, self.catalogue),
+            *_blocks_section(self.insertable, self.catalogue,
+                             _fit_state(self.node_states, self.edges, self.knobs)),
         ]
-        # 6: the items themselves, chosen rather than clipped. When analysts ran, inline
-        # traces are omitted: the proposer may ask for specific items' traces via
-        # ``need_traces`` in its reply.
-        if self.item_records:
-            sections += ["", *_item_evidence(self.item_records)]
-            sections += ["", *_trajectories(
-                self.item_records, budget=self.evidence_budget,
-                findings=self.reader_findings, failures=self.reader_failures,
-                analysed=(None if self.analysis is None
-                          else list(self.analysis.get("findings") or ())),
-                omissions=self.omissions, settled=self._settled(),
-                shown_room=self.shown_items_room, sizes=self.fit_sizes,
-                inline_traces=self.analysis is None)]
-        if self.prior_proposals:
-            sections += ["", *_prior_proposals_lines(self.prior_proposals)]
-        # 7: the reference, last and once: the operations, how nodes compose, what each
-        # node has before it runs, each node in full with the schemas, the rules.
-        sections += [
-            "",
+
+    def reference_lines(self) -> list[str]:
+        """The reference every proposer writes its edits from, each part said once: the
+        operations, how nodes compose (the format of a code step and a code gate among
+        them), what each node has before it runs, each node in full with the node schema,
+        and the validator's rules. The one-call request ends with it (`render`), and the
+        agentic proposer's workspace holds it as a file (`optim.agentic`): one text, so
+        the two proposers are told the same."""
+        from .composition import REFERENCE_HEADING, _fit_state, composition_section, operation_lines
+        from .edits import _available_section
+        from .objective import _rules_text, _table
+        return [
             REFERENCE_HEADING,
             "Everything an edit is written from, each said once: the operations, how nodes "
             "compose, what each node has before it runs, each node in full with the node "
-            "schema, and the rules the validator checks (the pipeline view above is the "
+            "schema, and the rules the validator checks (the pipeline view is the "
             "graph's steps and edges).",
             "",
             "### The operations you may use",
@@ -834,9 +794,101 @@ class ProposalContext:
             "### The rules the validator checks",
             "Every proposal is checked against these rules before anything runs; they are "
             "the validator's own, generated from it. One that breaks a rule comes back with "
-            "the rule's code and the reason, so it can be fixed in a later answer, and it "
+            "the rule's code and the reason, so it can be fixed and proposed again, and it "
             "costs nothing but the answer.",
             _rules_text(),
+        ]
+
+    def workspace_reference(self) -> str:
+        """What a proposer that works in a workspace is given in place of the request's
+        own text (`optim.agentic_workspace`, ``reference.md``): what the score measures,
+        how a change is selected and the rule against item text in an edit, the run's
+        computed summary (noise, item stability), the pipeline's wiring warnings, what
+        its author says, and the reference (`reference_lines`). Each part is the
+        request's own lines, made by the same call."""
+        from .objective import generalisation_lines, objective_lines
+        return "\n".join([
+            *objective_lines(self.objective, gated=self.selection,
+                             limits=self.objective_limits),
+            *generalisation_lines(gated=self.selection),
+            *_summary_section(self.summary),
+            *self.wiring_lines(), *([""] if self.wiring_warnings else []),
+            *self.about_lines(), "", *self.reference_lines()]) + "\n"
+
+    def _render_request(self) -> str:
+        """`render`'s request at the context's ``shown_items_room``."""
+        from .composition import REFERENCE_POINTER, _item_count, pipeline_view_lines
+        from .items import _item_evidence, _trajectories
+        from .objective import answer_instructions, bundle_instructions, fmt_score, generalisation_lines, objective_lines
+        self.omissions.clear()
+        self.fit_sizes.clear()
+        sections = [
+            f"# Update request — generation {self.generation}, epoch {self.epoch}",
+            "",
+            f"Mode: `{self.mode_name}`. "
+            + (f"Best score so far: {fmt_score(self.best_score)}. " if not self.selection else
+               # Under checkpoint the current candidate's: which one is best on val only
+               # picks the winner, and is never said.
+               f"Train score of the current candidate, the one being trained: "
+               f"{fmt_score(self.best_score)}. " if self.selection == "checkpoint" else
+               f"Train score of the candidate the validation gate ranks first: "
+               f"{fmt_score(self.best_score)}. ")
+            + (f"Mean over the {self.mean_over} candidate(s) scored so far: "
+               f"{fmt_score(self.mean_score)}."
+             if self.mean_over else f"Mean score so far: {fmt_score(self.mean_score)}."),
+            "",
+            *objective_lines(self.objective, gated=self.selection,
+                             limits=self.objective_limits),
+            *generalisation_lines(gated=self.selection),
+            *([self.steering, ""] if self.steering.strip() else []),
+            *_summary_section(self.summary),
+            *_strategy_section(self.strategy, self.strategy_name),
+            # 1-2: the score (above), then the pipeline once, in the view's lines.
+            "## The pipeline you may edit",
+            _levers_line(self.catalogue),
+            *([f"Note: {self.graph_note}"] if self.graph_note else []),
+            *([f"Protected nodes: {', '.join(f'`{n}`' for n in self.protected)}. An edit may "
+               "not remove them, change their declarations or out-edges, move a knob they "
+               "read, or let a run finish without them; a new node may go in front of one."]
+              if self.protected else []),
+            *pipeline_view_lines(self.node_states, self.edges, self.knobs, self.protected,
+                                 self.graders),
+            *self.wiring_lines(),
+            REFERENCE_POINTER,
+            "",
+            # 3: what this run has tried, and how each attempt did.
+            *self._tried_lines(),
+        ]
+        # 4: what the analysts found, failures and successes.
+        if self.analysis is not None:
+            from ..analysts import section_lines
+            sections += ["", *section_lines(self.analysis, self.proposal_targets)]
+        # 5: the steps' settings, what the author says, the blocks it may insert.
+        sections += [
+            "",
+            *_settings_lines(self.knobs),
+            *self.about_lines(),
+        ]
+        # 6: the items themselves, chosen rather than clipped. When analysts ran, inline
+        # traces are omitted: the proposer may ask for specific items' traces via
+        # ``need_traces`` in its reply.
+        if self.item_records:
+            sections += ["", *_item_evidence(self.item_records)]
+            sections += ["", *_trajectories(
+                self.item_records, budget=self.evidence_budget,
+                findings=self.reader_findings, failures=self.reader_failures,
+                analysed=(None if self.analysis is None
+                          else list(self.analysis.get("findings") or ())),
+                omissions=self.omissions, settled=self._settled(),
+                shown_room=self.shown_items_room, sizes=self.fit_sizes,
+                inline_traces=self.analysis is None)]
+        if self.prior_proposals:
+            sections += ["", *_prior_proposals_lines(self.prior_proposals)]
+        # 7: the reference, last and once: the operations, how nodes compose, what each
+        # node has before it runs, each node in full with the schemas, the rules.
+        sections += [
+            "",
+            *self.reference_lines(),
         ]
         sections += ["", "## Answer", answer_instructions(
             self.catalogue, parsimony=self.parsimony,
@@ -1072,6 +1124,124 @@ def levels_instructions(levels: Sequence[str], *, code_nodes: bool = False) -> l
             *[f"- {_level_text(level, code_nodes)}" for level in levels],
             "The search evaluates every one of them on validation and keeps what wins; do "
             "not choose between them, and do not leave one out."]
+
+
+#: The fields of an edit that name the step it is placed against or acts on.
+_EDIT_ANCHORS = ("before", "after", "target", "step")
+
+
+def _edit_short(edit: Mapping[str, Any]) -> str:
+    """One edit in a few words: its op, the knob it names, the step it declares (id and
+    kind) and each anchor under its own name (``before``, ``after``, ``target``,
+    ``step``)."""
+    node = edit.get("node") if isinstance(edit.get("node"), Mapping) else {}
+    part = str(edit.get("op", "?"))
+    if edit.get("name"):
+        part += f" `{edit['name']}`"
+    declared, kind = edit.get("id") or node.get("id"), edit.get("kind") or node.get("kind")
+    if declared:
+        part += f" `{declared}`" + (f" ({kind})" if kind else "")
+    for anchor in _EDIT_ANCHORS:
+        if isinstance(edit.get(anchor), str) and edit[anchor]:
+            part += f" {anchor} `{edit[anchor]}`"
+    return part
+
+
+def _steps_text(steps: Sequence[Sequence[str]]) -> str:
+    return ", ".join(f"`{step}` ({kind or 'kind not known: in no graph of this run'})"
+                     for step, kind in steps)
+
+
+def _effect_text(effect: Mapping[str, Any]) -> str:
+    """A candidate's per-item effect against its parent (`structure_memory.
+    per_item_effect`): how many items were compared and from which part, then the ids."""
+    parts = ", ".join(f"{part} {count}" for part, count in sorted(effect["parts"].items()))
+    by_score, by_mean = effect.get("by_score"), effect.get("by_mean")
+    count = sum(len(ids) for ids in (by_score or {}).values())
+    averaged = sum(len(ids) for ids in (by_mean or {}).values())
+    said = []
+    if effect["compared"] > count + averaged or not (by_score or by_mean):
+        said += [f"fixed {', '.join(effect['fixed']) or 'none'}",
+                 f"broken {', '.join(effect['broken']) or 'none'}",
+                 f"unchanged {len(effect['unchanged'])}"]
+    if by_score:
+        said.append(f"{count} with no pass flag recorded, compared by score: "
+                    f"score up {', '.join(by_score['up']) or 'none'}; "
+                    f"score down {', '.join(by_score['down']) or 'none'}; "
+                    f"same score {len(by_score['same'])}")
+    if by_mean:
+        said.append(f"{averaged} scored more than once on a side, compared by the mean over "
+                    f"the scorings: higher {', '.join(by_mean['up']) or 'none'}; "
+                    f"lower {', '.join(by_mean['down']) or 'none'}; "
+                    f"same {len(by_mean['same'])}")
+    return (f"Against its parent on the {effect['compared']} items both were scored on"
+            + (f" ({parts})" if parts else "") + ": " + "; ".join(said) + ".")
+
+
+def _structural_memory_lines(entries: Sequence[Mapping[str, Any]]) -> list[str]:
+    """The structural changes tried (`structure_memory.structural_entries`), one line
+    each, facts only: the edits in short, the steps added and removed with their
+    kinds, the status (refused, with the whole refusal; else passed the trial, how it
+    is kept, scored on val) and the per-item effect against the parent, or that the
+    candidate was not scored. Entries of an earlier run (``run``, ``memory_from``)
+    follow a line naming its folder."""
+    from .objective import fmt_score
+
+    lines: list[str] = []
+    run = None
+    for entry in entries:
+        if entry.get("run") != run:
+            run = entry.get("run")
+            lines.append(f"From the earlier run `{run}`:")
+        edits = "; ".join(_edit_short(e) for e in entry.get("edits") or ()
+                          if isinstance(e, Mapping)) or "?"
+        if entry.get("refused"):
+            line = f"- refused proposal: {edits}."
+            if entry.get("removed"):
+                line += f" Steps named for removal: {_steps_text(entry['removed'])}."
+            line += f" Status: refused: {entry.get('refusal_text') or '(no reason recorded)'}"
+            if entry.get("repaired"):
+                line += f" (a repair call then made candidate `{entry['repaired']}` of it)"
+            lines.append(line)
+            continue
+        line = f"- candidate `{entry.get('candidate')}`: {edits}."
+        if entry.get("added") is None or entry.get("removed") is None:
+            line += (" Steps added or removed: not known (its graph or its parent's "
+                     "could not be read).")
+        if entry.get("added"):
+            line += f" Steps added: {_steps_text(entry['added'])}."
+        if entry.get("removed"):
+            line += f" Steps removed: {_steps_text(entry['removed'])}."
+        status = []
+        trial = entry.get("trial")
+        if trial:
+            status.append(("passed the trial" if trial["outcome"] == "passed"
+                           else f"trial {trial['outcome']}") + f" on {trial['items']} item(s)")
+        if entry.get("kept"):
+            status.append(entry["kept"])
+        if entry.get("val") is not None:
+            parent_val = entry.get("parent_val")
+            own, parents = entry.get("val_scorings") or 1, entry.get("parent_val_scorings") or 1
+            if own == 1 and (parents == 1 or parent_val is None):
+                status.append(f"scored, val {fmt_score(entry['val'])}" + (
+                    f" (its parent {fmt_score(parent_val)})" if parent_val is not None else ""))
+            else:
+                # Said for both sides once either was scored more than once.
+                def scored(value: Any, times: int) -> str:
+                    return (f"{fmt_score(value)}, scored once" if times == 1 else
+                            f"mean {fmt_score(value)} of {times} scorings")
+
+                status.append(f"scored, val {scored(entry['val'], own)}" + (
+                    f" (its parent {scored(parent_val, parents)})"
+                    if parent_val is not None else ""))
+        effect = entry.get("per_item_effect")
+        if effect is None:
+            status.append("not scored (trial run only)" if trial else "not scored")
+        line += f" Status: {'; '.join(status)}."
+        if effect is not None:
+            line += " " + _effect_text(effect)
+        lines.append(line)
+    return lines
 
 
 def _summary_section(summary: Mapping[str, Any] | None) -> list[str]:

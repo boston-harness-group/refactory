@@ -29,6 +29,7 @@ from .executor import (ExecutionError, Executor, ModelClient, RunContext, Step, 
                        by_declaration, declared_files, execute, fills_facts, names_matter)
 from .graph import Edge, Graph, GraphError, Node
 from .knob import KINDS, Knob, KnobError
+from refactory_dsh.objective import Metric, Objective
 from .mode import STATE_VERSION, Mode, RunResult, StateError, replace_in_knob_descriptions
 from .package import Package, PackageError, check_name, mode_id, split, suggest_name
 from .validate import (
@@ -59,9 +60,11 @@ __all__ = [
     "Knob",
     "KnobError",
     "Memory",
+    "Metric",
     "Mode",
     "ModelClient",
     "Node",
+    "Objective",
     "Package",
     "PackageError",
     "Port",

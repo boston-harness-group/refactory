@@ -14,7 +14,7 @@ import sys
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Sequence
 
 from refactory_dsh.tool_policy import no_effect
 
@@ -753,6 +753,7 @@ def write_patch(path: Path, runtime_root: Path, route: dict[str, Any],
                 system_prompt: str = "", tool_policy: str = "",
                 seal: dict[str, Any] | None = None,
                 session_store: Path | None = None, quiet_command_s: int = 0,
+                command_wall_ms: int = 0, wait_for: Sequence[str] = (),
                 run_fence: Path | None = None,
                 run_shield: tuple[str, ...] | list[str] | None = None,
                 tools_cover: dict[str, Any] | None = None,
@@ -768,6 +769,12 @@ def write_patch(path: Path, runtime_root: Path, route: dict[str, Any],
     None keeps DSH's shared store.
     ``quiet_command_s`` (the session's inactivity limit; 0 is none) stops a shell command
     that prints nothing for that long (`QUIET_PLUGIN`), on the dsh backend outside a seal.
+    ``command_wall_ms`` is how long the workspace's shell waits for one command, by default
+    and at most, in place of `WORKSPACE_COMMAND_TIMEOUT_MS` (`DshModelClient.with_command_wall`).
+    ``wait_for`` names the commands of a sealed Claude Code session that answer only when
+    their run ends: the session runs nothing in the background
+    (``CLAUDE_CODE_DISABLE_BACKGROUND_TASKS``), and the adapter's hook gives a call of one
+    of them the route's whole ``bash_timeout_ms`` whatever timeout the call named.
     ``seal`` (``tools``, ``runner``) seals the agent (`refactory_dsh.seal`): DSH's local
     sandbox provider runs each command under ``runner``, and the agent has ``tools`` only.
     On the claude_code backend (``seal["backend"]``, Claude Code's own tools) the adapter
@@ -806,12 +813,16 @@ def write_patch(path: Path, runtime_root: Path, route: dict[str, Any],
             # it keeps the 10-minute wall.
             from refactory_dsh.model import DEFAULT_BACKSTOP_S
             wall_ms = DEFAULT_BACKSTOP_S * 1000 if quiet else WORKSPACE_COMMAND_TIMEOUT_MS
+            if command_wall_ms > 0:
+                # A session whose commands wait for the run (`with_command_wall`).
+                wall_ms = max(wall_ms, int(command_wall_ms))
             rows.extend([
                 {'id': 'bash-sandbox', 'config': {'timeoutMs': wall_ms, 'maxTimeoutMs': wall_ms}},
                 {'id': 'tool-bash', 'config': {
                     'enableRunInBackground': False, 'promoteOnTimeout': False}},
             ])
     claude_seal = seal is not None and seal.get('backend') == 'claude_code'
+    waits = bool(claude_seal and wait_for and route.get('bash_timeout_ms'))
     if claude_seal:
         from refactory_dsh.seal import CLAUDE_CODE_TOOLS
         if (workspace_root is None or route.get('worker_backend') != 'claude_code'
@@ -895,6 +906,11 @@ def write_patch(path: Path, runtime_root: Path, route: dict[str, Any],
                 ('REFACTORY_SEALED_TOOLS', ','.join(seal['tools']) if claude_seal else ''),
                 ('REFACTORY_SEAL_WORKSPACE', str(workspace_root) if claude_seal else ''),
                 ('REFACTORY_SEAL_RUNNER', json.dumps(list(seal['runner'])) if claude_seal else ''),
+                # A session whose own commands wait for its run (`with_command_wall`): none
+                # is put in the background, and the hook keeps a call of one from being
+                # cut off sooner than the route's Bash timeout.
+                ('REFACTORY_BASH_WAIT_FOR', ','.join(wait_for) if waits else ''),
+                ('CLAUDE_CODE_DISABLE_BACKGROUND_TASKS', '1' if waits else ''),
             ) if value}
             if env:
                 config['env'] = env

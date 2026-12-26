@@ -261,6 +261,11 @@ class Executor:
                     # binding rather than a line in a prompt.
                     from refactory_dsh.task import instance_of, load_task, record_metadata
                     from refactory_dsh.items import make_item_record
+                    from refactory_dsh.objective import (
+                        ObjectiveMismatch, clear_mismatch, record_mismatch,
+                    )
+
+                    clear_mismatch(self._run_workdir or self.ctx.workdir)
 
                     task = load_task(node.task_ref, self.ctx.workdir) if node.task_ref else None
                 except Exception as exc:
@@ -590,23 +595,32 @@ class Executor:
                                 _prediction = verdict.details
                             else:
                                 _prediction = ""
-                        record = make_item_record(
-                            item_id, verdict,
-                            exchanges=list(self._item_exchanges),
-                            prediction=_prediction,
-                            label=str(instance.metadata.get("label", "")) if instance.metadata.get("label") is not None else None,
-                            label_text=str(instance.metadata.get("label_text", "")) if instance.metadata.get("label_text") is not None else None,
-                            fail_reason=verdict.details if verdict is not None and not verdict.passed and verdict.details else None,
-                            metadata=metadata,
-                            pass_dir=_pass_dir,
-                        )
+                        try:
+                            record = make_item_record(
+                                item_id, verdict,
+                                exchanges=list(self._item_exchanges),
+                                prediction=_prediction,
+                                label=str(instance.metadata.get("label", "")) if instance.metadata.get("label") is not None else None,
+                                label_text=str(instance.metadata.get("label_text", "")) if instance.metadata.get("label_text") is not None else None,
+                                fail_reason=verdict.details if verdict is not None and not verdict.passed and verdict.details else None,
+                                metadata=metadata,
+                                pass_dir=_pass_dir,
+                                task=task,
+                            )
+                            from refactory_dsh.items import score_component_tasks
+                            _component_records = score_component_tasks(node, _pass_dir, item)
+                        except ObjectiveMismatch as exc:
+                            # The Task's grader reported other names than it declares:
+                            # the run's error, never a failed item.
+                            error = f"{node.id}: {type(exc).__name__}: {exc}"
+                            record_mismatch(_run_workdir, node.id, exc)
+                            self._record(node.id, error=error, outcome="failed")
+                            _data_halted = True
+                            break
                         if record is not None:
                             scores.append(record)
                             self._item_records.append(record)
-                        from refactory_dsh.items import score_component_tasks
-                        for _cn, _cr in score_component_tasks(
-                            node, _pass_dir, item,
-                        ).items():
+                        for _cn, _cr in _component_records.items():
                             _comp_scores.setdefault(_cn, []).append(_cr)
                         _pass_completed = True
                       finally:
@@ -1366,6 +1380,11 @@ class Executor:
         retry = {"retry": True} if self._retrying else {}
         emit(self.ctx.workdir, "node_started", node_id=node.id, state="running", summary=render(node.notes, self.ctx),
              **retry)
+        from refactory_dsh.items import snapshot_step
+
+        # What a watched step reads, as it finds it (the post-trial audit's evidence).
+        snapshot_step(self.ctx.workdir, node.id, node.reads, "before",
+                      {name: self.ctx.facts[name] for name in node.inputs if name in self.ctx.facts})
         try:
             result = self._dispatch(node, answer)
         except BaseException as exc:
@@ -1373,6 +1392,9 @@ class Executor:
             raise
         self._outcome = "completed"
         self._next_after_completion = result[0]
+        # What a watched step made, before a later step can rewrite it.
+        snapshot_step(self.ctx.workdir, node.id, node.writes, "after",
+                      {name: self.ctx.facts[name] for name in node.produces if name in self.ctx.facts})
         if node.kind in ("op", "agent"):
             from refactory_dsh.node_retry import clear_spent
 
@@ -1535,7 +1557,7 @@ class Executor:
         feedback = self.record.feedback.get(node.id, "")
         # The step's own output from its previous visit, with the feedback, as
         # the spine's worker reads it (`agent_delivery.previous_output`).
-        previous = previous_output(self.ctx.workdir, node.writes, sees_run_dir=(
+        previous = previous_output(self.ctx.workdir, node.writes, node=node.id, sees_run_dir=(
             not tool_policies.no_effect(node.tool_policy) and not node.workspace)) if feedback else ""
         prompt = with_feedback(render(_pt, self.ctx), feedback, previous)
         # A step the person's pause stopped mid-work is told so, with what it had changed
@@ -1546,24 +1568,24 @@ class Executor:
         # Gap 20 / correction C: detect unresolved template keys and emit
         # run_warning events, matching the spine (index.ts:1800-1811).
         # Strip the steering block before scanning (agent_delivery.py:838-845).
-        import re as _re_tmpl
-        from refactory_dsh.steering import STEERING_START, STEERING_END
-        # The template this node sends (its bound one), as the spine scans it.
-        _scan = _pt
-        _st_s = _scan.find(STEERING_START)
-        _st_e = _scan.find(STEERING_END, _st_s) if _st_s >= 0 else -1
-        if _st_s >= 0 and _st_e >= _st_s:
-            _scan = _scan[:_st_s] + _scan[_st_e + len(STEERING_END):]
-        _tmpl_keys = _re_tmpl.findall(r'\{\{\s*([A-Za-z_]\w*)\s*\}\}', _scan)
+        from refactory_dsh.items import unfilled_slots
+        # The slots the template this node sends (its bound one) leaves unfilled, as the
+        # spine scans it (`items.unfilled_slots`).
         _vals = {**self.ctx.knobs_view(), **self.ctx.facts_view()}
-        _unresolved = [k for k in _tmpl_keys if k.strip() not in _vals
-                       and k not in (refilled_keys or [])]
+        _unresolved = unfilled_slots(_pt, _vals, refilled_keys or ())
         if _unresolved:
             from refactory_dsh.live import emit as _emit_warn
             for _uk in _unresolved:
                 _emit_warn(self.ctx.workdir, "run_warning", node_id=node.id,
                            state="warning",
                            summary=f"unresolved template key: {{{{{_uk}}}}}")
+            # On a structure step's trial, a slot the proposal put into this prompt is
+            # refused here, as the spine's delivery refuses it (`items.STRICT_SLOTS`).
+            from refactory_dsh.items import unfilled_slots_refusal
+
+            _refused_slots = unfilled_slots_refusal(self.ctx.workdir, node.id, _unresolved)
+            if _refused_slots:
+                raise ExecutionError(_refused_slots)
         # Pre-flight: refuse a non-empty system prompt on a route that cannot carry it.
         if system:
             from refactory_dsh.workers import capabilities as _caps
@@ -1785,8 +1807,14 @@ class Executor:
             # `halt`: the spine records the gate halted and goes back over nothing; the
             # retry itself is refused below (`_count_retry`).
         else:
+            # A route's way hands its reason to the step it chose, as a reloop hands its
+            # own to the step it goes back to (`loops.reason_receivers`).
+            from refactory_dsh.nn.loops import reason_receivers
+
+            chose = reason_receivers(self.graph, node.id, self._retries).get(
+                (selected.condition or "").lower())
             self.record.gate(self.graph, node.id, verdict, target=selected.target, retry=retry,
-                             reason=_clipped(why.strip()))
+                             reason=_clipped(why.strip()), chose=chose)
         return selected.target, Verdict(selected.condition or "", reason=why)
 
 

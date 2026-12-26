@@ -54,7 +54,7 @@ from refactory_dsh.outerloop import (
 from refactory_dsh.paths import project_for_nodes, project_root
 from refactory_dsh.workers import StepRoutes
 
-from refactory_dsh.loop.config import HOLDOUT_FILE, LoopConfig, NOT_APPLIED, OVERFIT_THRESHOLD, SEED_WINNER_NOTE, _candidate_rank_key, _cost_per_item, _speed_per_item, _tiebreak_reason, gap_standard_error, item_time_spread
+from refactory_dsh.loop.config import HOLDOUT_FILE, LoopConfig, NOT_APPLIED, OVERFIT_THRESHOLD, SEED_WINNER_NOTE, _candidate_rank_key, _cost_per_item, _speed_per_item, NO_FEASIBLE, _tiebreak_reason, feasible, gap_standard_error, item_time_spread, pick
 
 import hashlib
 import subprocess
@@ -179,7 +179,11 @@ def _next_step(payload: dict[str, Any], root: Path | str) -> str:
     anything: for `refactory optimize`'s last words and the top of ``report.md``. The
     command to keep the winner is given only when the search changed the mode."""
     root = Path(root).expanduser().resolve()  # the command works from any folder
-    line = (f"Best score {payload.get('best_score')} (started at {payload.get('seed_score')}) "
+    # Seed and best on one split: under the validation gate both are val scores.
+    split, seed = (("val ", payload.get("seed_val")) if "seed_val" in payload
+                   else ("", payload.get("seed_score")))
+    seed = "n/a" if seed is None else seed
+    line = (f"Best {split}score {payload.get('best_score')} (started at {seed}) "
             f"after {payload.get('evaluations')} evaluations. Report: {root / 'report.md'}.")
     if (payload.get("best") or {}).get("edits"):
         return f"{line} To keep it: refactory adopt --run {root} --as <new-name>"
@@ -253,16 +257,16 @@ def _analysts_report(analyses: Sequence[dict[str, Any]], config: LoopConfig) -> 
             "latest": dict(analyses[-1]) if analyses else None}
 
 def _headline(payload: dict[str, Any]) -> list[str]:
-    """The report's score line. Under ``checkpoint`` (``seed_val`` is there) like with
-    like: the seed's val checkpoint against the winner's, and the seed's train score
-    against the winner's; otherwise the seed's score against the best's, as before."""
+    """The report's score line, like with like. Under the validation gate (``seed_val``
+    is there) the seed's val score against the winner's, and the seed's train score
+    against the winner's; otherwise the seed's score against the best's."""
     if "seed_val" not in payload:
         return [f"Seed score **{payload['seed_score']}** → best **{payload['best_score']}**."]
     seed_val = "n/a" if payload["seed_val"] is None else payload["seed_val"]
     train = ("Train, on different samples (each epoch's own `train_minibatch` items)"
              if payload.get("train_samples_differ") else "Train")
-    return [f"Val checkpoint: seed **{seed_val}** → best "
-            f"**{payload['best_score']}** (the winner is the best checkpoint on val). "
+    return [f"Val: seed **{seed_val}** → best "
+            f"**{payload['best_score']}** (the winner is picked on val). "
             f"{train}: seed **{payload['seed_score']}** → winner "
             f"**{payload.get('best_train_score')}**."]
 
@@ -403,6 +407,45 @@ def _integrity_section(report: dict[str, Any] | None) -> list[str]:
 
     return report_lines(report)
 
+def _trial_audit_section(report: dict[str, Any] | None) -> list[str]:
+    """The report's "Trial audit" section (`Loop._trial_audit`): how many structural
+    candidates were audited, and each one's verdict with its reasons, errors and notes;
+    nothing when none was audited."""
+    if not report or not report.get("audited"):
+        return []
+    counts = report.get("verdicts") or {}
+    lines = [
+        "## Trial audit",
+        "",
+        f"{report['audited']} structural candidate(s) audited on their trial run: "
+        + ", ".join(f"{count} {name}" for name, count in counts.items() if count) + ".",
+        "",
+    ]
+    for entry in report.get("candidates") or ():
+        steps = ", ".join(f"`{step}`" for step in entry.get("steps") or ())
+        lines.append(f"- `{entry.get('id')}`" + (f" (added {steps})" if steps else "")
+                     + f": {entry.get('verdict')}")
+        lines += [f"  - {said}" for key in ("reasons", "errors", "notes")
+                  for said in entry.get(key) or ()]
+    lines.append("")
+    return lines
+
+
+def _trial_audit_alert(report: dict[str, Any] | None) -> list[str]:
+    """The report's opening warning when the trial audit's own code failed on a
+    candidate (``internal``): a bug in the audit, so the candidate's added steps went
+    unaudited."""
+    failed = [entry for entry in (report or {}).get("candidates") or () if entry.get("internal")]
+    if not failed:
+        return []
+    ids = ", ".join(f"`{entry.get('id')}`" for entry in failed)
+    said = "; ".join(str(error) for error in failed[0].get("errors") or ())
+    return [f"**The trial audit itself failed on {len(failed)} candidate(s)** ({ids}), so the "
+            f"steps they add were not audited: {said}. This is a fault in the audit, not in "
+            "the candidates; see \"Trial audit\" below.",
+            ""]
+
+
 def _holdout_sentence(audit: dict[str, Any]) -> str:
     """The audit as one paragraph for the report, saying both numbers and the gap, and
     which split it ran on."""
@@ -462,6 +505,30 @@ def _md_table(headers: list[str], rows: list[list[Any]]) -> str:
     return "\n".join([head, rule, *body])
 
 
+def _objective_lines(payload: Mapping[str, Any]) -> list[str]:
+    """The report's objective header: what the run optimized, its limits, the winner's
+    value beside each bound on every part, and whether no candidate met them."""
+    said = payload.get("objective")
+    if not said:
+        return []
+    limits = said.get("limits") or {}
+    lines = [f"Objective: maximize `{said['primary']}` ({said['description']})"
+             + ("; limits: " + ", ".join(f"`{name}` {bound:g}" for name, bound in limits.items())
+                if limits else "; no limits") + "."]
+    if payload.get("no_feasible_candidate"):
+        lines.append(f"**{NO_FEASIBLE[0].upper()}{NO_FEASIBLE[1:]}**: every candidate broke "
+                     "one, so the run names no winner (the leaderboard marks each).")
+    rows = payload.get("limits") or []
+    if rows:
+        def cell(value: Any) -> str:
+            return "-" if value is None else f"{value:.4g}"
+        lines += ["", _md_table(
+            ["limit", "bound", "train", "val", "test (not applied)"],
+            [[row["limit"], f"{row['bound']:g}", cell(row.get("train")), cell(row.get("val")),
+              cell(row.get("test"))] for row in rows])]
+    return [*lines, ""]
+
+
 class _ReportMixin:
 
     # ── report ─────────────────────────────────────────────────────────────
@@ -512,11 +579,41 @@ class _ReportMixin:
                 key=lambda c: _candidate_rank_key(c, order[c.id], records.get(c.id)),
             )
         else:
-            ordered = sorted(evaluated, key=lambda c: (-(c.score or 0.0), c.id))
+            ordered = sorted(evaluated, key=lambda c: (not feasible(c), -(c.score or 0.0), c.id))
         return ordered[:limit] if limit else ordered
 
     def _evaluated(self) -> list[Candidate]:
         return [c for c in self.population if c.evaluated]
+
+    def _objective_report(self, best: Candidate | None, unmet: bool) -> dict[str, Any]:
+        """The run's objective for the report: the primary metric and the limits
+        (``objective``), whether no candidate met them (``no_feasible_candidate``), and,
+        for the winner, each limit's bound beside its mean per item on train, val and
+        test (``limits``). Limits decide on val (on train without it) and are never
+        applied on test, whose values are only shown."""
+        declared = self.declared
+        if declared is None:
+            return {}
+        said: dict[str, Any] = {"objective": {
+            "primary": declared.primary,
+            "description": declared.metrics[declared.primary].description,
+            "limits": dict(declared.objective.limits)}}
+        if unmet:
+            said["no_feasible_candidate"] = True
+        if best is not None and declared.objective.limits:
+            parts = self._part_results.get(best.id) or {}
+
+            def mean(part: str, name: str) -> float | None:
+                found = ([best.measurements] if part == task_module.TRAIN else
+                         [s for s in parts.get(part) or () if not s.get("budget_stopped")])
+                return ((found[-1].get("metric_means") or {}).get(name) if found else None)
+
+            said["limits"] = [
+                {"limit": name, "bound": bound,
+                 **{part: mean(part, name)
+                    for part in (task_module.TRAIN, task_module.VAL, task_module.TEST)}}
+                for name, bound in declared.objective.limits.items()]
+        return said
 
     def _winner_tiebreak_reason(self, best: Candidate | None,
                                 board: list[Candidate]) -> str | None:
@@ -691,7 +788,12 @@ class _ReportMixin:
                 strategy_report = dict(strategy.report(Run(_loop=self)) or {})
             except Exception as e:
                 strategy_error = strategy_error or f"the strategy's report failed: {e}"
-        best = strategy_best if strategy_best is not None else (board[0] if board else None)
+        # A candidate that broke a limit of the run's objective is never the pick
+        # (`pick`); the run says no candidate met the limits only when none it evaluated did.
+        best = (strategy_best if strategy_best is not None and feasible(strategy_best)
+                else pick(board))
+        scored = [c for c in self._evaluated() if c.exit_ok]
+        unmet = best is None and bool(scored) and not any(feasible(c) for c in scored)
 
         audit = self.audit_holdout(winner=best)
         # When the winner has explicit val/test parts, use audit_parts for a
@@ -716,10 +818,14 @@ class _ReportMixin:
         # G32: a run whose every proposal round failed is not a success.
         proposer = self._proposer_health()
 
+        # A strategy whose job is not to name a winner (the structure step, which hands
+        # its kept candidates to later runs) succeeds by reaching its normal end.
+        names_winner = getattr(self, "names_winner", True)
         exit_ok = (
-            best is not None and audit.get("winner") == best.id
-            and audit.get("status") in ("measured", "not_applicable", "unmeasured")
-            and not audit.get("overfit")
+            (best is not None and audit.get("winner") == best.id
+             and audit.get("status") in ("measured", "not_applicable", "unmeasured")
+             and not audit.get("overfit")
+             if names_winner else self.bound in self.normal_ends)
             and not proposer.get("all_failed")
             and strategy_error is None
         )
@@ -734,6 +840,9 @@ class _ReportMixin:
                 None if exit_ok else
                 strategy_error if strategy_error else
                 proposer.get("finding", "every optimizer call failed") if proposer.get("all_failed") else
+                f"the search ended on {self.bound or 'no bound'}, not a normal end"
+                if not names_winner else
+                NO_FEASIBLE if unmet else
                 "no successfully evaluated candidate is eligible to win" if best is None else
                 f"the winner overfit ({_holdout_line(audit)})" if audit.get("overfit") else
                 str(audit.get("note") or "the required held-out audit is unavailable")
@@ -759,6 +868,7 @@ class _ReportMixin:
             "resources": self.budget.snapshot() if self.budget else None,
             "population": len(self.population),
             "unevaluated": self._unevaluated(),
+            **self._objective_report(best, unmet),
             "best": self._row(best, detail=True) if best else None,
             "best_score": best.score if best else None,
             "raw_best_score": best.raw_score if best else None,
@@ -794,6 +904,8 @@ class _ReportMixin:
                           "produce a different value for it",
             },
             "proposal_outcomes": self._proposal_outcomes(),
+            **({"trial_audit": self._trial_audit_report()}
+               if self._trial_audit_verdicts else {}),
             "epochs_summary": [asdict(summary) for summary in self.epochs],
             "proposer": proposer,
             "holdout": audit,
@@ -815,13 +927,12 @@ class _ReportMixin:
         }
         if gated and best is not None:
             payload.update(self.best_score_fields(best))
-        checkpoint = gated and best is not None and self.selection_mode() == "checkpoint"
-        if checkpoint and self.population:
-            # Under ``checkpoint`` ``best_score`` is the winner's val checkpoint: the
-            # seed's own checkpoint beside it, so the headline compares val with val
-            # (and the seed's train score with the winner's, ``best_train_score``).
+        if gated and best is not None and self.population:
+            # Under the gate ``best_score`` is the winner's val score: the seed's own val
+            # score beside it, so every headline compares val with val (and the seed's
+            # train score with the winner's, ``best_train_score``), under any selection.
             seed = self.population[0]
-            payload["seed_val"] = self._gate().cache.get(seed.id)
+            payload["seed_val"] = self.reported_val(seed.id, self._gate().cache.get(seed.id))
             # With ``train_minibatch`` each epoch samples its own train items: the seed's
             # train score and the winner's are then on different samples.
             epochs = (self._records_epoch.get(seed.id), self._records_epoch.get(best.id))
@@ -857,8 +968,7 @@ class _ReportMixin:
         ``best_candidate``), it overrides the leaderboard's first entry.
         """
         if winner is None:
-            board = self.leaderboard()
-            winner = board[0] if board else None
+            winner = pick(self.leaderboard())
         winner_id = winner.id if winner is not None else None
         if self.holdout_audit is not None and self.holdout_audit.get("winner") == winner_id:
             return self.holdout_audit
@@ -1110,6 +1220,7 @@ class _ReportMixin:
         lines = [
             f"# Outer loop — {payload['mode']}",
             "",
+            *_trial_audit_alert(payload.get("trial_audit")),
             _next_step(payload, self.root),
             "",
             f"Optimizer `{payload['optimizer']}`, {payload['epochs_completed']} epoch(s) "
@@ -1117,6 +1228,7 @@ class _ReportMixin:
             f"{payload['evaluations']} inner run(s). "
             f"Stopped because **{payload['bound']}** bound the run.",
             "",
+            *_objective_lines(payload),
             *_headline(payload),
             *_incident_lines(payload.get("harness_incidents") or []),
             *_uncapped_lines(payload.get("sealed_without_cap")),
@@ -1134,17 +1246,23 @@ class _ReportMixin:
             *memory_report_lines(payload.get("optimizer_memory")),
             *_selection_section(payload.get("selection") or {}),
             *_integrity_section(payload.get("integrity")),
+            *_trial_audit_section(payload.get("trial_audit")),
             "## Leaderboard",
             "",
             _md_table(
                 ["id", "parent", "score",
                  *(["evidence"] if any(c.get("evidence") for c in payload["leaderboard"]) else []),
+                 *(["limits broken"] if any(c.get("infeasible") for c in payload["leaderboard"])
+                   else []),
                  "nodes", "structural", "edits", "ok"],
                 [
                     [
                         c["id"], c.get("parent"), c.get("score"),
                         *([c.get("evidence", "")] if any(
                             r.get("evidence") for r in payload["leaderboard"]) else []),
+                        *([", ".join(f"{name} {value:.4g} against {bound:g}"
+                                     for name, value, bound in c.get("infeasible") or ())]
+                          if any(r.get("infeasible") for r in payload["leaderboard"]) else []),
                         c.get("nodes"), c.get("structural"),
                         json.dumps(c.get("edits"), default=str), c.get("exit_ok"),
                     ]

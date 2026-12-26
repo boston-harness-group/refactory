@@ -46,7 +46,7 @@ from pathlib import Path
 from typing import Any
 
 from refactory_dsh import registry
-from refactory_dsh.loop.config import _tiebreak_key
+from refactory_dsh.loop.config import NO_FEASIBLE, _tiebreak_key
 from refactory_dsh.optim import Candidate
 from refactory_dsh.paths import project_for_nodes
 
@@ -168,6 +168,29 @@ def _rejected_ids(entries: list[dict[str, Any]]) -> set[str]:
     return rejected
 
 
+def _infeasible_ids(entries: list[dict[str, Any]]) -> dict[str, list[Any]]:
+    """The candidates that broke a limit of the run's objective, with the limits, as the
+    loop last settled each (its ``feasibility`` journal events,
+    ``Loop._settle_feasibility``). Never adopted."""
+    settled: dict[str, list[Any]] = {}
+    for entry in entries:
+        if entry.get("event") == "feasibility":
+            settled[str(entry.get("id") or "")] = list(entry.get("infeasible") or ())
+    return {cid: broken for cid, broken in settled.items() if broken}
+
+
+def _refuse_infeasible(run_root: Path, broke: dict[str, list[Any]], cids: Any) -> None:
+    """Refuse (``AdoptionError``) when every candidate in ``cids`` broke a limit."""
+    cids = [str(cid) for cid in cids]
+    if cids and all(cid in broke for cid in cids):
+        said = "; ".join(
+            f"{cid}: " + ", ".join(f"{b['limit']} {b['value']:g} against {b['bound']:g}"
+                                   for b in broke[cid]) for cid in cids[:5])
+        raise AdoptionError(
+            f"{NO_FEASIBLE}: every candidate of {run_root} that could win broke a limit of "
+            f"the run's objective ({said}); there is nothing to adopt (docs/objectives.md)")
+
+
 def best(run_root: Path) -> dict[str, Any]:
     """The winner: the highest-scoring candidate whose state the run recorded.
 
@@ -191,6 +214,7 @@ def best(run_root: Path) -> dict[str, Any]:
         return chosen
     scores = _score_by_id(entries)
     rejected = _rejected_ids(entries)
+    broke = _infeasible_ids(entries)
 
     meta = _candidate_meta(entries)
     scored: list[tuple[float, str, dict[str, Any], list[Any], int]] = []
@@ -217,6 +241,8 @@ def best(run_root: Path) -> dict[str, Any]:
             f"{run_root} recorded no candidate that ran successfully, scored and kept its state; "
             "there is nothing to adopt"
         )
+    _refuse_infeasible(run_root, broke, [c[1] for c in scored])
+    scored = [c for c in scored if c[1] not in broke]
     try:
         strategy = json.loads((run_root / "config.json").read_text()).get("strategy", "default")
     except (OSError, json.JSONDecodeError, AttributeError):
@@ -277,6 +303,9 @@ def _gate_winner(run_root: Path, entries: list[dict[str, Any]]) -> dict[str, Any
             f"{run_root} ran with the validation gate, which accepted no candidate that a "
             "person has not rejected and whose state was recorded; there is nothing to adopt"
         )
+    broke = _infeasible_ids(entries)
+    _refuse_infeasible(run_root, broke, eligible)
+    eligible = [cid for cid in eligible if cid not in broke]
     trains = _score_by_id(entries)
     strategy = config.get("strategy", "default")
     if strategy == "default":
@@ -365,6 +394,7 @@ def _strategy_winner(run_root: Path, entries: list[dict[str, Any]]) -> dict[str,
               if entry.get("event") == "candidate" and isinstance(entry.get("state"), dict)}
     if winner_id not in states or winner_id in _rejected_ids(entries):
         return None
+    _refuse_infeasible(run_root, _infeasible_ids(entries), [winner_id])
     found = states[winner_id]
     train = _score_by_id(entries).get(winner_id)
     val = (state.get("val_cache") or {}).get(winner_id)
@@ -703,6 +733,7 @@ def adopt(
     mode: str = "",
     allow_overfit: bool = False,
     flatten: bool = False,
+    candidate: str | None = None,
 ) -> dict[str, Any]:
     """Write the winner as a new package, honoring a legacy pending selection.
 
@@ -714,6 +745,10 @@ def adopt(
     ``declare()`` whole instead of writing the winner into the searched mode's code.
     A legacy finished-run Keep/Reject is recovered before selecting the winner;
     it changes selection records, without evaluating or proposing candidates.
+
+    When ``candidate`` is given, adopt that specific candidate instead of the
+    winner.  Allowed only for ``structure_step`` runs: the holdout requirement
+    is skipped, and the adoption is recorded as ``"unaudited"``.
     """
     run_root = Path(run_root)
     project = Path(project) if project is not None else project_for_nodes()
@@ -725,16 +760,28 @@ def adopt(
     if (registry.packages_root() / as_name).is_dir():
         raise AdoptionError(f"{as_name} is a built-in package name; choose another "
                             f"(for example `--as {as_name}_tuned`)")
-    from refactory_dsh.control import ControlError
-    from refactory_dsh.finished_control import recover_selection
-    from refactory_dsh.loop import LoopError
 
-    try:
-        recovered = recover_selection(run_root, project=project)
-    except (ControlError, LoopError, ValueError, OSError) as error:
-        raise AdoptionError(f"could not recover the pending selection: {error}") from error
-    winner = best(run_root)
-    _check_holdout(run_root, winner["candidate"], allow_overfit=allow_overfit)
+    named = candidate is not None
+    recovered = None
+    if named:
+        strategy = _read_strategy(run_root)
+        if strategy != "structure_step":
+            raise AdoptionError(
+                f"--candidate is allowed only for structure_step runs, "
+                f"not {strategy!r}"
+            )
+        winner = _candidate_by_id(run_root, candidate)
+    else:
+        from refactory_dsh.control import ControlError
+        from refactory_dsh.finished_control import recover_selection
+        from refactory_dsh.loop import LoopError
+
+        try:
+            recovered = recover_selection(run_root, project=project)
+        except (ControlError, LoopError, ValueError, OSError) as error:
+            raise AdoptionError(f"could not recover the pending selection: {error}") from error
+        winner = best(run_root)
+        _check_holdout(run_root, winner["candidate"], allow_overfit=allow_overfit)
     if not mode:
         for entry in _journal_entries(run_root):
             if entry.get("event") == "start" and entry.get("mode"):
@@ -797,20 +844,24 @@ def adopt(
             mode_source = _mode_source(package, mode_name, winner["state"], project)
             writeback_report = {"minimal": False, "reason": written}
         (destination / MODE_FILE).write_text(mode_source)
+        adopted_record: dict[str, Any] = {
+            "adopted_from": mode,
+            "run": str(run_root),
+            "candidate": winner["candidate"],
+            "score": winner["score"],
+            "edits": winner["edits"],
+            "writeback": writeback_report,
+        }
+        if named:
+            adopted_record["audit"] = "unaudited"
+        else:
+            adopted_record["resolved_profile"] = (
+                json.loads((run_root / "resolved-profile.json").read_text())
+                if (run_root / "resolved-profile.json").is_file() else None)
+            adopted_record["holdout"] = json.loads(
+                (run_root / "holdout.json").read_text())
         (destination / ADOPTED).write_text(
-            json.dumps(
-                {
-                    "adopted_from": mode,
-                    "run": str(run_root),
-                    "candidate": winner["candidate"],
-                    "score": winner["score"],
-                    "edits": winner["edits"],
-                    "writeback": writeback_report,
-                    "resolved_profile": json.loads((run_root / "resolved-profile.json").read_text()) if (run_root / "resolved-profile.json").is_file() else None,
-                    "holdout": json.loads((run_root / "holdout.json").read_text()),
-                },
-                indent=2,
-            )
+            json.dumps(adopted_record, indent=2)
         )
     except Exception:
         import shutil
@@ -842,7 +893,7 @@ def adopt(
         "adopted_from": mode,
         "candidate": winner["candidate"],
         "score": winner["score"],
-        **{key: winner[key] for key in ("raw_score", "score_note") if key in winner},
+        **{key: winner[key] for key in ("raw_score", "score_basis", "score_note") if key in winner},
         "edits": winner["edits"],
         "package_root": str(destination),
         "route": "minimal" if writeback_report["minimal"] else "flattened",
@@ -852,6 +903,48 @@ def adopt(
     if not writeback_report["minimal"]:
         result["note"] = (FLATTENED_NOTE if flatten
                           else f"{FALLBACK_NOTE}: {writeback_report['reason']}")
+    if named:
+        result["audit"] = "unaudited"
     if recovered is not None:
         result["recovered_control"] = recovered
     return result
+
+
+def _candidate_by_id(
+    run_root: Path, candidate_id: str
+) -> dict[str, Any]:
+    """A specific candidate by its id, with the state the run recorded for it."""
+    entries = _journal_entries(run_root)
+    for entry in entries:
+        if (entry.get("event") == "candidate"
+                and str(entry.get("id") or "") == candidate_id
+                and isinstance(entry.get("state"), dict)):
+            scores = _score_by_id(entries)
+            score = scores.get(candidate_id)
+            return {
+                "run": str(run_root),
+                "candidate": candidate_id,
+                "score": score,
+                "edits": list(entry.get("edits") or ()),
+                "state": entry["state"],
+                **({"source": entry["source"]} if entry.get("source") else {}),
+                **({"class_name": entry["class_name"]} if entry.get("class_name") else {}),
+                **({"package": entry["package"]} if entry.get("package") else {}),
+                **({"run_inputs": entry["run_inputs"]} if entry.get("run_inputs") else {}),
+            }
+    raise AdoptionError(
+        f"no candidate {candidate_id!r} with a recorded state in {run_root}"
+    )
+
+
+def _read_strategy(run_root: Path) -> str:
+    """The strategy name from the run's config.json or journal."""
+    try:
+        return str(json.loads((run_root / "config.json").read_text()).get("strategy", "default"))
+    except (OSError, json.JSONDecodeError):
+        for entry in _journal_entries(run_root):
+            if entry.get("event") == "start":
+                return str((entry.get("config") or {}).get("strategy", "default"))
+    return "default"
+
+

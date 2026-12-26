@@ -29,8 +29,8 @@ The mode library: the ``nn`` of the harness world.
 | class | `Edge` | `(source: 'str', target: 'str', condition: 'str \| None' = None) -> None` |
 | constant | `GATE` | `` |
 | class | `Graph` | `(*, auto_start: 'bool' = True) -> 'None'` |
-| class | `Invariant` | `(name: 'str', description: 'str', check: 'Callable[[Graph, Mapping[str, Any]], str \| None]') -> None` |
-| class | `Knob` | `(default: 'Any', kind: 'str' = 'float', lo: 'float \| None' = None, hi: 'float \| None' = None, enum: 'tuple[Any, ...]' = (), values: 'tuple[str, ...]' = (), frozen: 'bool' = False, description: 'str' = '', required: 'bool' = False) -> None` |
+| class | `Invariant` | `(name: 'str', description: 'str', check: 'Callable[[Graph, Mapping[str, Any]], str \| None]', facts: 'tuple[str, ...]' = ()) -> None` |
+| class | `Knob` | `(default: 'Any', kind: 'str' = 'float', lo: 'float \| None' = None, hi: 'float \| None' = None, enum: 'tuple[Any, ...]' = (), values: 'tuple[str, ...]' = (), frozen: 'bool' = False, description: 'str' = '', required: 'bool' = False, platform: 'bool' = False) -> None` |
 | class | `Memory` | `(namespace: 'str', kind: 'str' = 'log', retention: 'str' = 'run', description: 'str' = '') -> None` |
 | class | `Mode` | `(state: 'dict[str, Any] \| None' = None, *, knobs: 'dict[str, Any] \| None' = None) -> 'None'` |
 | class | `Node` | `(id: 'str', kind: 'str', call: 'str' = '', evaluator: 'str' = '', gate_kind: 'str' = 'fn', knobs: 'tuple[str, ...]' = (), reads: 'tuple[str, ...]' = (), required_reads: 'tuple[str, ...]' = (), writes: 'tuple[str, ...]' = (), produces: 'tuple[str, ...]' = (), prompt_template: 'str' = '', system_prompt_template: 'str' = '', role: 'str' = 'ceo', tools: 'tuple[str, ...]' = (), max_iterations: 'int' = 1, on_exhausted: 'str' = '', notes: 'str' = '', gate_ask: 'str' = '', blocking: 'bool' = True, score_effect: 'str' = 'affects', targets: 'tuple[str, ...]' = (), optional_targets: 'tuple[str, ...]' = (), sources: 'tuple[str, ...]' = (), subgraph_entry: 'str' = '', subgraph_exit: 'str' = '', task_ref: 'str' = '', source_path: 'str' = '', source_format: 'str' = '', inline_items: 'tuple[dict[str, Any], ...]' = (), limit: 'int' = 0, parallelism: 'int' = 1, parallelism_knob: 'str' = '', resource_role: 'str \| None' = None, feedback_keys: 'tuple[str, ...]' = (), timeout_s: 'int \| None' = None, retry: 'dict[str, Any] \| None' = None, outputs_only: 'bool' = False, workspace: 'dict[str, str] \| None' = None, route: 'dict[str, str] \| None' = None, tool_policy: 'str \| None' = None, keeps_tool_markup: 'bool' = False, field_bindings: 'tuple[tuple[str, str], ...]' = (), code: 'str' = '', inputs: 'tuple[str, ...]' = (), knob_outputs: 'dict[str, tuple[str, ...]] \| None' = None, sealed_script: 'bool' = False, renames: 'dict[str, dict[str, str \| None]] \| None' = None, provenance: 'dict[str, str] \| None' = None) -> None` |
@@ -67,8 +67,8 @@ Dataset + Scorer: the public task-authoring API.
 | class | `TaskError` | `` |
 | class | `TaskInstance` | `(id: 'str', path: 'str \| None' = None, metadata: 'dict[str, Any]' = <factory>) -> None` |
 | class | `ToolEnvironment` | `(summary: 'str', python: 'Callable[[], str]', hidden: 'Callable[[Path], Sequence[str]] \| None' = None, commands: 'Callable[[], Mapping[str, str]] \| None' = None, reads: 'Callable[[], Sequence[str]] \| None' = None, private_tmp: 'bool' = False, packages: 'tuple[tuple[str, str], ...]' = ()) -> None` |
-| class | `Verdict` | `(score: 'float', passed: 'bool', prediction: 'str' = '') -> None` |
-| class | `VerifyResult` | `(passed: 'bool', score: 'float', details: 'str' = '', prediction: 'str' = '') -> None` |
+| class | `Verdict` | `(score: 'float \| None' = None, passed: 'bool' = False, prediction: 'str' = '', metrics: 'Mapping[str, float]' = <factory>, components: 'Mapping[str, float]' = <factory>, constraints_broken: 'tuple[str, ...]' = ()) -> None` |
+| class | `VerifyResult` | `(passed: 'bool', score: 'float \| None' = None, details: 'str' = '', prediction: 'str' = '', metrics: 'Mapping[str, float]' = <factory>, components: 'Mapping[str, float]' = <factory>, constraints_broken: 'tuple[str, ...]' = ()) -> None` |
 | function | `answer_match` | `(item: 'dict[str, Any]', output: 'ScorerOutput') -> 'Verdict'` |
 | function | `exact_match` | `(item: 'dict[str, Any]', output: 'ScorerOutput') -> 'Verdict'` |
 | function | `load_card` | `(path: 'str \| Path') -> 'Task'` |
@@ -139,7 +139,7 @@ Typed parameters: the only thing an optimizer may write.
 
 | kind | name | signature |
 |---|---|---|
-| class | `Knob` | `(default: 'Any', kind: 'str' = 'float', lo: 'float \| None' = None, hi: 'float \| None' = None, enum: 'tuple[Any, ...]' = (), values: 'tuple[str, ...]' = (), frozen: 'bool' = False, description: 'str' = '', required: 'bool' = False) -> None` |
+| class | `Knob` | `(default: 'Any', kind: 'str' = 'float', lo: 'float \| None' = None, hi: 'float \| None' = None, enum: 'tuple[Any, ...]' = (), values: 'tuple[str, ...]' = (), frozen: 'bool' = False, description: 'str' = '', required: 'bool' = False, platform: 'bool' = False) -> None` |
 | class | `KnobError` | `` |
 | function | `check_required_knobs` | `(declared: "Mapping[str, 'Knob']", values: 'Mapping[str, Any]', *, allow_defaults: 'bool' = False) -> 'list[tuple[str, str]]'` |
 
@@ -244,9 +244,9 @@ The validator: what makes architecture-in-the-state safe.
 
 | kind | name | signature |
 |---|---|---|
-| class | `Invariant` | `(name: 'str', description: 'str', check: 'Callable[[Graph, Mapping[str, Any]], str \| None]') -> None` |
+| class | `Invariant` | `(name: 'str', description: 'str', check: 'Callable[[Graph, Mapping[str, Any]], str \| None]', facts: 'tuple[str, ...]' = ()) -> None` |
 | class | `Issue` | `(code: 'str', message: 'str', node: 'str \| None' = None, knob: 'str \| None' = None) -> None` |
-| function | `agent_input_issues` | `(graph: 'Graph', knob_values: 'Mapping[str, Any]', *, resolve_calls: 'bool' = True) -> 'list[Issue]'` |
+| function | `agent_input_issues` | `(graph: 'Graph', knob_values: 'Mapping[str, Any]', *, resolve_calls: 'bool' = True, baseline: 'tuple[Graph, Mapping[str, Any]] \| None' = None) -> 'list[Issue]'` |
 | function | `answer_label_issues` | `(graph: 'Graph') -> 'list[Issue]'` |
 | function | `artifact_produced` | `(*paths: 'str', by: 'str') -> 'Invariant'` |
 | function | `available_inputs` | `(graph: 'Graph', knobs: 'Mapping[str, Any] \| None' = None) -> 'dict[str, set[tuple[str, str]]]'` |
@@ -275,6 +275,7 @@ The validator: what makes architecture-in-the-state safe.
 | function | `required_slots` | `(template: 'str') -> 'set[str]'` |
 | function | `role_read_issues` | `(graph: 'Graph') -> 'list[Issue]'` |
 | function | `rules_text` | `() -> 'str'` |
+| function | `score_facts` | `(invariants: 'Iterable[Invariant]') -> 'frozenset[str]'` |
 | function | `template_facts` | `(node: 'Node', knob_values: 'Mapping[str, Any]') -> 'set[str]'` |
 | function | `template_names` | `(template: 'str') -> 'set[str]'` |
 | function | `unfilled_slot_issues` | `(graph: 'Graph', knob_values: 'Mapping[str, Any]', *, baseline: 'tuple[Graph, Mapping[str, Any]] \| None' = None, resolve_calls: 'bool' = True) -> 'list[Issue]'` |
@@ -315,6 +316,7 @@ The validator: what makes architecture-in-the-state safe.
 - **`required_slots`** — The ``{{name}}`` slots a template needs filled: all of them, except a slot inside
 - **`role_read_issues`** — V21: an op or gate that finds its files by role (`nn.declared_files`) and could not
 - **`rules_text`** — The rules, as the optimizer prompt shows them (without `INTERNAL_RULES`).
+- **`score_facts`** — The facts a mode says its ``score()`` reads (`fact_produced` in its
 - **`template_facts`** — The run facts an agent's prompts fill in: their ``{{name}}`` slots, less the knobs
 - **`template_names`** — Every run value a template reads when rendered: its ``{{name}}`` slots and the
 - **`unfilled_slot_issues`** — V20: a ``{{name}}`` slot an edit leaves where nothing fills it.
@@ -337,7 +339,7 @@ The Task protocol: what a dataset mode's items are, and how one is judged.
 | class | `TaskError` | `` |
 | class | `TaskInstance` | `(id: 'str', path: 'str \| None' = None, metadata: 'dict[str, Any]' = <factory>) -> None` |
 | class | `ToolEnvironment` | `(summary: 'str', python: 'Callable[[], str]', hidden: 'Callable[[Path], Sequence[str]] \| None' = None, commands: 'Callable[[], Mapping[str, str]] \| None' = None, reads: 'Callable[[], Sequence[str]] \| None' = None, private_tmp: 'bool' = False, packages: 'tuple[tuple[str, str], ...]' = ()) -> None` |
-| class | `VerifyResult` | `(passed: 'bool', score: 'float', details: 'str' = '', prediction: 'str' = '') -> None` |
+| class | `VerifyResult` | `(passed: 'bool', score: 'float \| None' = None, details: 'str' = '', prediction: 'str' = '', metrics: 'Mapping[str, float]' = <factory>, components: 'Mapping[str, float]' = <factory>, constraints_broken: 'tuple[str, ...]' = ()) -> None` |
 | function | `check_laid_item_files` | `(task: 'Task \| None', workspace: 'Path') -> 'None'` |
 | function | `checked_item_files` | `(task: 'Task \| type[Task]') -> 'dict[str, str]'` |
 | function | `counts` | `(items: 'Sequence[dict[str, Any]]', holdout: 'float') -> 'dict[str, int]'` |
@@ -415,6 +417,7 @@ Optimizers: the ``torch.optim`` of the harness world.
 | kind | name | signature |
 |---|---|---|
 | function | `available` | `(project: 'Path \| None' = None) -> 'list[str]'` |
+| function | `check_options` | `(name: 'str', options: 'dict \| None', project: 'Path \| None' = None) -> 'dict'` |
 | function | `create` | `(name: 'str', project: 'Path \| None' = None, **kwargs: 'object') -> 'Optimizer'` |
 | function | `is_picker` | `(name: 'str', project: 'Path \| None' = None) -> 'bool'` |
 | function | `is_population` | `(name: 'str', project: 'Path \| None' = None) -> 'bool'` |
@@ -425,6 +428,7 @@ Optimizers: the ``torch.optim`` of the harness world.
 | function | `resolve` | `(name: 'str', project: 'Path \| None' = None) -> 'type[Optimizer]'` |
 
 - **`available`** — Every selectable optimizer: the library's own and the packages'.
+- **`check_options`** — The options a run sets for the optimizer ``name``, checked against what it reads.
 - **`create`** — Build an optimizer by name (:func:`resolve`), failing loud on an unknown one.
 - **`is_picker`** — Whether ``name`` chooses parents (a :class:`ParentSelector`), and so can be the
 - **`is_population`** — Whether ``name`` is a parent picker that breeds from a population of parents
@@ -492,6 +496,7 @@ The two extension points: what proposes, and what runs the search.
 | class | `OuterLoopError` | `` |
 | class | `RoundStopped` | `(accepted: 'list[Any]', rejected: 'list[Any]', error: 'Exception') -> 'None'` |
 | class | `Run` | `(_loop: 'Any', log_lines: 'list[str]' = <factory>, stopped: 'str \| None' = None) -> None` |
+| class | `SearchBudgetSpent` | `(message: 'str', reason: 'str') -> 'None'` |
 | class | `ValidationGate` | `(*, seed: 'int \| None' = None) -> 'None'` |
 | class | `Verdict` | `(accepted: 'bool', score: 'float', cached: 'bool', incumbent: 'float', best: 'bool') -> None` |
 | function | `run_strategy` | `(loop: 'Any') -> 'dict[str, Any]'` |
@@ -504,6 +509,7 @@ The two extension points: what proposes, and what runs the search.
 - **`OuterLoopError`** — A search cannot proceed. Always names what is wrong.
 - **`RoundStopped`** — A rollout refused part way through :meth:`ValidationGate.judge_round`: the
 - **`Run`** — Everything a search strategy is built from.
+- **`SearchBudgetSpent`** — The search's own budget (``max_rollouts``, ``max_evaluations``) refused an
 - **`ValidationGate`** — Accept a candidate only on a strict val improvement, and keep the best on val.
 - **`Verdict`** — What :meth:`ValidationGate.judge` decided about one candidate.
 - **`run_strategy`** — Run an outer loop and return its report, with the bound it stopped for.
@@ -543,7 +549,7 @@ Adopt a run's winner as a mode of its own.
 | kind | name | signature |
 |---|---|---|
 | class | `AdoptionError` | `` |
-| function | `adopt` | `(run_root: 'Path', *, as_name: 'str', project: 'Path \| None' = None, mode: 'str' = '', allow_overfit: 'bool' = False, flatten: 'bool' = False) -> 'dict[str, Any]'` |
+| function | `adopt` | `(run_root: 'Path', *, as_name: 'str', project: 'Path \| None' = None, mode: 'str' = '', allow_overfit: 'bool' = False, flatten: 'bool' = False, candidate: 'str \| None' = None) -> 'dict[str, Any]'` |
 | function | `best` | `(run_root: 'Path') -> 'dict[str, Any]'` |
 
 - **`AdoptionError`** — A winner cannot be adopted. Always names what is wrong.
@@ -601,6 +607,7 @@ The SRF strategies, as outer loops.
 | class | `ReflectiveSampler` | `(mode_id: 'str', config: 'LoopConfig \| None' = None, *, project: 'Path \| None' = None, model: 'Any' = None, optimizer: 'Optimizer \| None' = None) -> 'None'` |
 | class | `ResearchThenOptimize` | `(mode_id: 'str', config: 'LoopConfig \| None' = None, *, project: 'Path \| None' = None, model: 'Any' = None, optimizer: 'Optimizer \| None' = None) -> 'None'` |
 | class | `StagedCurriculum` | `(mode_id: 'str', config: 'LoopConfig \| None' = None, *, project: 'Path \| None' = None, model: 'Any' = None, optimizer: 'Optimizer \| None' = None) -> 'None'` |
+| class | `StructureStep` | `(*args: 'Any', **kwargs: 'Any') -> 'None'` |
 | class | `TreeArchive` | `(members: 'list[Candidate]' = <factory>, parents: 'dict[str, str]' = <factory>, children: 'dict[str, list[str]]' = <factory>) -> None` |
 | class | `TreeSearch` | `(*args: 'Any', **kwargs: 'Any') -> 'None'` |
 | function | `available` | `(project: 'Path \| None' = None) -> 'list[str]'` |
@@ -621,6 +628,7 @@ The SRF strategies, as outer loops.
 - **`ReflectiveSampler`** — SRF `shinka`: reflection inside sampling.
 - **`ResearchThenOptimize`** — SRF `autoresearch`: a pre-phase, then the loop.
 - **`StagedCurriculum`** — SRF `ai_sci_v2`: a staged curriculum, not a loop.
+- **`StructureStep`** — A structure step: try one structural change per candidate.
 - **`TreeArchive`** — A tree. A node's parent is the node it was expanded from.
 - **`TreeSearch`** — SRF `aide`: `policy → action_gate(draft|improve|debug) → tree_update`.
 - **`available`** — Every selectable strategy: the library's own and the packages'.
@@ -659,14 +667,18 @@ Reading a finished run: the past an optimizer is allowed to learn from.
 | class | `RunArchive` | `(path: 'Path', mode: 'str' = '', optimizer: 'str' = '', bound: 'str' = '', evaluations: 'int' = 0, seed_score: 'float \| None' = None, best_score: 'float \| None' = None, candidates: 'tuple[dict[str, Any], ...]' = (), rejection_codes: 'dict[str, int]' = <factory>, accepted_op_mix: 'dict[str, int]' = <factory>, knob_attribution: 'dict[str, Any]' = <factory>, truncated: 'bool' = False) -> None` |
 | class | `RunVersionError` | `` |
 | function | `find_runs` | `(root: 'Path', *, limit: 'int' = 3, exclude: 'Path \| None' = None) -> 'list[RunArchive]'` |
+| function | `memory_paths` | `(paths: 'Sequence[str \| Path]') -> 'list[Path]'` |
 | function | `prior_summaries` | `(root: 'Path', *, limit: 'int' = 3, exclude: 'Path \| None' = None) -> 'list[dict[str, Any]]'` |
 | function | `read_run` | `(path: 'Path', *, limit: 'int' = 40) -> 'RunArchive'` |
+| function | `structural_history_from_paths` | `(paths: 'Sequence[str \| Path]', *, every: 'bool' = False) -> 'list[dict[str, Any]]'` |
 
 - **`RunArchive`** — A finished run, as much of it as is worth carrying forward.
 - **`RunVersionError`** — A run directory was written by a different layout.
 - **`find_runs`** — Readable runs under ``root``, newest first, excluding one directory.
+- **`memory_paths`** — The ``memory_from`` run folders, each checked to be a folder holding a
 - **`prior_summaries`** — The bounded summaries an optimizer prompt carries.
 - **`read_run`** — Read one run directory. Raises when there is nothing readable there.
+- **`structural_history_from_paths`** — The structural changes earlier runs tried, from explicit run folders
 
 
 <a id="refactory_dsh-ir"></a>
@@ -686,7 +698,7 @@ The workflow IR this package owns and lowers a mode state into.
 | class | `Edge` | `(*, source: str, target: str, condition: refactory_dsh.ir.VerdictType \| str \| None = None) -> None` |
 | class | `FnNode` | `(*, id: str, reads: set[str] = <factory>, writes: set[str] = <factory>, blocking: bool = True, resource_role: Literal['work', 'final_validation'] \| None = None, command: str = '', callable_name: str \| None = None, notes: str = '', command_timeout_s: Annotated[int \| None, Gt(gt=0), Le(le=2147483)] = None, knob_outputs: dict[str, list[str]] \| None = None, knobs: list[str] \| None = None, produces: list[str] \| None = None, falls_back: bool \| None = None) -> None` |
 | class | `ForkNode` | `(*, id: str, reads: set[str] = <factory>, writes: set[str] = <factory>, blocking: bool = True, resource_role: Literal['work', 'final_validation'] \| None = None, targets: list[str], optional_targets: list[str] = <factory>) -> None` |
-| class | `GateNode` | `(*, id: str, reads: set[str] = <factory>, writes: set[str] = <factory>, blocking: bool = True, resource_role: Literal['work', 'final_validation'] \| None = None, evaluator_type: Literal['agent', 'fn', 'user'] = 'agent', evaluator_role: refactory_dsh.ir.AgentRole \| None = None, evaluator_command: str \| None = None, command_timeout_s: Annotated[int \| None, Gt(gt=0), Le(le=2147483)] = None, gate_prompt: str = '', gate_ask: str = '', max_iterations: int \| None = None, on_exhausted: Literal['continue', 'fail_item'] \| None = None) -> None` |
+| class | `GateNode` | `(*, id: str, reads: set[str] = <factory>, writes: set[str] = <factory>, blocking: bool = True, resource_role: Literal['work', 'final_validation'] \| None = None, evaluator_type: Literal['agent', 'fn', 'user'] = 'agent', evaluator_role: refactory_dsh.ir.AgentRole \| None = None, evaluator_command: str \| None = None, command_timeout_s: Annotated[int \| None, Gt(gt=0), Le(le=2147483)] = None, gate_prompt: str = '', gate_ask: str = '', max_iterations: int \| None = None, on_exhausted: Literal['continue', 'fail_item'] \| None = None, reason_to: dict[str, str] \| None = None) -> None` |
 | class | `JoinNode` | `(*, id: str, reads: set[str] = <factory>, writes: set[str] = <factory>, blocking: bool = True, resource_role: Literal['work', 'final_validation'] \| None = None, sources: list[str]) -> None` |
 | class | `Node` | `(*, id: str, reads: set[str] = <factory>, writes: set[str] = <factory>, blocking: bool = True, resource_role: Literal['work', 'final_validation'] \| None = None) -> None` |
 | class | `VerdictType` | `(*values)` |
@@ -953,7 +965,7 @@ Code nodes: an op or a gate whose Python an optimizer writes, run sandboxed.
 | function | `available` | `() -> 'tuple[bool, str]'` |
 | function | `check_claim` | `(code: 'str', inp: 'Any', *, timeout_s: 'float' = 10, hide: 'tuple[str, ...]' = ()) -> 'str'` |
 | function | `check_claim_sealed` | `(code: 'str', inp: 'Any', *, workdir: 'Path', node_id: 'str' = 'check', reads: 'Sequence[str]' = (), timeout_s: 'float' = 300) -> 'str'` |
-| function | `checked_result` | `(node_id: 'str', result: 'Any', writes: 'Any', facts: 'Any') -> 'tuple[dict[str, Any], dict[str, str]]'` |
+| function | `checked_result` | `(node_id: 'str', result: 'Any', writes: 'Any', facts: 'Any', *, every_fact: 'bool' = False, written: 'Any' = ()) -> 'tuple[dict[str, Any], dict[str, str]]'` |
 | function | `checked_verdict` | `(node_id: 'str', result: 'Any', found: 'dict[str, Any]') -> 'tuple[str, str]'` |
 | function | `execute` | `(code: 'str', inp: 'Any', *, timeout_s: 'float' = 10, hide: 'tuple[str, ...]' = ()) -> 'Any'` |
 | function | `gate` | `(ctx: 'Any') -> 'Any'` |
@@ -1210,6 +1222,7 @@ Driving a run from a GUI: the catalogue, a live run, and what it produced.
 | kind | name | signature |
 |---|---|---|
 | class | `ConsoleError` | `` |
+| function | `adopted_line` | `(payload: 'dict[str, Any]', report: 'dict[str, Any]') -> 'str'` |
 | function | `artifacts` | `(run_root: 'Path', *, contents: 'bool' = False) -> 'dict[str, Any]'` |
 | function | `candidate` | `(run_root: 'Path', candidate_id: 'str') -> 'dict[str, Any]'` |
 | function | `catalogue` | `(*, project: 'Path \| None' = None) -> 'list[dict[str, Any]]'` |
@@ -1229,6 +1242,7 @@ Driving a run from a GUI: the catalogue, a live run, and what it produced.
 | function | `stop` | `(run_root: 'Path') -> 'dict[str, Any]'` |
 
 - **`ConsoleError`** — The request cannot be served, and why.
+- **`adopted_line`** — The one line ``refactory adopt`` prints: the winner's score against the seed's, on
 - **`artifacts`** — What the run left, and — when asked — what is in it.
 - **`candidate`** — One candidate, with what it changed against the parent it came from.
 - **`catalogue`** — Every mode a run can be started from, with the surface it exposes.
@@ -1338,7 +1352,7 @@ Worker routes and durable receipts over DSH's named-provider registry.
 | function | `session_store_rows` | `(store: 'Path \| None') -> 'list[dict[str, Any]]'` |
 | function | `validate_route` | `(route: 'dict[str, Any]') -> 'dict[str, Any]'` |
 | function | `write_model_patch` | `(directory: 'Path', route: 'dict[str, Any]', tools_cover: 'dict[str, Any] \| None' = None, *, dsh_home: 'str \| Path \| None' = None) -> 'Path \| None'` |
-| function | `write_patch` | `(path: 'Path', runtime_root: 'Path', route: 'dict[str, Any]', provider_config: 'dict[str, Any] \| None' = None, *, workspace_root: 'Path \| None' = None, tool_home: 'Path \| None' = None, system_prompt: 'str' = '', tool_policy: 'str' = '', seal: 'dict[str, Any] \| None' = None, session_store: 'Path \| None' = None, quiet_command_s: 'int' = 0, run_fence: 'Path \| None' = None, run_shield: 'tuple[str, ...] \| list[str] \| None' = None, tools_cover: 'dict[str, Any] \| None' = None, dsh_home: 'str \| Path \| None' = None) -> 'None'` |
+| function | `write_patch` | `(path: 'Path', runtime_root: 'Path', route: 'dict[str, Any]', provider_config: 'dict[str, Any] \| None' = None, *, workspace_root: 'Path \| None' = None, tool_home: 'Path \| None' = None, system_prompt: 'str' = '', tool_policy: 'str' = '', seal: 'dict[str, Any] \| None' = None, session_store: 'Path \| None' = None, quiet_command_s: 'int' = 0, command_wall_ms: 'int' = 0, wait_for: 'Sequence[str]' = (), run_fence: 'Path \| None' = None, run_shield: 'tuple[str, ...] \| list[str] \| None' = None, tools_cover: 'dict[str, Any] \| None' = None, dsh_home: 'str \| Path \| None' = None) -> 'None'` |
 
 - **`GraphTelemetry`** — One coordinator receipt; node subprocesses own distinct worker receipts.
 - **`StepRoutes`** — The routes a run names -- its own, and each role's and node's in its route maps --
@@ -1429,13 +1443,14 @@ The per-item half of a data node, from the command line.
 | function | `first_line` | `(text: 'Any') -> 'str'` |
 | function | `gate_visit` | `(node: 'str', verdict: 'Any') -> 'dict[str, Any]'` |
 | function | `harness_incident` | `(record: 'dict[str, Any]') -> 'bool'` |
+| function | `hold_trial` | `(run_dir: 'Path', holds: 'Mapping[str, Any]') -> 'None'` |
 | function | `interrupted_cause` | `(text: 'str \| None') -> 'str \| None'` |
 | function | `interrupted_item` | `(record: 'dict[str, Any]') -> 'str \| None'` |
 | function | `item_duration` | `(pass_dir: 'Path \| None') -> 'float \| None'` |
 | function | `items_of` | `(node: 'Node', workdir: 'Path') -> 'list[dict[str, Any]]'` |
 | function | `live_dir` | `(workdir: 'Path', node_id: 'str') -> 'Path'` |
 | function | `main` | `(argv: 'list[str] \| None' = None) -> 'int'` |
-| function | `make_item_record` | `(item_id: 'str', verdict: 'VerifyResult \| None', error: 'Exception \| None' = None, *, exchanges: 'list[dict[str, Any]] \| None' = None, prediction: 'str \| None' = None, label: 'str \| None' = None, label_text: 'str \| None' = None, fail_reason: 'str \| None' = None, metadata: 'dict[str, Any] \| None' = None, pass_dir: 'Path \| None' = None, outputs_of: 'Callable[[str], Iterable[str]] \| None' = None) -> 'dict[str, Any] \| None'` |
+| function | `make_item_record` | `(item_id: 'str', verdict: 'VerifyResult \| None', error: 'Exception \| None' = None, *, exchanges: 'list[dict[str, Any]] \| None' = None, prediction: 'str \| None' = None, label: 'str \| None' = None, label_text: 'str \| None' = None, fail_reason: 'str \| None' = None, metadata: 'dict[str, Any] \| None' = None, pass_dir: 'Path \| None' = None, outputs_of: 'Callable[[str], Iterable[str]] \| None' = None, task: 'Any' = None) -> 'dict[str, Any] \| None'` |
 | function | `mark_pass_complete` | `(pass_dir: 'Path', record: 'dict[str, Any] \| None' = None) -> 'None'` |
 | function | `mark_refused` | `(visit: 'dict[str, Any]', cap: 'Any') -> 'dict[str, Any]'` |
 | function | `merge_pass_results` | `(run_dir: 'Path', pass_dir: 'Path', produces: 'tuple[str, ...]') -> 'None'` |
@@ -1452,8 +1467,14 @@ The per-item half of a data node, from the command line.
 | function | `run_roots` | `(workdir: 'Path') -> 'list[str]'` |
 | function | `sanitize_item_id` | `(item_id: 'str') -> 'str'` |
 | function | `score_component_tasks` | `(node: "'Node'", pass_dir: "'Path'", item: 'dict[str, Any]') -> 'dict[str, Any]'` |
+| function | `snapshot_step` | `(workdir: 'Path', step: 'str', names: 'Iterable[str]', side: 'str', facts: 'Mapping[str, Any] \| None' = None) -> 'None'` |
 | function | `source_override` | `(workdir: 'Path', node_id: 'str') -> 'dict[str, Any]'` |
+| function | `strict_code` | `(workdir: 'Path', step: 'str') -> 'bool'` |
+| function | `strict_gate` | `(workdir: 'Path', gate: 'str') -> 'bool'` |
+| function | `unfilled_slots` | `(template: 'str', values: 'Mapping[str, Any]', refilled: 'Iterable[str]' = ()) -> 'list[str]'` |
+| function | `unfilled_slots_refusal` | `(workdir: 'Path', step: 'str', slots: 'Iterable[str]') -> 'str \| None'` |
 | function | `update_record_file` | `(path: 'Path', change: 'Callable[[Any], Any]', empty: 'Callable[[], Any]') -> 'Any'` |
+| function | `watching_steps` | `(run_dir: 'Path', steps: 'Iterable[str]') -> 'Iterator[None]'` |
 | function | `write_source` | `(workdir: 'Path', *, source_path: 'str', source_format: 'str' = 'directory', node_id: 'str' = '*') -> 'Path'` |
 | function | `write_whole` | `(path: 'Path', text: 'str') -> 'None'` |
 
@@ -1473,6 +1494,7 @@ The per-item half of a data node, from the command line.
 - **`first_line`** — The first line of an error's text: the only one the harness writes itself. Empty
 - **`gate_visit`** — One code-gate visit of an item's pass: the verdict it answered and its reason.
 - **`harness_incident`** — Whether an item record is a harness incident: a harness fault
+- **`hold_trial`** — Hold the run in ``run_dir`` to what its proposal introduced (`STRICT_SLOTS`);
 - **`interrupted_cause`** — Why ``text`` (a failed item's or run's error) is an interruption, or None
 - **`interrupted_item`** — Why an item record's outcome is unknown, or None when it is the item's own result.
 - **`item_duration`** — Seconds from the item's pass starting (`ITEM_STARTED`) to now, its record being
@@ -1495,7 +1517,13 @@ The per-item half of a data node, from the command line.
 - **`run_roots`** — The run an item's pass belongs to and, above it, the outer loop's root (every
 - **`sanitize_item_id`** — Make an item id safe for use as a directory name.
 - **`score_component_tasks`** — Score one item with each component task from the fused node's provenance.
+- **`snapshot_step`** — Copy the files and directories ``names`` of ``workdir`` into ``step``'s
 - **`source_override`** — What this run says the data node should read, or an empty answer.
+- **`strict_code`** — Whether the run holds code step ``step`` to returning every fact it declares: a
+- **`strict_gate`** — Whether the run holds ``gate`` to a verdict its judge names: a structure step's
+- **`unfilled_slots`** — The slots of ``template`` that ``values`` (the knobs and facts a step is filled
+- **`unfilled_slots_refusal`** — Why ``step`` cannot run with ``slots`` of its prompt unfilled, when the run
 - **`update_record_file`** — Read, change and rewrite the JSON record file ``path`` under an exclusive lock
+- **`watching_steps`** — While the run in ``run_dir`` is walked, keep `STEP_SNAPSHOTS` of ``steps``.
 - **`write_source`** — Point a data node of this run at a source, before the graph starts.
 - **`write_whole`** — Replace ``path`` with ``text`` whole: write a temporary file in the same folder,

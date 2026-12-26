@@ -15,7 +15,7 @@ import json
 from pathlib import Path
 from typing import Any
 
-from refactory_dsh.tasks import Dataset, Task, answer_match
+from refactory_dsh.tasks import Dataset, Metric, Task, answer_match
 
 _CARD = Path(__file__).parent / "task.toml"
 _DATA = Path(__file__).parent / "data.jsonl"
@@ -79,6 +79,12 @@ class Banking77Dataset(Dataset):
 
 class Banking77Task(Task):
     name = "banking77"
+    # As graded by `refactory_dsh.tasks.answer_match` (the card's ``scorer``): 1.0 when
+    # the reply's final line, with an answer prefix, quotes and a closing period
+    # stripped, equals the item's intent label ignoring case and spacing; else 0.0.
+    metrics = {"accuracy": Metric(
+        "1 when the reply's final answer is the message's intent label (case and "
+        "spacing ignored), else 0", "maximize")}
     graded_files = ("answer.txt",)
     item_fields = ("message",)
 

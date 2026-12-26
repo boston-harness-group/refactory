@@ -53,7 +53,7 @@ import sys
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
-from typing import Any, Iterator, Mapping
+from typing import Any, Iterator, Mapping, Sequence
 
 from refactory_dsh import git_exe
 from refactory_dsh.emitted_paths import unprintable_refusal
@@ -644,6 +644,18 @@ def is_session_log(name: str) -> bool:
     itself, or that name in a folder of the pass (``inspect/.refactory-session.json``), so
     several sealed steps of one pass each keep their own."""
     return PurePosixPath(str(name)).name == SEALED_SESSION
+
+
+def asked_writes(workspace: Any, writes: Sequence[str]) -> list[str]:
+    """The declared ``writes`` a dispatch in ``workspace`` (a `Workspace`, or None in the run
+    directory) is asked for, held to and collected: all of them for a sealed Claude Code
+    step, whose adapter writes its session log; all but session logs (`is_session_log`) for
+    any other. Nothing writes that record there, so the agent is never asked for one in
+    its prompt, a missing one never fails the step, and a file of that name it wrote is
+    never taken (`node_retry.deliver`, both runtimes)."""
+    if workspace is not None and workspace.runner and workspace.backend == "claude_code":
+        return list(writes)
+    return [name for name in writes if not is_session_log(name)]
 
 
 def session_path(workspace: str | Path) -> Path:

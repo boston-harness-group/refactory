@@ -497,6 +497,7 @@ _STEP_ERRORS_ALLOWED = frozenset({
     "run.py",
     "walker.py",
     "design_ops.py",
+    "evaluate.py",  # the smoke check reads them when a run gathered no item record
 })
 
 _TS_STEP_ERRORS_ALLOWED: frozenset[str] = frozenset()

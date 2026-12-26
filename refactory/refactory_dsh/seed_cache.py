@@ -28,6 +28,10 @@ A cached result is used only when all of these hold:
   than the run's, so a cache from a gated run serves an ungated run's val and test
   but not its train part, which is measured for real and journaled as
   ``seed_cache_miss``.
+* under a proposer that runs added steps on what the parent's steps read and wrote
+  (``optimizer: agentic``, `optim.step_run`), the cached train run kept that record
+  (`items.STEP_SNAPSHOTS`). One that did not is measured for real, journaled as
+  ``seed_cache_miss`` and said once on stderr; val and test are still served.
 
 A mismatched context stops the run instead of quietly evaluating, so a cache
 that was meant to apply never silently doesn't. So does a run whose seed is not
@@ -84,13 +88,14 @@ SEARCH_ONLY_FIELDS = {
          "validation_reserve_tokens", "max_rollouts"),
         "a search budget or batch shape: how much is searched, not what an item scores"),
     **dict.fromkeys(
-        ("optimizer", "strategy", "strategy_options", "parent_picker", "portfolio",
+        ("optimizer", "optimizer_options", "strategy", "strategy_options", "parent_picker",
+         "portfolio",
          "edit_preset", "allowed_ops", "frozen", "allow_code_nodes", "new_step_tools",
          "early_stop_patience",
          "early_stop_at_full_val", "selection", "pool_size", "paired_alpha",
          "run_ledger", "lessons", "step_review", "structure_guidance",
          "analysts", "analyst_group_size", "analyst_merge_batch_size", "analyst_max_batches",
-         "integrity_judge", "proposal_drafts", "proposal_ranker"),
+         "integrity_judge", "proposal_drafts", "proposal_ranker", "objective"),
         "decides what is proposed, re-scored or kept, not what the seed scores"),
     "val_gate": ("decides what is kept; the train rollout seed it implies is checked "
                  "per part instead (the cached part's seed against the rollout's)"),
@@ -113,6 +118,7 @@ SEARCH_ONLY_FIELDS = {
         ("runs_root", "resume", "progress", "print_events", "verbose", "control_poll_s"),
         "where and how the run is recorded or watched"),
     "test_passes": "how many times the final test evaluation is repeated, not what an item scores",
+    "final_test": "whether the run scores test at its end, not what an item scores",
 }
 
 
@@ -253,6 +259,8 @@ def _trials(records: list[dict[str, Any]], measurements: dict[str, Any] | None) 
             return None
         result.append({"score": trial.get("score"), "duration_s": trial.get("duration_s") or 0.0,
                        "model_calls": trial.get("model_calls") or 0, "workdir": trial.get("workdir"),
+                       # What the trial cost, for a run whose objective limits cost.
+                       "cost": trial.get("cost"),
                        "item_records": by_trial[number]})
     return result
 

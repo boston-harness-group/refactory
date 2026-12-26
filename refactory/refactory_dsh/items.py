@@ -44,8 +44,10 @@ import sys
 import time
 from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
+from datetime import datetime
 from typing import Any, Mapping, Sequence
 
+from refactory_dsh import objective
 from refactory_dsh.feedback import FIRST_ATTEMPT_WRONG, clear_told_wrong, told_wrong
 from refactory_dsh.paths import project_root, project_for_nodes
 from refactory_dsh.nn import Node
@@ -113,11 +115,7 @@ def score_component_tasks(
         except Exception:
             continue
         if verdict is not None:
-            results[comp_name] = {
-                "id": item_id,
-                "passed": verdict.passed,
-                "score": verdict.score,
-            }
+            results[comp_name] = {"id": item_id, **objective.graded(comp_task, verdict)}
     return results
 
 #: The declaration key the data node's own fields travel under.
@@ -785,6 +783,7 @@ def make_item_record(
     metadata: dict[str, Any] | None = None,
     pass_dir: Path | None = None,
     outputs_of: Callable[[str], Iterable[str]] | None = None,
+    task: Any = None,
 ) -> dict[str, Any] | None:
     """Build a per-item record for one evaluated item.
 
@@ -800,7 +799,12 @@ def make_item_record(
 
     **Success path** (error is None, verdict is not None): ``{"id", "passed", "score"}``;
     an item its gold feedback told was wrong (`feedback.told_wrong`) fails with score 0,
-    its grade after that feedback under ``gold_feedback``.
+    its grade after that feedback under ``gold_feedback``. When ``task`` (the Task that
+    gave the verdict) declares metrics, the record also carries the item's ``metrics``,
+    ``components`` and ``constraints_broken``, its ``score`` is its primary metric's value
+    and a broken constraint fails it (`objective.graded`). A grader that reported other
+    names than its Task declares raises `objective.ObjectiveMismatch`: the run's error,
+    which no record path may turn into a failed item.
     **Failure path** (error is not None): ``{"id", "passed": False, "score": 0.0,
     "error_text", "error_kind"}``.
     **No-verdict path** (error is None, verdict is None): ``None`` — the Task chose
@@ -848,22 +852,27 @@ def make_item_record(
     if verdict is None:
         return None
     missing = missing_steps(pass_dir) if pass_dir is not None else {}
-    passed, score = verdict.passed, verdict.score
+    grade = objective.graded(task, verdict)
+    if grade.get("constraints_broken") and not base.get("fail_reason"):
+        base["fail_reason"] = "broke constraint: " + ", ".join(grade["constraints_broken"])
     told = told_wrong(pass_dir) if pass_dir is not None else 0
     if told:
         # A train item is scored on its first attempt (`feedback.SCORING`): told it was
         # wrong, it fails, however the turns that feedback bought end.
-        passed, score = False, 0.0
-        after = "right" if verdict.passed else "still wrong"
+        after = "right" if grade["passed"] else "still wrong"
         base["fail_reason"] = "; ".join(part for part in (
             f"{FIRST_ATTEMPT_WRONG} ({after} after gold feedback)", base.get("fail_reason"))
             if part)
-        base["gold_feedback"] = {"told_wrong": told, "passed_after": verdict.passed,
-                                 "score_after": verdict.score}
+        base["gold_feedback"] = {"told_wrong": told, "passed_after": grade["passed"],
+                                 "score_after": grade["score"]}
+        grade = {**grade, "passed": False, "score": 0.0}
+        if "metrics" in grade:
+            # The score is the primary metric's value, so that is zeroed with it.
+            primary = objective.declaration(task).primary
+            grade["metrics"] = {**grade["metrics"], primary: 0.0}
     return {
         "id": item_id,
-        "passed": passed,
-        "score": score,
+        **grade,
         "error_text": None,
         "error_kind": None,
         **base,
@@ -962,9 +971,12 @@ def missing_steps(pass_dir: Path) -> dict[str, dict[str, Any]]:
     `node_retry.missing_cause`), ``sessions`` (how many ran, when known) and ``error``. From ``reviews/<step>-missing.txt``, which both runtimes
     write (`nn.fork._record_missing`, `worker_node.main`), and the step's
     `node_retry.record_spent` record. A map's run the list had no element for is left
-    out (`nn.operators.NOT_NEEDED_DIR`): it had nothing to do."""
+    out (`nn.operators.NOT_NEEDED_DIR`): it had nothing to do.
+
+    A step that ran out of time (any of `node_retry.MISSING_CAUSES`) also carries
+    ``timeout_s``, ``elapsed_s`` and ``last_tool_calls`` (`_timeout_detail`)."""
     from refactory_dsh.nn.operators import NOT_NEEDED_DIR
-    from refactory_dsh.node_retry import MISSING_DIR
+    from refactory_dsh.node_retry import MISSING_CAUSES, MISSING_DIR
 
     reviews = Path(pass_dir) / "reviews"
     found: dict[str, dict[str, Any]] = {}
@@ -984,8 +996,296 @@ def missing_steps(pass_dir: Path) -> dict[str, dict[str, Any]]:
         if (Path(pass_dir) / NOT_NEEDED_DIR / f"{step}.txt").exists():
             # A map's run with no element this time: nothing to do, never a missing answer.
             continue
+        if info.get("cause") in MISSING_CAUSES:
+            info.update(_timeout_detail(info, step, Path(pass_dir)))
         found[step] = info
     return found
+
+
+#: Where a watched step's files are kept as one visit found and left them, in the
+#: directory it ran in: ``<step>/before/`` its declared reads, taken before the step ran,
+#: ``<step>/after/`` its declared writes, taken as it finished (`snapshot_step`). A later
+#: step may rewrite the same file, so the directory itself does not say what the step
+#: saw or made. The walker keeps them; the spine does not.
+STEP_SNAPSHOTS = ".refactory/step_snapshots"
+#: In a step's snapshot folder: how many times the pass visited the step (the snapshot
+#: holds the last visit).
+STEP_VISITS = "visits"
+
+#: The steps watched in each run directory being walked in this process (`watching_steps`).
+_WATCHED: dict[str, frozenset[str]] = {}
+
+
+@contextlib.contextmanager
+def watching_steps(run_dir: Path, steps: Iterable[str]) -> Iterator[None]:
+    """While the run in ``run_dir`` is walked, keep `STEP_SNAPSHOTS` of ``steps``."""
+    key, watched = str(Path(run_dir).resolve()), frozenset(steps)
+    if watched:
+        _WATCHED[key] = watched
+    try:
+        yield
+    finally:
+        _WATCHED.pop(key, None)
+
+
+#: A structure step's trial run names here, in its run directory, what its proposal
+#: introduced, which the run holds it to (`hold_trial`, written from
+#: `optim.feedback.trial_holds`), on both runtimes: ``slots`` (by agent step, the prompt
+#: slots the proposal put there: one left unfilled fails the item at that step,
+#: `unfilled_slots_refusal`), ``fillers`` (the step that declares each fact), ``code``
+#: (the code steps it added or changed: a declared fact or file one does not return fails it,
+#: `strict_code`), ``needs`` (what each of those code steps reads, followed back through
+#: the steps that make it: one that fails with
+#: its inputs there is the trial's failure, `no_answer`) and ``gates`` (the gates it added: a judge that names no verdict fails
+#: one, `strict_gate`). A file, since the spine's steps run in processes of their own.
+#: Any other run has none: an unfilled slot stays a warning, a fact not returned is left
+#: unset, and a gate takes its declared way on.
+STRICT_SLOTS = ".refactory/strict_slots.json"
+
+
+def unfilled_slots(template: str, values: Mapping[str, Any],
+                   refilled: Iterable[str] = ()) -> list[str]:
+    """The slots of ``template`` that ``values`` (the knobs and facts a step is filled
+    with) and ``refilled`` (its feedback keys) leave unfilled, as the renderer itself
+    fills it (`executor.context.unfilled`: a slot inside a condition that is not met is
+    none), outside the steering block (the brief is folded in verbatim, so a ``{{word}}``
+    there is no slot). The one scan of both runtimes."""
+    from refactory_dsh.nn.executor.context import unfilled
+    from refactory_dsh.steering import STEERING_END, STEERING_START
+
+    start = template.find(STEERING_START)
+    end = template.find(STEERING_END, start) if start >= 0 else -1
+    if start >= 0 and end >= start:
+        template = template[:start] + template[end + len(STEERING_END):]
+    done = set(refilled or ())
+    return [key for key in unfilled(template, values) if key not in done]
+
+
+def hold_trial(run_dir: Path, holds: Mapping[str, Any]) -> None:
+    """Hold the run in ``run_dir`` to what its proposal introduced (`STRICT_SLOTS`);
+    nothing is written when that is nothing."""
+    if not any(holds.get(name) for name in ("slots", "code", "gates")):
+        return
+    path = Path(run_dir) / STRICT_SLOTS
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(dict(holds)))
+
+
+def _held(workdir: Path | None) -> dict[str, Any]:
+    """What the run ``workdir`` belongs to is held to (`hold_trial`); nothing for a run
+    that is no structure step's trial."""
+    if workdir is None:
+        return {}
+    try:
+        found = json.loads((Path(run_roots(workdir)[0]) / STRICT_SLOTS).read_text())
+    except (OSError, ValueError):
+        return {}
+    return found if isinstance(found, dict) else {}
+
+
+def strict_gate(workdir: Path, gate: str) -> bool:
+    """Whether the run holds ``gate`` to a verdict its judge names: a structure step's
+    trial, for a gate the proposal added (`hold_trial`). There a judge's answer that
+    names none, also when asked again, fails the gate; any other run, and any other
+    gate, takes the gate's declared way on (`node_retry.settle_verdict`)."""
+    return gate in (_held(workdir).get("gates") or ())
+
+
+def strict_code(workdir: Path, step: str) -> bool:
+    """Whether the run holds code step ``step`` to returning every fact it declares: a
+    structure step's trial, for a code step the proposal added or changed (`hold_trial`,
+    `snippet.checked_result`). Any other run, and any other step, leaves a declared fact
+    that is not returned unset, as it always did."""
+    return step in (_held(workdir).get("code") or ())
+
+
+def unfilled_slots_refusal(workdir: Path, step: str, slots: Iterable[str]) -> str | None:
+    """Why ``step`` cannot run with ``slots`` of its prompt unfilled, when the run
+    ``workdir`` belongs to refuses that (`hold_trial`): each unfilled slot the proposal
+    put into that step's prompt, by name, and the step that declares the fact when one
+    does. None for any other run or step, and when every unfilled slot was in the
+    prompt before the proposal (those stay a run warning)."""
+    held = _held(workdir)
+    new = set((held.get("slots") or {}).get(step) or ())
+    slots = [slot for slot in dict.fromkeys(slots) if slot in new]
+    if not slots:
+        return None
+    fillers = held.get("fillers") or {}
+    said = "; ".join(
+        f"{{{{{slot}}}}}" + (f" (the step {fillers[slot]!r} declares the fact {slot!r} and "
+                             "had not set it)" if fillers.get(slot) else
+                             " (no step declares a fact of that name)")
+        for slot in slots)
+    return f"unfilled slot the proposal put into the prompt of the step {step!r}: {said}"
+
+
+def snapshot_step(workdir: Path, step: str, names: Iterable[str], side: str,
+                  facts: Mapping[str, Any] | None = None) -> None:
+    """Copy the files and directories ``names`` of ``workdir`` into ``step``'s
+    ``before`` or ``after`` snapshot (``side``), and ``facts`` (the facts it reads, or
+    the ones it produced) beside it as ``<side>_facts.json``, when the run ``workdir``
+    belongs to watches the step (`watching_steps`). ``before`` starts the visit's
+    snapshot afresh. A copy that fails leaves no ``side`` at all: a reader finds no
+    snapshot, never half of one. A file whose bytes another snapshot of the pass
+    already holds is stored once: the new entry is a hard link to that copy."""
+    if not _WATCHED or step not in _WATCHED.get(run_roots(workdir)[0], ()):
+        return
+    home = Path(workdir) / STEP_SNAPSHOTS / step
+    visits = 0
+    if side == "before":
+        with contextlib.suppress(OSError, ValueError):
+            visits = int((home / STEP_VISITS).read_text())
+
+    def keep(source: str, to: str) -> str:
+        """Put ``source`` at ``to``: a link to a snapshot's copy of the same bytes under
+        the same name, else a copy (the pass's own file is never linked)."""
+        def same(one: Path) -> bool:  # byte for byte, read afresh each time
+            if one.stat().st_size != os.stat(source).st_size:
+                return False
+            with open(one, "rb") as a, open(source, "rb") as b:
+                while True:
+                    left, right = a.read(1 << 20), b.read(1 << 20)
+                    if left != right:
+                        return False
+                    if not left:
+                        return True
+
+        inner = Path(to).relative_to(target)
+        for held in home.parent.glob("*/*"):
+            other = held / inner
+            if (held.name in ("before", "after") and other != Path(to) and other.is_file()
+                    and not other.is_symlink() and same(other)):
+                try:
+                    os.link(other, to)
+                    return to
+                except OSError:
+                    break
+        return shutil.copyfile(source, to)
+
+    if side == "before":
+        shutil.rmtree(home, ignore_errors=True)
+    elif not (home / "before").is_dir():
+        return
+    target = home / side
+    try:
+        target.mkdir(parents=True, exist_ok=True)
+        for name in names:
+            source = Path(workdir) / str(name)
+            if source.is_dir():
+                shutil.copytree(source, target / str(name), dirs_exist_ok=True,
+                                copy_function=keep)
+            elif source.is_file():
+                (target / str(name)).parent.mkdir(parents=True, exist_ok=True)
+                keep(str(source), str(target / str(name)))
+        (home / f"{side}_facts.json").write_text(json.dumps(dict(facts or {}), default=str))
+        if side == "before":
+            (home / STEP_VISITS).write_text(str(visits + 1))
+    except OSError:
+        shutil.rmtree(target, ignore_errors=True)
+
+
+#: The declared wall in a `model.declared_timeout` message.
+_DECLARED_WALL = re.compile(re.escape(DECLARED_TIMEOUT_TEXT) + r" \((\d+(?:\.\d+)?)s\)")
+
+#: How many of a timed-out step's last tool calls its detail keeps, and of each one's input.
+TIMEOUT_TOOL_CALLS = 5
+TIMEOUT_TOOL_CALL_CHARS = 120
+
+
+def _step_worker(step: str, workers: Path) -> tuple[Path | None, dict[str, Any], str]:
+    """The worker record of ``step``'s latest session (``.refactory/workers/
+    worker-*.json`` whose ``node_id`` is the step, the latest ``started`` of a retried
+    step): ``(path, record, "")``, or ``(None, {}, why)`` when none can be named."""
+    matches: list[tuple[datetime, Path, dict[str, Any]]] = []
+    unread: list[str] = []
+    for path in sorted(workers.glob("worker-*.json")) if workers.is_dir() else ():
+        try:
+            record = json.loads(path.read_text())
+            if not isinstance(record, dict):
+                raise ValueError("not a JSON object")
+            if record.get("node_id") != step:
+                continue
+            matches.append((datetime.fromisoformat(str(record.get("started"))), path, record))
+        except (OSError, ValueError) as exc:
+            unread.append(f"{path.name}: {exc}")
+    if unread:
+        # One of them may be this step's, or its latest session's: none is picked.
+        return None, {}, f"worker record unreadable ({'; '.join(unread)})"
+    if not matches:
+        return None, {}, f"no worker record names step {step} in {workers}"
+    _started, path, record = max(matches, key=lambda match: match[0])
+    return path, record, ""
+
+
+def _last_tool_calls(transcript: Path) -> tuple[list[dict[str, str]] | str, str]:
+    """The last `TIMEOUT_TOOL_CALLS` tool calls of a worker's plain transcript, each
+    ``{"name", "args"}`` (the input cut to `TIMEOUT_TOOL_CALL_CHARS`), or why there are
+    none; and a note of the transcript lines that could not be read, or empty."""
+    try:
+        lines = transcript.read_text().splitlines()
+    except OSError as exc:
+        return f"unavailable: transcript {transcript.name} unreadable ({exc})", ""
+    calls: list[dict[str, str]] = []
+    torn = 0
+    for line in lines:
+        try:
+            event = json.loads(line)
+        except ValueError:
+            torn += 1
+            continue
+        message = event.get("message") if isinstance(event, dict) else None
+        content = message.get("content") if isinstance(message, dict) else None
+        if not isinstance(event, dict) or event.get("type") != "assistant" \
+                or not isinstance(content, list):
+            continue
+        calls += [{"name": str(part.get("name", "?")),
+                   "args": json.dumps(part.get("input"), default=str)[:TIMEOUT_TOOL_CALL_CHARS]}
+                  for part in content if isinstance(part, dict) and part.get("type") == "tool_use"]
+    note = f"{torn} transcript line(s) unreadable and left out" if torn else ""
+    if not calls:
+        return f"unavailable: transcript {transcript.name} holds no tool call", note
+    return calls[-TIMEOUT_TOOL_CALLS:], note
+
+
+def _timeout_detail(info: Mapping[str, Any], step: str, pass_dir: Path) -> dict[str, Any]:
+    """What is known of a step that ran out of time (any of `node_retry.MISSING_CAUSES`):
+    ``timeout_s``, ``elapsed_s`` and ``last_tool_calls``, each its value or
+    ``"unavailable: <why>"``, never left out.
+
+    ``timeout_s`` is the declared wall, read from the recorded `model.declared_timeout`
+    message; only ``declared_timeout`` has one (the other causes stop at a limit that is
+    not the step's declaration, and the detail says so). ``elapsed_s`` is the step's
+    latest session, ``finished`` minus ``started`` of its worker record (`_step_worker`),
+    and ``last_tool_calls`` is from that worker's plain transcript beside it
+    (`_last_tool_calls`; ``tool_calls_note`` when some of its lines were unreadable)."""
+    detail: dict[str, Any] = {}
+    cause = str(info.get("cause"))
+    if cause == "declared_timeout":
+        wall = _DECLARED_WALL.search(str(info.get("error") or ""))
+        detail["timeout_s"] = (float(wall.group(1)) if wall else
+                               "unavailable: no declared timeout_s in the recorded message")
+    else:
+        detail["timeout_s"] = f"unavailable: a {cause} stop is not at a declared timeout_s"
+    path, record, why = _step_worker(step, pass_dir / ".refactory" / "workers")
+    if path is None:
+        detail["elapsed_s"] = f"unavailable: {why}"
+        detail["last_tool_calls"] = f"unavailable: {why}"
+        return detail
+    try:
+        finished = datetime.fromisoformat(str(record["finished"]))
+        detail["elapsed_s"] = (
+            finished - datetime.fromisoformat(str(record["started"]))).total_seconds()
+    except (KeyError, ValueError, TypeError) as exc:
+        detail["elapsed_s"] = (f"unavailable: no readable finished time in {path.name} "
+                               f"({type(exc).__name__}: {exc})")
+    transcript = path.with_name(path.stem + ".transcript.jsonl")
+    if not transcript.is_file():
+        detail["last_tool_calls"] = f"unavailable: no transcript {transcript.name} beside the worker record"
+        return detail
+    detail["last_tool_calls"], note = _last_tool_calls(transcript)
+    if note:
+        detail["tool_calls_note"] = note
+    return detail
 
 
 def _declared_outputs(workdir: Path, step: str) -> list[str]:
@@ -1018,7 +1318,20 @@ def no_answer(pass_dir: Path, error_text: str,
     a read of it, a required input, a template -- the failure names it, and the item has
     no answer rather than an error, on either runtime: the walker's error and the spine
     worker's stderr both carry the name."""
+    import re
+
     missing = missing_steps(pass_dir)
+    failed = re.match(r"\s*([\w.-]+): ", error_text)
+    held = _held(Path(pass_dir))
+    if failed and failed.group(1) in (held.get("code") or ()):
+        # The step that failed is a code step the trial's proposal added or changed. When
+        # everything it reads was there (a fallback's inputs are, when the step it answers
+        # for crashed), the failure is its own and the trial's. When a missing step made
+        # one of its inputs, or an input of a step that makes one (`needs` follows them
+        # back), the step could not do its work: the item has no answer.
+        needs = set((held.get("needs") or {}).get(failed.group(1)) or ())
+        gone = {name for step in missing for name in outputs_of(step) if name}
+        return missing if needs & gone else {}
     names = {name for step in missing for name in outputs_of(step) if name}
     if any(_names(error_text, name) for name in names):
         return missing
@@ -1083,6 +1396,14 @@ def write_source(
 #: from other ``end`` failures so it can propagate the all-fail rule as a node
 #: failure while recording other non-zero exits as failed items (Ask 3).
 ALL_FAIL_EXIT_CODE = 7
+
+
+#: ``end``'s exit code when a grader reported other names than its Task declares
+#: (`objective.ObjectiveMismatch`). The spine reads no meaning into it: it records any
+#: failed ``end`` but the all-fail one as a failed item through ``end --failed``, which
+#: refuses again while the run's record of the mismatch stands
+#: (`objective.record_mismatch`), and a refused ``end --failed`` fails the node.
+MISMATCH_EXIT_CODE = 8
 
 
 class ItemsError(RuntimeError):
@@ -1173,6 +1494,7 @@ def _write_facts(workdir: Path, fact: str, scores: list[dict[str, Any]]) -> None
 
 def command_list(node: Node, workdir: Path) -> dict[str, Any]:
     """How many items the node iterates, and what they are called."""
+    objective.clear_mismatch(workdir)  # a pass opens: an earlier one's record is history
     items = items_of(node, workdir)
     return {
         "count": len(items),
@@ -1270,6 +1592,7 @@ def command_prepare(
     Without one, the node is reset here, once, before any item begins -- a reset in
     item 0's ``begin`` would race the other items' ``begin``.
     """
+    objective.clear_mismatch(workdir)  # a pass opens: an earlier one's record is history
     if fallback is not None:
         from refactory_dsh.run import edit_facts
 
@@ -1479,6 +1802,12 @@ def command_end(
     # F4 parity: when the caller says the item's subgraph failed, skip verify
     # and write a failure record directly, as the walker does.
     if failed_reason is not None:
+        mismatch = objective.recorded_mismatch(workdir)
+        if mismatch is not None:
+            # The spine records an ``end`` that failed as a failed item, through this
+            # path: while the run records that its Task's grader reported other names
+            # than the Task declares, that is the run's error, never a failed item.
+            raise objective.ObjectiveMismatch(mismatch["error"])
         exc = RuntimeError(failed_reason)
         instance = instance_of(item)
         exchanges = _read_and_clear_exchanges(pass_dir)
@@ -1580,20 +1909,26 @@ def command_end(
         prediction = verdict.details
     else:
         prediction = ""
-    record = make_item_record(
-        item_id, verdict,
-        exchanges=exchanges,
-        prediction=prediction,
-        label=str(instance.metadata.get("label", "")) if instance.metadata.get("label") is not None else None,
-        label_text=str(instance.metadata.get("label_text", "")) if instance.metadata.get("label_text") is not None else None,
-        fail_reason=verdict.details if not verdict.passed and verdict.details else None,
-        metadata=metadata,
-        pass_dir=pass_dir,
-    )
+    try:
+        record = make_item_record(
+            item_id, verdict,
+            exchanges=exchanges,
+            prediction=prediction,
+            label=str(instance.metadata.get("label", "")) if instance.metadata.get("label") is not None else None,
+            label_text=str(instance.metadata.get("label_text", "")) if instance.metadata.get("label_text") is not None else None,
+            fail_reason=verdict.details if not verdict.passed and verdict.details else None,
+            metadata=metadata,
+            pass_dir=pass_dir,
+            task=task,
+        )
+        component_records = score_component_tasks(node, pass_dir, item)
+    except objective.ObjectiveMismatch as exc:
+        objective.record_mismatch(workdir, node.id, exc)
+        raise
     _sk = _scores_key(node, workdir)
     if record is not None and _sk:
         _write_facts(workdir, _sk, [record])
-    for _cn, _cr in score_component_tasks(node, pass_dir, item).items():
+    for _cn, _cr in component_records.items():
         _ck = f"{_cn}__item_scores"
         if _ck in node.produces:
             _write_facts(workdir, _ck, [_cr])
@@ -1892,6 +2227,9 @@ def main(argv: list[str] | None = None) -> int:
         # distinguish it from other end failures (Ask 3).
         print(f"{type(exc).__name__}: {exc}", file=sys.stderr)
         return ALL_FAIL_EXIT_CODE
+    except objective.ObjectiveMismatch as exc:
+        print(f"{type(exc).__name__}: {exc}", file=sys.stderr)
+        return MISMATCH_EXIT_CODE
     except (ItemsError, TaskError) as exc:
         print(f"{type(exc).__name__}: {exc}", file=sys.stderr)
         return 1

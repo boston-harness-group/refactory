@@ -21,6 +21,7 @@ from __future__ import annotations
 import copy
 from dataclasses import dataclass, field
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any, ClassVar, Mapping
 
 from .declarations import Memory, Port
@@ -222,6 +223,15 @@ class Mode:
     #: inference ("it happens not to override score") into a declaration the
     #: registry, the sandbox and a reader can all check.
     unscored_reason: ClassVar[str] = ""
+    #: What ``score()`` measures, for a scored mode with no Task-bound data pass:
+    #: ``{name: Metric(description, direction)}``, with ``constraints`` and an
+    #: ``objective`` as a Task declares them (`refactory_dsh.objective`,
+    #: docs/objectives.md). A mode whose data passes are bound to Tasks leaves these
+    #: empty: its Tasks declare what is measured. The outer loop refuses a mode with
+    #: neither.
+    metrics: ClassVar[Mapping[str, Any]] = MappingProxyType({})
+    constraints: ClassVar[Mapping[str, str]] = MappingProxyType({})
+    objective: ClassVar[Any] = None
     #: The paths a run's change may touch, as globs relative to what it changes (C59):
     #: the package check refuses a change outside them (a stray ``explanation.txt``),
     #: and a mode that makes a change without declaring them. Empty for a mode that
@@ -230,6 +240,13 @@ class Mode:
     #: What `upgrade_state` changed in the state this instance loaded, one note each;
     #: empty for a state that needed nothing (a fresh build among them).
     state_upgrades: tuple[str, ...] = ()
+
+    def __init_subclass__(cls, **kwargs: Any) -> None:
+        super().__init_subclass__(**kwargs)
+        from refactory_dsh.objective import declaration
+
+        # A declaration that cannot be used is refused where the mode is defined.
+        declaration(cls, per_item=False)
 
     def __init__(
         self,

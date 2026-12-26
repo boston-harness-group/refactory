@@ -148,6 +148,8 @@ class Invariant:
     name: str
     description: str
     check: Callable[[Graph, Mapping[str, Any]], str | None]
+    #: The facts the mode's ``score()`` reads, when the rule says so (`fact_produced`).
+    facts: tuple[str, ...] = ()
 
 
 #: Wiring that runs but is likely not what was meant: said to the optimizer beside the
@@ -551,7 +553,8 @@ def validate(
     knob_values = dict(values)
     issues.extend(read_issues(graph))
     issues.extend(map_read_issues(graph))
-    issues.extend(agent_input_issues(graph, knob_values, resolve_calls=resolve_calls))
+    issues.extend(agent_input_issues(graph, knob_values, resolve_calls=resolve_calls,
+                                     baseline=baseline))
     issues.extend(required_read_issues(graph, knobs=knob_values))
     if resolve_calls:
         issues.extend(role_read_issues(graph))
@@ -1266,12 +1269,22 @@ def read_issues(graph: Graph) -> list[Issue]:
     Only that: an op or a gate may read a file that is not there yet (neither runtime
     checks an op's reads, and shipped modes read an optional file or the last round's
     feedback that way). An agent's reads are required, and V15 holds them to every
-    path that reaches it.
+    path that reaches it. An op's or gate's read of a session log is left out: no step
+    is given another's to write (`core_ops.build._handed`), so one whose step an edit
+    replaced is absent, never a reason to refuse the edit.
     """
+    from refactory_dsh.workspace import is_session_log
+
     issues: list[Issue] = []
     produced = produced_on_path(graph)
     for node_id in sorted(graph.nodes):
-        for name in graph.nodes[node_id].reads:
+        node = graph.nodes[node_id]
+        for name in node.reads:
+            if node.kind != "agent" and is_session_log(name):
+                # A step's session log is the platform's record of its session
+                # (`workspace.is_session_log`): when an edit put other steps in that
+                # step's place, the op or gate that reads it finds none, which is true.
+                continue
             if name not in produced:
                 issues.append(Issue(
                     "V6", f"reads {name!r}, which no node on a path from {graph.start!r} to a "
@@ -1458,7 +1471,8 @@ def code_issues(graph: Graph, knob_values: Mapping[str, Any]) -> list[Issue]:
 
 
 def agent_input_issues(graph: Graph, knob_values: Mapping[str, Any], *,
-                       resolve_calls: bool = True) -> list[Issue]:
+                       resolve_calls: bool = True,
+                       baseline: tuple[Graph, Mapping[str, Any]] | None = None) -> list[Issue]:
     """V15: required inputs are there on every path: an op's or a gate's
     ``required_reads``, and an agent's inputs -- its reads and its prompts' ``{{facts}}``.
 
@@ -1502,7 +1516,57 @@ def agent_input_issues(graph: Graph, knob_values: Mapping[str, Any], *,
                 "stay inside its pass). A fact the runtime re-derives before each dispatch "
                 "belongs in the node's feedback_keys, and an optional one goes inside "
                 "{% if name %}...{% endif %}", node=node_id))
+        # A2: check for file-name references in the agent's text that it cannot read.
+        # Delta-only: only check nodes changed by the edit.  Without a baseline
+        # (a seed check) this check does not run — the mode's own text is the
+        # author's and may name files the step accesses through tools, not reads.
+        if baseline is not None:
+            old_graph, old_knobs = baseline
+            old_node = old_graph.nodes.get(node_id)
+            # Compare the rendered text (with knob values) instead of structural
+            # state: a set_knob that injects a file reference into an unchanged
+            # node's text must be caught (fix 2).
+            if old_node is not None:
+                old_rendered = _file_references_in_text(old_node, old_knobs, old_graph)
+                new_rendered = _file_references_in_text(node, knob_values, graph)
+                if old_rendered == new_rendered and old_node.to_state() == node.to_state():
+                    continue  # unchanged rendered text and structure, skip
+            else:
+                old_rendered = set()
+            file_refs = _file_references_in_text(node, knob_values, graph)
+            # Only flag file refs the edit introduced, not pre-existing ones (fix 1).
+            new_refs = file_refs - old_rendered
+            # Exclude the step's own writes (fix 1): naming its own output is fine.
+            # Do NOT filter by upstream availability (have): a file the step names
+            # in its text must be in the step's reads, not merely produced upstream.
+            # Without file wiring, the file is upstream but not in reads, and V15
+            # must flag it (brief fix 3).
+            unreachable = sorted(f for f in new_refs
+                                 if f not in node.reads and f not in node.writes)
+            if unreachable:
+                issues.append(Issue(
+                    "V15", f"the prompt names file(s) {', '.join(repr(f) for f in unreachable)}"
+                    " which the step cannot read (not in its reads); add the file to 'sees' "
+                    "or remove the reference from the prompt", node=node_id))
     return issues
+
+
+def _file_references_in_text(node: Node, knob_values: Mapping[str, Any],
+                              graph: Graph) -> set[str]:
+    """File-name tokens in an agent's prompt text that match a file some step writes."""
+    import re as _re
+    # Collect all files any step writes in this graph
+    all_writes = {f for n in graph.nodes.values() for f in n.writes}
+    # Scan the agent's prompt text and system prompt for file-name tokens
+    text = str(node.prompt_template or "")
+    # Also check knob-bound text
+    for _field, knob in node.field_bindings:
+        val = knob_values.get(knob)
+        if isinstance(val, str):
+            text += "\n" + val
+    # Match file-name-like tokens: word.ext where ext is 1-5 chars
+    tokens = set(_re.findall(r'\b([\w-]+\.[\w]{1,5})\b', text))
+    return tokens & all_writes
 
 
 # ── V17: grader-derived data stays on the grader side ─────────────────────
@@ -1858,7 +1922,13 @@ def fact_produced(*facts: str) -> Invariant:
             )
         return None
 
-    return Invariant("fact_produced", f"graph produces {list(wanted)}", check)
+    return Invariant("fact_produced", f"graph produces {list(wanted)}", check, facts=wanted)
+
+
+def score_facts(invariants: Iterable[Invariant]) -> frozenset[str]:
+    """The facts a mode says its ``score()`` reads (`fact_produced` in its
+    ``invariants()``): read by the score, though no step of the graph takes them in."""
+    return frozenset(name for invariant in invariants for name in invariant.facts)
 
 
 def artifact_produced(*paths: str, by: str) -> Invariant:

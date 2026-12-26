@@ -138,6 +138,13 @@ def execute(spec: dict[str, Any], workdir: Path) -> dict[str, Any]:
         context = RunContext(workdir, knobs=context.knobs, facts={**context.facts, **{k: values[k] for k in refilled_keys}})
         context.fact_renames = _saved_fr
         context.knob_renames = _saved_kr
+    # On a structure step's trial, a slot the proposal put into this prompt and left
+    # unfilled is refused, as the walker refuses it (`items.STRICT_SLOTS`).
+    from refactory_dsh.items import unfilled_slots, unfilled_slots_refusal
+    _refused_slots = unfilled_slots_refusal(workdir, node,
+                                            unfilled_slots(prompt, values, refilled_keys))
+    if _refused_slots:
+        raise ValueError(_refused_slots)
     # The node's own role, as the walker's session records it; a spec from before the
     # role was written keeps the generic one.
     client = DshModelClient(**spec['model_context']).for_node(node, role=spec.get('role', 'worker'))
@@ -214,7 +221,7 @@ def execute(spec: dict[str, Any], workdir: Path) -> dict[str, Any]:
     from refactory_dsh import interruption
     output, receipt = deliver(
         workdir, node, prompt=interruption.with_notice(with_feedback(render(prompt, context), feedback, previous_output(
-            workdir, spec['writes'], sees_run_dir=not tool_policies.no_effect(tool_policy) and not spec.get('workspace'))
+            workdir, spec['writes'], node=node, sees_run_dir=not tool_policies.no_effect(tool_policy) and not spec.get('workspace'))
             if feedback else ''), workdir, node, writes=spec['writes']),
         writes=spec['writes'], reads=spec['reads'], client=client, ask=ask,
         capture_final=_capture_final, rule=spec.get('retry'),

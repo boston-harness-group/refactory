@@ -96,13 +96,21 @@ PREVIOUS_HEADING = '### Your output from the previous visit'
 PREVIOUS_CHARS = 8000
 
 
-def previous_output(workdir: Path, writes: Sequence[str], *, sees_run_dir: bool) -> str:
+def previous_output(workdir: Path, writes: Sequence[str], *, sees_run_dir: bool,
+                    node: str | None = None) -> str:
     """What a step wrote on its previous visit (its first declared write, as it stands
     before this visit runs), for :func:`with_feedback`; empty when it wrote nothing or
     can read it itself (``sees_run_dir``: an agent whose tools work in the run
     directory). Over :data:`PREVIOUS_CHARS` its head and tail are kept and the cut is
-    said. Both runtimes read it here, from the same file."""
+    said. Both runtimes read it here, from the same file.
+
+    With ``node`` (the step's id), empty too when the step has not run here before (no
+    delivery of its own, :func:`_delivered_before`): a step a route's way hands its
+    reason to runs for the first time, and a file under its write's name is another
+    step's."""
     if sees_run_dir or not writes:
+        return ''
+    if node is not None and not _delivered_before(Path(workdir), node):
         return ''
     try:
         text = _path(Path(workdir), writes[0]).read_text(encoding='utf-8').strip()
@@ -113,6 +121,21 @@ def previous_output(workdir: Path, writes: Sequence[str], *, sees_run_dir: bool)
         text = (f'{text[:half]}\n[... {len(text) - 2 * half} characters omitted ...]\n'
                 f'{text[-half:]}')
     return text
+
+
+def _delivered_before(workdir: Path, node: str) -> bool:
+    """Whether ``node`` was delivered in ``workdir`` before: a finished receipt of its
+    own (not the one this visit opened), as :func:`_set_aside_stale_outputs` tells a
+    step's own output from another step's."""
+    for path in (workdir / ROOT).glob('*/receipt.json'):
+        try:
+            receipt = json.loads(path.read_text())
+            if receipt.get('node') == node and receipt.get('status') in (
+                    'delivered', 'failed', 'superseded'):
+                return True
+        except (OSError, ValueError, AttributeError):
+            continue
+    return False
 
 
 def with_feedback(prompt: str, feedback: str, previous: str = '') -> str:
@@ -1056,14 +1079,13 @@ def main() -> int:
             # so a brief containing {{word}} must not block begin (#347, C2).
             # Strip the STEERING_START…STEERING_END block before scanning so
             # keys inside the brief (folded in via the ledger) are not warned.
-            from refactory_dsh.steering import STEERING_START, STEERING_END
-            scan_prompt = prompt
-            st_start = scan_prompt.find(STEERING_START)
-            st_end = scan_prompt.find(STEERING_END, st_start) if st_start >= 0 else -1
-            if st_start >= 0 and st_end >= st_start:
-                scan_prompt = scan_prompt[:st_start] + scan_prompt[st_end + len(STEERING_END):]
-            template_keys = _re.findall(r'\{\{\s*([A-Za-z_]\w*)\s*\}\}', scan_prompt)
-            unresolved = [k for k in template_keys if k.strip() not in values and k not in (refilled_keys or [])]
+            from refactory_dsh.items import unfilled_slots, unfilled_slots_refusal
+            unresolved = unfilled_slots(prompt, values, refilled_keys or ())
+            # On a structure step's trial, a slot the proposal put into this prompt is
+            # refused, as the walker refuses it (`items.STRICT_SLOTS`).
+            refused_slots = unfilled_slots_refusal(workdir, request['node'], unresolved)
+            if refused_slots:
+                raise ValueError(refused_slots)
             try:
                 result = begin(workdir, request['node'], rendered, request['writes'],
                                reuse=True, reads=request.get('reads'),

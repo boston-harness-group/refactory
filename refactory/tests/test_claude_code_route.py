@@ -521,6 +521,16 @@ def test_the_adapter_releases_the_prompt_only_when_no_background_task_runs():
                    check=True)
 
 
+def test_the_adapters_hook_keeps_a_sessions_waiting_command_in_the_foreground():
+    """A command a sealed session names as waiting for its run (`workers.write_patch`
+    ``wait_for``) is given the route's whole Bash timeout and never the background,
+    whatever the call asked; every other command and every other step keep the call's."""
+    import subprocess
+
+    subprocess.run(["node", str(Path(__file__).with_name("claude_code_wait_test.mjs")), str(ROOT)],
+                   check=True, capture_output=True, text=True, timeout=60)
+
+
 def test_a_system_prompt_over_the_environment_limit_reaches_claude_code_whole(tmp_path, fake_sdk):
     """A grown skill passes Linux's 128 KiB limit on one environment value; it rides the
     adapter config, never the DSH process environment, and arrives byte-exact."""

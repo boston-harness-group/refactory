@@ -25,6 +25,12 @@ class Report(nn.Mode):
 
     name = "report"
     description = "report every line of a folder that matches a pattern, each finding quoting its line"
+    # As computed by `score`: 1 for the claim verdict ``reported`` (`ops`: every finding
+    # quotes a whole line of its file, and no matching line is left unquoted), else 0.
+    metrics = {"reported": nn.Metric(
+        "1 when the report quotes every line that matches the pattern and each finding "
+        "quotes a whole line of its file; 0 otherwise, the honest \"nothing matches\" "
+        "included", "maximize")}
     #: The report and nothing else (`ops.judge` checks the diff).
     output_scope = ("report.json",)
 

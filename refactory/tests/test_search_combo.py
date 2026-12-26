@@ -45,20 +45,32 @@ def _combo_mode():
 
 # ── the scripted model ─────────────────────────────────────────────────────
 
-AGENT = {"op": "insert_after", "target": "solve",
+# A new step nothing reads is refused, and in this small mode ``solve`` reads one thing,
+# ``question``. So each structural edit adds its step before ``solve`` and hands the
+# question on (the model answers "Pass on <x>" with <x>), which leaves every answer as it
+# was. The second branch of the fork makes a note ``solve``'s system prompt takes in
+# (`PARALLEL_READ`, in the same proposal).
+AGENT = {"op": "insert_before", "target": "solve",
          "node": {"id": "extra_check", "kind": "agent", "writes": ["extra_check.txt"],
-                  "prompt_template": "Check item {{question}}",
+                  "produces": ["question"],
+                  "prompt_template": "Pass on {{question}}",
                   "system_prompt_template": "You check answers."}}
-PARALLEL = {"op": "parallel", "target": "solve", "branches": [
-    {"id": "side_a", "kind": "agent", "writes": ["side_a.txt"],
-     "prompt_template": "First angle on {{question}}"},
-    {"id": "side_b", "kind": "agent", "writes": ["side_b.txt"],
-     "prompt_template": "Second angle on {{question}}"}]}
-CODE = {"op": "insert_after", "target": "solve",
+PARALLEL = {"op": "parallel", "target": "prep", "branches": [
+    {"id": "side_a", "kind": "agent", "writes": ["side_a.txt"], "produces": ["question"],
+     "prompt_template": "Pass on {{question}}"},
+    {"id": "side_b", "kind": "agent", "writes": ["side_b.txt"], "produces": ["side_note"],
+     "prompt_template": "A second angle."}]}  # not the question: its sibling makes that
+PARALLEL_READ = {"op": "set_knob", "name": "solve__system_prompt",
+                 "patch": [{"kind": "append", "content": " {{side_note}}"}]}
+CODE = {"op": "insert_before", "target": "solve",
         "node": {"id": "digest", "kind": "op", "call": snippet.RUN, "inputs": ["question"],
-                 "produces": ["digest_len"],
+                 "produces": ["question"],
                  "code": ("def main(inp):\n"
-                          "    return {'facts': {'digest_len': len(inp['facts']['question'])}}\n")}}
+                          "    return {'facts': {'question': inp['facts']['question']}}\n")}}
+#: The exploding step of the failed-candidate tests, placed like the others.
+BROKEN = {"op": "insert_before", "target": "solve",
+          "node": {"id": "broken", "kind": "op", "call": "combo_ops:explode",
+                   "produces": ["question"]}}
 #: The knob each structural edit adds, which a later edit of that child moves.
 NEW_KNOB = {"extra_check": "extra_check__system_prompt", "side_a": "side_a__system_prompt",
             "digest": "digest__code"}
@@ -173,6 +185,9 @@ class ComboModel:
             return json.dumps({"diagnosis": "scripted", "proposals": proposals})
         if prompt.startswith("# Reading trajectories"):
             return json.dumps({"failure_patterns": [], "success_patterns": []})
+        passed = re.match(r"Pass on (\S+)", prompt)
+        if passed:
+            return passed.group(1)  # a step that hands the question on as it got it
         item = re.search(r"Item ([a-z])(\d+)", prompt)
         if item and f"fix:c{item.group(2)}" in (system or ""):
             return f"OK:{item.group(1)}{item.group(2)}"
@@ -241,9 +256,14 @@ def _gated(loop: Loop) -> set[str]:
     return set(loop._gate_accepted) | set(loop._gate_rejected)
 
 
+#: structure_step is a one-shot structural proposer: it does not iterate or
+#: evaluate, so the combo tests (which assert iterating evaluation) skip it.
+_NON_ITERATING = {"structure_step"}
 GATED_STRATEGIES = [n for n in strategies.names()
-                    if n not in ("best_of_n", "autoscientists", "reflective")]
+                    if n not in ("best_of_n", "autoscientists", "reflective")
+                    and n not in _NON_ITERATING]
 UNGATED_STRATEGIES = ["best_of_n", "autoscientists", "reflective"]
+_ITERATING_STRATEGIES = [n for n in strategies.names() if n not in _NON_ITERATING]
 
 
 @pytest.fixture(scope="module")
@@ -267,7 +287,7 @@ def shared_run(tmp_path_factory: pytest.TempPathFactory) -> Any:
 # ── 1. every strategy x {random, autoresearch} ─────────────────────────────
 
 
-@pytest.mark.parametrize("name", strategies.names())
+@pytest.mark.parametrize("name", _ITERATING_STRATEGIES)
 def test_every_strategy_runs_with_the_model_proposer_and_its_edits_score(shared_run, name):
     """The model's edits are applied to the candidate the request showed, evaluated,
     and (under the gate) judged by it: the best candidate carries more than one of the
@@ -292,7 +312,7 @@ def test_every_strategy_runs_with_the_model_proposer_and_its_edits_score(shared_
             f"{name}: no model edit was ever edited again")
 
 
-@pytest.mark.parametrize("name", strategies.names())
+@pytest.mark.parametrize("name", _ITERATING_STRATEGIES)
 def test_every_strategy_runs_with_the_random_proposer(tmp_path, name):
     """The random sampler under every strategy: children are made, evaluated and
     (where the gate runs) judged; no strategy asks a model it does not need."""
@@ -309,7 +329,7 @@ def test_every_strategy_runs_with_the_random_proposer(tmp_path, name):
         assert {c.id for c in children} & _gated(loop), "the gate judged no child"
 
 
-@pytest.mark.parametrize("name", strategies.names())
+@pytest.mark.parametrize("name", _ITERATING_STRATEGIES)
 def test_every_strategy_runs_with_the_portfolio(tmp_path, name):
     """``portfolio: prompt+pipeline`` under every strategy: every round that asks for
     levels gets one candidate per level asked, and both kinds are evaluated."""
@@ -490,7 +510,7 @@ def test_an_ungated_run_scores_its_last_proposals(tmp_path, picker):
         int(v["rollouts"]) for v in loop._smoke_verdicts.values())
 
 
-@pytest.mark.parametrize("name", strategies.names())
+@pytest.mark.parametrize("name", _ITERATING_STRATEGIES)
 def test_no_strategy_leaves_its_last_round_unscored_without_the_gate(shared_run, name):
     """Every strategy, ungated: a search that ends on its epoch limit scores what its
     last epoch proposed (strategies that drive their own epochs -- reflective,
@@ -529,15 +549,18 @@ def test_no_strategy_leaves_its_last_round_ungated(shared_run, name):
     assert {c.id for c in loop.population} == _gated(loop), f"{name} left a candidate ungated"
 
 
-def test_a_strategy_stopped_by_another_bound_is_not_finished(tmp_path):
+def test_a_strategy_stopped_by_another_bound_keeps_that_bound(tmp_path):
     """adaptive_meta drives its own epochs and stops with "epochs" whatever ended them;
-    the loop's recorded bound decides, so a run the evaluation cap ended skips the
-    post-training evaluation instead of spending it."""
+    the loop's recorded bound decides, so a run the evaluation cap ended says so. The
+    evaluation cap bounds the search only: the post-training evaluation still runs."""
     model = ComboModel()
     loop = _run("adaptive_meta", tmp_path, model, val_gate=True, epochs=6, max_evaluations=5)
     assert len(loop.epochs) < 6 and loop.evaluations >= 5
+    bounds = [json.loads(line).get("bound") for line in
+              (loop.root / "journal.jsonl").read_text().splitlines() if '"event": "bound"' in line]
+    assert "evaluations" in bounds, bounds
     final = loop._strategy_state.get("final_evaluation") or {}
-    assert (final.get("final_eval") or {}).get("status") == "skipped", final
+    assert (final.get("final_eval") or {}).get("status") == "done", final
 
 
 @pytest.mark.parametrize("gated", [False, True])
@@ -643,14 +666,18 @@ def _structural_script(structural: list[dict[str, Any]]) -> Script:
         for node_id, knob in NEW_KNOB.items():
             if request.has_node(node_id):
                 # A structural child: edit its own new step.
-                value = ("def main(inp):\n    return {'facts': {'digest_len': 2}}\n"
+                value = ("def main(inp):\n    return {'facts': {'question': "
+                         "inp['facts']['question'].strip()}}\n"
                          if knob.endswith("__code") else f"Edited again, request {request.index}.")
                 return [{"edit": {"op": "set_knob", "name": knob, "value": value},
                          "rationale": f"edit {node_id} again"}]
         # With per-slot split, each call gets n=1 so return one structural edit
         # per call until all are proposed.
         if pending:
-            return [{"edit": pending.pop(0), "rationale": "a new shape"}]
+            edit = pending.pop(0)
+            if edit is PARALLEL:
+                return [{"edits": [edit, PARALLEL_READ], "rationale": "a new shape"}]
+            return [{"edit": edit, "rationale": "a new shape"}]
         return fixer(model, request)
     return script
 
@@ -724,7 +751,8 @@ def test_map_elites_keeps_each_structural_child_in_its_own_group_and_edits_it_ag
     best = max((c for c in loop.population if c.evaluated), key=lambda c: c.score or 0.0)
     for edit in structural:
         node_id = edit["node"]["id"] if "node" in edit else edit["branches"][0]["id"]
-        child = next(c for c in loop.population if c.own_edits() == [edit])
+        child = next(c for c in loop.population
+                     if c.own_edits() in ([edit], [edit, PARALLEL_READ]))
         assert child.evaluated, node_id
         assert (child.score or 0.0) < (best.score or 0.0), (
             f"{node_id}: the structural child is the leader, so this proves nothing")
@@ -789,8 +817,7 @@ def test_a_cli_run_of_the_default_loop_shows_no_decision_section(tmp_path):
 def test_tree_search_debugs_a_failed_candidate(tmp_path, no_smoke):
     """The action follows the tree: a failed leaf is expanded next, as ``debug``. (Without
     the smoke check, which would refuse the exploding step before its train run.)"""
-    broken = {"op": "insert_after", "target": "solve",
-              "node": {"id": "broken", "kind": "op", "call": "combo_ops:explode"}}
+    broken = BROKEN
 
     def script(model: ComboModel, request: Request) -> list[dict[str, Any]]:
         if request.index == 0:
@@ -817,8 +844,7 @@ def _failed_events(loop: Loop) -> list[dict[str, Any]]:
 def test_a_failed_round_names_the_parent_the_strategy_chose(tmp_path, no_smoke):
     """tree_search names a failed leaf (not the leader) as the node to debug; when the
     model then fails, the proposal_failed event names that node."""
-    broken = {"op": "insert_after", "target": "solve",
-              "node": {"id": "broken", "kind": "op", "call": "combo_ops:explode"}}
+    broken = BROKEN
 
     calls = []
 

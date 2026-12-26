@@ -77,6 +77,19 @@ class OuterLoopError(RuntimeError):
     """A search cannot proceed. Always names what is wrong."""
 
 
+class SearchBudgetSpent(OuterLoopError):
+    """The search's own budget (``max_rollouts``, ``max_evaluations``) refused an
+    evaluation. It ends the search, not the run: ``reason`` (``"rollouts"`` or
+    ``"evaluations"``) is the bound a strategy stops with, and the final val and test
+    scoring still runs (``Run.final_scoring``, outside those caps)."""
+
+    REASONS = ("rollouts", "evaluations")
+
+    def __init__(self, message: str, reason: str) -> None:
+        super().__init__(message)
+        self.reason = reason
+
+
 class BudgetStopped(OuterLoopError):
     """A time or token budget refused or cut an evaluation before it finished.
 
@@ -102,6 +115,14 @@ def train_batch_seed(seed: int, epoch: int, batch_idx: int = 0) -> int:
     run's own ``seed``. Used by SkillOpt and by the default loop with ``val_gate``.
     """
     return seed + epoch * 1000 + batch_idx + 1
+
+
+def _search_rollout_cap(loop: Any) -> int | None:
+    """``max_rollouts`` while the search runs; ``None`` (no cap) inside
+    ``Run.final_scoring``, whose val and test rollouts the cap never refuses."""
+    if getattr(loop, "_final_scoring", False):
+        return None
+    return getattr(loop.config, "max_rollouts", None)
 
 
 @dataclass
@@ -141,7 +162,11 @@ class Run:
         Then, in the default loop, the smoke check (``Loop._smoke_check``): the candidate
         is run on up to two of its parent's train items, and a run that fails with an
         error is refused (``E-smoke``), a mechanics refusal a repair may fix. A custom
-        strategy's proposals are not smoked."""
+        strategy's proposals are not smoked.
+
+        In a structure step, a proposal whose trial passed is then audited
+        (``Loop._trial_audit``): a step it adds that went missing, left a declared output
+        absent or empty, or fails when run again is refused (``E-trial-audit``)."""
         outcome = self.mechanics(proposal, parent)
         # The wiring warnings the edit adds, shown to the proposer before anything judges
         # or runs the candidate (``Loop._wiring_check``): it may fix them or keep the change.
@@ -154,6 +179,11 @@ class Run:
         smoke = getattr(self._loop, "_smoke_check", None)
         if not isinstance(outcome, list) and callable(smoke):
             outcome = smoke(parent, outcome)
+        # A structure step's proposal that passed its trial: what each step it adds did
+        # on the trial's items (``Loop._trial_audit``).
+        audit = getattr(self._loop, "_trial_audit", None)
+        if not isinstance(outcome, list) and callable(audit):
+            outcome = audit(parent, outcome)
         if isinstance(outcome, list) and record:
             self._loop.rejections.append(
                 Rejection(attempt=1, edit=proposal.edit, reasons=outcome,
@@ -162,20 +192,26 @@ class Run:
         return outcome
 
     def mechanics(self, proposal: Proposal, parent: Candidate, *, record: bool = True,
-                  dry_run_code: bool = True) -> Candidate | list[str]:
+                  dry_run_code: bool = True, hints: bool = True) -> Candidate | list[str]:
         """Every check `attempt` makes but the model-judged integrity one, and no
         rejection recorded (``record`` False records no optimizer call either;
         ``dry_run_code`` False skips running new code on recorded inputs): the catalogue (an unknown or unpermitted operation), then
         `Optimizer.attempt` with this run's invariants, frozen knobs, tried states,
         protected and grading steps. The request's "What this graph allows" asks it for
-        each edit it lists (`Loop._graph_facts`), so the facts are what an attempt says."""
+        each edit it lists (`Loop._graph_facts`), so the facts are what an attempt says.
+
+        When ``_loop.structure_step`` is set (a string: ``"addition"`` or ``"removal"``),
+        the structural check runs after the existing mechanics and refuses proposals that
+        are not a legal single structural change; an edit a refusal names in its place
+        (`checked_hint`) is held to the same check (``hints``), so none is shown that the
+        step would refuse."""
         # Unknown and unpermitted are two facts with two fixes; see Loop._refinement.
         reason = proposal_refusal(
             proposal, permitted=self._loop.permitted_ops(),
             max_edits=getattr(self._loop.optimizer, "max_edits", None))
         if reason:
             return reason
-        return self._loop.optimizer.attempt(
+        outcome = self._loop.optimizer.attempt(
             proposal,
             parent,
             self._loop.invariants,
@@ -188,6 +224,30 @@ class Run:
             record=record,
             dry_run_code=dry_run_code,
         )
+        structure_mode = getattr(self._loop, "structure_step", None)
+        if isinstance(outcome, list) and structure_mode and hints:
+            from refactory_dsh.optim.request.composition import HINT_NOT_RUN, checked_hint
+
+            return [checked_hint(str(reason).replace(HINT_NOT_RUN, "", 1), lambda edit: (
+                self.mechanics(Proposal(edit=edit), parent, record=False,
+                               dry_run_code=False, hints=False))) for reason in outcome]
+        if isinstance(outcome, list) or not structure_mode:
+            return outcome
+        from refactory_dsh.optim.structure_check import check_structure
+        kept_kinds = getattr(self._loop, "kept_kinds", None)
+        reasons = check_structure(
+            outcome.own_edits(),
+            parent.state,
+            outcome.state,
+            protected=getattr(self._loop, "protected", ()),
+            is_removal=(structure_mode == "removal"),
+            kept_kinds=frozenset(kept_kinds) if kept_kinds is not None else None,
+            kept_places=getattr(self._loop, "kept_places", None),
+            reshape=bool(getattr(self._loop, "reshape", False)),
+        )
+        if reasons:
+            return reasons
+        return outcome
 
     # ── the expensive primitive ────────────────────────────────────────────
     def evaluate(
@@ -214,7 +274,8 @@ class Run:
         with the answer, where the mode has a train-feedback node and its Task says what
         to tell (`refactory_dsh.feedback`): SkillOpt's training rollouts.
 
-        Refused once the evaluation or rollout budget is spent, for every part.
+        Refused (``SearchBudgetSpent``) once the evaluation or rollout budget is spent,
+        for every part, except inside ``final_scoring``: the caps bound the search only.
         """
         loop = self._loop
         manifest = getattr(loop, '_parts_manifest', None)
@@ -222,17 +283,17 @@ class Run:
             raise OuterLoopError(f"unknown part {part!r}; expected 'train', 'val' or 'test'")
         if gold_feedback and part != "train":
             raise OuterLoopError(f"gold feedback is for train evaluations only, not {part!r}")
-        max_rollouts = getattr(loop.config, "max_rollouts", None)
+        max_rollouts = _search_rollout_cap(loop)
         if max_rollouts is not None and loop.rollouts >= max_rollouts:
-            raise OuterLoopError(
+            raise SearchBudgetSpent(
                 f"the rollout budget is spent ({loop.rollouts} of {max_rollouts}); "
-                "a strategy must ask budget_left() before evaluating"
+                "a strategy must ask budget_left() before evaluating", "rollouts"
             )
         if part == "train":
             if loop.evaluations >= loop.config.max_evaluations:
-                raise OuterLoopError(
+                raise SearchBudgetSpent(
                     "the evaluation budget is spent; a strategy must ask budget_left() "
-                    "before evaluating"
+                    "before evaluating", "evaluations"
                 )
             if items is not None:
                 if manifest is not None:
@@ -277,7 +338,9 @@ class Run:
     def final_scoring(self) -> Iterator[None]:
         """Score inside it in the budget's ``final_validation`` phase: the end-of-run
         val and test scoring (``FinalEvaluation``) may spend ``validation_reserve_s``
-        and ``validation_reserve_tokens``, which the search's own work leaves alone."""
+        and ``validation_reserve_tokens``, which the search's own work leaves alone.
+        ``max_rollouts`` caps the search only: rollouts scored inside it still count
+        toward ``rollouts`` but are never refused by the cap."""
         loop = self._loop
         before = getattr(loop, "_final_scoring", False)
         loop._final_scoring = True  # noqa: SLF001 - the harness owns the budget phase
@@ -412,18 +475,18 @@ class Run:
                     total_rollouts += 1
 
         with loop._state_lock:
-            max_rollouts = getattr(loop.config, "max_rollouts", None)
+            max_rollouts = _search_rollout_cap(loop)
             if train_count > 0:
                 if loop.evaluations + train_count > loop.config.max_evaluations:
-                    raise OuterLoopError(
+                    raise SearchBudgetSpent(
                         "the evaluation budget is spent; a strategy must ask budget_left() "
-                        "before evaluating"
+                        "before evaluating", "evaluations"
                     )
             if max_rollouts is not None:
                 if loop.rollouts + total_rollouts > max_rollouts:
-                    raise OuterLoopError(
+                    raise SearchBudgetSpent(
                         f"the rollout budget is spent ({loop.rollouts} of {max_rollouts}); "
-                        "a strategy must ask budget_left() before evaluating"
+                        "a strategy must ask budget_left() before evaluating", "rollouts"
                     )
             # Pre-increment evaluations for train requests so concurrent
             # budget_left() calls see the reservation.
@@ -1074,6 +1137,13 @@ class ValidationGate:
     when ``LoopConfig.val_gate`` is on. Its state is plain JSON
     (``state_dict``/``load_state_dict``), journaled with the strategy's own.
     Every rollout goes through ``Run.evaluate`` with ``seed``.
+
+    A candidate that broke a limit of the run's objective (``Candidate.infeasible``,
+    docs/objectives.md) is never accepted, never the best and never adopted, whatever
+    it scores: every decision asks ``eligible``. An incumbent that is not eligible (a
+    starting candidate over a limit) is replaced by the first eligible candidate
+    judged against it, whatever either scored, so the gate ends on the best candidate
+    within the limits under every selection rule.
     """
 
     def __init__(self, *, seed: int | None = None) -> None:
@@ -1083,6 +1153,24 @@ class ValidationGate:
         self.current_score: float = 0.0
         self.best_id: str | None = None
         self.best_score: float = 0.0
+
+    @staticmethod
+    def eligible(candidate: Candidate | None) -> bool:
+        """Whether a candidate may be accepted, be the best or be adopted: it broke no
+        limit of the run's objective (``Candidate.infeasible``, `loop.config.feasible`).
+        The one place the gate decides it. ``None`` (a candidate the search does not
+        hold) is eligible: nothing says it broke a limit."""
+        from refactory_dsh.loop.config import feasible
+
+        return candidate is None or feasible(candidate)
+
+    @staticmethod
+    def held(run: Any, candidate_id: str | None) -> Candidate | None:
+        """The candidate the run holds under ``candidate_id`` (``Run.candidate``), for
+        asking ``eligible`` of an incumbent the gate knows by id; ``None`` when there
+        is none, or the run cannot say (a stand-in run)."""
+        find = getattr(run, "candidate", None)
+        return find(candidate_id) if callable(find) and candidate_id else None
 
     @staticmethod
     def val_score(run: Run, candidate: Candidate) -> float:
@@ -1147,8 +1235,12 @@ class ValidationGate:
         score, cached = self.score(run, candidate)
         incumbent_id = self.current_id if against is None else against.id
         shared = self.shared(run, [candidate.id, incumbent_id])
-        accepted = (shared[candidate.id] > shared[incumbent_id] if shared is not None
-                    else score > incumbent)
+        # An eligible candidate replaces an incumbent that is not, whatever either scored.
+        replaces = not self.eligible(against if against is not None
+                                     else self.held(run, incumbent_id))
+        accepted = self.eligible(candidate) and (
+            replaces or (shared[candidate.id] > shared[incumbent_id] if shared is not None
+                         else score > incumbent))
         best = False
         if accepted:
             self.current_id, self.current_score = candidate.id, score
@@ -1187,8 +1279,10 @@ class ValidationGate:
             return shared[candidate.id] if shared is not None else score
 
         bar = shared[self.current_id] if shared is not None else incumbent  # type: ignore[index]
+        # An eligible candidate beats a current one that is not, whatever either scored.
+        replaces = not self.eligible(self.held(run, self.current_id))
         better = [(index, candidate, score) for index, (candidate, score) in enumerate(scored)
-                  if compared(candidate, score) > bar]
+                  if self.eligible(candidate) and (replaces or compared(candidate, score) > bar)]
         winner = None
         if better:
             recs = item_records or {}
@@ -1228,28 +1322,40 @@ class ValidationGate:
 
         For a candidate a strategy derives from the current one and accepts by its
         own rule (SkillOpt's slow update). ``remember`` caches that score for it.
+        A candidate that is not ``eligible`` is not carried.
         """
+        if not self.eligible(candidate):
+            return
         self.current_id = candidate.id
         if remember:
             self.cache[candidate.id] = self.current_score
 
-    def adopt(self, candidate_id: str, score: float) -> None:
+    def adopt(self, candidate_id: str, score: float, *, run: Run) -> None:
         """Make the candidate both current and best at ``score``, without a rollout.
 
         For a strategy that picks its result by its own rule rather than the gate's
         strict-improvement one (GEPA's best on the Pareto set), before
-        ``FinalEvaluation`` scores it on test.
+        ``FinalEvaluation`` scores it on test. A candidate that is not ``eligible``
+        (looked up in ``run``) is not adopted: the gate stays as it was.
         """
+        if not self.eligible(self.held(run, candidate_id)):
+            return
         self.current_id = self.best_id = candidate_id
         self.current_score = self.best_score = float(score)
         self.cache.setdefault(candidate_id, float(score))
 
-    def offer_best(self, candidate_id: str, score: float, *, run: Run | None = None) -> bool:
-        """Make the candidate the best on val if ``score`` beats the best's: with ``run``,
-        on the items both were scored on when a harness incident left one out of either
-        (`shared`)."""
+    def offer_best(self, candidate_id: str, score: float, *, run: Run) -> bool:
+        """Make the candidate the best on val if ``score`` beats the best's, on the items
+        both were scored on when a harness incident left one out of either (`shared`).
+        One that is not ``eligible`` (looked up in ``run``) never becomes the best, and
+        an eligible one replaces a best that is not, whatever either scored."""
+        if not self.eligible(self.held(run, candidate_id)):
+            return False
+        if self.best_id != candidate_id and not self.eligible(self.held(run, self.best_id)):
+            self.best_id, self.best_score = candidate_id, score
+            return True
         shared = (self.shared(run, [candidate_id, self.best_id])
-                  if run is not None and self.best_id is not None else None)
+                  if self.best_id is not None else None)
         if (shared[candidate_id] > shared[self.best_id] if shared is not None  # type: ignore[index]
                 else score > self.best_score):
             self.best_id, self.best_score = candidate_id, score

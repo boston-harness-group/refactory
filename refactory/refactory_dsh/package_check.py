@@ -547,25 +547,31 @@ def _prepass_smoke(ctx: Any, view: Path, guard: Path) -> BaseException | None:
 
     Returns ``None`` when the smoke passed or could not run (the full check
     handles infrastructure issues), or the exception when the mode itself
-    failed (``smoke.json`` written with ``sandboxed=True, ok=False``).
+    failed (``smoke.json`` written with ``sandboxed=True, ok=False``), a write into the
+    person's input included: this run is over before any other window opens, so only its
+    own window can tell the file it wrote from the person's.
     """
     import shutil
     from refactory_dsh import create_ops
     from refactory_dsh.budgets import BudgetExhausted
+    from refactory_dsh.run import BuildLoopStop
 
     saved = ctx.knobs.get("smoke_items")
     ctx.knobs["smoke_items"] = 1
     smoke_dir = ctx.workdir / "smoke"
     before = set(smoke_dir.iterdir()) if smoke_dir.is_dir() else set()
     try:
-        create_ops.smoke(ctx, project=view, guard=guard / "prepass-smoke",
-                         check_input=False)
+        create_ops.smoke(ctx, project=view, guard=guard / "prepass-smoke")
         for d in (smoke_dir.iterdir() if smoke_dir.is_dir() else ()):
             if d not in before:
                 shutil.rmtree(d, ignore_errors=True)
         return None
-    except BudgetExhausted:
+    except (BudgetExhausted, BuildLoopStop):
         raise
+    except _input_guard.InputChanged as exc:
+        # Found, so on the run's record as blamed, whether or not the smoke wrote a receipt
+        # (a harness incident's rerun is checked after the smoke's own run).
+        return exc
     except Exception as exc:
         receipt = ctx.read_json("smoke.json", {}) or {}
         if receipt.get("ok") is False and receipt.get("sandboxed"):
@@ -668,7 +674,7 @@ def check(ctx: Any, *, attempt: str = "", beside_reviews: bool = False) -> Any:
         else:
             os.environ[_secrets.DUMMY_ENV] = _had_dummy
     if exc is not None:
-        if isinstance(exc, BudgetExhausted):
+        if isinstance(exc, (BudgetExhausted, BuildLoopStop)):
             raise exc
         from refactory_dsh import sandbox
 
@@ -1343,7 +1349,7 @@ def window_damage(ctx: Any, attempt: str, stage: str) -> str:
                 f"{input_guard.stop_notice(Path(ctx.workdir))}your input was written again "
                 f"by {who} after the build went back for a fix "
                 f"({'; '.join(exc.changes[:3])}), so the fix did not stop it (or something "
-                "else wrote there); restore it from your own copy and rerun") from exc
+                f"else wrote there); {input_guard.what_to_do(exc.changes)}") from exc
         return (f"{who} modified the person's input: {'; '.join(exc.changes[:3])}. A created "
                 "mode must never write into its input folders")
     return ""

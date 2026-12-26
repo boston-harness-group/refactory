@@ -289,7 +289,9 @@ def test_the_default_route_after_a_multi_file_sealed_step_is_built():
         nodes = _nodes(_attempt(swe, [edit]))
         revise = nodes["solve_revise"]
         assert is_sealed(revise) and revise["tools"] == seed["solve"]["tools"]
-        assert revise["writes"] == seed["solve"]["writes"]
+        # What solve writes, but not its session log: that stays solve's own.
+        assert revise["writes"] == [w for w in seed["solve"]["writes"] if w != SEALED_SESSION]
+        assert SEALED_SESSION in nodes["solve"]["writes"]
         reads = [r for k, n in nodes.items() if k not in seed for r in (n.get("reads") or ())]
         assert SEALED_SESSION not in reads, reads
     assert is_sealed(nodes["solve_route_judge"])

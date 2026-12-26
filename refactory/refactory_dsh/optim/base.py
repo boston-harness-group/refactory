@@ -26,7 +26,7 @@ from typing import Any, Sequence
 from refactory_dsh.nn import edits as nn_edits
 from refactory_dsh.nn import validate_state
 from refactory_dsh.nn.knob import Knob
-from refactory_dsh.nn.validate import Invariant
+from refactory_dsh.nn.validate import Invariant, score_facts
 
 from . import checks, repair
 from .refusals import (  # noqa: F401, E402
@@ -294,7 +294,6 @@ from .request.items import (  # noqa: F401, E402
 from .request.objective import (  # noqa: F401, E402
     _CHECKPOINT_RULE,
     _GATE_RULE,
-    _UNSCORED,
     ANSWER_INSTRUCTIONS,
     TRACE_OMITTED_KEYS,
     TRACE_TEXT_CHARS,
@@ -312,12 +311,9 @@ from .request.objective import (  # noqa: F401, E402
     answer_instructions,
     bundle_examples,
     bundle_instructions,
-    compute_policy,
     fmt_score,
     objective_lines,
     objective_text,
-    objective_with_policy,
-    time_lines,
 )
 from .types import (  # noqa: F401, E402
     COUNTING_RULE,
@@ -380,6 +376,18 @@ class Optimizer:
     #: Whether ``propose`` asks a model, so its calls must run on a route without tools
     #: (``Loop._check_optimizer_route``) and a strategy may hand it the round's sampling.
     uses_model: bool = False
+    #: Whether ``propose`` runs an agent session with tools in a workspace of its own
+    #: (`optim.agentic`): its route is then not held to the no-tools rule.
+    uses_tools: bool = False
+    #: Whether ``Loop.install`` asks again in the same round after a refusal. A proposer
+    #: whose every ask is a whole agent session says no (`optim.agentic`).
+    asks_again: bool = True
+    #: The options a run may set for this optimizer (``LoopConfig.optimizer_options``),
+    #: passed to its constructor; none by default (`optim.check_options`).
+    accepted_options: tuple[str, ...] = ()
+    #: What the loop lends a proposer that tries its change before proposing it
+    #: (`loop.workbench.Workbench`): the loop sets it; ``None`` outside a loop.
+    workbench: Any = None
 
     #: Whether someone answers gates while this run's candidates run. An outer loop's
     #: candidates run headless, so an edit adding a gate a person or an agent answers is
@@ -725,14 +733,47 @@ class Optimizer:
         has that edit checked here the same way (``check_hints``): when it would be
         refused too, the refusal says so instead of naming it. That check skips the code
         dry run (``dry_run_code``), a process per request, and the hint says so.
+
+        Every edit applied here is a proposal's, never an original-mode build
+        (`core_ops.proposal_scope`): this is the one place that says so, for the loop,
+        the request's facts, ``refactory graph-op``, the search strategies, a resumed
+        run and the agentic session alike.
         """
+        from refactory_dsh.nn.core_ops._common import proposal_scope
+
+        with proposal_scope(parent.state, proposal.steps):
+            return self._attempt(
+                proposal, parent, invariants, resolve_calls, frozen, seen,
+                seed_state=seed_state, protected=protected, graders=graders,
+                record=record, check_hints=check_hints, dry_run_code=dry_run_code)
+
+    def _attempt(
+        self,
+        proposal: Proposal,
+        parent: Candidate,
+        invariants: tuple[Invariant, ...],
+        resolve_calls: bool,
+        frozen: Sequence[str] | None = None,
+        seen: Sequence[str] | None = None,
+        seed_state: dict[str, Any] | None = None,
+        protected: Sequence[str] = (),
+        graders: Sequence[str] = (),
+        record: bool = True,
+        check_hints: bool = True,
+        dry_run_code: bool = True,
+    ) -> Candidate | list[str]:
+        """`attempt`, inside its proposal scope."""
         steps = proposal.steps
 
-        def hinted(reason: str) -> str:
+        def hinted(reason: str, before: Sequence[dict[str, Any]] = ()) -> str:
+            # The replacing edit is tried where the refused one stood: after the edits of
+            # the proposal applied before it (``before``), not on the parent alone, where
+            # a step an earlier edit added does not exist yet.
             if not check_hints:
                 return reason
             return checked_hint(reason, lambda edit: self.attempt(
-                Proposal(edit=edit), parent, invariants, resolve_calls, frozen, seen,
+                Proposal(edits=(*before, edit)) if before else Proposal(edit=edit),
+                parent, invariants, resolve_calls, frozen, seen,
                 seed_state=seed_state, protected=protected,
                 graders=graders, record=False,
                 check_hints=False, dry_run_code=False))
@@ -783,7 +824,7 @@ class Optimizer:
             reason = nn_edits.precheck(edit, state)
             if reason:
                 cause = _compound_cause(index, edit, steps, parent.state)
-                return [_at(f"E-precondition: {hinted(reason)}", cause, steps)]
+                return [_at(f"E-precondition: {hinted(reason, applied)}", cause, steps)]
             reports: list[dict[str, Any]] = []
             try:
                 state = nn_edits.apply(edit, state, edit_reports=reports)
@@ -904,7 +945,9 @@ class Optimizer:
         from refactory_dsh.nn.core_ops import unread_by_bundle
 
         # The last state is the one wired (file_text steps reading a file are readers).
-        unread = unread_by_bundle(parent.state, [*prefixes[:-1], state], applied)
+        # A fact the mode's score reads (`fact_produced`) is read, though by no step.
+        unread = unread_by_bundle(parent.state, [*prefixes[:-1], state], applied,
+                                  scored=score_facts(invariants))
         if unread:
             return [f"E-unread: {unread}"]
         # A knob whose text reaches no step any more (an op fills it into a prompt nothing

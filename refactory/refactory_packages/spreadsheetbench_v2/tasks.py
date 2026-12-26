@@ -32,7 +32,7 @@ from typing import Any
 
 from refactory_dsh.model import HARNESS_INCIDENT_TEXT
 from refactory_dsh.task import TaskError, TaskInstance, ToolEnvironment, VerifyResult
-from refactory_dsh.tasks import Dataset, Task
+from refactory_dsh.tasks import Dataset, Metric, Task
 
 from refactory_packages.spreadsheetbench import interpreter, recalc
 from refactory_packages.spreadsheetbench import sandbox  # noqa: F401 - SandboxFailed known
@@ -177,11 +177,34 @@ class SpreadsheetBenchV2Dataset(Dataset):
 
 # ── Task ─────────────────────────────────────────────────────────────────
 
+#: The components of an item with no gradable output: no cell of either kind matched.
+NOTHING_GRADED = MappingProxyType({"modification": 0.0, "regression": 0.0})
+
 
 class SpreadsheetBenchV2Task(Task):
     """SpreadsheetBench 2's 277 file-graded tasks, graded by V2's pipeline."""
 
     name = "spreadsheetbench_v2"
+    # As graded by `verify`, from `evaluation_port.Grade`. `evaluation_port.compare` sorts
+    # the answer cells by whether the gold differs from the input and counts the output's
+    # matches (`compare_cell_value`: two numbers match within 1%, other values after V2's
+    # normalising). `evaluation_port.score` rounds each ratio to four places, counts a
+    # regression ratio of 0.998 or more as 1.0 and a part with no cells as 0.0, and gives
+    # accuracy 1.0 only when both are 1.0. `grade` recalculates the output first; one
+    # LibreOffice cannot open is graded as written, one that hangs it twice is 0.0, as is
+    # an item whose code never ran cleanly or whose output cannot be read.
+    metrics = {"accuracy": Metric(
+        "1 when the output matches the gold workbook on every answer cell the task "
+        "changes and on at least 99.8% of those it must leave alone (two numbers match "
+        "within 1%), else 0; with no cell of either kind it is 0; an output LibreOffice "
+        "cannot recalculate is graded as written",
+        "maximize",
+        {"modification": "share of the answer cells whose gold value differs from the "
+                         "input's that the output matches, to 4 places; 0 when there "
+                         "are none",
+         "regression": "share of the answer cells whose gold value equals the input's "
+                       "that the output matches, to 4 places; 0.998 or more is 1; 0 "
+                       "when there are none"})}
     item_fields = ("instruction", "category", "answer_position", "input_name", "input_rel")
     graded_files = (PRED, FINAL)
     item_files = MappingProxyType({"input": INPUT})
@@ -268,23 +291,28 @@ class SpreadsheetBenchV2Task(Task):
         if reason:
             error = final.get("exec_error")
             return VerifyResult(passed=False, score=0.0, details=reason, prediction=(
-                f"## Execution (case 1)\nERROR: {error}" if error is not None else None))
+                f"## Execution (case 1)\nERROR: {error}" if error is not None else None),
+                components=NOTHING_GRADED)
         try:
             g, note = self.grade(instance, Path(workspace) / PRED)
         except OutputUnrecalculable as exc:
             text = f"recalc-failed: {exc}"
             return VerifyResult(passed=False, score=0.0, details=text[:300],
-                                prediction=f"## Eval Result: FAIL\n{text[:500]}")
+                                prediction=f"## Eval Result: FAIL\n{text[:500]}",
+                                components=NOTHING_GRADED)
         except evaluation_port.OutputUnreadable as exc:
             text = f"output-unreadable: {exc}"
             return VerifyResult(passed=False, score=0.0, details=text[:300],
-                                prediction=f"## Eval Result: FAIL\n{text[:500]}")
+                                prediction=f"## Eval Result: FAIL\n{text[:500]}",
+                                components=NOTHING_GRADED)
         report = evaluation_port.feedback(g)
         if note:
             report = f"{report}\n({note})"
         return VerifyResult(passed=g.passed, score=g.accuracy,
                             details="" if g.passed else f"eval-mismatch: {g.error_message[:200]}",
-                            prediction=report)
+                            prediction=report,
+                            components={"modification": g.modification_accuracy,
+                                        "regression": g.regression_accuracy})
 
 
 class SpreadsheetBenchV2SweTask(SpreadsheetBenchV2Task):

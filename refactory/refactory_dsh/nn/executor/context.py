@@ -453,6 +453,18 @@ def render(template: str, ctx: RunContext) -> str:
     return re.sub(r"\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}", replace, template)
 
 
+def unfilled(template: str, values: Mapping[str, Any]) -> list[str]:
+    """The ``{{name}}`` slots `render` would leave as they are with ``values``: those of
+    the branches it keeps (a slot inside an ``{% if %}`` that is not met is not rendered,
+    so it is not unfilled), in order, each once."""
+    import re
+
+    kept = _render_conditionals(template, dict(values))
+    return list(dict.fromkeys(
+        key for key in re.findall(r"\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}", kept)
+        if key not in values))
+
+
 def fills_facts(fn: Callable[..., Any]) -> Callable[..., Any]:
     """Mark an op that fills each ``{{name}}`` in the ``str`` knobs it reads (its node's
     ``knobs``) from the run's facts and knobs, as an agent's prompt is filled

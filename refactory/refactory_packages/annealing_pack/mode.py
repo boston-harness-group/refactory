@@ -25,6 +25,11 @@ class Anneal(nn.Mode):
 
     name = "anneal"
     description = "hill-climb a greedy circle packing by accepting non-worsening moves"
+    # As computed by `score`: the ``best_score`` fact, `ops._score` of the best placement
+    # (`circle_packing.ops.score_centers`: the radii of the circles that fit).
+    metrics = {"packed_radius": nn.Metric(
+        "the sum of the radii of the circles of the best placement that lie inside the "
+        "unit square without overlapping one counted before them", "maximize")}
 
     @classmethod
     def declare(cls) -> dict[str, nn.Knob]:

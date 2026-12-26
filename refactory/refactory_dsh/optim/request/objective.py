@@ -10,22 +10,6 @@ from typing import Any, Mapping, Sequence
 from ..types import COUNTING_RULE
 
 
-def time_lines(facts: Mapping[str, Any] | None) -> list[str]:
-    """"Time per item", in numbers, so time is reasoned about from them: how long the
-    edited candidate's train items took each (median, 90th percentile, longest: from each
-    item's own record). Nothing when it is not known. A model step has no time limit to
-    state (a session ends on inactivity), and an item that timed out is said once, in
-    "Item results" (`HARNESS_TIMEOUT`), not here."""
-    facts = dict(facts or {})
-    median = facts.get("per_item_median_s")
-    if median is None:
-        return []
-    return ["## Time per item",
-            f"The candidate you edit took {median} s per item at the median on its train "
-            f"evaluation ({facts.get('per_item_p90_s')} s at the 90th percentile, "
-            f"{facts.get('per_item_max_s')} s the longest; each item's own time).", ""]
-
-
 def _cost_note(parsimony: float | None) -> list[str]:
     """With a cost term in the objective, what the cost column of the results says."""
     return []
@@ -43,54 +27,63 @@ def _cost_cell(value: Any) -> str:
     return f"{float(value):.4g}" if isinstance(value, (int, float)) else "-"
 
 
-#: What a run's score does not count unless the task's own score measures it.
-_UNSCORED = "inference cost, latency, and the number of steps or model calls"
-
-
 #: How the validation gate decides (``ValidationGate.judge_round``), said beside the
 #: objective in every request, since the analyst, merge and memory requests do not carry
 #: the proposal request's gate note.
 _GATE_RULE = ("The validation gate decides on the task's score on the validation items: "
-              "it keeps a candidate only when that score beats the current candidate's{none}; "
+              "it keeps a candidate only when that score beats the current candidate's{none}"
+              "{limits}; "
               "a train score{train} only breaks a tie between candidates that beat the "
               "current one by the same validation score; a tie with the current candidate "
               "is rejected.")
 
 
 #: How ``selection`` ``checkpoint`` decides (``Loop._apply_round``), said in its place.
-_CHECKPOINT_RULE = ("Each round's change is applied unless its train run fails (of several, "
+_CHECKPOINT_RULE = ("Each round's change is applied unless its train run fails{limits} (of several, "
                     "the one with the highest train score{train}); the validation score of "
                     "each applied pipeline{none} only picks the winner, the best of them, and "
                     "when the run stops.")
 
 
-def _gate_rule(gated: bool | str, *, none: str, train: str) -> str:
-    """The gate's rule for ``gated`` (a selection, or True for the strict gate)."""
-    rule = _CHECKPOINT_RULE if gated == "checkpoint" else _GATE_RULE
-    return rule.format(none=none, train=train)
+#: What each rule adds when the run's objective has limits, so the rule and the
+#: objective's own lines say one thing: a candidate over a limit is not applied or kept.
+_CHECKPOINT_LIMITS = " or it breaks a limit"
+_GATE_LIMITS = (" and it breaks no limit (a current candidate over a limit is replaced by "
+                "one within them)")
 
 
-def objective_text(parsimony: float | None, *, item_mean: bool = False,
-                   gated: bool | str = False, cost_line: bool = True) -> str:
-    """What the score measures, said from the run's settings (whether the score is the
-    items' mean and whether a validation gate decides), so the optimizer does not trade
-    task score for a cost the run does not count. Empty when settings are not known
-    (``parsimony is None``). Domain-free: it names no task."""
-    if parsimony is None:
+def _gate_rule(gated: bool | str, *, none: str, train: str, limits: bool = False) -> str:
+    """The gate's rule for ``gated`` (a selection, or True for the strict gate);
+    ``limits``: the run's objective has limits."""
+    checkpoint = gated == "checkpoint"
+    rule = _CHECKPOINT_RULE if checkpoint else _GATE_RULE
+    said = (_CHECKPOINT_LIMITS if checkpoint else _GATE_LIMITS) if limits else ""
+    return rule.format(none=none, train=train, limits=said)
+
+
+def objective_text(said: Sequence[str] | None, *, gated: bool | str = False,
+                   limits: bool = False) -> str:
+    """What the score measures, as the run's Tasks declare it: ``said`` is the run's
+    objective in lines (`refactory_dsh.objective.said`: the primary metric and how the
+    run's score comes from it, each constraint and limit, the metrics that are reported
+    and not optimized, and how winners are picked), followed by how the validation gate
+    decides when one does. What every optimizer call that recommends or weighs a change
+    is told (the proposer, the analysts and their merges, the memory pass, the step
+    review, the integrity judge), from this one place. Nothing the Tasks did not declare
+    is stated: no time, cost or step count unless the objective limits it. ``limits``:
+    the objective has limits, so the gate's rule says what they do to it. Empty when
+    the run has no declared objective (``said`` empty)."""
+    if not said:
         return ""
-    task = "the task's own score" + (" (the mean of the items' scores)" if item_mean else "")
-    unless = "unless the task's own score measures them"
-    text = (f"The score is {task} and nothing else. "
-            f"{_UNSCORED} are not part of the score {unless}. A "
-            "change is judged only by the task score it reaches.")
-    return text + (" " + _gate_rule(gated, none="", train="") if gated else "")
+    return "\n".join([*said, *([_gate_rule(gated, none="", train="", limits=limits)]
+                               if gated else [])])
 
 
-def objective_lines(parsimony: float | None, *, item_mean: bool = False,
-                    gated: bool | str = False) -> list[str]:
-    """"What the score measures" (`objective_with_policy`) as request lines; none when not
-    known."""
-    text = objective_with_policy(parsimony, item_mean=item_mean, gated=gated)
+def objective_lines(said: Sequence[str] | None, *, gated: bool | str = False,
+                    limits: bool = False) -> list[str]:
+    """"What the score measures" (`objective_text`) as request lines; none without a
+    declared objective."""
+    text = objective_text(said, gated=gated, limits=limits)
     return ["## What the score measures", *text.split("\n"), ""] if text else []
 
 
@@ -113,26 +106,6 @@ def generalisation_lines(*, gated: bool | str = False) -> list[str]:
         "that would flip a passing item is a regression.",
         "",
     ]
-
-
-def objective_with_policy(parsimony: float | None, *, item_mean: bool = False,
-                          gated: bool | str = False) -> str:
-    """What the score measures (`objective_text`) and, on its own line, the run's compute
-    policy (`compute_policy`): what every optimizer call that recommends or weighs a
-    change is told (the proposer, the analysts and their merges, the memory pass), from
-    this one place. Empty when the scoring settings are not known."""
-    text = objective_text(parsimony, item_mean=item_mean, gated=gated, cost_line=False)
-    policy = compute_policy(parsimony, item_mean=item_mean, gated=gated)
-    return f"{text}\n{policy}" if text and policy else text
-
-
-def compute_policy(parsimony: float | None, *, item_mean: bool = False,
-                   gated: bool | str = False) -> str:
-    """The run's compute policy in one sentence. Empty when the settings are not known."""
-    if parsimony is None:
-        return ""
-    return ("Compute policy: cost is not a reason for or against a change in this run"
-            + ("; per-item cost is reported separately." if item_mean else "."))
 
 
 def answer_instructions(catalogue: Sequence[dict[str, Any]], *, parsimony: float | None = None,
@@ -355,7 +328,8 @@ TRACE_TEXT_CHARS = 160
 
 
 #: The trace rows about what running a pipeline cost (seconds, inner model calls). Left
-#: out of the request when the score is the items' mean (so no cost is in it): the run's
+#: out of the request when the run states its objective (it names every measurement that
+#: counts) or the score is the items' mean (so no cost is in it): the run's
 #: gradient.json, journal and report keep them.
 UNSCORED_TRACE_KEYS = ("cost",)
 

@@ -1175,3 +1175,61 @@ def test_copy_file_preserves_the_owner_execute_bit(tmp_path):
     finally:
         os.close(fd)
     assert dest.stat().st_mode & 0o100, f"owner-execute lost: {oct(dest.stat().st_mode)}"
+
+
+def test_a_clients_command_wall_is_its_own_shells_limit_on_each_backend(tmp_path, monkeypatch):
+    """`with_command_wall`: the shell of that copy's session waits that long for one command,
+    by default and at most (DSH's sandbox shell; Claude Code's ``bash_timeout_ms``). The
+    client it was copied from, a pipeline step's say, keeps its own limit."""
+    from refactory_dsh.workers import WORKSPACE_COMMAND_TIMEOUT_MS, validate_route
+
+    monkeypatch.setattr(workspace, "_sandbox_runner", lambda root: ("landlock", ""))
+    monkeypatch.setenv("REFACTORY_MODEL_INACTIVITY_S", "0")
+    monkeypatch.setattr("refactory_dsh.model.DEFAULT_INACTIVITY_S", 0)
+    script = _agent(tmp_path, SOLVER)
+    walls = []
+    for client in (_client(script), _client(script).with_command_wall(1900)):
+        workdir = tmp_path / f"run{len(walls)}"
+        workdir.mkdir()
+        _walk(Graph.from_state(_state("scratch")["graph"]), workdir, client)
+        [patch] = (workdir / ".refactory" / "workers").glob("*.patch.yml")
+        [config] = [row["config"] for row in json.loads(patch.read_text())
+                    if row.get("id") == "bash-sandbox"]
+        walls.append(config)
+    assert walls == [
+        {"timeoutMs": WORKSPACE_COMMAND_TIMEOUT_MS, "maxTimeoutMs": WORKSPACE_COMMAND_TIMEOUT_MS},
+        {"timeoutMs": 1_900_000, "maxTimeoutMs": 1_900_000}]
+    step = DshModelClient(worker_backend="claude_code", bash_timeout_ms="60000")
+    session = step.with_command_wall(1900)
+    assert validate_route(session.route())["bash_timeout_ms"] == "1900000"
+    assert step.route()["bash_timeout_ms"] == "60000"
+    assert "bash_timeout_ms" not in _client(script).with_command_wall(1900).route()
+    codex = DshModelClient(worker_backend="codex").with_command_wall(1900)
+    assert "bash_timeout_ms" not in codex.route() and not getattr(codex, "_command_wall_ms", 0)
+
+
+@pytest.mark.parametrize("session", [True, False])
+def test_only_a_session_with_waiting_commands_runs_nothing_in_the_background(tmp_path, session):
+    """`with_command_wall` with the session's waiting commands: its sealed Claude Code
+    worker is told to run no background task, and the adapter is handed the commands and
+    the wall as the Bash timeout. A sealed step with a Bash timeout of its own (a
+    pipeline's step) gets neither."""
+    script = _agent(tmp_path, "print('done')")
+    step = DshModelClient(worker_backend="claude_code", model="claude-test", permission_mode="skip",
+                          dsh_cli=str(script), attempts=1, bash_timeout_ms="60000")
+    client = step.with_command_wall(1900, ("refactory-try", "refactory-run-step")) if session else step
+    place = tmp_path / "place"
+    place.mkdir()
+    client.complete("go", workdir=tmp_path, cwd=place, confine=True,
+                    seal={"tools": ["Read", "Bash"], "runner": ["/bin/true"], "backend": "claude_code"})
+    [patch] = (tmp_path / ".refactory" / "workers").glob("*.patch.yml")
+    [env] = [entry["config"]["env"] for row in json.loads(patch.read_text())
+             for entry in row.get("insert", []) if entry["id"] == "refactory-external-worker"]
+    waits = {key: env.get(key) for key in (
+        "REFACTORY_BASH_TIMEOUT_MS", "REFACTORY_BASH_WAIT_FOR", "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS")}
+    assert waits == ({"REFACTORY_BASH_TIMEOUT_MS": "1900000",
+                      "REFACTORY_BASH_WAIT_FOR": "refactory-try,refactory-run-step",
+                      "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": "1"} if session else
+                     {"REFACTORY_BASH_TIMEOUT_MS": "60000", "REFACTORY_BASH_WAIT_FOR": None,
+                      "CLAUDE_CODE_DISABLE_BACKGROUND_TASKS": None})
+    assert step.route()["bash_timeout_ms"] == "60000"

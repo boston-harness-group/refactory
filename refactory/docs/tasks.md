@@ -65,6 +65,21 @@ When `grader_fields` is **not set** on the subclass, it is auto-computed:
 every item field not in `inputs` (and not `id`) is hidden, including `path`.
 Set `grader_fields` explicitly to keep `path` visible.
 
+## Metrics and the objective
+
+A Task declares what its scorer measures, and the outer loop optimizes that:
+
+```python
+class MyTask(tasks.Task):
+    metrics = {"accuracy": tasks.Metric("1 when the answer is right", "maximize")}
+```
+
+The scorer's `score` is then the value of that metric. With several metrics,
+components, constraints or limits, the scorer returns them in its `Verdict` under the
+declared names. A Task built on a built-in scorer needs no declaration: the scorer
+carries its own. The outer loop refuses a mode whose Task declares no metrics. See
+[Objectives](objectives.md).
+
 ## Scorer
 
 A scorer receives `(item: dict, output: ScorerOutput)` and returns a

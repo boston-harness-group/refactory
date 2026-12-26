@@ -22,6 +22,7 @@ if TYPE_CHECKING:
     from refactory_dsh.nn.mode import RunResult
 
 from refactory_dsh import history as run_history
+from refactory_dsh import objective
 from refactory_dsh import events
 from refactory_dsh import observe as progress_file
 from refactory_dsh import task as task_module
@@ -119,6 +120,9 @@ def _other_value(knob: Knob, current: Any, rng: random.Random) -> Any:
 
 class _EvaluateMixin:
 
+    #: Set by `refactory rescore`: its val rollout is a re-roll, marked ``rescore``.
+    _reroll: bool = False
+
     def _evaluate(
         self, candidate: Candidate, *, seed: int | None = None, items: list[str] | None = None,
         gold_feedback: bool = False,
@@ -159,11 +163,19 @@ class _EvaluateMixin:
                 workdir.mkdir(parents=True, exist_ok=True)
                 task_module.make_manifest(workdir, train_ids=items)
 
-        result, measurements = self._settled_measure(
-            candidate, workdir, task_module.TRAIN, prepare, keep=("occasions",),
-            seed=seed, items=items, item_gate=item_gate, item_slots=item_slots,
-            stop_event=stop_event, gold_feedback=gold_feedback,
-        )
+        # A proposer that works in a workspace runs a step it adds on what reached the
+        # step's place in this run (`optim.step_run`): so this run keeps what every step
+        # read and wrote as it ran (`items.STEP_SNAPSHOTS`; the walker keeps them).
+        from refactory_dsh.items import watching_steps
+
+        watched = (tuple((candidate.state.get("graph") or {}).get("nodes") or ())
+                   if getattr(self.optimizer, "uses_tools", False) else ())
+        with watching_steps(workdir, watched):
+            result, measurements = self._settled_measure(
+                candidate, workdir, task_module.TRAIN, prepare, keep=("occasions",),
+                seed=seed, items=items, item_gate=item_gate, item_slots=item_slots,
+                stop_event=stop_event, gold_feedback=gold_feedback,
+            )
         if measurements.get("budget_stopped"):
             self._budget_stopped(candidate, task_module.TRAIN, result, measurements)
         nodes = node_count(candidate.state)
@@ -175,6 +187,8 @@ class _EvaluateMixin:
             # when it equals the mean of the item scores, every time.
             mean = math.isclose(sum(item_scores) / len(item_scores), float(result.score),
                                 rel_tol=1e-9, abs_tol=1e-9)
+            if not mean and self.declared is not None and self.declared.per_item:
+                self._refuse_other_score(result)
             with self._state_lock:
                 self._score_is_item_mean = mean and self._score_is_item_mean is not False
         candidate.score = result.score if result.exit_ok else None
@@ -187,6 +201,7 @@ class _EvaluateMixin:
         candidate.model_calls = result.model_calls
         candidate.evaluated = True
         with self._state_lock:
+            self._settle_feasibility(candidate)
             self._train_item_records[candidate.id] = list(result.item_records)
             if not _budget_reserved:
                 self.evaluations += 1
@@ -212,6 +227,70 @@ class _EvaluateMixin:
                 measurements=measurements,
             )
             self._write_candidate(candidate, workdir, mode=mode)
+
+    def _refuse_other_score(self, result: Any) -> None:
+        """A mode whose Tasks declare metrics is scored by the mean over its items of
+        their primary metric, which is what the objective says is optimized: a
+        ``score()`` that returns anything else is refused (each trial's score against
+        the mean of that trial's item scores). Only a mode with no Task-bound data pass
+        computes its own score."""
+        by_trial: dict[int, list[float]] = {}
+        for record in result.item_records or ():
+            score = record.get("score")
+            if isinstance(score, (int, float)) and not isinstance(score, bool):
+                by_trial.setdefault(int(record.get("repeat") or 1), []).append(float(score))
+        means = [sum(scores) / len(scores) for scores in by_trial.values()]
+        expected = sum(means) / len(means)
+        if math.isclose(expected, float(result.score), rel_tol=1e-9, abs_tol=1e-9):
+            return
+        raise LoopError(
+            f"{self.mode_id}'s score() returned {float(result.score):.6g} for a run whose "
+            f"items' {self.declared.primary!r} values average {expected:.6g}: its Task "
+            f"declares that metric as what is optimized, so score() must return the mean "
+            "of the item scores (statistics.mean of item_scores' \"score\"); keep any "
+            "other number as a metric the Task reports (docs/objectives.md)")
+
+    def _val_results(self, candidate_id: str) -> list[dict[str, Any]]:
+        """The candidate's finished val rollouts (one a budget stopped is none).
+        CLI rescores are excluded: they are post-hoc and must not enter selection."""
+        return [s for s in (self._part_results.get(candidate_id) or {}).get(task_module.VAL) or ()
+                if not s.get("budget_stopped") and not s.get("rescore")]
+
+    def _settle_feasibility(self, candidate: Candidate) -> None:
+        """Set ``candidate.infeasible``: the limits its latest finished val rollout
+        broke, or, before it has one, the limits its train evaluation broke
+        (`_limits_broken`). After every evaluation; journaled (``feasibility``) when the
+        run's objective has limits, which is what a replay and adopt read."""
+        val = self._val_results(candidate.id)
+        measured = val[-1] if val else (candidate.measurements or {})
+        candidate.infeasible = list(measured.get("infeasible") or ())
+        if self.declared is not None and self.declared.objective.limits:
+            self._journal("feasibility", id=candidate.id, infeasible=candidate.infeasible)
+
+    def _limits_broken(self, summary: dict[str, Any], records: Sequence[Mapping[str, Any]],
+                       part: str) -> None:
+        """Add to one evaluation's ``summary`` each metric's mean per item
+        (``metric_means``: the Task's metrics, and the built-in ``time`` and ``cost``,
+        `objective.means`) and, for a complete train or val evaluation, the limits of the
+        run's objective those means break (``infeasible``, `objective.breaks`). Test
+        values are only reported: no limit is applied there. A limit this run cannot
+        measure stops the run here, at its first evaluation."""
+        from refactory_dsh import objective
+
+        declared = self.declared
+        if declared is None:
+            return
+        summary["metric_means"] = objective.means(declared, records, summary.get("cost"))
+        if not summary.get("complete") or part == task_module.TEST:
+            return
+        try:
+            broken = objective.breaks(declared, summary["metric_means"])
+        except objective.LimitUnmeasurable as exc:
+            raise LoopError(
+                f"{exc}; take the limit out of the run's objective, or run where it is "
+                "measured (docs/objectives.md)") from exc
+        if broken:
+            summary["infeasible"] = broken
 
     def _budget_stopped(self, candidate: Candidate, part: str, result: Any,
                         measurements: dict[str, Any]) -> None:
@@ -412,11 +491,27 @@ class _EvaluateMixin:
                             for r in result.item_records or ()
                             if isinstance(r.get("score"), (int, float))
                             and not isinstance(r.get("score"), bool)],
+            # Each item's pass flag as its Task gave it, ``[id, passed, repeat]``: what
+            # the structural memory compares a candidate with its parent by
+            # (`structure_memory.scored_items`), never a rule on the score.
+            "item_passed": [[str(r.get("id")), r["passed"], int(r.get("repeat") or 1)]
+                            for r in result.item_records or ()
+                            if isinstance(r.get("passed"), bool)],
+            # Each metric's mean per item on this part, and the limits of the run's
+            # objective they break (`_limits_broken`; never on test).
+            **({"metric_means": measurements["metric_means"]}
+               if measurements.get("metric_means") else {}),
+            **({"infeasible": measurements["infeasible"]}
+               if measurements.get("infeasible") else {}),
+            # A re-roll after the run (`refactory rescore`): journaled once, marked,
+            # and never read by selection, reporting or feasibility (`_val_results`).
+            **({"rescore": True} if self._reroll else {}),
         }
         with self._state_lock:
             self._part_results.setdefault(candidate.id, {}).setdefault(part, []).append(
                 occasion_public
             )
+            self._settle_feasibility(candidate)  # reads _val_results: re-rolls skipped
             self._journal("part_result", id=candidate.id, part=part, seed=seed,
                           result=occasion_public)
             if not measurements.get("cached_from"):
@@ -507,6 +602,14 @@ class _EvaluateMixin:
                             self.mode_class(state=candidate.state), candidate.state,
                             trial_dir, **eval_kwargs,
                         )
+                    mismatch = objective.recorded_mismatch(trial_dir)
+                    if mismatch is not None:
+                        # The Task's grader reported other names than the Task declares
+                        # (`objective.record_mismatch`, written by both runtimes): every
+                        # candidate would fail the same way, so the run stops on it.
+                        raise LoopError(
+                            f"{self.mode_id}: {mismatch['node']}: ObjectiveMismatch: "
+                            f"{mismatch['error']} (docs/objectives.md)")
                 except BudgetExhausted as exc:
                     last = RunResult(exit_ok=False, error=str(exc))
                     self.bound = str(exc)
@@ -594,6 +697,7 @@ class _EvaluateMixin:
         # per occasion (brief ask 1: "every trial's items count toward
         # rollouts and the records of every repeat are kept per occasion").
         last.item_records = all_item_records
+        self._limits_broken(summary, all_item_records, part)
         workdir.mkdir(parents=True, exist_ok=True)
         (workdir / "measurements.json").write_text(json.dumps(summary, indent=2))
         if traces:
@@ -873,8 +977,21 @@ class _EvaluateMixin:
         cached_records = [record for trial in trials for record in trial.get("item_records") or ()]
         killed = any(interrupted_item(record) for record in cached_records)
         died = killed or any(harness_incident(record) for record in cached_records)
+        # A run whose objective limits cost needs what the cached rollout cost: an entry
+        # that recorded none cannot say whether the seed is within the limit.
+        costs = [trial.get("cost") for trial in trials]
+        costed = all(isinstance(c, (int, float)) and not isinstance(c, bool) for c in costs)
+        uncosted = (not costed and self.declared is not None
+                    and "cost" in self.declared.objective.limits)
+        # A proposer that runs a step it adds on what the parent's steps read and wrote
+        # (`optim.step_run`) needs the train run to have kept that (`items.STEP_SNAPSHOTS`):
+        # a cached train run without it is measured here, where it is kept.
+        from refactory_dsh.items import STEP_SNAPSHOTS
+        unrecorded = (part == task_module.TRAIN and getattr(self.optimizer, "uses_tools", False)
+                      and not any(Path(entry.get("workdir") or "").glob(
+                          f"passes/*/*/{STEP_SNAPSHOTS}")))
         if (set(entry.get("items") or ()) != expected_ids or other_seed or other_feedback
-                or len(trials) != self.config.repeats or died):
+                or len(trials) != self.config.repeats or died or uncosted or unrecorded):
             # The cache's own candidate on a part it covers, measured on other items
             # (a train minibatch), with another rollout seed, or with items that died:
             # said once per part, so the run shows why the cache was not used.
@@ -888,9 +1005,17 @@ class _EvaluateMixin:
                               else f"{len(trials)} cached trial(s), {self.config.repeats} requested"
                               if len(trials) != self.config.repeats
                               else "cached items died with their run's processes" if killed
-                              else "cached items had a harness incident")
+                              else "cached items had a harness incident" if died
+                              else "the objective limits cost and the cached result "
+                                   "recorded none" if uncosted
+                              else "the cached train run kept no record of what its steps "
+                                   "read and wrote, which this run's proposer runs added "
+                                   "steps on")
                     self._journal("seed_cache_miss", id=candidate.id, part=part, reason=reason,
                                   cached_items=len(entry.get("items") or ()), items=len(expected_ids))
+                    if unrecorded and reason.startswith("the cached train run kept no record"):
+                        print(f"refactory: the seed's {part} part is measured here, not reused "
+                              f"from --seed-results: {reason}.", file=sys.stderr)
             return None
         # Claim the part under the state lock: concurrent evaluations
         # (``Run.evaluate_many``) must not both replay the same entry.
@@ -927,13 +1052,14 @@ class _EvaluateMixin:
                                "duration_s": float(trial.get("duration_s") or 0.0),
                                "model_calls": int(trial.get("model_calls") or 0),
                                "required_contract": {"passed": True, "missing_artifacts": []},
-                               "tokens": None, "cost": None,
+                               "tokens": None, "cost": trial.get("cost"),
                                "workdir": str(workdir if number == 1 else workdir / "trials" / str(number)),
                                "workers": [], "cached_from": origin}
                               for number, (trial, score) in enumerate(zip(trials, scores), start=1)],
                    "context_hash": self.config.resolved_profile.get("context_hash"),
-                   "tokens": None, "cost": None, "cached_from": origin,
+                   "tokens": None, "cost": sum(costs) if costed else None, "cached_from": origin,
                    "interpretation": "recorded by an earlier run under the same score context"}
+        self._limits_broken(summary, records, part)
         workdir.mkdir(parents=True, exist_ok=True)
         (workdir / "measurements.json").write_text(json.dumps(summary, indent=2))
         with self._state_lock:
@@ -1144,7 +1270,8 @@ class _EvaluateMixin:
         # What the judge reads, journaled with its verdict so a past run's proposals,
         # vetoed ones included, can be judged again offline with the same prompt.
         given = {"edits": candidate.own_edits(), "rationale": str(proposal.rationale or ""),
-                 "prediction": str(proposal.prediction or ""), "diagnosis": diagnosis}
+                 "prediction": str(proposal.prediction or ""), "diagnosis": diagnosis,
+                 "objective": self._objective()}
         if not any(c.id == parent.id for c in self.population):
             # A parent the journal does not hold (a strategy's in-between candidate,
             # SkillOpt's per-knob patches): its state goes with the record.
@@ -1158,7 +1285,7 @@ class _EvaluateMixin:
                 records=list(self._train_item_records.get(parent.id) or ()),
                 mode_name=self.mode_id, parent_id=parent.id, candidate_id=candidate.id,
                 categories=integrity.asked(policy), allowances=allowances,
-                seed_state=self._seed_state())
+                seed_state=self._seed_state(), objective=given["objective"])
         except Exception as exc:  # a prompt that cannot be built is a failed judgement
             error = f"{type(exc).__name__}: {exc}"
             self._say_judge_error(error)
@@ -1273,18 +1400,68 @@ class _EvaluateMixin:
         right = next((r for r in records if r.get("passed")), None)
         return list(dict.fromkeys(str(r.get("id")) for r in (wrong, right) if r is not None))
 
+    #: What a candidate is marked with when no try of its session ran a step it adds.
+    NOT_REACHED = "added steps not reached"
+
+    def _reach_item(self, parent: Candidate, candidate: Candidate) -> dict[str, Any] | None:
+        """The train item a structure step's trial adds for a candidate an agentic session
+        tried (the step's neutral rules): the item of the session's own tries of exactly
+        this candidate on which the most of its added steps ran (the first such item,
+        by try then by item id, on a tie), so the trial's mechanical checks reach what
+        was added. ``{"item", "steps", "of"}``; ``{"note": NOT_REACHED}`` when no added
+        step ran in any try, or it ran no try; ``None`` when this does not apply (another
+        strategy or rule set, a proposer that tries nothing, a candidate that adds no
+        step).
+
+        A step ran on an item when the try kept what it read and wrote there
+        (`items.STEP_SNAPSHOTS`). An item its parent ended on with an error is not
+        taken: the trial's items are ones the parent ran without one."""
+        from refactory_dsh.items import PASS_MARKER, STEP_SNAPSHOTS
+        from refactory_dsh.optim.structure_check import trial_steps
+
+        if not (getattr(self, "structure_step", None) and getattr(self, "neutral_rules", False)
+                and getattr(self.optimizer, "uses_tools", False)):
+            return None
+        added = trial_steps(candidate.own_edits(), parent.state, candidate.state)
+        if not added:
+            return None
+        errored = {str(r.get("id")) for r in self._train_item_records.get(parent.id) or ()
+                   if r.get("error_text")}
+        occasions = self.root / "runs" / candidate.id / "occasions"
+        tries = sorted((path for path in occasions.glob("try_*")
+                        if path.name[4:].isdigit()), key=lambda path: int(path.name[4:]))
+        best: tuple[int, str] | None = None
+        for workdir in tries:
+            found = []
+            for folder in (workdir / "passes").glob("*/*"):
+                try:
+                    item = str(json.loads((folder / PASS_MARKER).read_text()).get("item"))
+                except (OSError, ValueError, AttributeError):
+                    continue
+                ran = sum((folder / STEP_SNAPSHOTS / step).is_dir() for step in added)
+                if ran and item not in errored:
+                    found.append((item, ran))
+            for item, ran in sorted(found):
+                if best is None or ran > best[0]:
+                    best = (ran, item)
+        if best is None:
+            return {"note": self.NOT_REACHED}
+        return {"item": best[1], "steps": best[0], "of": len(added)}
+
     def _smoke_check(self, parent: Candidate, candidate: Candidate, *,
                      item_gate: threading.BoundedSemaphore | None = None,
                      stop_event: threading.Event | None = None,
                      ) -> Candidate | list[str]:
-        """Run a new candidate on up to two train items (`_smoke_items`) before it is
+        """Run a new candidate on up to two train items (`_smoke_items`; and one more a
+        session tried, `_reach_item`) before it is
         evaluated: ``candidate``, or an ``E-smoke`` refusal when an item failed with an
         error (`optim.base.pipeline_item_errors`) or the run failed before any item. A
         mechanics refusal: the slim repair call may fix it, and its fix is smoked again.
 
         One trial, gold feedback off, the seed the candidate's train run will use, in
-        ``runs/<id>/occasions/smoke_<n>``. An interrupted run, a harness timeout or
-        incident, and a spent budget are inconclusive and pass; with no evaluation left
+        ``runs/<id>/occasions/smoke_<n>``. An item stopped at a node's declared
+        ``timeout_s`` is no error here (its train score counts it). An interrupted run,
+        a harness timeout or incident, and a spent budget are inconclusive and pass; with no evaluation left
         (``max_evaluations``), or no room in ``max_rollouts``, it does not run. Its records
         are no train records (no item history, no traces); its items count as rollouts,
         not as an evaluation. Journaled (``smoke``), so a resumed run never smokes a graph twice.
@@ -1309,10 +1486,20 @@ class _EvaluateMixin:
         items = self._smoke_items(parent)
         if not items or self.evaluations >= self.config.max_evaluations:
             return candidate
+        # One more item, from the session's own tries, on which the added steps ran: for
+        # the trial's mechanical checks only (its pass or fail is no part of the outcome).
+        reach = self._reach_item(parent, candidate)
+        extra = (reach["item"] if reach and reach.get("item") and reach["item"] not in items
+                 else None)
         with self._state_lock:
             cap = self.config.max_rollouts
             if cap is not None and self.rollouts + len(items) > cap:
                 return candidate
+            if extra and cap is not None and self.rollouts + len(items) + 1 > cap:
+                # No rollout left for it: the trial runs its own items, and says so.
+                reach = {**reach, "left_out": "the run had no rollout left for it (max_rollouts)"}
+            elif extra:
+                items = [*items, extra]
             self.rollouts += len(items)
             number = self._smoke_runs.get(candidate.id, 0) + 1
         seed = self._train_seed(self.epoch + 1)
@@ -1324,15 +1511,40 @@ class _EvaluateMixin:
             measure_kw["item_gate"] = item_gate
         if stop_event is not None:
             measure_kw["stop_event"] = stop_event
-        result, measurements = self._measure(candidate, workdir, task_module.TRAIN, seed=seed,
-                                             items=items, repeats=1, traces=False, **measure_kw)
+        # A structure step's trial keeps what each added step read and wrote as it ran,
+        # for the audit after it (`_trial_audit`, `items.STEP_SNAPSHOTS`).
+        from refactory_dsh.items import watching_steps
+        from refactory_dsh.optim.structure_check import trial_steps
+
+        watched = (trial_steps(candidate.own_edits(), parent.state, candidate.state)
+                   if getattr(self, "structure_step", None) else ())
+        if getattr(self, "structure_step", None):
+            # And it holds the proposal to what it introduced, on both runtimes: a slot it
+            # put into a prompt is filled, a code step it added or changed returns the
+            # facts it declares, a gate it added gets a verdict (`items.STRICT_SLOTS`).
+            from refactory_dsh.items import hold_trial
+            from refactory_dsh.optim.feedback import trial_holds
+
+            hold_trial(workdir, trial_holds(parent.state, candidate.state,
+                                            candidate.own_edits()))
+        with watching_steps(workdir, watched):
+            result, measurements = self._measure(
+                candidate, workdir, task_module.TRAIN, seed=seed, items=items, repeats=1,
+                traces=False, **measure_kw)
         outcome, errors = self._smoke_outcome(result, measurements)
+        if outcome == "failed" and not errors:
+            # The run ended before it gathered its items' records (the spine, every item
+            # failed): the steps' own errors say what failed and where.
+            from refactory_dsh import step_errors
+
+            errors = step_errors.failures(workdir)
         rolled = ((len(result.item_records or ()) or 1)
                   if measurements.get("count") and not measurements.get("cached_from") else 0)
         record = {"id": candidate.id, "parent": parent.id, "epoch": self.epoch,
                   "items": items, "seed": seed, "outcome": outcome, "errors": errors,
                   **({"error": result.error} if outcome == "failed" and not errors else {}),
-                  "rollouts": rolled, "measurements": measurements}
+                  "rollouts": rolled, "measurements": measurements,
+                  **({"reach": reach} if reach else {})}
         with self._state_lock:
             self._smoke_runs[candidate.id] = number
             self._smoke_verdicts[candidate.id] = record
@@ -1352,7 +1564,10 @@ class _EvaluateMixin:
         if (measurements.get("budget_stopped") or not measurements.get("count")
                 or self._interruption(result)):
             return "inconclusive", []
-        errors = pipeline_item_errors(result.item_records or ())
+        # A step stopped at its own declared ``timeout_s`` is a miss the score counts,
+        # not a mechanics error: a slow item near the wall must not refuse every child.
+        errors = pipeline_item_errors([r for r in (result.item_records or ())
+                                       if r.get("error_kind") != "declared_timeout"])
         if errors:
             return "failed", errors
         if not result.exit_ok and not result.item_records:
@@ -1371,6 +1586,80 @@ class _EvaluateMixin:
             for e in list(record.get("errors") or ())[:2])
         return (f"{SMOKE_CODE}: a smoke run on {items} train item(s) the parent ran without an "
                 "error failed: " + (said or f"before any item: {_clip(record.get('error'), 300)}"))
+
+    # ── the post-trial audit (``Run.attempt``, a structure step's proposals) ───────
+    def _trial_audit(self, parent: Candidate, candidate: Candidate) -> Candidate | list[str]:
+        """Audit what each step a structure step's proposal adds did on its trial run
+        (`optim.trial_audit.audit`): ``candidate``, or the refusal: ``E-trial-audit`` (the
+        step went missing, left a declared output absent or empty, or its code failed
+        when run again; a mechanics refusal a repair may fix). No model is asked.
+
+        Journaled (``trial_audit``) with its verdict, reasons and notes, so a resumed
+        run audits no candidate twice and the report shows each. A candidate with no
+        passed trial to read (``not audited``: no trial ran, or it was inconclusive) and
+        an audit that could not run (``error``: its own code failed, ``internal``) are journaled too and pass, marked unaudited
+        (`_unaudited`); the next attempt of the same candidate, as after a resume, audits
+        it again. A candidate that adds no step has nothing to audit; a rewire's audit is
+        of the step it rewires (`structure_check.trial_steps`)."""
+        from refactory_dsh.optim import trial_audit
+        from refactory_dsh.optim.structure_check import trial_steps
+
+        if not getattr(self, "structure_step", None):
+            return candidate
+        held = self._trial_audit_verdicts.get(candidate.id)
+        if held is None or held.get("verdict") in trial_audit.UNAUDITED:
+            # Not audited yet, or not to the end (a resumed run asks again).
+            added = trial_steps(candidate.own_edits(), parent.state, candidate.state)
+            if not added:
+                return candidate
+            smoke = self._smoke_verdicts.get(candidate.id)
+            try:
+                if smoke is None or smoke.get("outcome") != "passed":
+                    found: dict[str, Any] = {
+                        "verdict": "not audited", "reasons": [],
+                        "notes": ["not audited: " + (f"trial {smoke.get('outcome')}"
+                                                     if smoke is not None else "no trial")]}
+                else:
+                    number = self._smoke_runs.get(candidate.id, 0)
+                    found = trial_audit.audit(
+                        candidate.state, added,
+                        self.root / "runs" / candidate.id / "occasions" / f"smoke_{number}",
+                        parent_id=parent.id)
+            except Exception as exc:  # noqa: BLE001 - an audit that cannot run is recorded
+                found = {"verdict": "error", "reasons": [], "notes": [], "internal": True,
+                         "errors": [f"the audit itself failed: {type(exc).__name__}: {exc}"]}
+            held = {"id": candidate.id, "parent": parent.id, "epoch": self.epoch,
+                    "steps": added, **found}
+            with self._state_lock:
+                self._trial_audit_verdicts[candidate.id] = held
+                self._journal("trial_audit", **held)
+            self._progress("trial_audit", candidate=candidate.id, parent=parent.id,
+                           verdict=held["verdict"])
+        return list(held.get("reasons") or ()) if held.get("verdict") == "refused" else candidate
+
+    def _unaudited(self, candidate_id: str) -> str | None:
+        """Why a candidate that adds steps went on without an audit of them, or None:
+        the audit could not run (``error``), it had no passed trial to read
+        (``not audited``), or a step was not judged (``inconclusive``). A structure step marks the candidates it keeps with it."""
+        from refactory_dsh.optim import trial_audit
+
+        held = self._trial_audit_verdicts.get(candidate_id) or {}
+        if held.get("verdict") not in (*trial_audit.UNAUDITED, "inconclusive"):
+            return None
+        return "; ".join([*(held.get("errors") or ()), *(held.get("notes") or ())]) or str(held["verdict"])
+
+    def _trial_audit_report(self) -> dict[str, Any]:
+        """The report's ``trial_audit``: each audited candidate's verdict, with how many
+        got each."""
+        held = list(self._trial_audit_verdicts.values())
+        return {
+            "audited": len(held),
+            "verdicts": {name: sum(1 for v in held if v.get("verdict") == name)
+                         for name in ("passed", "refused", "inconclusive", "error", "not audited")},
+            "candidates": [{key: v.get(key) for key in
+                            ("id", "steps", "verdict", "reasons", "notes", "errors", "internal")}
+                           for v in held],
+        }
 
     def _smoke_check_batch(
         self,
@@ -1533,7 +1822,8 @@ class _EvaluateMixin:
             seed_state=seed.state, state=best.state, steps=steps,
             records=list(self._train_item_records.get(best.id) or ()),
             mode_name=self.mode_id, candidate_id=best.id,
-            categories=integrity.asked(policy), allowances=allowances)
+            categories=integrity.asked(policy), allowances=allowances,
+            objective=self._objective())
         done = next((r for r in reversed(self._integrity) if r.get("scope") == "final"
                      and r.get("candidate") == best.id and r.get("key") == integrity.key(prompt)
                      and r.get("verdict")), None)

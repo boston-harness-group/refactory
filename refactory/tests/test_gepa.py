@@ -514,12 +514,13 @@ def test_result_is_scored_on_test(tmp_path):
     assert strategy.gate.best_id == best.id == strategy.gate.current_id
 
 
-def test_spent_rollout_budget_leaves_test_incomplete(tmp_path):
+def test_a_spent_rollout_budget_still_scores_test(tmp_path):
+    """``max_rollouts`` caps GEPA's search, not its final scoring: a search that spends
+    it still finishes its test evaluation."""
     parts = {"train": gepa_ops.TRAIN_IDS, "val": gepa_ops.VAL_IDS, "test": gepa_ops.TEST_IDS}
     _strategy, report, _client, _ = _run(tmp_path, parts=parts, max_rollouts=40)
     gepa = report["strategy_report"]
-    assert gepa["test_eval"] == "incomplete"
-    assert "rollout budget" in gepa["test_eval_reason"]
+    assert gepa["test_eval"] == "done", gepa
 
 
 def test_eval_test_off_skips_the_test_evaluation(tmp_path):

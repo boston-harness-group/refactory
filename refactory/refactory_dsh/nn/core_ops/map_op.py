@@ -5,12 +5,12 @@ from typing import Any, Mapping
 
 from refactory_dsh.nn.graph import Graph, Node
 
-from ._common import MAP_ELEMENT_PROMPT, MAP_ELEMENT_TOOLS_PROMPT, MAP_MAX, NEUTRAL_COMBINE, NEUTRAL_ELEMENT, _Refused, _default_wired, _edits
+from ._common import MAP_ELEMENT_PROMPT, MAP_ELEMENT_TOOLS_PROMPT, MAP_MAX, NEUTRAL_COMBINE, NEUTRAL_ELEMENT, _IN_PROPOSAL, _Refused, _default_wired, _edits
 from .state import _available, _consumed, _fresh, _outputs, _sole_out
 from .visibility import _heading, _readable, _seen, _strip_unseen, _with_sections
 from .build import _Steps, _add_chain, _add_detached, _anchor_instructions, _drop_orphans, _respec, _simulate, _spec, _step_nodes
-from .placement import _new_facts, _place_all
-from .checks import _losses, _owned, _plain_step, _strip_steps
+from .placement import _file_writer, _new_facts, _new_files, _place_all
+from .checks import _losses, _owned, _plain_step, _prompt_back, _strip_steps
 from .insert import _neighbour_view
 
 
@@ -100,7 +100,8 @@ def _expand_map(edit: dict, state: dict) -> list[dict]:
                                   notes=f"Hands {base}'s elements the files they see."))
         facts.append(gather)
     text = _with_sections(_strip_unseen(edit.get("text") or NEUTRAL_ELEMENT,
-                                        set(facts) | set(state.get("knobs") or {})), facts)
+                                        set(facts) | set(state.get("knobs") or {}),
+                                        proposal=_IN_PROPOSAL.get(), step_id=base), facts)
     task = f"{base}__task"
     copies = [_fresh(graph, f"{base}_{index}", taken) for index in range(1, cap + 1)]
     taken += copies
@@ -200,7 +201,8 @@ def _expand_map(edit: dict, state: dict) -> list[dict]:
                for copy in copies])
     build.add(_add_chain(combined, {"after": join}))
     _place_all(build, _new_facts(combined), after=combine_id,
-               to=edit.get("to") if edit.get("to") is not None else combine.get("to"))
+               to=edit.get("to") if edit.get("to") is not None else combine.get("to"),
+               files=_new_files(combined), writer=_file_writer(combined))
     return build.steps
 
 
@@ -330,7 +332,10 @@ def _unplaced(state: Mapping[str, Any], found: dict[str, Any]) -> list[dict]:
             new = re.sub(r"(?m)^[ \t]*" + slot + r"[ \t]*\n?", "", new)
             new = re.sub(r"[ \t]*" + slot, "", new)
         new = re.sub(r"\n{3,}", "\n\n", new).strip()
-        if new != value:
+        back = _prompt_back(state, name, new)
+        if back is not None:
+            steps.extend(back)
+        elif new != value:
             steps.append({"op": "set_knob", "name": name, "value": new})
     return steps
 

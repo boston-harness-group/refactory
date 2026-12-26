@@ -659,6 +659,116 @@ def added_steps(parent_state: Mapping[str, Any] | None,
             if node_id not in before and _node_kind(node) not in PLUMBING_KINDS]
 
 
+def _named_inputs(edits: Any, graph: Any, state: Mapping[str, Any]) -> set[str]:
+    """The inputs a proposal's edits name themselves: every slot of a text they wrote, and
+    everything a 'sees' they gave names, in any form the edit layer takes
+    (`core_ops.visibility.sees_names`, on the graph the edits made)."""
+    from refactory_dsh.nn.core_ops._common import _written_slots
+    from refactory_dsh.nn.core_ops.visibility import sees_names
+
+    def sees(value: Any) -> set[str]:
+        if isinstance(value, Mapping):
+            own = sees_names(graph, state, value["sees"]) if value.get("sees") is not None \
+                else set()
+            return own.union(*(sees(item) for item in value.values()))
+        if isinstance(value, (list, tuple)):
+            return set().union(*(sees(item) for item in value))
+        return set()
+
+    return _written_slots(list(edits or ())) | sees(list(edits or ()))
+
+
+def trial_holds(parent_state: Mapping[str, Any] | None,
+                child_state: Mapping[str, Any] | None,
+                edits: Sequence[Mapping[str, Any]] = ()) -> dict[str, Any]:
+    """What a structure step's trial holds its proposal to (`items.hold_trial`): only what
+    the proposal introduced. ``slots``: by agent step, the slots of the prompt it sends
+    that the parent's prompt for that step had not; of an added step, those the proposal
+    named itself (``edits``: in a text it wrote, or a 'sees') or whose fact a step it added
+    makes -- not an input the platform copied to the new step from a step of the parent;
+    ``fillers``: the step that declares each fact of the child; ``code``: the code steps
+    it added or changed (their declaration or their code), and ``needs``: what each reads, and what
+    the steps that make that read, back to the start; ``gates``: the gates it added.
+    Nothing for a state whose graph does not parse."""
+    from refactory_dsh import snippet
+    from refactory_dsh.nn.graph import Graph
+    from refactory_dsh.nn.validate import template_names
+
+    def knobs(state: Mapping[str, Any] | None) -> dict[str, Any]:
+        return {name: entry.get("value") for name, entry in ((state or {}).get("knobs") or {}).items()
+                if isinstance(entry, Mapping)}
+
+    try:
+        before = Graph.from_state((parent_state or {}).get("graph") or {})
+        after = Graph.from_state((child_state or {}).get("graph") or {})
+    except Exception:  # noqa: BLE001 - a graph that does not parse is refused elsewhere
+        return {}
+    old, new = knobs(parent_state), knobs(child_state)
+
+    def slots(node: Any, values: Mapping[str, Any]) -> set[str]:
+        return set(template_names(str(node.bound("prompt_template", values) or "")))
+
+    def code(node: Any, values: Mapping[str, Any]) -> tuple[Any, Any]:
+        return node.to_state(), node.bound("code", values)
+
+    put: dict[str, list[str]] = {}
+    changed: list[str] = []
+    fillers: dict[str, str] = {}
+    own = _named_inputs(edits, after, child_state or {}) | {fact for node in after.nodes.values()
+                                  if node.id not in before.nodes for fact in node.produces}
+    for node in after.nodes.values():
+        was = before.nodes.get(node.id)
+        if node.kind == "agent":
+            added = slots(node, new) - (slots(was, old) if was is not None else set())
+            if was is None:
+                added &= own
+            if added:
+                put[node.id] = sorted(added)
+        elif node.kind == "op" and snippet.is_code_node(node) \
+                and (was is None or code(was, old) != code(node, new)):
+            changed.append(node.id)
+        for fact in node.produces:
+            fillers.setdefault(fact, node.id)
+    from refactory_dsh.nn.validate import consumed
+
+    def reads(node: Any) -> set[str]:
+        try:
+            return {name for _kind, name in consumed(node, new)}
+        except Exception:  # noqa: BLE001 - a node that cannot be read is the validator's to say
+            return set()
+
+    makers: dict[str, list[Any]] = {}
+    for node in after.nodes.values():
+        for name in (*node.writes, *node.produces):
+            makers.setdefault(name, []).append(node)
+    needs: dict[str, list[str]] = {}
+    for step in changed:
+        # What it reads, and what the steps that make that read, and so on back: a step
+        # that crashed anywhere before its inputs leaves it without them.
+        found, queue, asked = set(), list(reads(after.nodes[step])), {step}
+        while queue:
+            name = queue.pop()
+            if name in found:
+                continue
+            found.add(name)
+            for maker in makers.get(name, ()):
+                if maker.id not in asked:
+                    asked.add(maker.id)
+                    queue.extend(reads(maker))
+        needs[step] = sorted(found)
+    return {"slots": put, "fillers": fillers, "code": sorted(changed), "needs": needs,
+            "gates": added_gates(parent_state, child_state)}
+
+
+def added_gates(parent_state: Mapping[str, Any] | None,
+                child_state: Mapping[str, Any] | None) -> list[str]:
+    """The gates a proposal added: those of the child's graph the parent's has not."""
+    before = ((parent_state or {}).get("graph") or {}).get("nodes") or {}
+    after = ((child_state or {}).get("graph") or {}).get("nodes") or {}
+    return sorted(name for name, node in after.items() if name not in before
+                  and isinstance(node, Mapping) and node.get("kind") == "gate")
+
+
 def _final_output(record: Mapping[str, Any]) -> str | None:
     """The last recorded step output of an item, whitespace-normalised; ``None`` when
     the item recorded none."""
@@ -949,8 +1059,8 @@ def review_prompt(entry: Mapping[str, Any], mode_name: str = "",
     texts share the rest (`fit_samples`). When the instructions leave the items less
     than ``STEP_REVIEW_FLOOR`` characters each, the instructions are cut too (head and
     tail, the cut said), so a smaller ``room`` makes a shorter prompt. A decision step
-    (``entry["decision"]``) is asked about instead (`decision_prompt`). ``policy`` is the
-    run's compute policy (`base.compute_policy`), said after the step's instructions."""
+    (``entry["decision"]``) is asked about instead (`decision_prompt`). ``policy`` is what
+    the run's score measures (`base.objective_text`), said after the step's instructions."""
     if policy:
         entry = {**entry, "policy": policy}
     build = decision_prompt if entry.get("decision") else _review_text

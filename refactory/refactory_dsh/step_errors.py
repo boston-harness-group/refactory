@@ -7,6 +7,7 @@ back as a single text block the builder's fix prompt carries.
 from __future__ import annotations
 
 import glob
+import json
 import os
 import re
 import traceback as traceback_mod
@@ -93,6 +94,25 @@ def clear(workdir: str | Path, node_id: str) -> None:
         path.unlink(missing_ok=True)
     except OSError:
         pass
+
+
+def failures(run_dir: str | Path) -> list[dict[str, str]]:
+    """Each step error a run's items left (``passes/<pass>/<item>/.refactory/step-errors``),
+    as an item error names one: ``{"kind", "node", "item", "first"}``, from the last line
+    of its traceback. For a run that ended before it gathered its items' records."""
+    found = []
+    for path in sorted(Path(run_dir).glob("passes/*/*/.refactory/step-errors/*.txt")):
+        try:
+            lines = [line for line in path.read_text().splitlines() if line.strip()]
+            item = json.loads((path.parents[2] / ".item_record.json").read_text()).get("id")
+        except (OSError, ValueError):
+            continue
+        if not lines:
+            continue
+        kind, _, said = lines[-1].partition(": ")
+        found.append({"kind": kind.rsplit(".", 1)[-1], "node": path.stem,
+                      "item": str(item or path.parents[2].name), "first": said[:500]})
+    return found
 
 
 def block(run_dir: str | Path) -> str:

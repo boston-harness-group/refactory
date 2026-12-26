@@ -8,7 +8,21 @@
     "tool_environment": null,
     "grader_fields": [],
     "item_metadata": [],
-    "item_context": []
+    "item_context": [],
+    "objective": {
+      "metrics": {
+        "recorded": {
+          "description": "whether the pass's seen.json lists the item's own id and enough ids: 0 when not; when it does, 1 for the item alpha and 0.5 for the other",
+          "direction": "maximize"
+        }
+      },
+      "constraints": {},
+      "objective": {
+        "primary": "recorded",
+        "limits": {}
+      },
+      "per_item": true
+    }
   },
   "parts": {
     "train/seed_0": {
@@ -36,6 +50,11 @@
             "id": "alpha",
             "passed": false,
             "score": 0.0,
+            "metrics": {
+              "recorded": 0.0
+            },
+            "components": {},
+            "constraints_broken": [],
             "error_text": null,
             "error_kind": null,
             "prediction": "",
@@ -47,6 +66,11 @@
             "id": "alpha",
             "passed": true,
             "score": 1.0,
+            "metrics": {
+              "recorded": 1.0
+            },
+            "components": {},
+            "constraints_broken": [],
             "error_text": null,
             "error_kind": null,
             "prediction": "",
@@ -82,6 +106,11 @@
             "id": "alpha",
             "passed": false,
             "score": 0.0,
+            "metrics": {
+              "recorded": 0.0
+            },
+            "components": {},
+            "constraints_broken": [],
             "error_text": null,
             "error_kind": null,
             "prediction": "",
@@ -93,6 +122,11 @@
             "id": "alpha",
             "passed": true,
             "score": 1.0,
+            "metrics": {
+              "recorded": 1.0
+            },
+            "components": {},
+            "constraints_broken": [],
             "error_text": null,
             "error_kind": null,
             "prediction": "",
@@ -128,6 +162,11 @@
             "id": "beta",
             "passed": false,
             "score": 0.0,
+            "metrics": {
+              "recorded": 0.0
+            },
+            "components": {},
+            "constraints_broken": [],
             "error_text": null,
             "error_kind": null,
             "prediction": "",
@@ -139,6 +178,11 @@
             "id": "beta",
             "passed": true,
             "score": 0.5,
+            "metrics": {
+              "recorded": 0.5
+            },
+            "components": {},
+            "constraints_broken": [],
             "error_text": null,
             "error_kind": null,
             "prediction": "",
@@ -174,6 +218,11 @@
             "id": "beta",
             "passed": false,
             "score": 0.0,
+            "metrics": {
+              "recorded": 0.0
+            },
+            "components": {},
+            "constraints_broken": [],
             "error_text": null,
             "error_kind": null,
             "prediction": "",
@@ -185,6 +234,11 @@
             "id": "beta",
             "passed": true,
             "score": 0.5,
+            "metrics": {
+              "recorded": 0.5
+            },
+            "components": {},
+            "constraints_broken": [],
             "error_text": null,
             "error_kind": null,
             "prediction": "",

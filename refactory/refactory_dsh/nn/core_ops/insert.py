@@ -7,8 +7,10 @@ from refactory_dsh.nn.graph import Graph, Node
 
 from ._common import NEUTRAL_STEP, TOOLS_HINTS, _Refused, _edits
 from .state import _available, _consumed, _downstream, _fresh, _outputs, _require_step, _sole_out
-from .build import _Steps, _add_chain, _chain, _copy_spec, _output_renames, _renamed, _respec, _spec, _step_nodes
-from .placement import _new_facts, _place_all
+from .build import _Steps, _add_chain, _chain, _copy_spec, _handed, _output_renames, _renamed, _respec, _spec, _step_nodes
+from . import placement
+from .code_reads import code_reads
+from .placement import _file_writer, _new_facts, _new_files, _place_all
 from .loop import _forward_flow, _reach
 from .fallback import _at_rejoin, _fallback_parts
 from .visibility import _seen
@@ -78,18 +80,38 @@ def _pre_insert(edit: dict, state: dict) -> str | None:
     spec = _insert_spec(edit, anchor, state)
     if spec.get("id") is not None and spec["id"] in graph.nodes:
         raise _Refused(f"node {spec['id']!r} already exists")
+    # Correction 10: refuse writing the item's own input file.
+    writes = spec.get("writes") or edit.get("writes") or []
+    if "current_item.json" in writes:
+        raise _Refused("a step cannot write 'current_item.json': that is the item's own input")
     if edit.get("takes_over") is not None:
         target_id, only = _parse_takes_over(edit["takes_over"])
-        target = _take_over_plan(graph, state, target_id, side, anchor, only=only)[0]
+        plan = _take_over_plan(graph, state, target_id, side, anchor, only=only)
+        target = plan[0]
+        names = plan[1]  # dict[(kind, old_name)] -> new_name
         if only is not None:
             if spec["kind"] == "agent" and not spec.get("tools"):
                 raise _Refused("a selective 'takes_over' ([step, output, ...]) adds files the new "
                                "step must write besides its own reply; an agent step without tools "
                                f"writes only its reply: use a code step{TOOLS_HINTS[0]}")
-        elif spec["kind"] == "agent" and not spec.get("tools") and len(target.writes) > 1:
-            raise _Refused(f"{target.id!r} writes {len(target.writes)} files, and a new agent "
+        elif spec["kind"] == "agent" and not spec.get("tools") and len(_handed(target.writes)) > 1:
+            raise _Refused(f"{target.id!r} writes {len(_handed(target.writes))} files, and a new agent "
                            "step without tools writes only its reply; take it over with a "
                            f"code step{TOOLS_HINTS[0]}")
+        # A take-over step makes the taken names itself and is handed the old step's
+        # version under its new name. Its code naming a file it now owns is right (it
+        # returns it, and a sealed step finds the old version staged under both names);
+        # a taken fact it reads from its input under the old name is not there: the
+        # old step no longer makes it under that name.
+        found = code_reads(spec["text"]) if spec.get("kind") == "code" and spec.get("text") \
+            else None
+        for (kind, old_name), new_name in sorted(names.items()):
+            if found is not None and kind == "fact" and old_name != new_name \
+                    and ("fact", old_name) in found.named:
+                raise _Refused(
+                    f"the code reads the fact {old_name!r} from its input, which "
+                    f"'takes_over' renames to {new_name!r} (the new step makes "
+                    f"{old_name!r} itself); read {new_name!r} in the code")
     return None
 
 
@@ -316,6 +338,9 @@ def _take_over_plan(graph: Graph, state: Mapping[str, Any], target_id: Any, side
         for index, name in enumerate(outputs):
             if only is not None and name not in only:
                 continue
+            if kind == "file" and not _handed([name]):
+                # Its session log stays its own, under its own name (`_handed`).
+                continue
             new = own if index == 0 and (kind, own) not in made else f"{target_id}_own_{name}"
             names[(kind, name)] = new
             made.add((kind, new))
@@ -507,7 +532,10 @@ def _expand_insert(edit: dict, state: dict) -> list[dict]:
         only = None
         plan = None
     if plan is not None and only is None:
-        step_kw = {"writes": list(plan[0].writes), "produces": list(plan[0].produces)}
+        # Every output of the step taken over, then what the edit says it writes besides.
+        step_kw = {"writes": list(dict.fromkeys([*plan[0].writes, *(edit.get("writes") or ())])),
+                   "produces": list(dict.fromkeys([*plan[0].produces,
+                                                   *(edit.get("produces") or ())]))}
     else:
         step_kw: dict[str, Any] = {}
         if edit.get("produces") is not None:
@@ -525,8 +553,8 @@ def _expand_insert(edit: dict, state: dict) -> list[dict]:
         taken_writes = [old for (kind, old) in plan[1] if kind == "file"]
         taken_produces = [old for (kind, old) in plan[1] if kind == "fact"]
         step = nodes[-1]
-        step["writes"] = list(step.get("writes", [])) + taken_writes
-        step["produces"] = list(step.get("produces", [])) + taken_produces
+        step["writes"] = list(dict.fromkeys([*step.get("writes", []), *taken_writes]))
+        step["produces"] = list(dict.fromkeys([*step.get("produces", []), *taken_produces]))
     if plan is not None:
         target, names, readers, texts, renames, group = plan
         # The step taken over writes under new names (selective: only the taken ones;
@@ -588,5 +616,14 @@ def _expand_insert(edit: dict, state: dict) -> list[dict]:
     else:
         build.add(_add_chain(nodes, {side: anchor.id}))
     if plan is None:
-        _place_all(build, _new_facts(nodes), after=node_id, to=spec.get("to"))
+        _place_all(build, _new_facts(nodes), after=node_id, to=spec.get("to"),
+                   files=_new_files(nodes), writer=_file_writer(nodes))
+    else:
+        # A take-over's step keeps the taken names' readers; a file it writes beside
+        # them (a report a later step is told to open) is wired like any new file.
+        taken = {old for (kind, old) in plan[1] if kind == "file"}
+        extra = [f for f in _new_files(nodes) if f not in taken]
+        if extra:
+            placement._wire_files(build, extra, after=node_id, to=spec.get("to"),
+                                  writer=_file_writer(nodes))
     return build.steps

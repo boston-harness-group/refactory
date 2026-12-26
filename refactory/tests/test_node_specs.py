@@ -314,7 +314,7 @@ def test_catalogue_rows_say_which_fields_take_a_node():
     assert rows["loop"].startswith("- `loop` (step, back_to, judge, text, sees, max_iterations, "
                                    "id, context): ")
     assert rows["split"].startswith("- `split` (step, into: one or two steps, each like "
-                                    "{kind, text, sees}, context): ")
+                                    "{kind, text, sees}): ")
     assert "full node object" not in rows["bypass"]
 
 

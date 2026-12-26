@@ -52,8 +52,9 @@ about changing that (``rewire``, ``remove``).
 from __future__ import annotations
 
 import re
+from contextlib import contextmanager
 from contextvars import ContextVar
-from typing import Sequence
+from typing import Any, Iterator, Sequence
 
 
 
@@ -193,6 +194,53 @@ def _edits():
 #: for them): only these are given the item's input files by default (`_with_item_files`).
 _DEFAULT_WIRED: ContextVar[set[str] | None] = ContextVar("default_wired", default=None)
 
+#: Whether the current expansion is a proposal (not an original-mode build).
+#: When True, _strip_unseen refuses instead of silently stripping (correction 9).
+_IN_PROPOSAL: ContextVar[bool] = ContextVar("in_proposal", default=False)
+
+#: The state the proposal being applied started from (`proposal_scope`), so a copy can
+#: tell a prompt that was there before the proposal from one the proposal wrote.
+_PROPOSAL_PARENT: ContextVar[Any] = ContextVar("proposal_parent", default=None)
+
+#: What an original-mode build writes where a prompt names an input its step is not
+#: given. No proposal may write it, and no proposal's edit may leave it.
+NOT_GIVEN = "(not given to this step)"
+
+
+#: The slot names the proposal being applied wrote itself, in any text of any of its
+#: edits (`proposal_scope`).
+_PROPOSAL_SLOTS: ContextVar[frozenset] = ContextVar("proposal_slots", default=frozenset())
+
+
+@contextmanager
+def proposal_scope(parent_state: Any, steps: Sequence[Any] = ()) -> Iterator[None]:
+    """Everything applied inside is a proposal's edit on ``parent_state``, not an
+    original-mode build; ``steps`` are the proposal's edits. The one place the flag is
+    set: `optim.Optimizer.attempt`, which every proposal goes through."""
+    flag = _IN_PROPOSAL.set(True)
+    parent = _PROPOSAL_PARENT.set(parent_state)
+    slots = _PROPOSAL_SLOTS.set(frozenset(_written_slots(steps)))
+    try:
+        yield
+    finally:
+        _PROPOSAL_SLOTS.reset(slots)
+        _PROPOSAL_PARENT.reset(parent)
+        _IN_PROPOSAL.reset(flag)
+
+
+def _written_slots(value: Any) -> set[str]:
+    """Every name a template in ``value`` (an edit, its step objects, a knob's new value)
+    reads."""
+    from refactory_dsh.nn.validate import template_names
+
+    if isinstance(value, str):
+        return template_names(value)
+    if isinstance(value, dict):
+        value = list(value.values())
+    if isinstance(value, (list, tuple)):
+        return set().union(*(_written_slots(item) for item in value)) if value else set()
+    return set()
+
 
 
 
@@ -208,4 +256,3 @@ def _default_wired(node_id: str) -> None:
 #: take-over's, a fallback's): said only where the run offers a tool step
 #: (`refusal_without_tools`).
 TOOLS_HINTS = (", or with 'tools'", ", or 'tools'")
-

@@ -13,7 +13,7 @@ optimizer), and nothing about the outer loop has to change for that to work.
 
 from __future__ import annotations
 
-from refactory_dsh.nn import Graph, Knob, Mode, Node, Port, RunResult
+from refactory_dsh.nn import Graph, Knob, Metric, Mode, Node, Port, RunResult
 
 #: The loop's run directory inside this mode's working directory, and the files
 #: the run leaves there. Named once, because a node's declared write and a port's
@@ -43,6 +43,11 @@ class LoopAsMode(Mode):
 
     name = "loop"
     description = "The optimizer loop's eight steps as a runnable, searchable graph."
+    # As computed by `score`: the ``best`` fact, the best score the inner loop's run of
+    # the target mode reached. What that number measures is the target mode's to say.
+    metrics = {"inner_best": Metric(
+        "the best score the inner outer-loop run reached on its target mode (whatever "
+        "that mode's own score measures)", "maximize")}
 
     @classmethod
     def declare(cls) -> dict[str, Knob]:

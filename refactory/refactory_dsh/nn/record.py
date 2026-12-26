@@ -45,10 +45,13 @@ class RunRecord:
             self.feedback.pop(node.id, None)
 
     def gate(self, graph: Graph, gate: str, outcome: str, *, target: str | None, retry: bool,
-             reason: str = "", exhausted: bool = False) -> None:
+             reason: str = "", exhausted: bool = False, chose: str | None = None) -> None:
         """``gate`` decided ``outcome``. A retry hands ``reason`` to ``target`` and
-        un-completes the nodes between the two, which run again. ``exhausted`` marks a
-        ``proceed`` the gate took because it ran out of reloops, not because it passed."""
+        un-completes the nodes between the two, which run again; it goes to the step the
+        gate judged too, when that is another one (``chose``). A route's way hands it
+        to the step it chose (``chose``, `loops.reason_receivers`), which runs for the
+        first time. ``exhausted`` marks a ``proceed`` the gate took because it ran out of
+        reloops, not because it passed."""
         if gate not in self.completed:
             self.completed.append(gate)
         self.gate_verdicts[gate] = outcome.lower()
@@ -60,7 +63,11 @@ class RunRecord:
         self.feedback.pop(gate, None)
         if retry and target is not None:
             self.feedback[target] = reason
+            if chose is not None and reason:
+                self.feedback[chose] = reason
             self._uncomplete_between(graph, target, gate)
+        elif chose is not None and reason:
+            self.feedback[chose] = reason
 
     def _uncomplete_between(self, graph: Graph, target: str, gate: str) -> None:
         """The nodes a retry from ``gate`` back to ``target`` runs again: exactly the cycle,

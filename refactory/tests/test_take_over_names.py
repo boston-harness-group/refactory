@@ -292,8 +292,12 @@ def test_an_op_working_from_its_declaration_is_renamed_not_refused():
 #: names its outputs, split into a copy of itself and a review (the fuzz corpus case).
 TAKEN = [PARALLEL, {"op": "insert", "after": "step_join_join", "kind": "code",
                     "takes_over": "step_join_branch2"}]
-COPIED = json.loads((sf.CORPUS / "split_copies_code_that_names_its_outputs.json")
-                    .read_text())["edits"]
+# The corpus case, its first edit in one proposal with what reads the code step's fact: a
+# step nothing reads is refused.
+_COPIED = json.loads((sf.CORPUS / "split_copies_code_that_names_its_outputs.json")
+                     .read_text())["edits"]
+COPIED = [{"edits": [_COPIED[0], {"op": "set_knob", "name": "reason_task", "patch": [
+    {"kind": "append", "content": "\n{{code1_fact}}"}]}]}, *_COPIED[1:]]
 #: Code returning both the fact and the file the copied step was built with.
 COPY_CODE = "def main(inp):\n    return {'facts': {'code1_fact': 1}, 'files': {'code1.txt': 'x'}}\n"
 REWRITES = [(S4, TAKEN, "step_join_branch2", PLAIN_CODE % "step_join_branch2"),

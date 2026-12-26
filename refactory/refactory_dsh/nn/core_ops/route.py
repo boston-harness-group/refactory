@@ -8,8 +8,9 @@ from refactory_dsh.nn.graph import Graph, GraphError, Node
 from ._common import MAX_ROUTES, NEUTRAL_REVIEW, NEUTRAL_ROUTE, _Refused, _edits
 from .state import _available, _downstream, _fresh, _outputs, _sole_out
 from .visibility import _not_on_every_path_hint, _readable, _seen
-from .build import _Steps, _add_chain, _add_detached, _copy_spec, _spec, _step_nodes
-from .placement import _new_facts, _place, _place_all, _readers_from
+from .build import _Steps, _add_chain, _add_detached, _copy_spec, _handed, _spec, _step_nodes
+from . import placement
+from .placement import _file_writer, _new_facts, _new_files, _place, _place_all, _readers_from
 from .checks import _head, _plain_step, _upstream
 from .insert import _neighbour_view, _runs_first_on_every_path, _unscored_take_over
 from .loop import _forward_flow, _gate_state, _judge, _judge_spec, _reach
@@ -71,6 +72,7 @@ def _pre_route(edit: dict, state: dict) -> str | None:
     else:
         upstream = {key for key in graph.nodes if anchor.id in _reach(flow, key)}
     seen_labels: set[str] = set()
+    seen_targets: dict[str, str] = {}  # target -> first label that mapped to it
     for label, target in _routes(edit, graph, anchor, state).items():
         if not isinstance(label, str) or not _LABEL.fullmatch(label) or label.lower() == "halt":
             raise _Refused(f"route label {label!r} is not one word (and 'halt' ends the run)")
@@ -83,6 +85,12 @@ def _pre_route(edit: dict, state: dict) -> str | None:
             if target in upstream:
                 raise _Refused(f"route {label!r} leads back to {target!r}; use 'loop' to send "
                                "work back")
+            # Correction 10: refuse two labels leading to the same step.
+            if target in seen_targets:
+                raise _Refused(
+                    f"route labels {seen_targets[target]!r} and {label!r} both lead to "
+                    f"{target!r}; a branch that cannot differ is not a branch")
+            seen_targets[target] = label
         else:
             spec = _spec(target)
             if spec.get("takes_over") is not None:
@@ -109,8 +117,8 @@ def _route_take_over(graph: Graph, state: Mapping[str, Any], anchor: Node,
         raise _Refused(f"{target_id!r} does not run before the route on every path "
                        f"({hint}); a way's "
                        "new step takes over a step every run passes before it")
-    if spec["kind"] == "agent" and not spec.get("tools") and len(target.writes) > 1:
-        raise _Refused(f"{target_id!r} writes {len(target.writes)} files, and a new agent step "
+    if spec["kind"] == "agent" and not spec.get("tools") and len(_handed(target.writes)) > 1:
+        raise _Refused(f"{target_id!r} writes {len(_handed(target.writes))} files, and a new agent step "
                        "without tools writes only its reply; take it over with a code step")
     succ = _route_next(graph, anchor.id)
     unscored = _unscored_take_over(graph, state, target,
@@ -159,6 +167,10 @@ def _expand_route(edit: dict, state: dict) -> list[dict]:
                   [{"op": "add_node", "node": gate, "position": {"after": anchor.id}}])
     build.add([{"op": "remove_edge", "source": gate_id, "target": succ, "condition": None}])
     new_facts: list[str] = []
+    # Each new way's extra files, with where they are wired: after which step, to what.
+    way_files: dict[str, tuple[list[str], str, str | None]] = {}
+    # The ways' new steps whose only outputs are files: named to the step that reads them.
+    writers: list[str] = []
     for label, target in routes.items():
         if isinstance(target, str):
             # Into the step's own collect step, when it has one (`_head`).
@@ -193,13 +205,28 @@ def _expand_route(edit: dict, state: dict) -> list[dict]:
                     "condition": label},
                    {"op": "add_edge", "source": nodes[-1]["id"], "target": succ,
                     "condition": None}])
+        if over is None:
+            writers += _file_writer(nodes)
         if over is not None:
             pass  # it writes the taken step's names, which the steps after the rejoin read
         elif spec.get("to") is not None:
             # Where its 'to' says, as an inserted step's (`_place_all`).
             _place_all(build, _new_facts(nodes), after=node_id, to=spec["to"], guarded=True)
+            way_files[label] = (_new_files(nodes), node_id, spec["to"])
         else:
             new_facts += _new_facts(nodes)
+            way_files[label] = (_new_files(nodes), succ, None)
+    # A step after the route must read a way's file on every run, and a way that does
+    # not write it leaves it missing there: refused here, naming the file and those ways.
+    for label, (files, _after, _to) in way_files.items():
+        for name in files:
+            without = [other for other in routes if name not in way_files.get(other, ((),))[0]]
+            if without:
+                raise _Refused(
+                    f"way {label!r} writes {name!r}, which the way(s) "
+                    f"{', '.join(repr(w) for w in without)} do not write: a step after the "
+                    "route cannot be told to read a file only some ways leave; have every "
+                    "way write it, or hand it on in the step's reply")
     for fact in new_facts:
         try:
             readers = _readers_from(build.graph, succ, build.state)
@@ -215,4 +242,10 @@ def _expand_route(edit: dict, state: dict) -> list[dict]:
                 "route to an existing step instead, or add the route before the "
                 "edit that closed the cycle") from exc
         build.add(_place(build.state, fact, readers=readers, guarded=True))
+    for files, after, to in way_files.values():
+        if files and to is None:
+            # The way leads to ``succ``: it is the step the file feeds.
+            placement._wire_files(build, files, after=after, inclusive=True, writer=writers)
+        elif files:
+            placement._wire_files(build, files, after=after, to=to, writer=writers)
     return build.steps

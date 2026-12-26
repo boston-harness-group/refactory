@@ -57,6 +57,8 @@ class Plate(nn.Mode):
                           writes=("summary.json",), produces=("rows",)))
         return graph
 
+    metrics = {{"rows": nn.Metric("the number of rows the run summarised", "maximize")}}
+
     def score(self, run):
         return float(run.facts["rows"])
 '''
@@ -194,6 +196,8 @@ class Words(nn.Mode):
                           writes=("report.json",), produces=("words",)))
         return graph
 
+    metrics = {{"words": nn.Metric("the number of words the run counted", "maximize")}}
+
     def score(self, run):
         return float(run.facts["words"])
 '''
@@ -250,6 +254,8 @@ class Items(nn.Mode):
                           produces=("total",)))
         graph.connect("data", "finish")
         return graph
+
+    metrics = {{"total": nn.Metric("the number of items the run counted", "maximize")}}
 
     def score(self, run):
         return float(run.facts.get("total") or 0)

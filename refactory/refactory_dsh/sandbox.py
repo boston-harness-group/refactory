@@ -2046,6 +2046,7 @@ def verify_sandboxed(
         "warnings = []\n"
         "modes = {}\n"
         "knob_use = {}\n"
+        "undeclared = {}\n"
         f"requires_data_node = {bool(requires_data_node)!r}\n"
         f"required_tasks = {required_tasks!r}\n"
         f"required_inputs = {tuple(requires_input)!r}\n"
@@ -2103,6 +2104,16 @@ def verify_sandboxed(
         "        pass\n"
         "    if not mode.is_scored() and not getattr(mode, 'unscored_reason', ''):\n"
         "        problems.append(f'{identifier} does not override score(), so it produces no signal')\n"
+        # A scored mode says what its score measures: its Tasks declare metrics (the mode
+        # itself, with no Task-bound data pass), or the outer loop refuses it. Read here,
+        # where the package is loaded; the structure check decides (`check_package`).
+        "    if mode.is_scored():\n"
+        "        from refactory_dsh import objective as _objective\n"
+        "        try:\n"
+        "            if _objective.of_mode(type(mode), mode.state_dict()) is None:\n"
+        "                undeclared[identifier] = f'{identifier} is scored and {_objective.UNDECLARED}'\n"
+        "        except Exception as exc:\n"
+        "            undeclared[identifier] = f'{identifier}: {exc}'\n"
         "    if not mode.parameters():\n"
         "        problems.append(f'{identifier} declares no knobs, so there is nothing to optimize')\n"
         "    for issue in validate_state(mode.state_dict(), invariants=mode.invariants(),"
@@ -2225,6 +2236,7 @@ def verify_sandboxed(
         "            else:\n"
         "                warnings.append(msg)\n"
         "print(json.dumps({'problems': problems, 'warnings': warnings, 'modes': modes,"
+        " 'undeclared': undeclared,"
         " 'knob_use': knob_use}))\n"
     )
     return _inspect(name, project, code, kwargs, (shared_project, env_site_packages))

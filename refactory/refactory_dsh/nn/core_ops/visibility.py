@@ -1,11 +1,11 @@
 from __future__ import annotations
 
 import re
-from typing import Any, Mapping, Sequence
+from typing import Any, Collection, Mapping, Sequence
 
 from refactory_dsh.nn.graph import Graph
 
-from ._common import FILES_HEADING, TASK, _Refused
+from ._common import FILES_HEADING, NOT_GIVEN, TASK, _Refused
 from .state import _available, _grader_side, _outputs, _task_inputs
 
 
@@ -131,23 +131,52 @@ def _not_on_every_path_hint(graph: Graph, name: str,
     return "; ".join(parts)
 
 
+def _sees_list(sees: Any) -> list[str]:
+    """A 'sees' as the list it is: one name alone is a list of it. Refused for any other
+    form."""
+    if isinstance(sees, str):
+        sees = [sees]
+    if not isinstance(sees, list) or not all(isinstance(s, str) for s in sees):
+        raise _Refused("'sees' is a list of \"task\", step ids, and fact or file names "
+                       "there before the new step")
+    return sees
+
+
+def sees_names(graph: Graph, state: Mapping[str, Any], sees: Any) -> set[str]:
+    """Every fact and file name a 'sees' names, in each form `_seen` takes: "task" (the
+    task's inputs), a step id (its outputs), a fact or file name; nothing for a form it
+    refuses."""
+    try:
+        names = _sees_list(sees)
+    except _Refused:
+        return set()
+    out: set[str] = set()
+    for name in names:
+        if name == TASK:
+            out |= {key[1] for key in _task_inputs(graph, state)}
+        elif name in graph.nodes:
+            out |= {key[1] for key in _outputs(graph.nodes[name])}
+        else:
+            out.add(name)
+    return out
+
+
 def _seen(graph: Graph, state: Mapping[str, Any], there: set[tuple[str, str]],
           default: set[tuple[str, str]], sees: Any) -> list[tuple[str, str]]:
     """What a new (or rewired) step will see: ``default``, or what ``sees`` names, kept
     to what is there before it on every path, facts before files, each sorted."""
-    if sees is None:
-        # A sealed step's session log (`workspace.is_session_log`) goes with its dispatch
-        # and nothing reads it, so a default never hands it on; 'sees' may still name it.
-        from refactory_dsh.workspace import is_session_log
+    from refactory_dsh.workspace import is_session_log
 
-        chosen = {key for key in set(default) & there
-                  if not (key[0] == "file" and is_session_log(key[1]))}
+    def platform(key: tuple[str, str]) -> bool:
+        # A sealed step's session log (`workspace.is_session_log`) is the platform's
+        # record of that step's own session: it goes with its dispatch and is handed to
+        # no other step, by a default or by 'sees' (`build._handed`, for what is written).
+        return key[0] == "file" and is_session_log(key[1])
+
+    if sees is None:
+        chosen = {key for key in set(default) & there if not platform(key)}
     else:
-        if isinstance(sees, str):
-            sees = [sees]
-        if not isinstance(sees, list) or not all(isinstance(s, str) for s in sees):
-            raise _Refused("'sees' is a list of \"task\", step ids, and fact or file names "
-                           "there before the new step")
+        sees = _sees_list(sees)
         chosen = set()
         for name in sees:
             if name == TASK:
@@ -156,7 +185,8 @@ def _seen(graph: Graph, state: Mapping[str, Any], there: set[tuple[str, str]],
                     raise _Refused(_no_task(graph, state, there))
                 chosen |= task
             elif name in graph.nodes:
-                made = _outputs(graph.nodes[name]) & there
+                made = {key for key in _outputs(graph.nodes[name]) & there
+                        if not platform(key)}
                 if not made:
                     all_outputs = _outputs(graph.nodes[name])
                     hint = _not_on_every_path_hint(graph, name,
@@ -167,6 +197,10 @@ def _seen(graph: Graph, state: Mapping[str, Any], there: set[tuple[str, str]],
                         "requires every path to carry the name, even when the "
                         "step tolerates its absence")
                 chosen |= made
+            elif platform(("file", str(name))):
+                raise _Refused(f"'sees' names {name!r}, the platform's record of one step's "
+                               "own session, which is handed to no other step; name the "
+                               "step, or a file or fact it makes")
             elif ("fact", name) in there or ("file", name) in there:
                 chosen |= {key for key in (("fact", name), ("file", name)) if key in there}
             else:
@@ -195,15 +229,47 @@ def _seen(graph: Graph, state: Mapping[str, Any], there: set[tuple[str, str]],
     return sorted(chosen, key=lambda key: (key[0] != "fact", key[1]))
 
 
-def _strip_unseen(text: str, keep: set[str]) -> str:
+#: What a refused unfilled slot says to do, for a new step's own text.
+UNFILLED_FIX = "add the source to 'sees', or remove the slot from the prompt"
+
+
+def _strip_unseen(text: str, keep: set[str], *, proposal: bool = False,
+                  step_id: str = "", inherited: bool = False,
+                  fix: str = UNFILLED_FIX, own: Collection[str] = (),
+                  system: str = "") -> str:
     """``text`` with each ``{{name}}`` slot not in ``keep`` taken out: a line that is only
     the slot goes (with a heading line right above it), an inline one is said to be not
-    given."""
+    given.
+
+    When ``proposal`` is True (a proposal's structural edit, not an original-mode build),
+    nothing is taken out that could be an instruction, and no slot is left for the step to
+    read as "(not given to this step)": the edit is refused instead. For the proposer's
+    own text that is any slot the step will not receive. For a prompt the step already
+    has (``inherited``: a copy, a rewire that takes an input away, a removal that takes
+    its maker away) the input's own section still goes (`_without_sections`), which is
+    the edit asked for; any other slot is refused, and so is a prompt left with no
+    instruction. ``own`` are slots of an inherited prompt that the proposal wrote itself
+    (an earlier edit of it set that prompt): refused like its own text's. ``system`` is the step's system prompt: a
+    prompt of sections alone is whole when the instruction is there. ``fix`` is what the
+    refusal says to do."""
     from refactory_dsh.nn.validate import template_names
 
     unseen = {name for name in template_names(text) if name not in keep}
     if not unseen:
         return text
+    if proposal:
+        result = _without_sections(text, unseen - set(own)) if inherited else text
+        left = {name for name in template_names(result) if name not in keep}
+        if left:
+            raise _Refused(_unfilled(left, step_id, fix))
+        if not _instructs(result) and not _instructs(system):
+            step_desc = f" of step {step_id!r}" if step_id else ""
+            slots = ", ".join(f"{{{{{n}}}}}" for n in sorted(unseen))
+            raise _Refused(
+                f"the prompt{step_desc} would be left with no instruction once {slots}, "
+                f"which the step will not receive, is taken out (only headings and slots "
+                f"stay, and its system prompt gives none); {fix}")
+        return result
     for name in sorted(unseen):
         text = re.sub(r"\{%-?\s*if\s+" + re.escape(name) + r"\s*-?%\}.*?\{%-?\s*endif\s*-?%\}",
                       "", text, flags=re.DOTALL)
@@ -220,9 +286,39 @@ def _strip_unseen(text: str, keep: set[str]) -> str:
         out.append(line)
     result = "\n".join(out)
     for name in sorted(unseen):
-        result = re.sub(r"\{\{\s*" + re.escape(name) + r"\s*\}\}", "(not given to this step)",
-                        result)
+        result = re.sub(r"\{\{\s*" + re.escape(name) + r"\s*\}\}", NOT_GIVEN, result)
     return result
+
+
+def _without_sections(text: str, names: set[str]) -> str:
+    """``text`` without the section of each of ``names``: a ``#`` heading line with the
+    slot alone on the line right under it (inside its own ``{% if name %}`` guard or
+    not), which is how an operator puts an input into a prompt (`_with_sections`). Only
+    that shape goes. A slot under any other line -- one ending in a colon, a sentence --
+    stays, because that line may be an instruction about the slot."""
+    for name in sorted(names):
+        slot = r"\{\{\s*" + re.escape(name) + r"\s*\}\}"
+        section = r"[ \t]*#{1,6}[ \t][^\n]*\n[ \t]*" + slot + r"[ \t]*"
+        text = re.sub(r"(?m)^[ \t]*\{%-?\s*if\s+" + re.escape(name) + r"\s*-?%\}" + section
+                      + r"\{%-?\s*endif\s*-?%\}[ \t]*$\n?", "", text)
+        text = re.sub(r"(?m)^" + section + r"$\n?", "", text)
+    return text
+
+
+def _instructs(text: str) -> bool:
+    """Whether ``text`` has a line that says something: not blank, not a ``#`` heading,
+    not a slot alone, not a template tag alone."""
+    return any(line.strip() and not re.fullmatch(
+        r"#{1,6}\s.*|\{\{\s*\w+\s*\}\}|(\{%.*?%\}\s*)+", line.strip())
+        for line in text.split("\n"))
+
+
+def _unfilled(names: set[str], step_id: str, fix: str = UNFILLED_FIX) -> str:
+    """The refusal for a proposal whose edit would leave ``names`` unfilled in a prompt."""
+    step_desc = f" of step {step_id!r}" if step_id else ""
+    slots = ", ".join(f"{{{{{n}}}}}" for n in sorted(names))
+    return (f"the prompt{step_desc} names {slots}, which the step will not receive "
+            f"(not in its reads or available facts); {fix}")
 
 
 def _heading(name: str) -> str:

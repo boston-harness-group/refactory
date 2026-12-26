@@ -71,6 +71,12 @@ export interface WorkflowNode {
    * Absent halts. The lowering resolves it from the graph (`Graph.on_exhausted`).
    */
   on_exhausted?: 'continue' | 'fail_item'
+  /**
+   * `GateNode`: the step each route way chose, by lower-cased verdict label. It takes the
+   * verdict's reason as a reloop's target takes its own. The lowering resolves it from
+   * the graph (`loops.reason_receivers`); absent when the gate has no such way.
+   */
+  reason_to?: Record<string, string>
   /** `FnNode` / `Study`: prose the driving agent follows when it runs the node. */
   content?: string
   /** `FnNode` / `Study`: the shell command the spine runs for the node. */

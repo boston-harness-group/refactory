@@ -169,8 +169,9 @@ STEP_INHERITS = ("; a new agent step inherits its predecessors' instruction knob
                  "('sees' or 'context' false overrides)")
 
 #: Where a new step's output goes (`_place`): one phrase for every operator that says it.
-REACHES = ("its output goes into the nearest prompt {where} that can take it -- an agent's own "
-           "prompt knob, or the one text knob an op fills facts into -- or where 'to' says (a "
+REACHES = ("its output goes into the nearest prompt {where} that can take it -- an agent's "
+           "prompt (its own prompt knob, or one made for a prompt that is no knob), or the "
+           "one text knob an op fills facts into -- or where 'to' says (a "
            "prompt knob, or a step: an agent whose prompt is no knob gets a section for it); "
            "with neither, refused unless a step reads it")
 
@@ -225,7 +226,7 @@ JUDGE_TOOLS = ("; with 'tools' (an agent judge, as insert's) it runs sealed inst
 SEALED_CODE = ("; 'sealed' true on a code step: its code runs in the Task's tool "
                "environment (its Python interpreter, its extra commands) sealed -- the files "
                "it sees read-only, no network, no grader files -- so it may import any "
-               "package the Task provides (openpyxl, pandas, numpy) and read item files; "
+               "package the Task provides and read item files; "
                "the import allowlist does not apply; the Task must declare a tool environment")
 
 
@@ -371,21 +372,22 @@ OPERATORS: dict[str, dict[str, Any]] = {
     },
     "split": {
         "reads_as": ('step',),
-        "fields": ("step", "into", "target", "context"),
+        "fields": ("step", "into", "target"),
         "line": "replace a step by two new steps run in turn ('into' two), or by one ('into' "
-                "one: replace); each piece knows what the original was asked to do (its "
-                "instruction knobs, unless 'sees' overrides or 'context' false); the last "
-                "takes over its outputs",
+                "one: replace); each piece is the original's work, so an agent piece runs "
+                "as it did (its settings and system prompt, sealed if it was) with the "
+                "task its 'text' gives it; the last takes over its outputs",
         "example": {"op": "split", "step": "<step>",
                     "into": [{"kind": "agent", "text": "<first part>"},
                              {"kind": "agent", "text": "<second part>"}]},
     },
     "merge": {
         "reads_as": ('step',),
-        "fields": ("steps", "kind", "text", "system", "id", "route", "tools", "sealed",
-                   "context"),
+        "fields": ("steps", "kind", "text", "system", "id", "route", "tools", "sealed"),
         "line": "two consecutive steps as one, with the first's inputs and the second's "
-                "outputs; 'system' as insert's" + STEP_INHERITS + MERGE_TOOLS + STEP_SEALED,
+                "outputs; a merged agent runs as the two did (their settings and system "
+                "prompt; where they differ the looser limit, and steps on different "
+                "backends are refused); 'system' as insert's" + MERGE_TOOLS + STEP_SEALED,
         "example": {"op": "merge", "steps": ["<step>", "<next step>"],
                     "text": "<what the merged step does>"},
     },
@@ -454,8 +456,13 @@ def _resolved_texts(edit: dict, state: dict) -> dict:
 
 def _outputs_read(state: Mapping[str, Any], node_id: str) -> dict[str, set[tuple[str, str]]]:
     """Which of ``node_id``'s outputs each other step takes in (`validate.consumed`: a
-    ``{{slot}}`` in a prompt or a bound or fills-facts knob, an input, a read)."""
+    ``{{slot}}`` in a prompt or a bound or fills-facts knob, an input, a read).
+
+    A code step takes in what its code takes in: a declared read or input counts only
+    when the code gets it from its input or opens it (`code_reads`), for files and facts
+    alike; a name in a comment or a message is not a read."""
     from refactory_dsh.nn.validate import consumed
+    from .insert import _code_text
 
     graph = _edits()._graph(state)
     node = graph.nodes.get(node_id)
@@ -465,50 +472,199 @@ def _outputs_read(state: Mapping[str, Any], node_id: str) -> dict[str, set[tuple
     values = {name: entry.get("value") for name, entry in (state.get("knobs") or {}).items()}
     out: dict[str, set[tuple[str, str]]] = {}
     for other in graph.nodes.values():
-        if other.id != node_id and (taken := consumed(other, values) & outputs):
+        if other.id == node_id:
+            continue
+        taken = consumed(other, values) & outputs
+        code = _code_text(other, state) if taken else None
+        if code is not None:
+            taken = {(kind, name) for kind, name in taken if _name_in_code(name, code, kind)}
+        if taken:
             out[other.id] = taken
     return out
 
 
-def unread_new_steps(before: Mapping[str, Any], after: Mapping[str, Any]) -> list[str]:
-    """The steps ``after`` adds to ``before`` whose outputs no step takes in. A step at the
-    end of the run or of a pass writing names of its own is read by nothing, since a Task
-    reads only the names it knows. A step writing names a step of ``before`` wrote is not
-    judged here: a fallback writes them instead of that step, and a take-over is refused
-    where it is built when nothing after it reads them or the Task scores none of them
-    (`_unscored_take_over`)."""
+def _name_in_code(name: str, code: str, kind: str = "file") -> bool:
+    """Whether ``code`` takes in the fact or file ``name`` (`code_reads.CodeReads.takes`);
+    code that does not parse takes in nothing."""
+    from .code_reads import code_reads
+
+    found = code_reads(code)
+    return found is not None and found.takes(kind, name)
+
+
+def _dynamic_note(state: Mapping[str, Any], node_id: str) -> str:
+    """For a refusal: the code steps that declare an output of ``node_id`` but take their
+    input by a computed name or hand it on whole, so what they read cannot be told."""
+    from refactory_dsh.nn.validate import consumed
+    from .code_reads import code_reads
+    from .insert import _code_text
+
+    graph = _edits()._graph(state)
+    node = graph.nodes.get(node_id)
+    if node is None:
+        return ""
+    outputs = {("fact", n) for n in node.produces} | {("file", n) for n in node.writes}
+    values = {name: entry.get("value") for name, entry in (state.get("knobs") or {}).items()}
+    found = []
+    for other in graph.nodes.values():
+        code = _code_text(other, state) if other.id != node_id else None
+        reads = code_reads(code) if code is not None else None
+        if reads is not None and any(kind in reads.dynamic
+                                     for kind, _name in consumed(other, values) & outputs):
+            found.append(other.id)
+    if not found:
+        return ""
+    return (f"; code step {', '.join(sorted(found))} declares it but takes its input by a "
+            "computed name, which is not counted as a read: name the input in the code")
+
+
+def _new_step_outputs(before: Mapping[str, Any], after: Mapping[str, Any],
+                      scored: Collection[str] = ()
+                      ) -> dict[str, tuple[set[tuple[str, str]], bool]]:
+    """Each agent or op step ``after`` adds to ``before``: the names it makes that no step
+    of ``before`` made, and whether any output of it reaches a result. One does when a
+    step takes in one of its new names; when it alone now makes a name a step of
+    ``before`` made (it took that step's place: a take-over, a merge, a split, judged
+    where it is built); or when a name it makes beside another step is taken in after it
+    before that name is made again (`_seen_after`), or its pass's Task may score it
+    (`_scored`); or when it makes a fact of ``scored`` -- the facts the mode's score reads
+    (`validate.score_facts`) -- that no step after it makes again, so the score reads its
+    version. A name another step also makes excuses nothing by being there."""
     old_graph = _edits()._graph(before)
     made = set().union(set(), *(_outputs(node) for node in old_graph.nodes.values()))
-    nodes = (after.get("graph") or {}).get("nodes") or {}
     graph = _edits()._graph(after)
-    return [node_id for node_id in sorted(set(nodes) - set(old_graph.nodes))
-            if nodes[node_id].get("kind") in ("agent", "op")
-            and (nodes[node_id].get("produces") or nodes[node_id].get("writes"))
-            and not _outputs(graph.nodes[node_id]) & made
-            and not _outputs_read(after, node_id)]
+    out: dict[str, tuple[set[tuple[str, str]], bool]] = {}
+    for node_id in sorted(set(graph.nodes) - set(old_graph.nodes)):
+        node = graph.nodes[node_id]
+        if node.kind not in ("agent", "op"):
+            continue
+        outputs = _outputs(node)
+        others = set().union(set(), *(_outputs(other) for other in graph.nodes.values()
+                                      if other.id != node_id))
+        new, shared = outputs - made, (outputs & made) & others
+        readers = _outputs_read(after, node_id)
+        read = set().union(set(), *readers.values())
+        reaches = bool(new & read) or bool((outputs & made) - others) \
+            or any(kind == "fact" and name in scored and not _made_after(graph, node_id, key)
+                   for key in outputs for kind, name in [key]) \
+            or any(_seen_after(graph, node_id, key, readers) for key in shared) \
+            or _scored(graph, node_id, {name for kind, name in shared if kind == "file"})
+        out[node_id] = (new, reaches)
+    return out
+
+
+def _seen_after(graph: Graph, node_id: str, key: tuple[str, str],
+                readers: Mapping[str, set[tuple[str, str]]]) -> bool:
+    """Whether a step after ``node_id`` takes in ``key`` as ``node_id`` made it: reached
+    from it before another step makes ``key`` again (that step itself may read it)."""
+    seen, queue = {node_id}, [node_id]
+    while queue:
+        current = graph.nodes[queue.pop()]
+        following = [e.target for e in graph.out_edges(current.id)]
+        if current.kind == "fork":
+            following += list(current.targets)
+        for target in following:
+            if target in seen or target not in graph.nodes:
+                continue
+            seen.add(target)
+            if key in readers.get(target, ()):
+                return True
+            if key not in _outputs(graph.nodes[target]):
+                queue.append(target)
+    return False
+
+
+def _made_after(graph: Graph, node_id: str, key: tuple[str, str]) -> bool:
+    """Whether a step that runs after ``node_id`` makes ``key`` again."""
+    return any(key in _outputs(graph.nodes[other])
+               for other in _downstream(graph, node_id) - {node_id} if other in graph.nodes)
+
+
+def unread_new_steps(before: Mapping[str, Any], after: Mapping[str, Any],
+                     scored: Collection[str] = ()) -> list[str]:
+    """The steps ``after`` adds to ``before`` that make names of their own while nothing
+    they make reaches a result (`_new_step_outputs`). A step at the end of the run or of
+    a pass writing names of its own is read by nothing, since a Task reads only the names
+    it knows."""
+    return [node_id for node_id, (new, reaches)
+            in _new_step_outputs(before, after, scored).items() if new and not reaches]
+
+
+def idle_new_steps(before: Mapping[str, Any], after: Mapping[str, Any],
+                   scored: Collection[str] = ()) -> dict[str, str]:
+    """The steps ``after`` adds to ``before`` that change no result though they make no
+    name of their own, each with why: a step that makes no output at all, and one that
+    only writes names another step makes too while no step after it takes them in before
+    they are made again and its pass's Task may score none of them
+    (`_new_step_outputs`). (The no-op step that ends a pass after a loop's gate,
+    `loops.LOOP_END_CALL`, is the system's own.)"""
+    from refactory_dsh.nn.loops import LOOP_END_CALL
+
+    graph = _edits()._graph(after)
+    out: dict[str, str] = {}
+    for node_id, (new, reaches) in _new_step_outputs(before, after, scored).items():
+        node = graph.nodes[node_id]
+        if new or reaches or node.call == LOOP_END_CALL:
+            continue
+        outputs = _outputs(node)
+        if not outputs:
+            out[node_id] = (f"new step {node_id!r} makes no output (no 'writes', no "
+                            "'produces'), so it changes no result; give it an output a "
+                            "later step reads")
+            continue
+        names = ", ".join(sorted(name for _kind, name in outputs))
+        out[node_id] = (f"new step {node_id!r} only writes {names}, which an earlier step "
+                        "already makes and no step after it reads, so it changes no result; "
+                        "put it before a step that reads them, or use 'insert' with "
+                        "'takes_over'")
+    return out
+
+
+def _scored(graph: Graph, node_id: str, files: set[str]) -> bool:
+    """Whether the Task of the per-item pass ``node_id`` runs in may score one of
+    ``files``: one it declares scored (`task.graded_files`), or any file the pass leaves
+    when it declares none. A step outside every pass writes nothing a Task scores."""
+    from refactory_dsh.task import graded_files
+
+    for data in graph.nodes.values():
+        if data.kind == "data" and data.task_ref and node_id in graph.data_body(data.id):
+            graded = graded_files({"graph": {"nodes": {data.id: {
+                "kind": "data", "task_ref": data.task_ref}}}})
+            if files and (graded is None or files & set(graded)):
+                return True
+    return False
 
 
 def unread_by_bundle(parent: Mapping[str, Any], states: Sequence[Mapping[str, Any]],
-                     edits: Sequence[Mapping[str, Any]]) -> str | None:
-    """Why a bundle's edits leave a step it adds with no reader: ``states[i]`` is the state
-    after ``edits[i]``, and only the last state counts, so a reader a later edit of the
-    bundle adds is one (`unread_new_steps`). When an edit of the bundle removed the last reader,
-    the refusal names that edit. Otherwise only a core operator's step is refused, naming
-    where its output could go: a node object an edit adds whole reads and writes what it
-    says, and the candidate's As built says when nothing reads it."""
+                     edits: Sequence[Mapping[str, Any]],
+                     scored: Collection[str] = ()) -> str | None:
+    """Why a bundle's edits leave a step it adds that changes no result: ``states[i]`` is
+    the state after ``edits[i]``, and only the last state counts, so a reader a later edit
+    of the bundle adds is one (`unread_new_steps`). When an edit of the bundle removed the
+    last reader, the refusal names that edit; otherwise it names where the step's output
+    could go. Every new agent or op step is held to one rule, whichever edit added it (a
+    core operator, or a node object written out whole: ``add_node``, ``insert_after``,
+    ``insert_before``, ``wrap``, ``parallel``, ``duplicate``): refused when nothing it
+    makes reaches a result (`_new_step_outputs`), also when it makes no output or only
+    rewrites names nothing after it reads (`idle_new_steps`). The wiring warning
+    (``W-unread-output``) is left for what an edit does to steps that were already
+    there."""
     if not states:
         return None
-    for node_id in unread_new_steps(parent, states[-1]):
-        made = next(i for i, state in enumerate(states)
-                    if node_id in ((state.get("graph") or {}).get("nodes") or {}))
-        edit = edits[made] if made < len(edits) else {}
+
+    def made_by(node_id: str) -> Mapping[str, Any]:
+        index = next(i for i, state in enumerate(states)
+                     if node_id in ((state.get("graph") or {}).get("nodes") or {}))
+        return edits[index] if index < len(edits) else {}
+
+    for node_id in unread_new_steps(parent, states[-1], scored):
+        edit = made_by(node_id)
         last = max((i for i, state in enumerate(states[:-1]) if _outputs_read(state, node_id)),
                    default=None)
-        if last is None and edit.get("op") not in CORE_OPS:
-            continue  # a node object's own reads and writes are the proposer's, as written
         if last is None:
             return (f"nothing reads the output of new step {node_id!r}, so it changes no "
-                    f"result ({_reader_hint(states[-1], node_id, edit, parent)})")
+                    f"result ({_reader_hint(states[-1], node_id, edit, parent)})"
+                    + _dynamic_note(states[-1], node_id))
         removed = last + 1
         edit = edits[removed]
         lost = sorted(set().union(*_outputs_read(states[last], node_id).values()))
@@ -519,6 +675,8 @@ def unread_by_bundle(parent: Mapping[str, Any], states: Sequence[Mapping[str, An
         return (f"edit {removed + 1} ({named}{how}) removes {what}, the only read of the "
                 f"output of new step {node_id!r} (by {readers}); patch the text so it keeps "
                 f"{what}, or keep the slot")
+    for why in idle_new_steps(parent, states[-1], scored).values():
+        return why
     return None
 
 
@@ -928,8 +1086,17 @@ def item_input_notes(parent: Mapping[str, Any], final: Mapping[str, Any]) -> lis
             notes.append(f"{node_id} (tools, in the per-item part) has the item's input "
                          f"file(s) {', '.join(has)} in its sealed workspace")
         if missing:
+            # The file itself is not among its reads; a file another step makes after
+            # reading it may be, and is named (whether it is a copy is that step's to say).
+            made = sorted(
+                f"{name}, which {other} writes after reading "
+                f"{', '.join(path for path in missing if path in new.nodes[other].reads)}"
+                for name in node.reads for other in sorted(new.nodes)
+                if other != node_id and name in new.nodes[other].writes
+                and set(missing) & set(new.nodes[other].reads))
             notes.append(f"{node_id} (tools, in the per-item part) does not see the item's "
-                         f"input file(s) {', '.join(missing)}")
+                         f"input file(s) {', '.join(missing)}"
+                         + (f" itself; it reads {'; '.join(made)}" if made else ""))
     return notes
 
 

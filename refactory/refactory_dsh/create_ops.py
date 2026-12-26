@@ -16,7 +16,7 @@ import shutil
 import sys
 import warnings
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any, Mapping, Sequence
 
 from refactory_dsh import package_contract, registry
 from refactory_dsh.run import BuildLoopStop
@@ -305,6 +305,10 @@ You are writing a package for the refactory mode library. The API is:
             graph.connect("check", "done", condition="proceed")
             return graph
 
+        # What score() measures, declared: the outer loop refuses a scored mode without
+        # it. A mode bound to a Task leaves this out; its Task declares the metrics.
+        metrics = {"best": nn.Metric("the best value the run found", "maximize")}
+
         def score(self, run):              # read run.facts here, never a knob
             return float(run.facts["best"])
 
@@ -498,7 +502,8 @@ def _api_fact() -> str:
     return (
         f"The authoring API is in `{API_FILE}` in the run directory; read it in full before "
         "you plan, design or write code against it. It covers: a package's "
-        "`PACKAGE = nn.Package(...)` and a mode's `declare()`, `build()`, `score()`, "
+        "`PACKAGE = nn.Package(...)` and a mode's `declare()`, `build()`, `score()` with "
+        "the `metrics` that say what it measures, "
         "`invariants()` (which protect required deliverables score() does not measure), "
         "`ports()` and `insertable()`; operations as plain functions of the run context, "
         "and what the context offers; missing input as an error, never a reason to invent one; parsing an "
@@ -1019,10 +1024,12 @@ Rules:
   {% if revision_of == '' %}When the requested harness is Task-bound, its start node is the data node
   and it needs `parallelism_knob: "data_parallelism"` with a frozen int knob
   (default 8, lo 1, hi 64). Default 1 when items share a mutable target.
-  For a Task-bound harness, `score()` MUST be the mean of `item_scores`:
+  A Task declares `metrics` and an `objective` naming the primary one, and its
+  `verify` returns `metrics` (and `components`) with exactly the declared names. For a
+  Task-bound harness `score()` is the mean of the primary, each item's `score`:
   `scores = [e["score"] for e in run.facts.get("item_scores", [])]` then
-  `sum(scores) / len(scores) if scores else 0.0`. Do not write a custom
-  `score()` unless the brief explicitly asks for one.{% endif %}
+  `sum(scores) / len(scores) if scores else 0.0`. The outer loop refuses any other
+  `score()` for it.{% endif %}
 {% endif %}- A `fork` declares `targets` naming its branch entries. A `join` declares `sources`
   naming the branch exits it waits for. These fields connect the parallel branches;
   do not replace them with extra ordinary edges from the fork or to the join.
@@ -2685,11 +2692,12 @@ def missing_parallelism_knob_advice(root: Path) -> list[str]:
 def nonstandard_task_score_advice(root: Path) -> list[str]:
     """Advisory when a Task-bound mode's score() doesn't read item_scores.
 
-    The standard score() for a Task-bound harness is the mean of
-    ``run.facts["item_scores"]`` scores.  A custom score() that doesn't read
-    ``item_scores`` is likely a bug (e.g. ``float(item_scores)`` on the list
-    instead of extracting per-entry scores).  This is advisory, not blocking:
-    some briefs genuinely ask for a custom scoring function.
+    The score() of a Task-bound harness is the mean of ``run.facts["item_scores"]``
+    scores: each item's score is its Task's primary metric, and the outer loop refuses a
+    score() that returns anything else (`Loop._refuse_other_score`).  One that doesn't
+    read ``item_scores`` is likely that bug (e.g. ``float(item_scores)`` on the list
+    instead of extracting per-entry scores).  Advisory here: reading the source cannot
+    tell what the method returns.
     """
     import ast
 
@@ -2731,10 +2739,10 @@ def nonstandard_task_score_advice(root: Path) -> list[str]:
                 line = int(getattr(node, "lineno", 0))
                 advice.append(
                     f"{path.name}:{line} defines score() for a Task-bound mode but "
-                    "does not read `item_scores`; the standard score is "
-                    "`sum(e[\"score\"] for e in run.facts.get(\"item_scores\", [])) / "
-                    "len(scores) if scores else 0.0` — use it unless the brief asks "
-                    "for a custom scoring function"
+                    "does not read `item_scores`; its score is the mean of its Task's "
+                    "primary metric, `sum(e[\"score\"] for e in "
+                    "run.facts.get(\"item_scores\", [])) / len(scores) if scores else "
+                    "0.0`, and the outer loop refuses any other"
                 )
     return advice
 
@@ -2950,6 +2958,23 @@ def readme_command_problems(root: Path, name: str, modes: dict[str, list[str]] |
     return problems
 
 
+def undeclared_metrics_problems(undeclared: Mapping[str, str] | None, *,
+                                required: bool) -> list[str]:
+    """What is wrong with what a package's scored modes declare to measure, for the
+    structure check: a mode whose Tasks (or the mode itself, with no Task-bound data pass)
+    declare no ``metrics``, or a declaration that cannot be used, each said with what to
+    add (``undeclared``: what the sandboxed load found, `sandbox.verify_sandboxed`). The
+    outer loop refuses such a mode, so a new package is refused here; a revision of one
+    written before the rule is warned, as for ``INPUTS`` (`run_inputs.problems`)."""
+    found = [str(said) for _mode, said in sorted((undeclared or {}).items())]
+    if required:
+        return found
+    from refactory_dsh import target_guard
+    for said in found:
+        target_guard.warn(f"metrics (non-blocking for a revision): {said}")
+    return []
+
+
 def check_package(
     name: str,
     *,
@@ -3074,6 +3099,8 @@ def check_package(
     from refactory_dsh import run_inputs
     problems.extend(run_inputs.problems(root, modes=modes, requires_input=requires_input,
                                         required=is_new))
+    problems.extend(undeclared_metrics_problems(checked.payload.get("undeclared"),
+                                                required=is_new))
     if contract_draft is not None and checked.ok:
         cards, card_errors = package_contract.cards(root, name, env_site=env_site)
         problems.extend(package_contract.problems(contract_draft, name, cards, card_errors,
@@ -4077,7 +4104,7 @@ def repair(ctx: Any, findings: list[str], *, kind: str = "check",
         return _repair_full(ctx, findings, kind=kind, early_stop=early_stop)
     except BuildLoopStop as exc:
         notice = input_guard.stop_notice(ctx.workdir)
-        if not notice:
+        if not notice or notice[1:].rstrip(". ") in str(exc):  # said already
             raise
         raise BuildLoopStop(f"{notice}{exc}") from exc
 
@@ -4265,7 +4292,7 @@ def smoke_failure(ctx: Any, exc: Exception, *, guard: Path | None = None,
                 f"{input_guard.stop_notice(ctx.workdir)}"
                 f"your input {path_str} was written again after the build went back for a "
                 f"fix ({'; '.join(exc.changes[:3])}), so the fix did not stop it (or "
-                "something else wrote there); restore it from your own copy and rerun"
+                f"something else wrote there); {input_guard.what_to_do(exc.changes)}"
             ) from exc
         # Named by the window that caught it (`package_check.WINDOWS`): the smoke's, the
         # empty-input run's or the adversarial cases'; ``who`` when the caller knows better

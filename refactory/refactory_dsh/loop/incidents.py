@@ -76,7 +76,8 @@ class _IncidentsMixin:
         the mode's own ``score()`` -- run again here on the trial's facts -- counts it in
         neither numerator nor denominator, on every mode and runtime. Each step is
         journaled (``harness_incident``) and shown. Each rerun item counts as a rollout
-        (none past ``max_rollouts``), and its tokens and cost are the trial's. A trial that
+        (none past ``max_rollouts`` during the search; the final scoring is outside that cap),
+        and its tokens and cost are the trial's. A trial that
         did not finish is left as it is: its score is no measurement either way. A mode
         with no ``item_scores`` fact keeps its incidents, as its score cannot leave them
         out: the run warns once (``harness_incident_kept``). With no item left to score
@@ -109,7 +110,9 @@ class _IncidentsMixin:
         fact_entries = list(facts.get(SCORES_FACT) or [])
         budget_hit = False
         reran = 0
-        max_rollouts = getattr(self.config, "max_rollouts", None)
+        # The cap is the search's: the final scoring's reruns are not refused by it.
+        max_rollouts = (None if getattr(self, "_final_scoring", False)
+                        else getattr(self.config, "max_rollouts", None))
         while ids and rerun and reran < INCIDENT_RERUNS:
             # This evaluation's own items count first: the caller adds them to
             # ``rollouts`` only after it returns (``pending``).

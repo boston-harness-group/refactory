@@ -342,15 +342,37 @@ def _candidate_rank_key(candidate: Candidate,
                         records: Sequence[Mapping[str, Any]] | None = None,
                         *,
                         val_score: float | None = None) -> tuple:
-    """Full ranking key: val score (when given), train score, speed, cost, population
-    order.  Sorts ascending -- negate scores so higher is better.
+    """Full ranking key: feasible first (`feasible`), then val score (when given), train
+    score, speed, cost, population order.  Sorts ascending -- negate scores so higher is
+    better.
 
     Used by every ranking and selection site except ``single`` (SkillOpt's strict
     "beats the incumbent" acceptance rule, unchanged) and ``paired`` (statistical test).
     """
     val = -val_score if val_score is not None else 0.0
     train = -_train_key(candidate)
-    return (val, train, *_tiebreak_key(candidate, order, records))
+    return (not feasible(candidate), val, train, *_tiebreak_key(candidate, order, records))
+
+
+#: Why a run names no winner, and adopting is refused, when every candidate broke a limit
+#: of the run's objective.
+NO_FEASIBLE = "no candidate met the limits"
+
+
+def pick(board: Sequence[Candidate]) -> Candidate | None:
+    """The winner a ranked board names: its first candidate that broke no limit of the
+    run's objective (without limits, its first). ``None`` when it holds none. The one
+    picker: the report, the held-out audit and a finished run's control read it, and
+    adopt names the same candidate from the journal."""
+    return next((c for c in board if feasible(c)), None)
+
+
+def feasible(candidate: Candidate) -> bool:
+    """Whether a candidate broke no limit of the run's objective (``Candidate.infeasible``,
+    docs/objectives.md). The one answer every selection site reads: the leading element
+    of `_candidate_rank_key`, the validation gate (``ValidationGate.eligible``), the
+    report's pick and adopt. Without limits every candidate is feasible."""
+    return not getattr(candidate, "infeasible", None)
 
 
 def _tiebreak_reason(winner: Candidate, loser: Candidate,
@@ -533,6 +555,11 @@ class LoopConfig:
     #: method as keyword arguments.  Set from ``--strategy-option`` on the
     #: CLI or directly from Python.
     strategy_options: dict[str, Any] = dataclasses.field(default_factory=dict)
+    #: Options of the ``optimizer``, passed to its constructor: the ones it lists in
+    #: its ``accepted_options`` (``agentic``: ``session_s``, ``max_tries``,
+    #: ``try_items``, its budgets). Set in a profile's settings or directly from
+    #: Python; one the optimizer does not read is refused. Empty (the default) keeps the optimizer's own defaults.
+    optimizer_options: dict[str, Any] = dataclasses.field(default_factory=dict)
     #: A parent policy (``archive``, ``evolutionary``, ``islands``, ``hill_climb``,
     #: ``map_elites``, ``pareto``, or one a package contributes) that picks the
     #: candidate each step edits, while ``optimizer`` writes the edits
@@ -655,6 +682,10 @@ class LoopConfig:
     #: on, each with a different seed. 1 (the default) is today's single pass;
     #: more gives a mean and 95% confidence interval in the report.
     test_passes: int = 1
+    #: Whether the run scores test at its end (``FinalEvaluation``'s test phases). Off,
+    #: the run ends after its search with no test rollout: an experiment that tests only
+    #: its final winner scores it once, later, with ``refactory rescore --part test``.
+    final_test: bool = True
     #: Self-ranked drafts per proposal call. When K > 1, the model writes K
     #: genuinely different candidate proposals, critiques each against the
     #: evidence, ranks them, and returns the best as the normal proposal output.
@@ -667,6 +698,16 @@ class LoopConfig:
     #: ``parent_picker`` is: built-in names plus a package-provided ranker
     #: (``Package.rankers``).
     proposal_ranker: str = "self"
+    #: The run's own limits for the objective its Task declares (docs/objectives.md):
+    #: ``{"limits": {metric: bound}}``, each a declared metric or the built-in ``time``
+    #: (seconds per item) or ``cost`` (dollars per item), bounding the run's mean per
+    #: item. A candidate that breaks one is infeasible: never applied, accepted, adopted
+    #: or picked. They replace the Task's default limits (``{"limits": {}}`` runs with
+    #: none); the primary metric is the Task's and cannot be set here. Empty (the
+    #: default): the Task's own. Recorded resolved in ``config.json``; a resumed run
+    #: keeps what it recorded.
+    objective: dict[str, Any] = dataclasses.field(default_factory=dict)
+
     def __post_init__(self) -> None:
         if not isinstance(self.proposal_drafts, int) or not 1 <= self.proposal_drafts <= 5:
             raise ValueError("proposal_drafts must be an integer from 1 to 5")

@@ -629,6 +629,7 @@ _UNCAPPED = {
                 "        g.add(nn.Node('finish', 'op', call=OPS + ':finish',"
                 " writes=('result.json',), produces=('done',)))\n"
                 "        g.connect('solve', 'finish')\n        return g\n"
+                "    metrics = {'done': nn.Metric('always 1', 'maximize')}\n"
                 "    def score(self, run):\n        return 1.0\n"),
     "README.md": "# uncapped_pkg\n",
 }

@@ -131,7 +131,7 @@ Make a Task from your data, have create build a harness for it, score it, then l
 
 The data is 20 support messages, each labelled with a team: `billing`, `technical`, `account` or `other`.
 
-**1. Make a Task** (seconds). A Task is a set of items plus a scorer.
+**1. Make a Task** (seconds). A Task is a set of items plus a scorer. The Task also declares what its score measures (its objective), and the outer loop optimizes exactly that and nothing else. The built-in scorers declare it for you; with your own scorer, add a `metrics` line ([Objectives](refactory/docs/objectives.md)).
 
 ```bash
 mkdir -p ~/tickets && cd ~/tickets
@@ -175,7 +175,7 @@ uv run --project ~/refactory refactory run tickets_tuned/route --headless
 
 Two outcomes we measured:
 
-- **Nothing to improve.** The harness already scored 1, so the search ended `Best score 1.0 (started at 1.0) after 1 evaluations. … The best is the mode as it was, so there is nothing to adopt.` `adopt` still copied it (`Adopted as tickets_tuned: score 1.0 vs 1.0`).
+- **Nothing to improve.** The harness already scored 1, so the search ended `Best val score 1.0 (started at 1.0) after 1 evaluations. … The best is the mode as it was, so there is nothing to adopt.` `adopt` still copied it (`Adopted as tickets_tuned: val score 1.0 vs 1.0`).
 - **Overfit caught.** The harness started at 0.75 on validation. One change reached 1.0 but scored 0.75 on the four test items, so the search ended with `the winner overfit (…)` and exit 1, and `adopt` refused it.
 
 With four validation items, one item is 25 points, so a search this small can just as well keep the starting harness. Larger sets and longer searches are where it pays off. More: [Optimization tutorial](refactory/docs/tutorials/02-optimize-it.md) · [Outer-loop reference](refactory/docs/outer-loop.md)
@@ -205,6 +205,6 @@ Measured with DeepSeek v4-pro as both the task model and the optimizer. Each lin
 
 ## Learn more
 
-[Getting started](refactory/docs/getting-started.md) · [Concepts](refactory/docs/concepts.md) · [Tutorials](refactory/docs/tutorials/index.md) · [Contracts](refactory/docs/contracts.md) · [Chains (preview)](refactory/docs/chains.md) · [Known gaps](refactory/docs/known-gaps.md) · [Stability promise](refactory/docs/stability.md) · [Architecture](refactory/docs/architecture.md) · [Python API](refactory/docs/api/index.md) · [Contributing](refactory/docs/contributing.md) · [Changelog](CHANGELOG.md)
+[Getting started](refactory/docs/getting-started.md) · [Concepts](refactory/docs/concepts.md) · [Tutorials](refactory/docs/tutorials/index.md) · [Contracts](refactory/docs/contracts.md) · [Objectives](refactory/docs/objectives.md) · [Chains (preview)](refactory/docs/chains.md) · [Known gaps](refactory/docs/known-gaps.md) · [Stability promise](refactory/docs/stability.md) · [Architecture](refactory/docs/architecture.md) · [Python API](refactory/docs/api/index.md) · [Contributing](refactory/docs/contributing.md) · [Changelog](CHANGELOG.md)
 
 **Acknowledgements:** the SkillOpt and GEPA strategies port their authors' methods, and the math discovery tasks derive from SkyDiscover (Apache-2.0).

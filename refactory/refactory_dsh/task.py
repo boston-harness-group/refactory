@@ -99,18 +99,38 @@ class ToolEnvironment:
 
 @dataclass(frozen=True)
 class VerifyResult:
-    """What one pass was worth."""
+    """What one pass was worth.
+
+    A Task that declares ``metrics`` reports each one's value here, and each declared
+    component's, under exactly the declared names (`refactory_dsh.objective`); the item's
+    ``score`` is then its primary metric's value, so ``score`` may be left unset. A Task
+    with one metric may give ``score`` alone. ``constraints_broken`` names the declared
+    constraints the pass broke: the item fails and scores 0."""
 
     passed: bool
-    score: float
+    score: float | None = None
     details: str = ""
     prediction: str = ""
+    metrics: Mapping[str, float] = field(default_factory=dict)
+    components: Mapping[str, float] = field(default_factory=dict)
+    constraints_broken: tuple[str, ...] = ()
 
 
 class Task:
     """The three hooks a dataset binding implements."""
 
     name = ""
+    #: What ``verify`` measures for every item: ``{name: Metric(description, direction,
+    #: components)}`` (`refactory_dsh.objective`, docs/objectives.md). ``verify`` reports
+    #: each value, and each component's, under exactly these names. The outer loop
+    #: refuses a mode whose Tasks declare none.
+    metrics: Mapping[str, Any] = MappingProxyType({})
+    #: What a pass must hold to, ``{name: one line}``: an item ``verify`` reports as
+    #: breaking one (``VerifyResult.constraints_broken``) fails and scores 0.
+    constraints: Mapping[str, str] = MappingProxyType({})
+    #: What is optimized: ``Objective(primary, limits)``. None: the one ``maximize``
+    #: metric declared, with no limits.
+    objective: Any = None
     #: Item fields only the grader may see: the answer, and anything that states it.
     #: ``verify`` gets the whole item (its instance), but the per-item file the
     #: graph's nodes read (``current_item.json``) never carries these, on either
@@ -281,7 +301,7 @@ def load_task(ref: str, project: Path | None = None) -> Task:
                 "scorer beside it) is that package's code, which runs only behind the shield "
                 "(refactory_dsh.shielded_package): a data node's item commands load it "
                 "there, and this process may not")
-        return load_card(card_path)
+        return _checked_declaration(load_card(card_path), ref)
     if ":" in ref:
         module_name, _, attribute = ref.partition(":")
         # A Task of a package a model wrote is that package's code: it is imported only
@@ -297,11 +317,23 @@ def load_task(ref: str, project: Path | None = None) -> Task:
             raise TaskError(f"{module_name!r} has no attribute {attribute!r} (Task {ref!r})")
         if not isinstance(cls, type) or not issubclass(cls, Task):
             raise TaskError(f"{ref!r} is not a Task subclass")
-        return cls()
+        return _checked_declaration(cls(), ref)
     if ref not in TASKS:
         known = ", ".join(sorted(TASKS)) or "none"
         raise TaskError(f"no Task named {ref!r} is registered; registered: {known}")
-    return TASKS[ref]()
+    return _checked_declaration(TASKS[ref](), ref)
+
+
+def _checked_declaration(task: Task, ref: str) -> Task:
+    """``task``, once what it declares to measure (``metrics``, ``constraints``,
+    ``objective``) is usable (`objective.declaration`); refused by name otherwise."""
+    from refactory_dsh.objective import ObjectiveError, declaration
+
+    try:
+        declaration(task)
+    except ObjectiveError as exc:
+        raise TaskError(f"Task {ref!r}: {exc}") from exc
+    return task
 
 
 def _guard() -> None:

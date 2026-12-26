@@ -194,7 +194,7 @@ def render(record: dict[str, Any], *, verbose: bool = False) -> str | None:
             f"bound {record.get('bound') or 'no'}"
         )
     if step == "report" and "seed_val" in record:
-        # ``checkpoint``: the val checkpoints compared, then the train scores.
+        # Under the validation gate: the val scores compared, then the train scores.
         return (
             f"done · best val {_score(record.get('best_score'))} "
             f"(seed val {_score(record.get('seed_val'))}) · train "

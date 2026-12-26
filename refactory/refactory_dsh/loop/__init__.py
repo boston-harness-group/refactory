@@ -61,6 +61,8 @@ from refactory_dsh.optim import (
     Rejection,
     RandomOptimizer,
 )
+from refactory_dsh.optim import check_options as check_optimizer_options
+from refactory_dsh.optim.agentic import DRAFTS_REFUSAL as AGENTIC_DRAFTS_REFUSAL
 from refactory_dsh.optim import create as create_optimizer
 from refactory_dsh.optim.base import (
     MAX_EDITS_PER_PROPOSAL, NEW_STEP_TOOLS_OFF, RunStopped, available_before, edit_level, proposal_refusal,
@@ -309,6 +311,7 @@ def _main(argv: list[str] | None = None, *, _client_factory: Any = None,
                 "bound": report["bound"],
                 "evaluations": report["evaluations"],
                 "seed_score": report["seed_score"],
+                **({"seed_val": report["seed_val"]} if "seed_val" in report else {}),
                 "best_score": report["best_score"],
                 "raw_best_score": report["raw_best_score"],
                 "scoring": report["scoring"],
@@ -523,12 +526,29 @@ class Loop(_ResumeMixin, _PartsMixin, _ForwardMixin, _EvaluateMixin, _IncidentsM
         self.graders = tuple(self.mode.grader_nodes())
         self.parameters = self.mode.parameters()
 
+        if optimizer is None and self.config.optimizer_options:
+            # An option the chosen optimizer does not read is refused, never dropped.
+            try:
+                check_optimizer_options(self.config.optimizer, self.config.optimizer_options,
+                                        self.project)
+            except ValueError as exc:
+                raise LoopError(str(exc)) from exc
+        if optimizer is None and self.config.optimizer == "agentic" \
+                and self.config.proposal_drafts > 1:
+            raise LoopError(AGENTIC_DRAFTS_REFUSAL)
         if optimizer is not None:
             self.optimizer: Optimizer = optimizer
         elif self.config.optimizer == "autoresearch":
             self.optimizer = create_optimizer(
                 self.config.optimizer, client=model, k=self.config.attempts
             )
+        elif self.config.optimizer == "agentic":
+            try:
+                self.optimizer = create_optimizer(
+                    self.config.optimizer, client=model, k=self.config.attempts,
+                    **self.config.optimizer_options)
+            except ValueError as exc:
+                raise LoopError(str(exc)) from exc
         else:
             self.optimizer = create_optimizer(
                 self.config.optimizer, self.project, seed=self.config.seed,
@@ -604,6 +624,11 @@ class Loop(_ResumeMixin, _PartsMixin, _ForwardMixin, _EvaluateMixin, _IncidentsM
         # A new or changed code node is dry-run on its parent's recorded item inputs
         # (`optim.checks.code_dry_run`), found in the parent's run directory.
         self.optimizer.recorded_inputs = self._recorded_inputs
+        # What a proposer that tries its change before proposing it works with
+        # (`optim.agentic`): this run's checks, train evaluation and records.
+        from refactory_dsh.loop.workbench import Workbench
+
+        self.optimizer.workbench = Workbench(self)
 
         # How a candidate is run, and therefore how it is scored. Built here from
         # this loop's own settings rather than switched on inside `_evaluate`, so a
@@ -724,6 +749,9 @@ class Loop(_ResumeMixin, _PartsMixin, _ForwardMixin, _EvaluateMixin, _IncidentsM
         #: replayed), so no graph is smoked twice, and how many smoke runs each had.
         self._smoke_verdicts: dict[str, dict[str, Any]] = {}
         self._smoke_runs: dict[str, int] = {}
+        #: The post-trial audit's verdict on each structural candidate it audited
+        #: (``trial_audit`` events, live and replayed), so no candidate is audited twice.
+        self._trial_audit_verdicts: dict[str, dict[str, Any]] = {}
         #: The wiring review of each candidate whose edit added wiring warnings
         #: (``wiring_review`` events, live and replayed; `_wiring_check`), by the id of
         #: the candidate reviewed and of the one it became, so none is asked twice.
@@ -760,6 +788,10 @@ class Loop(_ResumeMixin, _PartsMixin, _ForwardMixin, _EvaluateMixin, _IncidentsM
         #: (``None`` until one did or did not): only then is one item worth 1/N of the
         #: score, which the proposal request may then say.
         self._score_is_item_mean: bool | None = None
+        #: What the run optimizes (`objective.Declaration`): its Tasks' metrics and
+        #: objective, with the run's own limits. Resolved by ``init``; None only for a
+        #: resumed run that was started before modes declared metrics.
+        self.declared: Any = None
         #: A pure OuterLoop subclass whose hooks this Loop drives.  When set,
         #: ``strategy()``, ``strategy_state_dict()``, and
         #: ``load_strategy_state()`` delegate to this object.
@@ -936,6 +968,21 @@ class Loop(_ResumeMixin, _PartsMixin, _ForwardMixin, _EvaluateMixin, _IncidentsM
             if op not in permitted:
                 permitted.append(op)
         return permitted
+
+    def _catalogue(self) -> list[dict[str, Any]]:
+        """The operators a request, a slim repair call and a session's reference list:
+        the edit preset's, within an explicit ``allowed_ops``; in a structure step, only
+        those its check accepts a change by (`structure_check.refused_ops`), so what a
+        proposer is shown is what is taken."""
+        listed = [op for op in nn_edits.catalogue(self.config.edit_preset)
+                  if not self.config.allowed_ops or op["op"] in self.config.allowed_ops]
+        phase = getattr(self, "structure_step", None)
+        if phase:
+            from refactory_dsh.optim.structure_check import refused_ops
+
+            out = refused_ops(str(phase), bool(getattr(self, "reshape", False)))
+            listed = [op for op in listed if op["op"] not in out]
+        return listed
 
     def set_custom_strategy(self, strategy: OuterLoop) -> None:
         """Attach a custom strategy (pure OuterLoop subclass) to this Loop.

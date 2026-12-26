@@ -100,7 +100,9 @@ class ScriptedOptimizer(Optimizer):
 def test_the_random_optimizer_proposes_valid_candidates():
     mode = _mode()
     parents = [seed_candidate(mode)]
-    optimizer = optim.RandomOptimizer(seed=1)
+    # Seed 2: seed 1's draws are the mode's `critic` and `observe` blocks (steps nothing
+    # reads, refused) and edits the validator refuses, so it yields no candidate.
+    optimizer = optim.RandomOptimizer(seed=2)
     candidates, rejections = optimizer.propose_valid(
         _context(mode), 4, parents=parents, invariants=mode.invariants()
     )
@@ -259,7 +261,9 @@ def test_an_operator_frozen_knob_is_refused_for_the_run():
 def test_a_structural_edit_marks_the_candidate():
     mode = _mode()
     parents = [seed_candidate(mode)]
-    block = {node.id: node for node in mode.insertable()}["observe"].to_state()
+    # `restart_on_stall`: a block later steps read (`observe` is read by nothing, so
+    # adding it is refused).
+    block = {node.id: node for node in mode.insertable()}["restart_on_stall"].to_state()
     optimizer = ScriptedOptimizer(
         [{"op": "insert_after", "target": "eval", "node": block}], k=1
     )

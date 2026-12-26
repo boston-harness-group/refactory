@@ -1,4 +1,3 @@
-
 from __future__ import annotations
 
 import dataclasses
@@ -28,7 +27,6 @@ from refactory_dsh import task as task_module
 from refactory_dsh.evaluators import create as create_evaluator
 from refactory_dsh import registry
 from refactory_dsh.nn import Knob, PackageError
-from refactory_dsh.nn import edits as nn_edits
 from refactory_dsh.nn import validate_state
 from refactory_dsh.nn import pipeline_view
 from refactory_dsh.optim import (
@@ -54,9 +52,10 @@ from refactory_dsh.outerloop import (
 from refactory_dsh.paths import project_for_nodes, project_root
 from refactory_dsh.workers import StepRoutes
 
-from refactory_dsh.loop.config import NOT_APPLIED, _new_steps, _train_key, _values_before, item_time_spread
+from refactory_dsh.loop.config import (
+    NOT_APPLIED, _new_steps, _train_key, _values_before, opaque_item_key,
+)
 from refactory_dsh.loop.evaluate import _new_wiring_warnings, _wiring_warnings
-
 
 
 class _ContextMixin:
@@ -98,8 +97,7 @@ class _ContextMixin:
                 self.root.parent, limit=self.config.prior_runs, exclude=self.root
             ),
             traces=[self.gradient] if self.gradient else [],
-            catalogue=[op for op in nn_edits.catalogue(self.config.edit_preset)
-                       if not self.config.allowed_ops or op["op"] in self.config.allowed_ops],
+            catalogue=self._catalogue(),
             insertable=[node.to_state() for node in self.mode.insertable()],
             frozen=list(self.config.frozen),
             protected=list(self.protected),
@@ -134,6 +132,7 @@ class _ContextMixin:
             ledger=self._ledger() if self.config.run_ledger else [],
             memory=dict(self._memory) if self.config.lessons else {},
             added_steps=self._added_steps() if self.config.step_review else [],
+            structural_memory=self._structural_memory(),
             structure_guidance=bool(self.config.structure_guidance),
             # What the mode's author says is worth doing, and the edits to try first
             # (``Mode.guidance``/``preferred_edits``): the request has their sections.
@@ -158,7 +157,8 @@ class _ContextMixin:
             new_node_tools=self._tools_offered(),
             step_routes=(self.optimizer.step_routes.offered()
                          if getattr(self.optimizer, "step_routes", None) is not None else {}),
-            time_facts=self._time_facts(board),
+            objective=self._objective_said(),
+            objective_limits=self._objective_limited(),
             summary=self._summary_data(board),
             flip_items=self._flip_items() if self.config.analysts else [],
             proposal_targets=self._proposal_targets() if self.config.analysts else [],
@@ -178,21 +178,17 @@ class _ContextMixin:
         current = [c for c in held if c.id == gate.current_id]
         return (current + [c for c in reversed(held) if c.id != gate.current_id])[:n]
 
-    def _time_facts(self, board: list[Candidate]) -> dict[str, Any]:
-        """Time in numbers for the request (`optim.base.time_lines`): for the candidate
-        being edited, how long its
-        train items took each, from each item's own record (`items.item_duration`): median,
-        90th percentile and longest, over the items the harness did not time out (those
-        are said once, in "Item results"). Never its wall time over its items: that is set by
-        its slowest item."""
-        facts: dict[str, Any] = {}
-        _owner, records = self._train_records_owner(board)
-        if not records:
-            return facts
-        from refactory_dsh.optim.base import harness_timeout
+    def _objective_said(self) -> list[str]:
+        """The run's objective in the lines every optimizer request states under "What
+        the score measures" (`objective.said`); none for a run resumed from before modes
+        declared metrics."""
+        from refactory_dsh import objective
 
-        facts.update(item_time_spread([r for r in records if not harness_timeout(r)]))
-        return facts
+        return objective.said(self.declared) if self.declared is not None else []
+
+    def _objective_limited(self) -> bool:
+        """Whether the run's objective has limits."""
+        return self.declared is not None and bool(self.declared.objective.limits)
 
     def _request_order(self, board: list[Candidate]) -> list[Candidate]:
         """The request's "Recent results" rows in an order no val score decides.
@@ -363,6 +359,11 @@ class _ContextMixin:
                 self._records_by_epoch, self._train_item_records),
             "item_stability": request_summary.build_item_stability(
                 self._train_item_records),
+            "points_lost": request_summary.build_points_lost(
+                edited_records,
+                self.declared.to_dict() if self.declared is not None else None,
+                (by_id[edited_id].measurements or {}).get("metric_means")
+                if edited_id in by_id else None),
             "by_group": request_summary.build_by_group(edited_records, best_records),
             "by_step": request_summary.build_by_step(edited_records, findings),
             "change_history": request_summary.build_change_history(history_with_parents),
@@ -959,14 +960,12 @@ class _ContextMixin:
                                          if not note else {})}, note)
 
     def _objective(self) -> str:
-        """What the score measures and the compute policy
-        (`optim.base.objective_with_policy`), from this run's settings, as every
-        optimizer request says it."""
-        from refactory_dsh.optim.base import objective_with_policy
+        """What the score measures (`optim.base.objective_text`), from the objective
+        this run's Tasks declare, as every optimizer request says it."""
+        from refactory_dsh.optim.base import objective_text
 
-        return objective_with_policy(0.0,
-                                     item_mean=bool(self._score_is_item_mean),
-                                     gated=self.selection_mode() or False)
+        return objective_text(self._objective_said(), gated=self.selection_mode() or False,
+                              limits=self._objective_limited())
 
     def _tried_in_round(self, round_: int) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
         """Every change the optimizer proposed in epoch ``round_``'s proposal round, for
@@ -1212,6 +1211,39 @@ class _ContextMixin:
                                     child_records=child_records, graph=candidate.state)})
         return entries
 
+    def _structural_memory(self, *, every: bool = False) -> list[dict[str, Any]]:
+        """The structural changes this run tried (`structure_memory.structural_entries`
+        of its own population, rejections, train records, val results and smoke
+        records), then those of the earlier runs ``memory_from`` names, loaded when the
+        strategy was configured (``StructureStep.configure``). This run only otherwise:
+        never another run's history. Val items are shown under this run's opaque keys
+        (`opaque_item_key`), never by id; so is every item of an earlier run's entry that
+        is not a train item of this run. ``every`` is `structural_entries`' own (the
+        changes that are not structural too, read again from the earlier runs' journals):
+        what a session is told of earlier sessions (`Workbench.session_memory`)."""
+        from refactory_dsh.optim import structure_memory
+
+        structure_step = self.name == "structure_step"
+        applied = [c.id for c in self.population
+                   if self._gate_decision(c.id) in ("current", "kept")]
+        entries = structure_memory.structural_entries(
+            self.population, self.rejections, self._train_item_records, self._part_results,
+            self._smoke_verdicts, applied=applied, every=every,
+            kept=(structure_memory.KEPT_BY_STRUCTURE_STEP if structure_step
+                  else structure_memory.IN_POPULATION))
+        if every and getattr(self, "_memory_from", None):
+            from refactory_dsh.history import structural_history_from_paths
+            entries += structural_history_from_paths(self._memory_from, every=True)
+        elif not every:
+            entries += getattr(self, "_memory_entries", ())
+        if not any(entry.get("per_item_effect") for entry in entries):
+            return entries  # no item to key: the run's secret is not made for nothing
+        secret = self.item_key_secret
+        # An earlier run's items are judged by this run's split, not the one it had.
+        train = set(self._train_ids()) if any(entry.get("run") for entry in entries) else None
+        return structure_memory.key_val_items(
+            entries, lambda item: opaque_item_key(item, secret), train)
+
     def _edited_candidate(self, board: list[Candidate]) -> Candidate | None:
         """The candidate this step edits: the strategy's, else the one ``optimizer_step``
         selected, else the leader; ``None`` when none is known."""
@@ -1232,8 +1264,7 @@ class _ContextMixin:
         if parent is None:
             return []
         run = Run(_loop=self)
-        catalogue = [op for op in nn_edits.catalogue(self.config.edit_preset)
-                     if not self.config.allowed_ops or op["op"] in self.config.allowed_ops]
+        catalogue = self._catalogue()
         knobs = [{"name": name, **spec} for name, spec in described["knobs"].items()]
         failures: list[dict[str, str]] = []
         facts = graph_facts(described.get("node_states", []), described["edges"], knobs,

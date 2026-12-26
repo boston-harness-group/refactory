@@ -1,14 +1,17 @@
 """Computed summary for the proposer's request: aggregate tables from the run's own
 records, inserted after the score/policy header.
 
-Five tables, each stating its source:
+Six tables, each stating its source:
 
 1. **Noise**: rescore spreads -- every candidate scored more than once on the same items.
 2. **Item stability**: per-item pass rates across all scorings in this run.
-3. **By group**: pass rates per metadata group, when the task declares one.
-4. **By step**: for the candidate being edited, where items first went wrong and where
+3. **Where points are lost**: for the candidate being edited, what its Task's grader
+   reported per train item under the names the Task declares: each component's shortfall,
+   each constraint broken, each limit's mean against its bound.
+4. **By group**: pass rates per metadata group, when the task declares one.
+5. **By step**: for the candidate being edited, where items first went wrong and where
    steps gave no answer.
-5. **History by kind of change**: every evaluated candidate's edits classified, with the
+6. **History by kind of change**: every evaluated candidate's edits classified, with the
    score change against its parent and the gate outcome.
 
 Domain-free: nothing here is specific to any benchmark or task.
@@ -81,20 +84,52 @@ def _item_stability_lines(stability: Mapping[str, Any] | None) -> list[str]:
 # ── 3. by group ───────────────────────────────────────────────────────────────
 
 
-def _by_group_lines(by_group: Mapping[str, Any] | None) -> list[str]:
-    if by_group is None or not by_group.get("groups"):
+def _by_group_lines(by_group: Mapping[str, Any] | list | None) -> list[str]:
+    if by_group is None:
         return []
-    field = by_group["field"]
-    groups = by_group["groups"]
-    lines = [f"Source: pass rate per `{field}` group for the candidate being edited "
-             "and the best candidate.",
-             _table(["group", "items", "edited", "best"],
-                    [[g["group"], g.get("items", ""), fmt_score(g.get("edited")),
-                      fmt_score(g.get("best"))] for g in groups])]
+    tables = by_group if isinstance(by_group, list) else [by_group]
+    lines: list[str] = []
+    for table in tables:
+        if not isinstance(table, Mapping) or not table.get("groups"):
+            continue
+        field = table["field"]
+        groups = table["groups"]
+        lines.append(f"Source: pass rate per `{field}` group for the candidate being edited "
+                     "and the best candidate.")
+        lines.append(_table(["group", "items", "edited", "best"],
+                            [[g["group"], g.get("items", ""), fmt_score(g.get("edited")),
+                              fmt_score(g.get("best"))] for g in groups]))
     return lines
 
 
-# ── 4. by step ────────────────────────────────────────────────────────────────
+# ── where points are lost ─────────────────────────────────────────────────────
+
+
+def _points_lost_lines(lost: Mapping[str, Any] | None) -> list[str]:
+    if not lost:
+        return []
+    lines = [f"Source: what the grader reported for the {lost['items']} graded train item(s) "
+             f"of the candidate being edited ({lost['failing']} failing)."]
+    if lost.get("components"):
+        lines.append(_table(
+            ["component", "failing items short of 1", "short alone", "short with others",
+             "mean over all items"],
+            [[f"`{c['component']}`", c["short"], c.get("alone", ""), c.get("with_others", ""),
+              fmt_score(c["mean"])]
+             for c in lost["components"]]))
+    if lost.get("constraints"):
+        lines.append(_table(["constraint", "items that broke it"],
+                            [[f"`{c['constraint']}`", c["items"]] for c in lost["constraints"]]))
+    if lost.get("limits"):
+        lines.append(_table(
+            ["limit", "bound", "this candidate's mean per item", "within"],
+            [[f"`{l['limit']}`", fmt_score(l["bound"]), fmt_score(l["value"]),
+              "n/a" if l.get("within") is None else "yes" if l["within"] else "no"]
+             for l in lost["limits"]]))
+    return lines if len(lines) > 1 else []
+
+
+# ── by step ───────────────────────────────────────────────────────────────────
 
 
 def _by_step_lines(by_step: Mapping[str, Any] | None) -> list[str]:
@@ -148,6 +183,7 @@ def section_lines(summary: Mapping[str, Any] | None) -> list[str]:
     subsections = [
         ("### Noise (rescore spread)", _noise_lines(summary.get("noise"))),
         ("### Stability across items", _item_stability_lines(summary.get("item_stability"))),
+        ("### Where points are lost", _points_lost_lines(summary.get("points_lost"))),
         ("### By group", _by_group_lines(summary.get("by_group"))),
         ("### By step", _by_step_lines(summary.get("by_step"))),
         ("### History by kind of change",
@@ -215,43 +251,122 @@ def build_item_stability(train_item_records: Mapping[str, Sequence[Mapping]],
             "sometimes_pass": sometimes, "scorings": n_scorings}
 
 
+def build_points_lost(item_records: Sequence[Mapping[str, Any]],
+                      declared: Mapping[str, Any] | None,
+                      means: Mapping[str, Any] | None = None) -> dict[str, Any] | None:
+    """Where the edited candidate's train items lose points, counted from what its Task's
+    grader reported for each (`items.make_item_record`), under the names the Task
+    declares (``declared``: `objective.Declaration.to_dict`). Facts only:
+
+    - per declared component, how many failing items fell short of 1.0 on it, and its
+      mean over every graded item;
+    - per declared constraint, how many items broke it;
+    - per limit of the objective, the candidate's mean per item (``means``: the
+      evaluation's ``metric_means``) against its bound.
+
+    Items with no verdict report nothing and are not counted. ``None`` without a
+    declaration or a graded item."""
+    if not declared:
+        return None
+    graded = [r for r in item_records if isinstance(r.get("metrics"), Mapping)]
+    if not graded:
+        return None
+    failing = [r for r in graded if not r.get("passed")]
+    metrics = declared.get("metrics") or {}
+    names = sorted({name for metric in metrics.values()
+                    for name in (metric.get("components") or {})})
+    # For overlap: which components each failing item is short on.
+    item_short: dict[str, set[str]] = {}
+    for r in failing:
+        item_id = str(r.get("id", ""))
+        shorts: set[str] = set()
+        for name in names:
+            if float((r.get("components") or {}).get(name, 1.0)) < 1.0:
+                shorts.add(name)
+        if shorts:
+            item_short[item_id] = shorts
+    components = []
+    for name in names:
+        values = [float(r["components"][name]) for r in graded
+                  if name in (r.get("components") or {})]
+        short_count = sum(1 for r in failing
+                         if float((r.get("components") or {}).get(name, 1.0)) < 1.0)
+        alone = sum(1 for shorts in item_short.values() if shorts == {name})
+        with_others = sum(1 for shorts in item_short.values()
+                         if name in shorts and len(shorts) > 1)
+        components.append({
+            "component": name,
+            "short": short_count,
+            "alone": alone,
+            "with_others": with_others,
+            "mean": sum(values) / len(values) if values else None})
+    constraints = [{"constraint": name,
+                    "items": sum(1 for r in graded
+                                 if name in (r.get("constraints_broken") or ()))}
+                   for name in declared.get("constraints") or {}]
+    limits = []
+    for name, bound in ((declared.get("objective") or {}).get("limits") or {}).items():
+        value = (means or {}).get(name)
+        minimize = name not in metrics or metrics[name].get("direction") == "minimize"
+        limits.append({"limit": name, "bound": bound, "value": value,
+                       "within": None if value is None else
+                       (value <= bound if minimize else value >= bound)})
+    return {"items": len(graded), "failing": len(failing), "components": components,
+            "constraints": constraints, "limits": limits}
+
+
 def build_by_group(item_records: Sequence[Mapping[str, Any]],
                    best_records: Sequence[Mapping[str, Any]] | None,
-                   ) -> dict[str, Any] | None:
-    """Pass rate per metadata group for the edited and best candidate."""
-    field = _find_group_field(item_records)
-    if field is None:
+                   ) -> list[dict[str, Any]] | None:
+    """Pass rate per metadata group for the edited and best candidate.
+
+    Iterates all categorical item_meta fields with ≥2 distinct values, producing one
+    group table per field.  Returns a list of table dicts, or None for none."""
+    fields = _find_group_fields(item_records)
+    if not fields:
         return None
-    edited_groups = _group_rates(item_records, field)
-    best_groups = _group_rates(best_records or [], field) if best_records else {}
-    groups = []
-    for name in sorted(edited_groups):
-        eg = edited_groups[name]
-        bg = best_groups.get(name, {})
-        groups.append({"group": name, "items": eg["total"],
-                       "edited": eg["rate"], "best": bg.get("rate")})
-    return {"field": field, "groups": groups} if groups else None
+    tables: list[dict[str, Any]] = []
+    for field in fields:
+        edited_groups = _group_rates(item_records, field)
+        best_groups = _group_rates(best_records or [], field) if best_records else {}
+        groups = []
+        for name in sorted(edited_groups):
+            eg = edited_groups[name]
+            bg = best_groups.get(name, {})
+            groups.append({"group": name, "items": eg["total"],
+                           "edited": eg["rate"], "best": bg.get("rate")})
+        if groups:
+            tables.append({"field": field, "groups": groups})
+    if not tables:
+        return None
+    return tables
 
 
-def _find_group_field(records: Sequence[Mapping[str, Any]]) -> str | None:
-    """Find a categorical metadata field from item records."""
+def _find_group_fields(records: Sequence[Mapping[str, Any]]) -> list[str]:
+    """Find all categorical metadata fields with ≥2 distinct values."""
     counts: dict[str, int] = {}
     for r in records:
         meta = r.get("item_meta") if isinstance(r.get("item_meta"), Mapping) else {}
         for key, value in meta.items():
             if isinstance(value, str) and value:
                 counts[key] = counts.get(key, 0) + 1
-    if not counts:
-        return None
-    best = max(counts, key=lambda k: counts[k])
-    if counts[best] < 2:
-        return None
-    n_distinct = len({(r.get("item_meta") or {}).get(best) for r in records
-                      if isinstance(r.get("item_meta"), Mapping)
-                      and (r.get("item_meta") or {}).get(best)})
-    if n_distinct < 2 or n_distinct > len(records):
-        return None
-    return best
+    result: list[str] = []
+    for field_name in sorted(counts):
+        if counts[field_name] < 2:
+            continue
+        n_distinct = len({(r.get("item_meta") or {}).get(field_name) for r in records
+                          if isinstance(r.get("item_meta"), Mapping)
+                          and (r.get("item_meta") or {}).get(field_name)})
+        if n_distinct < 2 or n_distinct > len(records):
+            continue
+        result.append(field_name)
+    return result
+
+
+def _find_group_field(records: Sequence[Mapping[str, Any]]) -> str | None:
+    """Find a categorical metadata field (legacy single-field)."""
+    fields = _find_group_fields(records)
+    return fields[0] if fields else None
 
 
 def _group_rates(records: Sequence[Mapping[str, Any]], field: str

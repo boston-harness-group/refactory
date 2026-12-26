@@ -189,7 +189,10 @@ def test_the_settings_reach_the_run(tmp_path):
     config = json.loads((tmp_path / "graph" / "loop" / "config.json").read_text())
     assert config["batch_size"] == 1
     assert config["epochs"] == 3
-    assert result.facts["evaluations"] == 3
+    # With this seed the three epochs score two candidates: a round whose draw is refused
+    # scores nothing, and one draw adds `restart_on_stall` after `exit`, the run's last
+    # step, where it rewrites files nothing reads any more.
+    assert result.facts["evaluations"] == 2
 
 
 def test_a_target_that_cannot_be_resolved_is_reported(tmp_path):

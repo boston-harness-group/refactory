@@ -30,8 +30,8 @@ Key flags:
 
 | flag | what it sets |
 |---|---|
-| `--optimizer <name>` | how candidates are proposed: `random`, `autoresearch`, `hill_climb`, `evolutionary`, `archive`, `islands`, `map_elites`, or one a package contributes |
-| `--strategy <name>` | which outer loop drives the search: `default`, `best_of_n`, `reflective`, `tree_search`, `staged_curriculum`, `adaptive_meta`, `autoscientists`, `research_then_optimize`, or one a package contributes |
+| `--optimizer <name>` | how candidates are proposed: `random`, `autoresearch`, `agentic`, `hill_climb`, `evolutionary`, `archive`, `islands`, `map_elites`, or one a package contributes |
+| `--strategy <name>` | which outer loop drives the search: `default`, `best_of_n`, `reflective`, `tree_search`, `staged_curriculum`, `adaptive_meta`, `autoscientists`, `research_then_optimize`, `structure_step`, or one a package contributes |
 | `--profile <name>` | a saved, immutable set of settings (see [optimization profiles](optimization-profiles.md)) |
 | `--resume` | continue from the journal in the run directory |
 
@@ -176,8 +176,8 @@ run.
 
 The built-in strategies are `default`, `best_of_n`, `reflective`,
 `reflective_sampler`, `tree_search`, `staged_curriculum`, `adaptive_meta`,
-`autoscientists` and `research_then_optimize`. Packages may contribute more: SkillOpt
-and GEPA each register their own strategy.
+`autoscientists`, `research_then_optimize` and `structure_step`. Packages may
+contribute more: SkillOpt and GEPA each register their own strategy.
 
 A new optimization method (a strategy, a parent picker, or a proposer) is a package
 that composes the core building blocks. See [Adding an optimization
@@ -285,7 +285,8 @@ val score. `selection` says how it selects:
   reruns, a val result already held for the child (a resumed run), another candidate
   still waiting for a gate decision (a resumed run), a parts manifest with no val, or a
   model client other than `DshModelClient` (whose calls leave no worker receipt to tell
-  the two runs' spend apart). The report's headline compares the seed's val checkpoint (`seed_val`,
+  the two runs' spend apart). Under every selection the report's headline, and the last line
+  `refactory optimize` prints, compare the seed's val score (`seed_val`,
   `n/a` when it has none) with the winner's (`best_score`), and the seed's train score
   (`seed_score`) with the winner's (`best_train_score`), said to be on different samples
   when `train_minibatch` scored them on different epochs' items.
@@ -457,9 +458,11 @@ rollouts, tokens, wall-clock). The SkillOpt strategy keeps its own gate.
   candidate on test with `seed`; a best or final that is the seed reuses the seed's
   test score (one rollout, its delta exactly 0), as a final that is the best reuses the
   best's. Before this, a seed that won was rolled out twice and its delta was rollout
-  noise. A run that ends on a spent evaluation, rollout, time or
-  token budget, or a person's stop, scores neither the last proposals nor the test part,
-  as SkillOpt; the report keeps the real stop reason (a spent budget wins over an early
+  noise. A run whose search spends its evaluation or rollout budget (`max_evaluations`,
+  `max_rollouts`) still runs the final evaluation, outside those caps: they bound the
+  search, not its scoring. The proposals the budget left unscored stay unscored. A run
+  that ends on a spent time or token budget with no validation reserve scores neither the
+  last proposals nor the test part, as SkillOpt; the report keeps the real stop reason (a spent budget wins over an early
   stop in the same epoch) and says why it skipped. The report's `strategy_report`
   holds `final_selection`, `baseline_test`, `best_test`, `final_test` and the two deltas
   (`test_eval` says `done`, `skipped` or `incomplete`, and `test_eval_reason` why). The
@@ -481,6 +484,10 @@ rollouts, tokens, wall-clock). The SkillOpt strategy keeps its own gate.
   - **Train vs holdout:** that audit uses the same fixed threshold and the same seed
     rule; it has no seed holdout score to subtract, so an optimized winner's whole gap
     counts.
+- **Test at the end (`final_test`).** On by default: a run scores test once, at its
+  end (the seed and the winner). A driver that chains several runs into one experiment
+  sets it off for its inner runs, so test is not touched until the experiment's final
+  winner is scored, once, with `refactory rescore --part test`.
 - **Early stop.** `early_stop_patience: N` (0, off, by default) stops the run after N
   epochs in a row whose gating did not raise the best val score.
   `early_stop_at_full_val` on stops it once the best val score reaches 1.0. The first
@@ -578,7 +585,8 @@ recovered, or NOT SCORED), `report.json` `harness_incidents` (each evaluation's 
 those recovered and those not scored) and a line in `report.md`, and the request's "Item
 results" ("N item(s) (...) had a harness incident and are not scored"; listed once, read
 as no failure, as a harness timeout below). The seed cache does not replay an evaluation
-with one. Each rerun item is a rollout (none past `max_rollouts`), and its tokens and cost
+with one. Each rerun item is a rollout (none past `max_rollouts` during the search; the
+final val and test scoring is outside that cap), and its tokens and cost
 are its trial's. A mode with no `item_scores` fact keeps its incidents in its score, and
 the run warns once (`harness_incident_kept`); the request says each such item once as a
 harness incident the mode keeps, never as a harness timeout. A rerun never takes the run
@@ -841,8 +849,9 @@ items are shown, picked or analysed does not change.
   shared request (`ProposalContext.render`), so every outer loop that asks the model
   proposer gets it: the default loop (alone, in a portfolio or under a parent picker),
   `best_of_n`, `reflective`, `reflective_sampler`, `adaptive_meta`, `tree_search`,
-  `staged_curriculum`, `research_then_optimize` and `autoscientists`. The SkillOpt
-  package strategy writes its own text-only requests and is unchanged.
+  `staged_curriculum`, `research_then_optimize`, `autoscientists` and
+  `structure_step`. The SkillOpt package strategy writes its own text-only requests
+  and is unchanged.
 - **Answer rules.** Built from the run's edit catalogue and the node schema, with
   placeholders only. When the run permits a structural op, the rules show a structural
   example (an op that puts a new node after an existing step, its `node` built from the
@@ -863,13 +872,16 @@ items are shown, picked or analysed does not change.
   the node schema; the mode's blocks, when it declares any, may be used verbatim, and a
   mode with none says so ("New nodes").
   The template carries no task or domain vocabulary (`test_proposal_presentation`).
-- **What the score measures.** Said from the run's settings (`objective_text`), under
-  the request's first line and in every analyst, merge and memory call. The score is the
-  task's own score and nothing else; the loop adds no cost term, so inference cost,
-  latency and the number of steps or model calls are not part of the score unless the
-  task's own score measures them. When the score is the items' mean, the "Evidence from
-  the traces" table leaves out its `cost` row (seconds and inner model calls per
-  candidate), which gradient.json, the journal and the report keep. Under the validation
+- **What the score measures.** Written from the objective the run's Tasks declare
+  (`objective.said`, [Objectives](objectives.md)), under the request's first line and
+  in every analyst, merge, memory, step-review and integrity-judge call: the primary
+  metric and that the run's score is its mean over the items, each component of it,
+  each constraint (an item that breaks one scores 0), each limit with its bound, the
+  metrics that are reported and not optimized, and that winners are picked by the score
+  within the limits and nothing else counts. Nothing the Tasks did not declare is
+  stated: no inference cost, latency or step count, and the "Evidence from the traces"
+  table leaves out its `cost` row (seconds and inner model calls per candidate), which
+  gradient.json, the journal and the report keep. Under the validation
   gate it says how the gate decides (the analyst, merge and memory calls carry no gate
   note of their own): on the task's validation score, keeping a candidate only when it
   beats the current one; a train score only breaks a tie between candidates that beat the
@@ -883,9 +895,13 @@ items are shown, picked or analysed does not change.
   val-derived reaches the proposer, the analysts, the memory pass or the step review:
   the request's first line gives the current candidate's train score (not the best
   checkpoint's), and "Recent results" lists the current candidate and the newest
-  checkpoints, never the val ranking. The proposal request (not the analyst, merge or
-  memory calls) adds the run's **compute policy**: cost is not a reason for or against a
-  change (and, when the score is the items' mean, per-item cost is reported separately).
+  checkpoints, never the val ranking.
+- **Where points are lost.** In the computed summary, counted on the train items of the
+  candidate being edited from what its Task's grader reported: for each declared
+  component, how many failing items fell short of 1 and its mean over the graded items;
+  for each constraint, how many items broke it; for each limit, the candidate's mean per
+  item against its bound. The "Every item" table shows each item's component values.
+  Facts only.
   Nothing steers toward any kind of change. The validation gate's rule is said here once;
   the results' gate note points to it.
 
@@ -1251,6 +1267,308 @@ Then set `proposal_ranker: high_confidence` in the run config.
 row with `kind="ranked_drafts"`, and the journal `proposal` record names the ranker
 when K > 1.  Drafts are NOT shown to later rounds.
 
+### The agentic proposer (`optimizer: agentic`)
+
+`autoresearch` writes a change in one model call, without running anything. `agentic`
+is a second proposer beside it, chosen with `--optimizer agentic` (the default stays
+`autoresearch`): each proposal is one agent session in a fresh workspace, where the
+agent inspects the parent's results, changes the pipeline, tries the change on train
+items it names, and submits one change. Every strategy that asks the loop for a proposal
+can use it, `structure_step` included: the strategy's purpose for the round is the
+session's task.
+
+What the session returns is a proposal like any other. Validation, refusals, the wiring
+review, the integrity judge, the smoke check, the trial, the val gate and the journal
+are the loop's, unchanged.
+
+**The workspace** (`optim/agentic_workspace.py`) is a sealed `scratch` workspace on the
+run's optimizer route, the sandbox a step with tools that an edit adds runs in
+(`refactory_dsh.seal`): a fresh folder that is the agent's HOME, where each of its
+commands reads and writes that folder and the operating system's programs and nothing
+else: no run directory, no project, no home directory, no network. The session's tool is
+the shell (on the `claude_code` backend, Claude Code's own `Read` and `Bash`). Where the
+seal cannot run, or the optimizer's route cannot run a sealed session, the run is refused
+before it starts. The workspace holds:
+
+| in the workspace | what it is |
+|---|---|
+| `pipeline/` | the pipeline as it is now: `view.txt` (an outline), `mode.py` (its `build()` and `declare()`, rendered as adopt renders a winner) and `state.json`; written for reading |
+| `edits.json` | the edits applied to the parent so far |
+| `reference.md` | the edit language, in the one-call request's own lines for the same parent (`ProposalContext.workspace_reference`): what the score measures, how a change is selected and the rule against item text in an edit, the run's computed summary (noise, item stability), the wiring warnings, what the mode's author says, the operations, how steps compose (the format of a code step and of a code gate among them), every step in full with the step schema, and the validator's rules |
+| `items.json`, `parent/<item>/` | the train items, and the parent's result on each: the loop's own train record (score, the task's feedback, every step's exchange) and the files the item's steps read and wrote |
+| `facts.json` | what this run already tried: its candidates with their edits and train scores, and its refused proposals with why; empty lists at the start of a run |
+| `tries/<n>/` | each try: its summary, and per item the record and the files |
+| `step_runs/<n>/` | each run of one added step alone: its summary, and per item what went in, and what the step returned and wrote or its error |
+| `refused.json` | in a reopened session only: the refused change it starts from and the run's reasons |
+| `bin/` | `refactory-graph-op`, `refactory-try`, `refactory-run-step`, `refactory-reset`, `refactory-submit`, run from the workspace |
+| `submission.json` | written by the agent: `edits`, `rationale`, `prediction`, and for a structural change `addresses` and `flow_change` |
+
+**The commands run nothing in the workspace.** Each leaves a request for the run, which
+answers it in its own process:
+
+- `refactory-graph-op <package>/<mode> <operator> --args '<json>'` applies one edit (a
+  structural operator, or `set_knob`), checked as the run checks every proposal
+  (`Run.mechanics`: the permitted operations, the run's frozen knobs and protected
+  steps, the states already tried, a structure step's own check). A refused edit prints
+  its reasons and changes nothing. Setting a knob the session already set replaces its
+  earlier edit of that knob.
+- `refactory-try <item> [<item> ...]` runs the pipeline as it is now on the train items
+  named, through the loop's own evaluation (`Loop._measure`) on the run's evaluator
+  (`walker` or `dsh`), with the seed and feedback setting of the loop's train runs. Its
+  items count as rollouts within `max_rollouts`; it is not an evaluation and adds no
+  train record. Journaled as `try`. With no edit applied it runs the parent, and every
+  try of a session runs with one seed, so a try of the parent is the baseline a change is
+  compared with; it counts as a try. A try that could not finish before the session ends
+  (the parent's time on its slowest named item is the least it needs) does not start. A
+  try still running when the session ends is stopped through the run's stop event: no
+  further item starts, the items in flight finish, and the try answers that time ran
+  out, with the items that finished.
+- `refactory-run-step <step> [<item> ...]` runs one code step or code gate the session
+  added, alone, on up to 8 train items, in the sandbox and under the result rules of a
+  real run (`optim/step_run.py`). It shows and stores, per item, what went in, and what
+  the step returned and wrote or the error it raised. Nothing else of the pipeline
+  runs; it is no try, counts no rollout and refuses nothing. Agent steps are not run, and
+  the reply says so. A sealed step runs as in a run (`snippet.sealed_execute`: the
+  Task's interpreter and commands or the package's libraries, the same limits), in a
+  folder of its own per item, never the parent's: the files it declares to read are
+  laid there as they were at its place, text or not, and what it wrote is shown, a
+  file that is not text by its size and where it is in the workspace
+  (`step_runs/<n>/<item>/`). On a machine that cannot seal a step the reply says so. The inputs are the files and facts
+  as they were at the step's place in the parent's own train run: under this optimizer
+  that run keeps what every step read and wrote on each item (the walker's step
+  snapshots, `.refactory/step_snapshots` in the item's folder), and each name is taken
+  from the step before the place, from the item's folder when no later step writes the
+  file, or from the step after the place. Where the run does not say (a name another
+  added step makes, a file a later step rewrites with no copy from that place, an item
+  the run did not take that far), the item
+  is reported unknown with the reason and the step is not run on it; a later file is
+  never used instead. The same holds for what the session itself changed: what a step
+  makes is unknown when the session changed it (its node, a knob it reads, the steps
+  before it), when it came after a step the session removed and reads what that step
+  made, or when it is given what such a step makes. An agent with tools, an op and a
+  gate that calls the package's code may open any file whatever they declare, so they
+  count as given everything made before them; a code step is given only what it
+  declares. One consequence: a step added inside an existing loop whose steps are of
+  those kinds is reported unknown, because its own output comes back around. A place on a
+  gate's way is run only for an item the parent's run sent that way; for another item
+  the reply says the item did not go that way, and when the gate is itself new or
+  changed, or the run does not say, the item is unknown. In a loop the reply names
+  the visit shown (the last). A step run does not start once the session's time is
+  over, and stops at the wall: items left are reported as not run.
+  The parent's run keeps those records only under this optimizer on the walker. A
+  start from `--seed-results` whose cached train run kept none measures the train
+  part for real (journaled `seed_cache_miss`, one line on stderr; val and test are
+  still reused). A parent that arrives without them otherwise is not measured again:
+  a run on the spine (`evaluator: dsh`), a parent measured before a resume by a
+  version that kept none, or one whose results were carried in. For such a parent the
+  README and the instructions do not offer the command, and the command answers
+  once that the parent's run kept no step records; a parent that has them for some
+  items reports the others as "kept no record", which is not "did not get to this
+  place".
+- `refactory-reset` returns to the parent.
+- `refactory-submit` checks `submission.json` with the same checks, so a refused
+  submission is fixed inside the session.
+
+**One session per proposal round, and a refused change goes back.** When the session
+ends, the submission as it stands goes to the loop, which checks it as any proposal. A
+session that ends with edits applied and no submission that can be read first gets one
+short last turn (at most 300 s of working time) to submit or to withdraw; no try runs in
+it, it has a wall of its own (that working time), and nothing is ever submitted for
+it. A reopened session that leaves the refused edits as they were has withdrawn and
+gets no last turn. The loop does not ask for another proposal in
+that round. A change it refuses for a reason a repair may fix (`repair.repairable`: its
+mechanics, the smoke check, the trial audit; not the integrity judge) goes back to the
+proposer: a reopened session in a fresh workspace with the refused edits applied and
+the exact reasons, half a session's working time and tries, within the limits every
+proposer's repair has (2 per proposal, 3 per epoch). A reopened session that answers
+the refused change unchanged has repaired nothing: the change is not handed to the loop
+again. `proposal_drafts` above 1 is
+refused with this optimizer.
+
+**Train items only.** The workspace holds no val or test item, no result of one (but
+what the run made of an earlier session's change, below), and
+nothing of the task or the grader beyond the feedback a train record already carries. A
+try on any other id is refused without running. The seal keeps the rest of the run (its
+journal, every candidate's run folder, the val and test results) out of the agent's reach.
+
+**What earlier sessions tried** (`session_memory`, on unless the optimizer option is
+set to `false`, which also leaves the prompt and the workspace as they are without
+it). A session after the first finds `earlier.md` in its workspace: per earlier session,
+from the run's records, every try it ran (the ones it dropped too) with each train
+item's result beside the parent's on that item (pass or fail, the score and the Task's
+components; for a session kept before its tries held them, from the try's item records
+and the parent's train records in the journal; what the records do not hold is said as
+not recorded), the change it submitted, and what the run made of
+it (refused and why, or the candidate, its trial, its val score and its effect per item
+against its parent, val items under the run's opaque keys, as the one-call request
+shows structural changes). A candidate or parent scored on val more than once is shown
+by the mean over every full scoring, with how many there were (a side scored once says
+so; a scoring a budget stopped or that failed is not counted), and each item is then
+compared by the mean over its scorings, not by one of them; with one scoring on each
+side the entry reads as before. Apart from those records, and marked as that session's
+opinion, come its own notes: the optional `learned` field of `submission.json` (at
+most 1200 characters), what it found out and what it would look at next. Notes are kept
+whatever becomes of the change, and when a session proposes none: a `submission.json`
+holding `learned` and no `edits` withdraws and keeps them. `earlier.md` holds at most
+6000 characters, newest session first; `earlier/` holds every session in full. With
+the structure step's `memory_from`, the sessions of the earlier runs it names are read
+the same way, whole or not at all: when any item an earlier run's sessions could see is
+not a train item of this run (a val or test item here), or its records do not
+establish what they saw (that takes its `parts.json`, or every session's own list of
+its workspace's items; tries and train records alone do not), none of that run's sessions is carried (their notes are free
+text), and the run says so once in its output, in its journal (`sessions_not_carried`)
+and in `earlier.md`. Text a session or its edits wrote is shown escaped onto one line,
+and notes quoted, so it never reads as the run's own line. Every session stays in
+`earlier.md` while it can: when they do not all fit whole they list fewer of their tries
+(their last ones, saying how many are left out) before any session is left to its
+folder, and the newest is always there; a copied item record
+over 200,000 bytes, or past 2,000,000 in all, is named in `earlier/omitted.json`
+instead. This is the one place the workspace holds a val result: a score and opaque
+keys, never an item.
+
+**The structure step's rules** (`neutral_rules`, a `structure_step` strategy option, on
+unless set to `false`) choose nothing between changes. An addition is one logical
+change by any operator the run allows for it, which adds at least one step with a text
+knob of its own and removes none; it is refused (`E-structure-place`) only when it is
+by the same operator, at the same place, adding the same kind of step as a change
+already kept in this round. `insert`, `insert_after` and `insert_before` count as one
+operator. The place is where the added steps land in the changed graph, whatever field
+of the edit named it: the steps of the parent that hand on to them and the steps they
+hand on to (so an `add_node` is placed by its `position`, and a loop on a step is at
+one place whatever it `sees`). The kind is the added step's (agent, code, op); a judge a loop
+or a route adds counts by what answers it (agent, code, callable). The request, to
+either proposer, states this and names the changes kept so far as facts. An agentic
+session may also answer that no change it tried is worth judging (`submission.json`
+with `no_change` and no edit; notes alone do not say it, and a session that leaves
+only notes is recorded as one that proposed nothing): it is recorded as that answer (`outcome:
+no_change`), not as a failed round, and its slot is not asked again. The trial of a
+change an agentic session tried runs one more item beside its own: the item of the
+session's tries of that change on which the most added steps ran (the first on a tie),
+for the trial's mechanical checks only; its pass or fail decides nothing. When no try
+ran an added step, the candidate is kept and marked `added steps not reached` (the
+trial's `reach`, the kept entry's `trial_reach`); when the run has no rollout left for
+the added item (`max_rollouts`), the trial runs its own items and says the item was
+left out. With
+`neutral_rules: false` the earlier rules hold: the kept additions must differ in kind,
+the request says so, and a session without a change is a failed round.
+
+**Replacing or rewiring a step** (`reshape`, a `structure_step` strategy option, off
+unless set to `true`; it needs the neutral rules). With it, a slot of the additions may
+also be filled by one change that replaces steps of the parent with steps it makes
+(`split`, `merge`) or changes what one step is given (`rewire`). It is still one logical
+change. No protected step is replaced, every output a step it keeps reads is still
+made, each step it makes has a text knob of its own that is not frozen, and a `rewire`,
+which makes no step, needs the step it rewires to have one and must change what that
+step is given (new text alone is a knob's tuning). For the rule about changes
+already kept, its place is the steps it works on (the steps replaced, or the step
+rewired) and its kind that of the steps it makes; two rewires of one step are the same
+change. The trial watches, and its audit judges, the steps it makes, and for a `rewire`
+the step rewired. `serialize` and `remove` stay as they are. With or without the
+option, a request and an agentic session's reference list only the operators the step
+accepts a change by: in the addition phase none of `remove`, `serialize`, `reorder`,
+`bypass` and `remove_node` (nor, without the option, `split`, `merge` and `rewire`), and
+in the removal phase `remove` alone, beside the edge and knob edits that go with a
+change.
+
+A `merge` whose step is an agent with `tools` writes the files of the first step that
+later steps read, beside the second step's: each is a declared write of the merged
+step. Without tools such a merge is refused, and the refusal says so; a fact of the
+first step that a later step reads is made by no merged step.
+
+A step made from another step is that step's work, so an agent a `split` or a `merge`
+makes runs as the agents it replaces did, and the edit says only what it changes: the
+same role and route, sealed workspace and tools, timeout and retry, and every setting
+a knob holds for them (a turn cap, a bash limit), bound to the same knob, frozen or
+not. Its system prompt starts as theirs, in a knob of its own, and its task is the
+edit's `text` (a merge without one keeps the two prompts), in a knob of its own: no
+knob of a step that is gone is read on. Two merged steps that ran differently keep the
+looser limit (the longer timeout, the retry with more tries, the larger of two bound
+numbers); steps with different roles or routes are not merged. A `rewire` that names
+neither `sees` nor `text` gives the step the task's inputs and keeps the facts its
+prompts are written around.
+
+A `rewire` that only hands an existing step what the steps the same proposal adds
+make, taking nothing away, goes with that addition as an edge to a new step does: the
+two are one change, with the option or without. In a structure step an edit a refusal
+names in the refused one's place is held to the step's own check, so no request shows
+one the step would refuse.
+
+**While a try or a step run is still running** (the agent's shell may have stopped
+waiting for it), the other commands answer at once and say that one is running and
+since when. Another try or step run is not started (exit code 4) and names the file
+its result will be in; `refactory-submit` checks the submission as ever;
+`refactory-graph-op` and `refactory-reset` change the pipeline for what runs next, and
+the run in progress keeps the pipeline it started with. A turn does not end while one
+runs: the session waits for it.
+
+**The session's commands block until they answer.** A try takes as long as the pipeline
+does. Each turn's shell tool waits for one command as long as the turn may last, by
+default and at most, so the command stays in the foreground and the agent has nothing to
+poll: Claude Code's `BASH_DEFAULT_TIMEOUT_MS` and `BASH_MAX_TIMEOUT_MS` (the session's
+`bash_timeout_ms`), DSH's sandbox shell limit (`DshModelClient.with_command_wall`). Only
+the session's own client: the pipeline's steps keep the limits their routes declare. The
+wait is not working time, as before. An agent that names a shorter timeout on the call
+itself does not cut its try short on Claude Code: the session's worker runs no command
+in the background (`CLAUDE_CODE_DISABLE_BACKGROUND_TASKS`), and the adapter's tool hook
+gives a call of `refactory-try` or `refactory-run-step` the session's whole limit
+whatever the call named. On DSH such a call is cut off at the timeout it named (DSH's
+workspace shell never backgrounds one); the try runs on, and its answer, which no
+command took, is handed back as below.
+
+**A try whose answer never reached the agent is handed back.** Should the agent still
+submit and stop without the result of a try (it was running when the agent stopped, or
+its command had stopped waiting and never took the answer), and that try ran exactly the
+edits submitted, the run waits for it and gives the session one more turn: where it is,
+what the try's command printed, the working time and tries it has left. It may keep,
+change or withdraw its submission (`handed_back_prompt.md`, `handed_back_reply.md`). The
+turn continues the session's own conversation where the backend can (DSH); elsewhere it
+is a new conversation in the same workspace. Once per session, in what is left of its
+working time and inside its wall, and only with at least 60 seconds of each. The
+session's record says what happened under `handed_back`: the `try`; whether its result
+was `read`, and `why` not (the try failed, too little time was left, or the turn failed:
+the submission then stands as it was); the `conversation` (`continued` or `new`); how
+the turn `ended`; what became of the `submission` (`kept`, `changed`, `withdrawn`, or
+`unreadable`); and `later_try_not_read`, a try started in that turn whose answer did not
+reach the agent either. A try of other edits than the submission is not handed back.
+
+**A try's rows show the parent beside the change.** Each item's row in
+`tries/<n>/summary.json` holds its score, whether it passed and the Task's own `metrics`
+and `components` where its record has them, and under `parent` the same from the parent's
+train record of that item, or `{"recorded": false}` where the parent has none; the
+command prints both lines per item. Facts only. A session folder kept before this has
+rows without `parent`, and reads as before.
+
+**Budgets** are the optimizer's options (`optimizer_options` in a profile, or
+`LoopConfig(optimizer_options={...})`): `session_s` (1800), `max_tries` (8) and
+`try_items` (4). `session_s` is the session's working time: the time a try or a step
+run takes is not counted against it. A wall over the whole session still bounds it:
+the working time plus `max_tries` × twice the parent's slowest item, since a try's
+items run at the same time (a pipeline that works on fewer items at once than a try
+may name gets that many rounds per try; the working time once more when the parent
+has no item times), and never more than three times the working time (with the
+defaults, 90 minutes however slow the items are); the record has it as
+`budgets.wall_s`, and the seconds waited as `waited_s`. Once, when a fifth of the
+working time is left, the next command's reply says how much. When a clock ends,
+`submission.json` as it stands is the answer. A command waits for its answer no longer
+than the session lasts. The session's own
+tokens count toward the run's `max_tokens`, from its worker's receipt (`usage.tokens`,
+measured or estimated): while it works where the worker reports as it goes (the `dsh`
+backend), and at the check when it ends where the worker reports only then (the
+`claude_code` backend's estimate), so there a session is not stopped mid-way by
+`max_tokens`; `session_s` bounds it. When the run's budget is reached the session is
+stopped, or its proposal dropped, and the run ends on that budget. The session's record
+has `tokens`, `token_status` and `tokens_counted` (during the session, at its end only,
+or never).
+
+**Nothing falls back silently.** A session that fails, writes no submission, or writes
+one that cannot be read proposes nothing: the round is recorded as a failed proposal
+with the reason (`proposal_failed` in the progress stream, `proposal_failures` in the
+report). Every session is journaled as `agentic_session` with how it ended, the budgets
+it hit, the edits it submitted, whether they are the edits applied in the workspace,
+whether a try ran exactly those edits, and its folder
+under the run, `proposer/sessions/<n>/`, which keeps the prompt, the reply, the
+submission, the applied edits and each try's summary and records.
+
 ### Item traces as files (`traces/`, written, not read)
 
 After every evaluation (a candidate's train evaluation, a re-score, a memory rollout, a
@@ -1363,7 +1681,7 @@ The Python walker and the optimizer only; nothing here touches the TypeScript sp
   quote and a note. `restates_inputs` is for a step whose job was to produce something
   new; a check, verify or vote step confirming a right answer, or parallel attempts that
   agree, is not restating (agreement is what such a step reports), and the section no
-  longer says a restating step "adds a model call" (the compute policy prices calls). A step that makes the decision -- something reads what it writes
+  longer says a restating step "adds a model call" (what the score measures says what counts). A step that makes the decision -- something reads what it writes
   (or it ends the data pass, for the grader) but no model step does, not even one a
   code gate's reloop hands it to -- is asked instead, item by item, what its
   inputs recommended and what it decided, and is shown as `follows_inputs`,
@@ -1992,10 +2310,10 @@ through `FinalEvaluation` as SkillOpt is (`eval_test`, on by default). The repor
   - `--max-evaluations` (64 by default) counts evaluations, about two per iteration.
     The run warns at the start when that limit would end the search first.
   - The report's `stopped_by` names the budget that ended the search.
-  - Refactory refuses every rollout, test included, once `--max-rollouts` is spent. To
-    keep headroom for the test rollouts, set `max_metric_calls` below it: twice the test
-    part's size, plus a val rollout for the overshoot. Without that headroom the test
-    phase ends `incomplete`, as SkillOpt's does.
+  - `--max-rollouts` caps the search only: once it is spent Refactory refuses the
+    search's rollouts, but the final val and test scoring still runs, outside the cap
+    (its rollouts count in `rollouts`). For a hard total, lower the cap by twice the test
+    part's size plus a val rollout.
 - **Options.** The other options are GEPA's own, with GEPA's defaults:
   - `seed` (the run's `--seed`; GEPA's default is 0)
   - `reflection_minibatch_size` (3)
@@ -2262,7 +2580,12 @@ generic callables in `refactory_dsh.snippet` and one macro close that gap:
   and branch id.
 
 A reloop delivers the gate's reason to the step it sends control back to, as feedback.
-This is the existing `with_feedback` path, on both runtimes. The gate's `max_iterations`
+This is the existing `with_feedback` path, on both runtimes. Where that is another step than
+the one the gate judged (a step put in front of it since, or an earlier step the loop
+goes back to), the judged step takes the reason too (`loops.judged_step`). A route delivers its reason
+the same way to the step its way chose: the first agent that way leads to
+(`loops.reason_receivers`, which the lowering hands to the spine as the gate's
+`reason_to`). That step runs for the first time, so it is shown no "previous output". The gate's `max_iterations`
 bounds how often a reloop can happen (V10). A gate asked to reloop once more than that
 does what its `on_exhausted` says, the same on both runtimes (`Graph.on_exhausted`, which
 the lowering hands to the spine):
@@ -2471,7 +2794,23 @@ through the run's evaluator (the walker, or the spine through the lowering). An 
 fails with an error (`optim.base.pipeline_item_errors`: `<node>: <Kind>: <message>` on
 both runtimes), or a run that fails before any item, refuses the candidate `E-smoke`,
 naming the error, the step and the item; it is a mechanics refusal, so the slim repair call
-below may fix it, and the fix is smoked again. An interrupted run, a harness timeout or
+below may fix it, and the fix is smoked again. On a structure step's trial the run is also held to what the proposal
+introduced, and to nothing else (`items.STRICT_SLOTS`): a `{{slot}}` the proposal put into a
+step's prompt and the run leaves unfilled fails the item at that step, naming the slot and
+the step that declares the fact (a slot the parent's prompt already had, and any slot on
+any other run, stays a run warning; a slot inside an `{% if %}` that is not met is not
+unfilled; of an added step, only a slot the proposal named itself, in a text it wrote
+or a `sees` (in any form: a name, a list, a step id, `"task"`), or whose fact a step it added makes, is held: an input the platform copied
+to the new step from the steps beside it is not); a code step the proposal added or changed that declares a fact or a file and does not
+return it fails (`snippet.checked_result`; any other code step, and any other run, leaves
+the fact unset and the file unwritten); and a judge whose answer names none of its gate's verdicts, also when
+asked again, fails a gate the proposal added (`items.strict_gate`; any other gate takes its
+declared way on). A held code step that fails while everything it reads was there is
+the trial's failure, also when it is the fallback of a step that crashed; when a crashed
+step made one of its inputs, or an input of a step that makes one, however far back, the item has no answer, as for any step after a crashed one
+(`items.no_answer`). An item a step stopped at its own declared
+`timeout_s` is a miss, not an error: it does not refuse the candidate (its train score
+counts it). An interrupted run, a harness timeout or
 incident, and a spent budget are inconclusive and pass; with no evaluation left
 (`max_evaluations`) it does not run. Its items count as rollouts (toward `max_rollouts`,
 which it never exceeds), not as an evaluation; its records are no
@@ -2619,9 +2958,19 @@ for. The proposer writes what kind of step (`agent`, `code`, or `op` with a `cal
 **Wiring.** Facts reach a model step as `{{slots}}` in its own prompt knob, files through
 a `collect` step in front of it (so a missing or binary file is said, not a crash); a
 code step gets both in `inp`. An agent's reply that is also its fact is handed over once,
-as the fact. A new step's output (a file `<id>.txt` and a fact `<id>`) goes into the
+as the fact. A new step that declares the files it writes and no fact makes no fact: the
+step that receives its work reads each file and its prompt names it in one generated
+line ("Read the file `<file>`, written by the step `<id>`."). A file some path to the
+receiver does not make (the new step is on one way of a route, the receiver after the
+ways meet) cannot be a read of it: a `collect` step right after the new step
+(`<id>_files`) hands it on as a fact, in a section the receiver's prompt has only on the
+items that made the file; `remove` of the step takes both out. Otherwise a new step's
+output (a file `<id>.txt` and a fact `<id>`) goes into the
 prompt knob of the next model step downstream -- an agent whose task prompt is a knob of
 its own, or an op that fills facts into exactly one text knob -- or where `"to"` says; with neither, the candidate says nothing reads it yet.
+A `parallelize` copy that makes no fact hands on its reply's file: the step after the
+join reads it. A `rewire` that states what an earlier edit of the same proposal already
+wired stands.
 Every text an operator creates goes into a knob of its own (`<id>__task`, `<id>__code`);
 every text has a default (the neighbour's, or a neutral line), so a strategy with no model
 can apply any operator; ids, files and facts are generated, and the same operator on the
@@ -2676,6 +3025,19 @@ an agent step whose prompt is a template rather than a knob (SpreadsheetBench's
 prompt in place, as `rewire` does: a `## <Fact>` section with the new step's `{{fact}}`
 goes after it, and the prompt becomes the step's own `<id>__task` knob. A frozen knob
 stays frozen: `to` naming one is still refused (`E-wiring`).
+
+**No `to`, and the next agent's prompt is no knob.** A proposal's new step (`insert`,
+`branch`, `parallelize`, `map`, `split`, `route`) whose output goes to the next agent is
+wired the same way when that agent's prompt is a template: the platform makes the agent's
+`<id>__task` knob, marked `platform` in its spec, its default the declared prompt and its
+value that prompt with the `## <Fact>` section. The step itself, its declared prompt
+included, stays as the mode has it. As with `to`, the knob holds the whole prompt, so a
+later round can set it. A proposal's `to` naming such an agent makes the same marked
+knob. `remove` (of the step, or of a map) takes the section out, and
+when nothing but the declared prompt is left the knob goes too: the candidate is its
+parent again. A knob that still holds another step's section, or a text a later round
+set, stays. Only a proposal's edit does this; a mode's own build is unchanged, and
+writing a candidate back as code writes the knob as an ordinary one.
 
 **Each kind tried, against the noise.** A kind tried once with a small result read as a
 run-long ban: after one loop broke 2 items, S1-s43's note said "AVOID loops"; S4-s44's,
@@ -2733,12 +3095,11 @@ citing steps and items by id), `flow_change` (which step sees what) and a checka
 proposal record). "What the last edit changed" puts each child's prediction beside a
 mechanical check: what happened to the items it names (fixed, broken, score up or down,
 unchanged) and the steps it names (how many items a step's reply changed on, or that it is
-new or gone). Two facts are said in numbers: "Time per item" (how long the edited
-candidate's train items took each -- median, 90th percentile and
-longest, from each item record's own `duration_s`, which both runtimes stamp from the
-item's pass starting (`items.item_duration`), over the items the harness did not time out;
-never its wall time over its items, which its slowest item sets), and cost: cost is not a
-reason for or against a change.
+new or gone). No time or cost is said in numbers unless the run's objective limits it:
+then "Where points are lost" gives the edited candidate's mean per item against the
+bound (`time` from each item record's own `duration_s`, which both runtimes stamp from
+the item's pass starting, `items.item_duration`; `cost` as the evaluation's cost over
+its items).
 
 **A harness timeout is not a target.** An item the harness ended for time
 (`base.harness_timeout`: an `error_kind`, or a step's `missing_steps` cause, of `timeout`

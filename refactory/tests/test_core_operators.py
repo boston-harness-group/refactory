@@ -440,14 +440,22 @@ def test_route_judge_and_new_branches_see_anchor_instructions():
     assert "## What `solve` was asked to do" in revise_prompt
 
 
-def test_split_pieces_see_anchor_instructions():
+def _system(state: dict, node_id: str) -> str:
+    values = {name: entry["value"] for name, entry in state["knobs"].items()}
+    return str(Graph.from_state(state["graph"]).nodes[node_id].bound(
+        "system_prompt_template", values))
+
+
+def test_split_pieces_have_the_replaced_step_s_system_prompt():
     _a, out = _ok("fuzz_draft_review", {"op": "split", "step": "finalize", "into": [
         {"kind": "agent", "text": "Outline."},
         {"kind": "agent", "text": "Write out."}]})
+    # A piece is the step's work: it has that step's system prompt as its own, so it
+    # is told nothing "about" a step that is gone.
+    was = _system(_a.seed_state, "finalize")
     for step_id in ("finalize_a", "finalize_b"):
-        if step_id in _graph(out).nodes:
-            prompt = _prompt(out, step_id)
-            assert "## What `finalize` was asked to do" in prompt
+        assert "## What " not in _prompt(out, step_id)
+        assert _system(out.state, step_id) == was
 
 
 def test_fallback_step_sees_anchor_instructions():
@@ -477,11 +485,14 @@ def test_parallelize_new_branches_see_anchor_instructions():
     assert "## What `solve` was asked to do" in prompt2
 
 
-def test_merge_sees_anchor_instructions():
+def test_a_merged_step_has_the_merged_steps_system_prompts():
     _a, out = _ok("fuzz_draft_review",
                    {"op": "merge", "steps": ["review", "finalize"]})
-    prompt = _prompt(out, "review_finalize")
-    assert "## What " in prompt
+    # The merged step is the two steps' work: their prompts joined, their system
+    # prompts its own; it is told nothing "about" steps that are gone.
+    assert "## What " not in _prompt(out, "review_finalize")
+    assert _system(out.state, "review_finalize") == "\n\n".join(dict.fromkeys(
+        _system(_a.seed_state, step) for step in ("review", "finalize")))
 
 
 def test_anchor_instructions_are_live_references():
@@ -634,9 +645,13 @@ def test_merge_refuses_when_another_step_reads_what_the_first_makes():
 def test_rewire_replaces_the_collect_step_it_made_before():
     """A second rewire of a step that already has its collect step replaces that step: one
     collect step, reading only what the step now sees."""
-    applier, once = _ok("fuzz_dataflow", {"op": "rewire", "step": "summarise", "sees": ["clean"]})
+    # Its prompt names its inputs inside a sentence, so each rewire that takes one away
+    # gives it its own text (a proposal may not leave the sentence without its slot).
+    applier, once = _ok("fuzz_dataflow", {"op": "rewire", "step": "summarise", "sees": ["clean"],
+                                          "text": "Summarise what was cleaned."})
     assert _graph(once).nodes["summarise_inputs"].reads == ("clean.txt",)
-    _applier, twice = _ok("fuzz_dataflow", {"op": "rewire", "step": "summarise", "sees": ["load"]},
+    _applier, twice = _ok("fuzz_dataflow", {"op": "rewire", "step": "summarise", "sees": ["load"],
+                                            "text": "Summarise what was loaded."},
                           once.state)
     graph = _graph(twice)
     assert [n for n in graph.nodes if n.startswith("summarise_inputs")] == ["summarise_inputs"]
@@ -806,7 +821,7 @@ MUTATIONS = [
      [{"op": "insert", "after": "draft", "kind": "agent", "text": "Weak points."},
       {"op": "remove", "step": "draft_next"}],
      lambda c: "{{draft_next}}" not in _knob(c, "review_task")),
-    ("_strip_unseen", lambda text, keep: text, "fuzz_draft_review",
+    ("_strip_unseen", lambda text, keep, **_how: text, "fuzz_draft_review",
      {"op": "rewire", "step": "review", "sees": ["task"]},
      lambda c: "{{draft}}" not in _knob(c, "review_task")),
     ("_respec", lambda *a, **k: [], "fuzz_fork_join",
@@ -967,18 +982,14 @@ def test_what_the_last_edit_changed_shows_the_wiring_and_the_prediction_check():
 # ── time and cost, in numbers ─────────────────────────────────────────────
 
 
-def test_time_per_item_is_said_in_numbers():
-    lines = base_mod.time_lines({"per_item_median_s": 120, "per_item_p90_s": 300,
-                                 "per_item_max_s": 1500})
-    text = " ".join(lines)
-    assert "120 s per item at the median" in text
-    # A session ends on inactivity: no step time limit is stated.
-    assert "may run for up to" not in text and "limit" not in text
-    assert "300 s at the 90th percentile, 1500 s the longest" in text
-    # A timed-out item is said once, in "Item results": not here, and not as a target.
-    assert "timed out" not in text and "as a timeout" not in text
-    assert "wall time" not in text and "at once" not in text
-    assert base_mod.time_lines({}) == []
+def test_the_request_states_no_time_per_item_and_no_compute_policy():
+    """The request says what the objective names and no other measurement: the "Time per
+    item" section and the compute-policy sentence are gone, with what rendered them."""
+    text = _context("fuzz_draft_review", parsimony=0.0).render()
+    assert "## Time per item" not in text and "s per item at the median" not in text
+    assert "Compute policy" not in text and "cost is not a reason" not in text
+    for gone in ("time_lines", "compute_policy", "objective_with_policy", "_UNSCORED"):
+        assert not hasattr(base_mod, gone), gone
 
 
 def test_one_timeout_moves_the_longest_never_the_median():
@@ -997,40 +1008,6 @@ def test_one_timeout_moves_the_longest_never_the_median():
     # The 90th percentile is the 9th of 10, not the longest.
     spread = item_time_spread([{"id": str(i), "duration_s": float(i)} for i in range(1, 11)])
     assert (spread["per_item_p90_s"], spread["per_item_max_s"]) == (9, 10)
-
-
-def test_cost_is_plainly_no_reason_without_a_cost_term():
-    zero = _context("fuzz_draft_review", parsimony=0.0).render()
-    assert "cost is not a reason for or against a change in this run." in zero
-    assert "cost per item" not in zero
-
-
-def test_the_time_facts_are_of_one_candidate_when_no_parent_was_selected():
-    """With no parent selected, the records stand for the latest candidate's parent; its
-    items' times are that candidate's too, not the leaderboard best's."""
-    from types import SimpleNamespace
-
-    from refactory_dsh.loop import Loop
-
-    state = sf.seeds()["fuzz_dataflow"].state()
-    bred_from = SimpleNamespace(id="p", parent=None, duration_s=40.0, state=state)
-    best = SimpleNamespace(id="best", parent=None, duration_s=4000.0, state=state)
-    child = SimpleNamespace(id="c", parent="p", duration_s=None, state=state)
-    loop = SimpleNamespace(model=SimpleNamespace(timeout_s=600), strategy_decision={},
-                           _editing_parent=None, population=[best, bred_from, child],
-                           _train_item_records={"p": [{"id": "a", "duration_s": 10.0},
-                                                      {"id": "b", "repeat": 1,
-                                                       "duration_s": 12.0},
-                                                      {"id": "b", "repeat": 2,
-                                                       "error_kind": "timeout",
-                                                       "duration_s": 600.0}],
-                                                "best": [{"id": "x", "duration_s": 999.0}]})
-    loop._train_records_owner = lambda board: Loop._train_records_owner(loop, board)
-    facts = Loop._time_facts(loop, [best])
-    # The timed-out run is not among the times: it is said once, in "Item results".
-    assert (facts["per_item_median_s"], facts["per_item_max_s"]) == (11, 12)
-    assert facts["timed_items"] == 2
-    assert "per_item_s" not in facts
 
 
 def test_a_harness_timeout_is_read_from_structured_fields_only():

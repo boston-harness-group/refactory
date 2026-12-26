@@ -16,7 +16,7 @@ import json
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Sequence
 
 #: The file every complete run writes, and the marker of a readable run.
 REPORT = "report.json"
@@ -92,7 +92,53 @@ class RunArchive:
             "knob_attribution": self.knob_attribution,
             "candidates": len(self.candidates),
             "candidates_truncated": self.truncated,
+            "structural_history": self._structural_history(),
         }
+
+    def _structural_history(self) -> list[dict[str, Any]]:
+        """Every structural candidate from this run, with per-item effects where scored.
+
+        Each entry carries: kind, edits_summary, refused, refusal_text, and when
+        scored: per_item_effect (fixed/broken/unchanged counts with item ids) and val.
+        Missing fields in older report.json produce empty values."""
+        history: list[dict[str, Any]] = []
+        for candidate in self.candidates:
+            edits = candidate.get("edits") or candidate.get("own") or []
+            structural_ops = [e for e in edits if isinstance(e, dict)
+                              and e.get("op") in _STRUCTURAL_OPS]
+            if not structural_ops:
+                continue
+            entry: dict[str, Any] = {
+                "kind": structural_ops[0].get("op", "unknown"),
+                "edits_summary": [{"op": e.get("op"), "step": e.get("step") or e.get("after")}
+                                  for e in structural_ops],
+                "refused": bool(candidate.get("refused")),
+                "refusal_text": candidate.get("refusal_text") or candidate.get("reason", ""),
+            }
+            parent_items = candidate.get("parent_item_results") or {}
+            own_items = candidate.get("item_results") or {}
+            if own_items and parent_items:
+                fixed, broken, unchanged = [], [], []
+                all_ids = sorted(set(parent_items) | set(own_items))
+                for item_id in all_ids:
+                    parent_ok = parent_items.get(item_id, {}).get("passed", False)
+                    own_ok = own_items.get(item_id, {}).get("passed", False)
+                    if own_ok and not parent_ok:
+                        fixed.append(item_id)
+                    elif parent_ok and not own_ok:
+                        broken.append(item_id)
+                    else:
+                        unchanged.append(item_id)
+                entry["per_item_effect"] = {
+                    "fixed": fixed, "broken": broken, "unchanged": unchanged,
+                }
+            entry["val"] = candidate.get("val_score") or candidate.get("score")
+            history.append(entry)
+        return history
+
+
+_STRUCTURAL_OPS = {"insert", "remove", "parallelize", "serialize", "branch", "rewire",
+                   "loop", "route", "split", "merge", "fallback", "map"}
 
 
 def read_run(path: Path, *, limit: int = DEFAULT_LIMIT) -> RunArchive:
@@ -218,6 +264,95 @@ def find_runs(root: Path, *, limit: int = 3, exclude: Path | None = None) -> lis
 def prior_summaries(root: Path, *, limit: int = 3, exclude: Path | None = None) -> list[dict[str, Any]]:
     """The bounded summaries an optimizer prompt carries."""
     return [archive.summary() for archive in find_runs(root, limit=limit, exclude=exclude)]
+
+
+def memory_paths(paths: Sequence[str | Path]) -> list[Path]:
+    """The ``memory_from`` run folders, each checked to be a folder holding a
+    ``journal.jsonl``: a missing one is an error (``FileNotFoundError``), never skipped."""
+    found = []
+    for raw_path in paths:
+        path = Path(raw_path)
+        if not path.is_dir():
+            raise FileNotFoundError(
+                f"memory_from path does not exist or is not a directory: {path}")
+        if not (path / "journal.jsonl").is_file():
+            raise FileNotFoundError(
+                f"memory_from path has no journal.jsonl: {path}")
+        found.append(path)
+    return found
+
+
+def structural_history_from_paths(paths: Sequence[str | Path], *,
+                                  every: bool = False) -> list[dict[str, Any]]:
+    """The structural changes earlier runs tried, from explicit run folders
+    (``memory_from``): `optim.structure_memory.structural_entries` of each folder's
+    ``journal.jsonl``, each entry naming its folder under ``run`` (item ids as
+    journaled: `structure_memory.key_val_items` before a proposer sees them). A missing folder or
+    journal (`memory_paths`) and a journal line that is not a JSON object
+    (``ValueError``, with its line number) are errors, never skipped. ``every`` is
+    `structural_entries`' own: the changes that are not structural too."""
+    entries: list[dict[str, Any]] = []
+    for path in memory_paths(paths):
+        entries += [{**entry, "run": str(path)}
+                    for entry in _structural_entries_from_journal(path / "journal.jsonl",
+                                                                  every=every)]
+    return entries
+
+
+def _structural_entries_from_journal(journal_path: Path, *,
+                                     every: bool = False) -> list[dict[str, Any]]:
+    """`structural_entries` from a run's journal: its ``candidate``, ``rejection``,
+    ``train_records``, ``part_result`` and ``smoke`` events, as the loop that wrote
+    them held them; its strategy from ``start``, and the candidates its val gate
+    applied from ``checkpoint``."""
+    from refactory_dsh.optim import structure_memory
+    from refactory_dsh.optim.types import Candidate, Rejection
+
+    candidates: dict[str, Candidate] = {}
+    rejections: list[Rejection] = []
+    train_records: dict[str, list[dict[str, Any]]] = {}
+    part_results: dict[str, dict[str, list[dict[str, Any]]]] = {}
+    trials: dict[str, dict[str, Any]] = {}
+    strategy, applied = "", set()
+    with open(journal_path) as lines:
+        for number, line in enumerate(lines, 1):
+            if not line.strip():
+                continue
+            try:
+                record = json.loads(line)
+            except json.JSONDecodeError as exc:
+                raise ValueError(f"{journal_path}: line {number} is not readable JSON "
+                                 f"({exc.msg}); memory_from reads whole journals only") from exc
+            if not isinstance(record, dict):
+                raise ValueError(f"{journal_path}: line {number} is not a JSON object; "
+                                 "memory_from reads whole journals only")
+            event, cid = record.get("event"), str(record.get("id") or "")
+            if event == "candidate" and cid:
+                candidates.setdefault(cid, Candidate(
+                    id=cid, parent=record.get("parent"), state=dict(record.get("state") or {}),
+                    edits=list(record.get("edits") or ()),
+                    step_edits=int(record.get("step_edits", 1))))
+            elif event == "rejection":
+                rejections.append(Rejection(
+                    attempt=int(record.get("attempt") or 0), edit=record.get("edit") or {},
+                    reasons=list(record.get("reasons") or ()),
+                    repaired=str(record.get("repaired") or "")))
+            elif event == "train_records" and cid:
+                train_records[cid] = list(record.get("records") or ())
+            elif event == "part_result" and cid:
+                part_results.setdefault(cid, {}).setdefault(
+                    str(record.get("part")), []).append(dict(record.get("result") or {}))
+            elif event == "smoke" and cid:
+                trials[cid] = record
+            elif event == "start":
+                strategy = str((record.get("config") or {}).get("strategy") or "")
+            elif event == "checkpoint" and record.get("applied"):
+                applied.add(str(record["applied"]))
+    return structure_memory.structural_entries(
+        list(candidates.values()), rejections, train_records, part_results, trials,
+        applied=applied, every=every,
+        kept=(structure_memory.KEPT_BY_STRUCTURE_STEP if strategy == "structure_step"
+              else structure_memory.IN_POPULATION))
 
 
 def _number(value: Any) -> float | None:

@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 from typing import Any
 
-from refactory_dsh.tasks import Dataset, ScorerOutput, Task, Verdict
+from refactory_dsh.tasks import Dataset, Metric, ScorerOutput, Task, Verdict
 
 
 class CountingDataset(Dataset):
@@ -38,6 +38,11 @@ class CountingTask(Task):
     """Two items, each judged by whether the pass wrote its own record."""
 
     name = "counting"
+    # As graded by `_counting_score`: 0.0 unless seen.json lists the item's id and at
+    # least ``min_items`` ids; then 1.0 for the item ``alpha`` and 0.5 for the other.
+    metrics = {"recorded": Metric(
+        "whether the pass's seen.json lists the item's own id and enough ids: 0 when "
+        "not; when it does, 1 for the item alpha and 0.5 for the other", "maximize")}
     item_fields: tuple[str, ...] = ()
     grader_fields: tuple[str, ...] = ()
     graded_files = ("seen.json",)

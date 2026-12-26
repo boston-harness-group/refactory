@@ -671,12 +671,16 @@ def _s4(*edits: dict):
 
 
 def test_an_insert_whose_output_nothing_reads_is_refused_naming_where_it_could_go():
-    """S4: decide's prompt is built by decide_prompt from decide_task, so a step inserted
-    before decide reaches nothing; the refusal names the insert that does, which applies."""
-    refused = _s4({"op": "insert", "before": "decide", "kind": "agent", "text": "Check."})
-    assert isinstance(refused, list) and refused[0].startswith("E-unread"), refused
-    assert ("decide takes no knob: insert before decide_prompt with 'to': decide_task"
-            in refused[0]), refused
+    """S4: decide's prompt is built by decide_prompt from decide_task and is no knob of
+    its own, so the platform gives a step inserted before decide a section in decide's
+    prompt (a knob it makes for that); 'to' still puts it in decide_task. After compare
+    the next prompts are several, and the refusal names them."""
+    wired = _s4({"op": "insert", "before": "decide", "kind": "agent", "text": "Check.",
+                 "id": "check"})
+    assert not isinstance(wired, list), wired
+    made = wired.state["knobs"]["decide__task"]
+    assert made["spec"]["platform"] is True and made["spec"]["default"] == "{{decide_prompt}}"
+    assert made["value"] == "{{decide_prompt}}\n\n## Check\n{{check}}"
     taken = _s4({"op": "insert", "before": "decide_prompt", "kind": "agent", "text": "Check.",
                  "to": "decide_task"})
     assert not isinstance(taken, list), taken

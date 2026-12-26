@@ -36,7 +36,7 @@ from types import MappingProxyType
 from typing import Any
 
 from refactory_dsh.task import TaskError, TaskInstance, ToolEnvironment, VerifyResult
-from refactory_dsh.tasks import Dataset, Task
+from refactory_dsh.tasks import Dataset, Metric, Task
 
 from . import interpreter, recalc
 # SandboxFailed, like RecalcFailed, must be known as a harness incident wherever a record
@@ -180,6 +180,16 @@ class SpreadsheetBenchTask(Task):
     """
 
     name = "spreadsheetbench"
+    # As graded by `verify`: 1.0 when `recalc.evaluate` finds every cell of the answer
+    # position equal to the gold workbook's (`skillopt_port.compare_cell_value`: numbers
+    # and numeric text rounded to 2 places, dates to the day, and the two must be of one
+    # type); under the ``recalc`` grader a failing formula answer is compared again after
+    # LibreOffice recalculates it. 0.0 otherwise, and without a comparison when the pass
+    # ended with a fail reason or the item has no gold workbook.
+    metrics = {"solved": Metric(
+        "1 when every cell of the item's answer position in the output workbook equals "
+        "the gold workbook's (numbers and numeric text rounded to 2 places, the same "
+        "type), else 0; an item whose code never ran cleanly is 0", "maximize")}
     item_fields = ("instruction", "instruction_type", "answer_position",
                    "answer_sheet", "data_position",
                    "spreadsheet_path", "answer_position_eval", "task_type",

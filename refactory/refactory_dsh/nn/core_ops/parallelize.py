@@ -7,7 +7,7 @@ from refactory_dsh.nn.graph import Graph, Node
 from ._common import MAX_BRANCHES, _Refused, _edits
 from .state import _available, _consumed, _forks_naming, _fresh, _outputs, _require_step, _sole_out, _uses_tools
 from .build import _Steps, _add_detached, _chain, _renamed, _spec, _step_nodes
-from .placement import _new_facts, _place_all
+from .placement import _file_writer, _new_facts, _new_files, _place_all, _wire_files
 from .checks import _head, _plain_step
 from .insert import _neighbour_view
 from .visibility import _seen
@@ -186,7 +186,8 @@ def _expand_parallelize(edit: dict, state: dict) -> list[dict]:
             build.add([{"op": "add_edge", "source": nodes[-1]["id"], "target": join,
                         "condition": None}])
         for nodes, to in zip(branches, tos):
-            _place_all(build, _new_facts(nodes), after=join, to=to)
+            _place_all(build, _new_facts(nodes), after=join, to=to,
+                       files=_new_files(nodes), writer=_file_writer(nodes))
         return build.steps
     ids = list(edit["steps"])
     first, last = graph.nodes[ids[0]], graph.nodes[ids[-1]]
@@ -224,5 +225,11 @@ def _expand_parallelize(edit: dict, state: dict) -> list[dict]:
         build.add(_add_detached(nodes, exact=exact))
         build.add([{"op": "add_edge", "source": nodes[-1]["id"], "target": join,
                     "condition": None}])
-    _place_all(build, [f for nodes in copies for f in _new_facts(nodes)], after=join)
+    _place_all(build, [f for nodes in copies for f in _new_facts(nodes)], after=join,
+               files=[f for nodes in copies for f in _new_files(nodes)])
+    # A copy that makes no fact hands its work on as its reply's file: the step after the
+    # join reads each copy's, as it reads the step's own.
+    replies = [f"{nodes[-1]['id']}.txt" for nodes in copies if not nodes[-1].get("produces")
+               and f"{nodes[-1]['id']}.txt" in (nodes[-1].get("writes") or ())]
+    _wire_files(build, replies, after=join, optional=True)
     return build.steps

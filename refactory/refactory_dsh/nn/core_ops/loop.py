@@ -50,7 +50,15 @@ def _pre_loop_line(edit: dict, state: dict) -> str | None:
     if edit.get("id") is not None and edit["id"] in graph.nodes:
         raise _Refused(f"node {edit['id']!r} already exists")
     _loop_cap(edit)
-    if _back_to(graph, edit, node).id != node.id:
+    back = _back_to(graph, edit, node)
+    # A code step runs the same code on the same input and takes no send-back reason,
+    # so sent back to it makes the same output again: the loop does nothing. Another
+    # op is an arbitrary call (a timed evaluation, a model call) and may answer anew.
+    if back.kind == "op" and _is_code(back):
+        raise _Refused(f"step {back.id!r} is a code step: run again on the same input it "
+                       "makes the same output, so looping it changes nothing; loop a "
+                       "model step instead")
+    if back.id != node.id:
         _loop_cycle_valid(edit, state)
     return None
 

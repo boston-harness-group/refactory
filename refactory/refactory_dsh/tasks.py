@@ -26,12 +26,13 @@ from __future__ import annotations
 import csv as _csv
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
 from collections import Counter as _Counter
 
+from refactory_dsh.objective import Metric, Objective
 from refactory_dsh.task import (
     Task as _BaseTask,
     TaskError,
@@ -43,6 +44,8 @@ from refactory_dsh.task import (
 
 __all__ = [
     "Dataset",
+    "Metric",
+    "Objective",
     "ScorerOutput",
     "Task",
     "TaskError",
@@ -127,11 +130,18 @@ class Dataset:
 
 @dataclass(frozen=True)
 class Verdict:
-    """What one item's pass was worth."""
+    """What one item's pass was worth.
 
-    score: float
-    passed: bool
+    A scorer of a Task that declares ``metrics`` reports each value, and each declared
+    component's, under exactly the declared names; ``score`` is then the primary metric's
+    value and may be left unset (`refactory_dsh.objective`)."""
+
+    score: float | None = None
+    passed: bool = False
     prediction: str = ""
+    metrics: Mapping[str, float] = field(default_factory=dict)
+    components: Mapping[str, float] = field(default_factory=dict)
+    constraints_broken: tuple[str, ...] = ()
 
 
 # ── Scorer output ────────────────────────────────────────────────────────
@@ -254,6 +264,30 @@ def answer_match(item: dict[str, Any], output: ScorerOutput) -> Verdict:
         an = _as_number(actual)
         ok = en is not None and an is not None and en == an
     return Verdict(score=1.0 if ok else 0.0, passed=ok, prediction=actual)
+
+
+# What each built-in scorer measures, declared with it (docs/objectives.md): a Task built
+# on one (a task card, or ``Task(dataset, scorer=...)``) that declares no ``metrics`` of
+# its own takes these. A scorer of your own may carry the same ``metrics`` attribute.
+exact_match.metrics = {"exact_match": Metric(  # type: ignore[attr-defined]
+    "1 when the reply, with surrounding whitespace stripped, is exactly the item's "
+    "answer, else 0", "maximize")}
+numeric_close.metrics = {"numeric_close": Metric(  # type: ignore[attr-defined]
+    "1 when the reply's final answer is a number within the tolerance of the item's "
+    "answer (by default 1e-6, or 1e-4 of its size), else 0", "maximize")}
+answer_match.metrics = {"answer_match": Metric(  # type: ignore[attr-defined]
+    "1 when the reply's final answer, with an answer prefix, quotes and a closing "
+    "period stripped, equals the item's answer ignoring case and spacing (numbers by "
+    "value), else 0", "maximize")}
+
+
+def _scorer_metrics(scorer: Any) -> Mapping[str, Metric]:
+    """The ``metrics`` a scorer function declares for itself (a built-in, a
+    ``functools.partial`` of one, or your own function with the attribute); none
+    otherwise."""
+    found = getattr(scorer, "metrics", None) or getattr(getattr(scorer, "func", None),
+                                                         "metrics", None)
+    return dict(found) if isinstance(found, Mapping) else {}
 
 
 # ── Readers ──────────────────────────────────────────────────────────────
@@ -472,6 +506,10 @@ class Task(_BaseTask):
         super().__init__()
         self._dataset = dataset
         self._scorer_fn = scorer
+        if not type(self).metrics and _scorer_metrics(scorer):
+            # The scorer says what it measures (the built-in ones do): a Task that
+            # declares no metrics of its own measures that.
+            self.metrics = _scorer_metrics(scorer)
         self._train_feedback_on = train_feedback
         self._offers_train_feedback = train_feedback
         self._reply_correct_fn = reply_correct_fn
@@ -576,6 +614,8 @@ class Task(_BaseTask):
             return VerifyResult(
                 passed=result.passed, score=result.score,
                 prediction=result.prediction,
+                metrics=result.metrics, components=result.components,
+                constraints_broken=result.constraints_broken,
             )
         return None
 

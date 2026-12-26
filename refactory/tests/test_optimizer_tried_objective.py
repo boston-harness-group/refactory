@@ -8,11 +8,10 @@
   first, the cut said. Without it a pass with nothing kept wrote "no changes made",
   though candidates had been tried and refused.
 - **The optimizer is told the real objective.** Every optimizer request (proposal,
-  analysts, merges, memory) says the score is the task's own score and that inference
-  cost, latency and step count are not part of it unless the task's own score measures
-  them, and -- when the score is the items' mean -- the proposal request's trace table
-  drops its ``cost`` row (gradient.json keeps it). Under the validation gate each also
-  says how the gate decides.
+  analysts, merges, memory) states the objective the run's Tasks declare
+  (`refactory_dsh.objective.said`) and nothing they did not declare: no cost, latency or
+  step count, and the proposal request's trace table drops its ``cost`` row
+  (gradient.json keeps it). Under the validation gate each also says how the gate decides.
 
 Each test fails when the behaviour it names is reverted.
 """
@@ -22,6 +21,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from refactory_dsh import objective
 from refactory_dsh.optim import ProposalContext, analysts, memory
 from refactory_dsh.optim.base import UNREADABLE_PROPOSAL, Candidate, Proposal, objective_text
 
@@ -229,67 +229,129 @@ def test_a_clipped_trace_names_the_memory_requests_room():
 # ── the objective ───────────────────────────────────────────────────────────
 
 
-UNLESS = "are not part of the score unless the task's own score measures them"
 GRADIENT = {"epoch": 1, "scoring": {"compared": "raw"},
             "cost": {"n": 1, "mean_s": 294.75, "inner_model_calls": 40}}
+#: A Task's declaration with every part an objective can state.
+DECLARED = objective.declaration(type("Graded", (), {
+    "metrics": {"accuracy": objective.Metric("1 when the answer is right", "maximize",
+                                             {"format": "1 when the answer parses"}),
+                "length": objective.Metric("words in the answer", "minimize")},
+    "constraints": {"safe": "the answer names no person"},
+    "objective": objective.Objective("accuracy", {"length": 200, "time": 30})}))
+SAID = objective.said(DECLARED)
+PRIMARY = "- The score is `accuracy`: 1 when the answer is right"
 
 
-def test_with_no_size_cost_the_request_says_cost_is_not_scored_and_drops_the_cost_row():
-    text = ProposalContext(parsimony=0.0, traces=[GRADIENT], score_is_item_mean=True,
-                           selection="single").render()
+def test_the_request_states_the_declared_objective_and_drops_the_cost_row():
+    text = ProposalContext(objective=SAID, traces=[GRADIENT], selection="single").render()
     said = _section(text, "## What the score measures")
-    assert ("The score is the task's own score (the mean of the items' scores) and nothing "
-            "else.") in said
-    assert "inference cost, latency, and the number of steps or model calls" in said
-    assert "are not part of the score unless the task's own score measures them" in said
+    assert said.splitlines()[1:len(SAID) + 1] == SAID
+    assert PRIMARY in said and "- The run's score is its mean over the items" in said
+    assert "- Component `format`, reported per item, not optimized: 1 when the answer parses" in said
+    assert ("- Constraint `safe`: the answer names no person. An item that breaks it scores 0."
+            in said)
+    assert "- Limit: `length` at most 200, as the run's mean per item (words in the answer)" in said
+    assert "- Limit: `time` at most 30, as the run's mean per item (seconds per item" in said
+    assert said.count("`length`") == 1, "a limited metric is said once, by its limit"
+    assert ("- Winners are picked by the score among the candidates within every limit; one "
+            "that breaks a limit is never applied, kept or picked, whatever it scores.") in said
+    assert "never kept" not in said
     assert "validation gate" in said and "a tie with the current candidate is rejected" in said
     trace = _section(text, "## Evidence from the traces")
     assert "| cost |" not in trace and "294.75" not in text and "| scoring |" in trace
     assert text.index("## What the score measures") < text.index("## The pipeline you may edit")
-    # A score that is not the items' mean may carry cost itself: the row stays.
-    other = ProposalContext(parsimony=0.0, traces=[GRADIENT]).render()
-    assert "| cost |" in _section(other, "## Evidence from the traces")
+    # Without the gate its rule is not said.
+    other = ProposalContext(objective=SAID, traces=[GRADIENT]).render()
     assert "validation gate" not in _section(other, "## What the score measures")
 
 
-def test_no_size_cost_in_the_objective_text():
-    text = ProposalContext(parsimony=0.0, traces=[GRADIENT], score_is_item_mean=True).render()
+def test_the_selection_rule_and_the_limits_say_one_thing():
+    """With limits, each rule says what they do to it, so the rule and the objective's
+    own lines never disagree; without limits the rule is as it was."""
+    checkpoint = objective_text(SAID, gated="checkpoint", limits=True)
+    assert ("Each round's change is applied unless its train run fails or it breaks a "
+            "limit (of several,") in checkpoint
+    strict = objective_text(SAID, gated="single", limits=True)
+    assert ("beats the current candidate's and it breaks no limit (a current candidate "
+            "over a limit is replaced by one within them); a train score") in strict
+    for selection in ("checkpoint", "single"):
+        plain = objective_text(["- The score is `a`: b"], gated=selection).splitlines()[-1]
+        assert "limit" not in plain
+    request = ProposalContext(objective=SAID, objective_limits=True, selection="checkpoint",
+                              traces=[GRADIENT]).render()
+    assert "fails or it breaks a limit (of several," in request
+    assert "never kept" not in request
+
+
+def test_nothing_the_objective_does_not_name_is_shown_as_a_measurement():
+    """No "Time per item", no compute policy, no cost: a measurement is in the request
+    only when the objective limits it."""
+    plain = objective.said(objective.declaration(type("Plain", (), {
+        "metrics": {"accuracy": objective.Metric("1 when the answer is right", "maximize")}})))
+    text = ProposalContext(objective=plain, traces=[GRADIENT], selection="single").render()
     said = _section(text, "## What the score measures")
-    assert "size cost" not in said
-    assert "nothing else" in said
-    plain = objective_text(0.0, gated=True)
-    assert "size cost" not in plain
-    assert ("it keeps a candidate only when that score beats the current candidate's; a "
-            "train score only breaks a tie between candidates that beat the current one by "
-            "the same validation score") in plain
+    assert said.splitlines()[1:len(plain) + 1] == plain == [
+        PRIMARY, "- The run's score is its mean over the items; higher is better.",
+        "- Winners are picked by the score; nothing else counts."]
+    for word in ("Time per item", "Compute policy", "latency", "seconds", "cost", "294.75"):
+        assert word not in text.split("## The pipeline you may edit")[0], word
+    assert not hasattr(ProposalContext(), "time_facts")
+    assert objective_text(plain, gated=True).endswith(
+        "it keeps a candidate only when that score beats the current candidate's; a "
+        "train score only breaks a tie between candidates that beat the current one by "
+        "the same validation score; a tie with the current candidate is rejected.")
     unknown = ProposalContext(traces=[GRADIENT]).render()
-    assert "## What the score measures" not in unknown
+    assert "## What the score measures" not in unknown and objective_text([]) == ""
+
+
+def test_a_mode_with_no_data_pass_says_its_score_is_for_the_whole_run():
+    declared = objective.declaration(type("Whole", (), {
+        "metrics": {"best": objective.Metric("the best value found", "maximize")}}),
+        per_item=False)
+    assert objective.said(declared) == [
+        "- The score is `best`: the best value found",
+        "- The run's score is this value for the whole run; higher is better.",
+        "- Winners are picked by the score; nothing else counts."]
 
 
 def test_analysts_and_merges_are_told_the_objective():
     ctx = _ctx([arec("t1", False), arec("t2", True)])
     assert "What the score measures" not in analysts.analyst_prompt(
         ctx, "failure", 1, 1, [arec("t1", False)], "PIPE")
-    ctx = ProposalContext(**{**ctx.__dict__, "parsimony": 0.0})
+    ctx = ProposalContext(**{**ctx.__dict__, "objective": SAID})
     asked = analysts.analyst_prompt(ctx, "failure", 1, 1, [arec("t1", False)], "PIPE")
     merged = analysts.merge_prompt(ctx, "final", [[], []], 0, "PIPE")
     for text in (asked, merged):
-        assert "## What the score measures\nThe score is the task's own score" in text
-        assert "are not part of the score unless the task's own score measures them" in text
+        assert "## What the score measures\n" + "\n".join(SAID) in text
 
 
 def test_the_memory_request_is_told_the_objective_and_the_run_keeps_the_cost(
         tmp_path, monkeypatch):
     loop, proposer = _run(tmp_path, monkeypatch, [[(5, 7)], []])
+    said = objective.said(loop.declared)
     prompt = proposer.asked[0]["prompt"]
-    assert "## What the score measures\nThe score is the task's own score" in prompt
-    assert "are not part of the score unless the task's own score measures them" in prompt and "a tie with the current candidate is rejected" in prompt
+    assert "## What the score measures\n" + "\n".join(said) in prompt
+    assert "a tie with the current candidate is rejected" in prompt
     ctx = proposer.contexts[-1]
+    assert ctx.objective == said
     request = ctx.render()
-    assert "are not part of the score unless the task's own score measures them" in request
-    assert ("| cost |" in request) is not ctx.score_is_item_mean
+    assert _section(request, "## What the score measures").splitlines()[1:len(said) + 1] == said
+    assert "| cost |" not in request
     gradient = json.loads((loop.root / "gradient.json").read_text())
     assert gradient["cost"]["n"] >= 1, "the run's own record keeps the cost"
+
+
+def test_the_integrity_judge_is_told_the_objective():
+    from refactory_dsh.optim import integrity
+
+    said = objective_text(SAID)
+    state = {"graph": {"nodes": {}}, "knobs": {}}
+    asked = integrity.proposal_prompt(edits=[], parent_state=state, state=state, objective=said)
+    final = integrity.cumulative_prompt(seed_state=state, state=state, objective=said)
+    for text in (asked, final):
+        assert text.count("## What the score measures\n" + said) == 1
+    assert "What the score measures" not in integrity.proposal_prompt(
+        edits=[], parent_state=state, state=state)
 
 
 def test_no_edit_is_dropped_and_the_cut_is_said():

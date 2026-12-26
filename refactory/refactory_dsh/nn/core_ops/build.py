@@ -6,9 +6,36 @@ from typing import Any, Collection, Iterator, Mapping, Sequence
 
 from refactory_dsh.nn.graph import Graph, Node
 
-from ._common import NEUTRAL_STEP, STEP_KINDS, _Refused, _default_wired, _edits, verdict_rule
+from ._common import NEUTRAL_STEP, STEP_KINDS, _IN_PROPOSAL, _PROPOSAL_PARENT, _PROPOSAL_SLOTS, _Refused, _default_wired, _edits, verdict_rule
 from .state import _forks_naming, _fresh, _kind_of, _sealed, _text_of, _uses_tools
-from .visibility import _strip_unseen, _with_sections
+from .visibility import UNFILLED_FIX, _strip_unseen, _with_sections
+
+
+#: What to do about a slot inside a sentence of a prompt a new step copies.
+COPY_FIX = "add the source to 'sees', or give the new step its own 'text'"
+
+
+def _own_slots(parts: Sequence[str], graph: Graph, state: Mapping[str, Any]) -> set[str]:
+    """The slots of the kept prompts ``parts`` that the proposal being applied wrote
+    itself (`_common.proposal_scope`): named in one of its edits, on a line that was not
+    in that step's prompt as it stood before the proposal. A line the proposal left as it
+    was is still the kept prompt's, whatever an earlier edit changed around it."""
+    from refactory_dsh.nn.validate import template_names
+
+    written, parent = _PROPOSAL_SLOTS.get(), _PROPOSAL_PARENT.get()
+    if not written or not isinstance(parent, Mapping):
+        return set()
+    before = _edits()._graph(parent)
+    own: set[str] = set()
+    for part in parts:
+        stood = {line.strip() for node in graph.nodes.values()
+                 if node.kind == "agent" and node.id in before.nodes
+                 and _text_of(node, state) == part
+                 for line in _text_of(before.nodes[node.id], parent).split("\n")}
+        for line in part.split("\n"):
+            if line.strip() not in stood:
+                own |= template_names(line) & written
+    return own
 
 
 def _spec(raw: Any, *, default_kind: str = "agent", default_text: str = NEUTRAL_STEP) -> dict:
@@ -41,8 +68,10 @@ def _spec(raw: Any, *, default_kind: str = "agent", default_text: str = NEUTRAL_
             route = route_declaration(raw["route"])
         except ValueError as exc:
             raise _Refused(str(exc)) from exc
-    return {**raw, "kind": kind, "route": route, "text": text if text is not None else (
-        default_text if kind == "agent" else "")}
+    # ``_default_text``: the text is the default (a neutral line, or the prompt of the step
+    # it copies), not text the edit wrote.
+    return {**raw, "kind": kind, "route": route, "_default_text": text is None,
+            "text": text if text is not None else (default_text if kind == "agent" else "")}
 
 
 def _default_code(facts: Sequence[str], files: Sequence[str] = ()) -> str:
@@ -134,25 +163,141 @@ def _anchor_instructions(anchor: Node, state: Mapping[str, Any]
     return f"## What `{anchor.id}` was asked to do\n{refs}", list(live)
 
 
+#: A node's fields a knob holds its text in: what a step does. Every other bound field
+#: is a setting of how it runs.
+TEXT_FIELDS = ("prompt_template", "system_prompt_template", "code")
+
+
+def kept_tools(given: Any, sources: Sequence[Node]) -> list[str]:
+    """The tools of a step made from ``sources``: those the edit names, else those of the
+    sealed steps it replaces (a sealed step's tools come along, so the step made from it
+    stays sealed)."""
+    if given:
+        return list(given)
+    return list(dict.fromkeys(t for n in sources if _sealed(n) for t in n.tools))
+
+
+def _inherited(sources: Sequence[Node], state: Mapping[str, Any]) -> dict[str, Any]:
+    """What an agent made from the agents ``sources`` (a split's step, a merge's two) runs
+    with because they did, as node state: a step made from another is that step's work,
+    so it keeps how that one ran, and an edit says only what it changes.
+
+    One source gives all it has: its role, route and resource role (the backend), its
+    timeout and retry, and every setting a knob holds for it (a
+    field binding that is not its text, `TEXT_FIELDS`), bound to the same knob. Two give
+    what they share; where they differ the looser limit is kept (the longer timeout, the
+    retry with more tries, the binding whose knob holds the larger number), and steps
+    on different backends (role, route, a route setting that is no number) are refused:
+    one step runs on one. ``system`` is the system prompt they have (two different ones
+    joined), which the new step's own knob starts from."""
+    agents = [n for n in sources if n.kind == "agent"]
+    if not agents:
+        return {}
+    first = agents[0]
+    values = {name: (entry or {}).get("value") if isinstance(entry, Mapping) else entry
+              for name, entry in (state.get("knobs") or {}).items()}
+
+    def differ(what: str, other: Node) -> _Refused:
+        return _Refused(f"{first.id!r} and {other.id!r} run on different backends ({what}), "
+                        "and one step runs on one; merge steps that run alike")
+
+    bound: dict[str, str] = {}
+    for node in agents:
+        if (node.role, node.route) != (first.role, first.route):
+            raise differ("role" if node.role != first.role else "route", node)
+        for field_name, knob in node.field_bindings:
+            if field_name in TEXT_FIELDS:
+                continue
+            if bound.setdefault(field_name, knob) == knob:
+                continue
+            mine, other = values.get(bound[field_name]), values.get(knob)
+            if not all(isinstance(v, (int, float)) and not isinstance(v, bool)
+                       for v in (mine, other)):
+                raise differ(field_name, node)
+            if other > mine:
+                bound[field_name] = knob
+    out: dict[str, Any] = {}
+    if first.role:
+        out["role"] = first.role
+    if first.route:
+        out["route"] = dict(first.route)
+    timeouts = [n.timeout_s for n in agents if n.timeout_s]
+    if timeouts:
+        out["timeout_s"] = max(timeouts)
+    retries = [n.retry for n in agents if n.retry]
+    if retries:
+        out["retry"] = dict(max(retries, key=lambda r: int(r.get("times") or 0)))
+    if first.resource_role and all(n.resource_role == first.resource_role for n in agents):
+        out["resource_role"] = first.resource_role
+    if bound:
+        out["field_bindings"] = [[field_name, knob] for field_name, knob in bound.items()]
+    systems = list(dict.fromkeys(
+        text for text in (str(n.bound("system_prompt_template", values) or "") for n in agents)
+        if text.strip()))
+    if systems:
+        out["system"] = "\n\n".join(systems)
+    return out
+
+
+def setting_knobs(sources: Sequence[Node], state: Mapping[str, Any]) -> list[str]:
+    """The knobs holding the settings a step made from ``sources`` keeps (`_inherited`)."""
+    return [knob for _f, knob in _inherited(sources, state).get("field_bindings") or ()]
+
+
+def _handed(writes: Sequence[str]) -> list[str]:
+    """The files of a step that another step may be given to write in its place: all but
+    its session log (`workspace.is_session_log`). That is the platform's record of one
+    step's own session, which only the Claude Code adapter writes: the step keeps it, and
+    no step that takes over, replaces or stands in for it is asked for one."""
+    from refactory_dsh.workspace import is_session_log
+
+    return [name for name in writes if not is_session_log(name)]
+
+
+def _default_facts(spec: Mapping[str, Any], node_id: str, writes: Sequence[str] | None,
+                   produces: Sequence[str] | None, *, code: bool = False) -> list[str]:
+    """The facts a new step makes: those given (``produces``, a step it takes over) or
+    declared (``spec``); else none when it declares a file to write (its work reaches the
+    next step as that file, `placement._wire_files`), and one named after the step when
+    it declares none. An agent's reply file ``<id>.txt`` alone is no such file (its reply
+    is its fact); a code step's is (``code``): it returns what it declares, and a fact it
+    never declared is one it does not return."""
+    if produces is not None:
+        return list(produces)
+    if spec.get("produces"):
+        return list(spec["produces"])
+    own = [name for name in (writes or spec.get("writes") or ())
+           if code or name != f"{node_id}.txt"]
+    return [] if own else [node_id]
+
+
 def _step_nodes(graph: Graph, state: Mapping[str, Any], spec: dict, node_id: str,
                 seen: Sequence[tuple[str, str]], *, writes: Sequence[str] | None = None,
                 produces: Sequence[str] | None = None, settings_from: Node | None = None,
                 verdict: Sequence[str] = (), knobs: Sequence[str] = (),
-                anchor: Node | None = None) -> list[dict[str, Any]]:
+                anchor: Node | None = None, made_from: Sequence[Node] = ()
+                ) -> list[dict[str, Any]]:
     """The node states a new step takes, in run order: a ``collect`` step for the files it
     sees (agents only) and the step itself.
 
     ``writes``/``produces`` are its outputs when it takes over another step's; by default
-    one file ``<id>.txt`` and one fact ``<id>``. ``settings_from`` is the agent whose role,
+    one file ``<id>.txt`` and one fact ``<id>``, and no fact when it declares the files it
+    writes and no fact (`_default_facts`). ``settings_from`` is the agent whose role,
     timeout and route a new agent takes, unless the spec names a route of its own; a copy (``spec["_like"]``) of an agent that uses tools
     keeps them, in a fresh workspace of its own. ``verdict`` makes it a judge: its answer
     starts with one of the labels, and it writes its reply only, for the gate to read.
     ``anchor`` is the step the new one is anchored to: its instruction knobs are added
-    to the new agent's prompt so it knows what the anchor was asked to do."""
+    to the new agent's prompt so it knows what the anchor was asked to do.
+    ``made_from`` are the steps the new one replaces (a split's step, a merge's two): it
+    is their work, so it runs as they did (`_inherited`) and its system prompt starts as
+    theirs, each step with a task of its own (the edit's text, or the prompts it keeps):
+    no knob of a step that is gone is read on."""
     from refactory_dsh import snippet
 
     from refactory_dsh.nn.operators import COLLECT_CALL, collect_node
 
+    if writes is not None:
+        writes = _handed(writes)
     facts = [name for kind, name in seen if kind == "fact"]
     files = [name for kind, name in seen if kind == "file"]
     kind = spec["kind"]
@@ -160,13 +305,30 @@ def _step_nodes(graph: Graph, state: Mapping[str, Any], spec: dict, node_id: str
     source = like or settings_from
     out: list[dict[str, Any]] = []
     if kind == "agent":
+        # A step with no text of its own keeps the prompt it copies (or, a merge, the
+        # prompts it joins): the sections of inputs it is not given go, as a rewire's do.
+        # Text the proposal wrote is refused for any slot the step will not receive.
+        parts = spec.get("_kept_parts")
+        if parts is None and (spec.get("_default_text") or (
+                like is not None and spec["text"] == _text_of(like, state))):
+            parts = [spec["text"]]
+        kept = parts is not None
+        # A line an earlier edit of the same proposal wrote into a kept prompt is the
+        # proposal's own text: its slots are refused like any it writes.
+        own = _own_slots(parts, graph, state) if kept else set()
         text = _strip_unseen(spec["text"] or NEUTRAL_STEP,
-                             set(facts) | set(state.get("knobs") or {}))
+                             set(facts) | set(state.get("knobs") or {}),
+                             proposal=_IN_PROPOSAL.get(), step_id=node_id, inherited=kept,
+                             own=own, system=str(spec.get("system") or ""),
+                             fix=COPY_FIX if kept else UNFILLED_FIX)
+        had = _inherited(made_from, state)
         tools = spec.get("tools")
         if not tools and like is not None and _sealed(like):
             # A copy of a sealed tool step is sealed as it is: its files in its own
             # workspace (as it reads them), never pasted in as text by a collect step.
             tools = list(like.tools)
+        if not tools:
+            tools = kept_tools(None, [n for n in made_from if n.kind == "agent"])
         if files and not tools:
             gather = _fresh(graph, f"{node_id}_inputs", (node_id,))
             out.append(collect_node(gather, files, gather,
@@ -182,14 +344,14 @@ def _step_nodes(graph: Graph, state: Mapping[str, Any], spec: dict, node_id: str
             text = f"{text}\n\n{verdict_rule(verdict)}"
         node: dict[str, Any] = {
             "id": node_id, "kind": "agent", "prompt_template": text,
-            "system_prompt_template": spec.get("system") or "You are one step of a pipeline.",
+            "system_prompt_template": (spec.get("system") or had.get("system")
+                                       or "You are one step of a pipeline."),
             "writes": [f"{node_id}.txt"] if verdict else list(
                 writes or spec.get("writes") or [f"{node_id}.txt"]),
             "tool_policy": "none",
         }
         if not verdict:
-            node["produces"] = (list(produces) if produces is not None
-                                else list(spec.get("produces") or [node_id]))
+            node["produces"] = _default_facts(spec, node_id, writes, produces)
         if source is not None and source.kind == "agent":
             if source.role:
                 node["role"] = source.role
@@ -218,19 +380,23 @@ def _step_nodes(graph: Graph, state: Mapping[str, Any], spec: dict, node_id: str
             node["workspace"] = {"kind": "scratch"}
             if files:
                 node["reads"] = files
+        # How the steps it replaces ran; a route or tools the edit names are its own.
+        for key, value in had.items():
+            if key != "system" and not (key == "route" and spec.get("route")):
+                node[key] = value
         if (tools or (like is not None and _uses_tools(like))) and spec.get("sees") is None \
                 and not spec.get("reads"):
             # Wired by default, so given the item's input files by default too.
             _default_wired(node_id)
         carried = _carried_knobs("agent", text, node["system_prompt_template"], knobs)
-        all_knobs = list(dict.fromkeys(carried + anchor_knobs))
+        all_knobs = list(dict.fromkeys(
+            carried + anchor_knobs + [knob for _f, knob in had.get("field_bindings") or ()]))
         if all_knobs:
             node["knobs"] = all_knobs
         out.append(node)
         return out
     if kind == "code":
-        made = (list(produces) if produces is not None
-                else list(spec.get("produces") or [node_id]))
+        made = _default_facts(spec, node_id, writes, produces, code=True)
         if writes is None:
             writes = spec.get("writes")
         code = spec["text"] or _default_code(made, list(writes or ()))
@@ -256,8 +422,7 @@ def _step_nodes(graph: Graph, state: Mapping[str, Any], spec: dict, node_id: str
             "reads": list(spec.get("reads") or files),
             "inputs": list(spec.get("inputs") or facts)}
     for key, given in (("writes", writes or spec.get("writes") or [f"{node_id}.txt"]),
-                       ("produces", produces if produces is not None
-                        else spec.get("produces") or [node_id]),
+                       ("produces", _default_facts(spec, node_id, writes, produces)),
                        ("required_reads", spec.get("required_reads"))):
         if given:
             node[key] = list(given)
@@ -337,15 +502,18 @@ def _add_detached(nodes: Sequence[dict[str, Any]], exact: Collection[str] = ()) 
 
 
 def _respec(state: Mapping[str, Any], node_id: str, new_state: dict[str, Any],
-            values: Mapping[str, Any] | None = None) -> list[dict]:
+            values: Mapping[str, Any] | None = None, *, exact: bool = False) -> list[dict]:
     """Primitive steps that give an existing node ``new_state`` under the same id, judged
     on ``state`` (the state they apply to): removed and added again, with its own knobs
     (those ``remove_node`` takes with it) declared again at their values, and every edge it
     has in ``state``. Used for a fork's targets, a join's sources and what a rewired step
     reads: topology, never a setting -- unless ``values`` gives one of those knobs a new
-    value, which it is declared again at (a rewire's new prompt, holding its new slots)."""
+    value, which it is declared again at (a rewire's new prompt, holding its new slots).
+    A knob ``new_state`` no longer binds is not declared again; with ``exact`` the node
+    comes back with the bindings ``new_state`` names and no others."""
     graph = _edits()._graph(state)
     node = graph.nodes[node_id]
+    kept = {str(pair[1]) for pair in new_state.get("field_bindings") or ()}
     if new_state.get("kind") == "agent" and "tool_policy" not in new_state \
             and node.tool_policy is None:
         # An agent that runs with tools keeps them: a state leaves out a policy of None,
@@ -357,14 +525,15 @@ def _respec(state: Mapping[str, Any], node_id: str, new_state: dict[str, Any],
     restore: list[dict] = []
     for _field, knob in node.field_bindings:
         if knob.startswith(f"{node_id}__") and set(readers.get(knob, ())) <= {node_id} \
-                and knob in knobs:
+                and knob in knobs and knob in kept:
             entry = knobs[knob]
             steps.append({"op": "add_knob", "name": knob, "spec": dict(entry.get("spec") or {})})
             value = (values or {}).get(knob, entry.get("value"))
             if value != (entry.get("spec") or {}).get("default"):
                 restore.append({"op": "set_knob", "name": knob, "value": value})
     position = {"start": True} if graph.start == node_id else {"detached": True}
-    steps.append({"op": "add_node", "node": new_state, "position": position, "_respec": True})
+    steps.append({"op": "add_node", "node": new_state, "position": position, "_respec": True,
+                  **({"_exact": True} if exact else {})})
     for edge in graph.edges:
         if node_id in (edge.source, edge.target):
             steps.append({"op": "add_edge", "source": edge.source, "target": edge.target,

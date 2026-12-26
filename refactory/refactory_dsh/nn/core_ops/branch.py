@@ -7,7 +7,7 @@ from refactory_dsh.nn.graph import Graph, Node
 from ._common import MAX_BRANCHES, NEUTRAL_STEP, _Refused, _edits
 from .state import _available, _consumed, _fresh, _join_of, _outputs, _require_step, _task_inputs
 from .build import _Steps, _add_detached, _chain, _copy_spec, _respec, _spec, _step_nodes
-from .placement import _new_facts, _place_all
+from .placement import _file_writer, _new_facts, _new_files, _place_all
 from .visibility import _seen
 
 
@@ -90,5 +90,6 @@ def _expand_branch(edit: dict, state: dict) -> list[dict]:
     build.add(_add_detached(nodes))
     build.add([{"op": "add_edge", "source": end, "target": join.id, "condition": None}])
     build.add(set_steps)
-    _place_all(build, _new_facts(nodes), after=join.id, to=spec.get("to"), guarded=settable)
+    _place_all(build, _new_facts(nodes), after=join.id, to=spec.get("to"), guarded=settable,
+               files=_new_files(nodes), writer=_file_writer(nodes))
     return build.steps

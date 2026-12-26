@@ -1,4 +1,3 @@
-
 from __future__ import annotations
 
 import dataclasses
@@ -28,7 +27,6 @@ from refactory_dsh import task as task_module
 from refactory_dsh.evaluators import create as create_evaluator
 from refactory_dsh import registry
 from refactory_dsh.nn import Knob, PackageError
-from refactory_dsh.nn import edits as nn_edits
 from refactory_dsh.nn import validate_state
 from refactory_dsh.nn import pipeline_view
 from refactory_dsh.optim import (
@@ -60,6 +58,26 @@ from refactory_dsh.loop.report import _codes, _edit_record, _yield
 #: How often the heartbeat fires while the optimizer is proposing (seconds).
 #: Tests patch this to a short value.
 HEARTBEAT_INTERVAL_S: float = 120.0
+
+
+def record_refusals(loop: Any, before: int) -> list[Rejection]:
+    """Keep and journal the refusals ``loop`` made since its ``rejections`` held
+    ``before`` of them (one ``install``), so a resumed run and a later run's
+    ``memory_from`` read them; returns them. A function, not a method: it needs only
+    the loop's ``rejections``, ``_round_refusals``, ``epoch`` and ``_journal``."""
+    rejections = loop.rejections[before:]
+    loop._round_refusals.setdefault(loop.epoch, []).extend(rejections)  # noqa: SLF001
+    for rejection in rejections:
+        loop._journal(  # noqa: SLF001
+            "rejection",
+            attempt=rejection.attempt,
+            edit=rejection.edit,
+            reasons=rejection.reasons,
+            epoch=loop.epoch,
+            **({"repaired": rejection.repaired} if rejection.repaired else {}),
+            **({"dropped": rejection.dropped} if rejection.dropped else {}),
+        )
+    return rejections
 
 
 class _ProposeMixin:
@@ -158,18 +176,7 @@ class _ProposeMixin:
             if heartbeat_thread is not None:
                 heartbeat_thread.join(timeout=5)
         candidates = self.install(run, proposals, parents)
-        rejections = self.rejections[before:]
-        self._round_refusals.setdefault(self.epoch, []).extend(rejections)
-        for rejection in rejections:
-            self._journal(
-                "rejection",
-                attempt=rejection.attempt,
-                edit=rejection.edit,
-                reasons=rejection.reasons,
-                epoch=self.epoch,
-                **({"repaired": rejection.repaired} if rejection.repaired else {}),
-                **({"dropped": rejection.dropped} if rejection.dropped else {}),
-            )
+        rejections = record_refusals(self, before)
         known = {c.id: c for c in (*self.population, *parents)}
         for candidate in candidates:
             self._journal_candidate(candidate)
@@ -814,6 +821,8 @@ class _ProposeMixin:
                                + (f"; still missing: {', '.join(missing)}" if missing else "")]
                 # A refused proposal goes to the slim repair call (`_repair`); its fix,
                 # when accepted, is the candidate, and the refusal says so.
+                # Every attempt below, the repair's and the revision's included, applies
+                # its edits as a proposal's (`Optimizer.attempt`, `core_ops.proposal_scope`).
                 repaired_from: list[str] = []
                 if refused:
                     self.rejections.append(Rejection(rounds, proposal.edit, refused))
@@ -868,6 +877,10 @@ class _ProposeMixin:
                         **({"repaired_from": repaired_from} if repaired_from else {})}
             # Another response is useful only if a validation round remains.
             if len(accepted) >= wanted or len(self.rejections) == before or _attempt >= cap:
+                break
+            if not getattr(self.optimizer, "asks_again", True):
+                # A proposer whose every ask is a whole session (`optim.agentic`) is asked
+                # once per round: a refused proposal is recorded, and the round has none.
                 break
             proposals = self.propose(run, parents, wanted - len(accepted))
             if not proposals:
@@ -937,8 +950,7 @@ class _ProposeMixin:
         nodes are offered, the protected nodes and the change cap. Not a whole request."""
         return ProposalContext(
             epoch=self.epoch, generation=self.generation, mode_name=self.mode_id,
-            catalogue=[op for op in nn_edits.catalogue(self.config.edit_preset)
-                       if not self.config.allowed_ops or op["op"] in self.config.allowed_ops],
+            catalogue=self._catalogue(),
             protected=list(self.protected), preset=self.config.edit_preset,
             code_nodes=self._code_nodes_offered(self._sandbox_answer()),
             person_gates=False, max_edits=MAX_EDITS_PER_PROPOSAL)

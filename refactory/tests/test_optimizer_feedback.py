@@ -977,8 +977,22 @@ def test_the_rescore_only_starts_where_the_rollout_budget_holds_it(tmp_path, mon
     children, train and val, and it (12 + 2 x 12 + 8 = 44), so it never crowds out a
     child's scoring or judging, and the run never spends past the cap or past what it
     spends without the re-score; without room it spends exactly the same."""
-    from refactory_dsh.loop import Loop
+    from contextlib import contextmanager
 
+    from refactory_dsh.loop import Loop
+    from refactory_dsh.outerloop import Run
+
+    # The search's own rollouts: the final scoring runs outside ``max_rollouts``.
+    searched: dict[Path, int] = {}
+    scoring = Run.final_scoring
+
+    @contextmanager
+    def final_scoring(self):  # type: ignore[no-untyped-def]
+        searched.setdefault(self._loop.root, self._loop.rollouts)
+        with scoring(self):
+            yield
+
+    monkeypatch.setattr(Run, "final_scoring", final_scoring)
     loop, rescores = _rescore_run(tmp_path / "with", monkeypatch, [[(5, 7), (5, 6)], []],
                                   max_rollouts=cap, max_concurrent_evaluations=3,
                                   max_evaluations=60)
@@ -986,12 +1000,13 @@ def test_the_rescore_only_starts_where_the_rollout_budget_holds_it(tmp_path, mon
     baseline, none = _rescore_run(tmp_path / "without", monkeypatch, [[(5, 7), (5, 6)], []],
                                   max_rollouts=cap, max_concurrent_evaluations=3,
                                   max_evaluations=60)
+    spent, spent_without = (searched.get(run.root, run.rollouts) for run in (loop, baseline))
     assert none == []
     assert bool(rescores) == (12 + 2 * 12 + 8 <= cap), (cap, rescores)
     if rescores:
-        assert loop.rollouts <= max(cap, baseline.rollouts)
+        assert spent <= max(cap, spent_without)
     else:
-        assert loop.rollouts == baseline.rollouts
+        assert spent == spent_without
     assert loop._gate_rejected == baseline._gate_rejected, "the same children judged"
 
 
@@ -1412,16 +1427,20 @@ def test_a_review_that_is_not_valid_json_says_so_with_where(tmp_path):
     assert "unknown verdict" not in failed["error"]
 
 
-def test_a_step_review_says_the_run_s_compute_policy_once(tmp_path):
-    """The step review weighs what an added step contributes: it is told the run's compute
-    policy (`base.compute_policy`), the same sentence the proposer reads, once."""
-    from refactory_dsh.optim import base as base_mod
-
+def test_a_step_review_says_what_the_score_measures_once(tmp_path):
+    """The step review weighs what an added step contributes: it is told what the run's
+    score measures (`base.objective_text`), the same lines the proposer reads, once."""
+    said = ["- The score is `accuracy`: 1 when the answer is right",
+            "- Winners are picked by the score; nothing else counts."]
     client = _Answering({"proposals": []}, REVIEW)
     optimizer = AutoresearchOptimizer(client)
-    ctx = ProposalContext(mode_name="m", added_steps=_added(), parsimony=0.0,
-                          score_is_item_mean=True)
+    ctx = ProposalContext(mode_name="m", added_steps=_added(), parsimony=0.0, objective=said)
     optimizer.propose(ctx, 1, [])
-    policy = base_mod.compute_policy(0.0, item_mean=True)
-    assert policy and client.reviews[0].count(policy) == 1
-    assert client.proposals[0].count(policy) == 1
+    for line in said:
+        assert client.reviews[0].count(line) == 1 and client.proposals[0].count(line) == 1
+    assert "What the run's score measures:\n" + "\n".join(said) in client.reviews[0]
+    # Without a declared objective the review says nothing about the score.
+    bare = _Answering({"proposals": []}, REVIEW)
+    AutoresearchOptimizer(bare).propose(
+        ProposalContext(mode_name="m", added_steps=_added(), parsimony=0.0), 1, [])
+    assert "score measures" not in bare.reviews[0]
