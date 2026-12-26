@@ -732,7 +732,8 @@ _OUTCOME_END = "<!-- /run-outcome -->"
 
 def record_lines(workdir: Path, said: str) -> list[str]:
     """What the run's records say that its ending (``said``) does not already: the builds
-    and checks (`checks_line`), and the corrections the person gave with how many of their
+    and checks (`checks_line`), the authored cases that failed on an earlier attempt and
+    were not run again, and the corrections the person gave with how many of their
     points the judge found met (a message the person numbered counts once for each
     number), and what delivery did with the result
     (`delivery.RECORD`): a pull request opened, or the work kept local and why."""
@@ -745,6 +746,16 @@ def record_lines(workdir: Path, said: str) -> list[str]:
     checks = checks_line(workdir, facts, _json(workdir / "create.json"))
     if checks != "no check recorded" and checks not in said:
         lines.append(f"Builds and checks: {checks}")
+    from refactory_dsh import success_author
+
+    # A case the success author wrote that the tool failed is shown here in full and
+    # never run again (`success_author._retire`): the checks line above is silent on it.
+    retired = sorted(path.name for path in (workdir / success_author.RETIRED).glob("*")
+                     if path.is_dir())
+    if retired:
+        lines.append(f"Failed earlier and not run again: {len(retired)} authored case(s), "
+                     f"{', '.join(retired)} (advisory; see {success_author.RETIRED}/ in the "
+                     "run folder)")
     _approval, given = gate_corrections_due(workdir)
     judged = [item for item in _json(workdir / judges.OVERWATCH_VERDICT).get("corrections") or []
               if isinstance(item, dict)]

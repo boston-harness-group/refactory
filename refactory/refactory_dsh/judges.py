@@ -434,9 +434,7 @@ def unaccounted(judgment: Judgment, ids: list[str]) -> list[str]:
     for (C62): a finding is accounted for when a must-fix item names it (``finding_id``,
     `finding_ids`) and blocks (`blocks`), or a ``dismissed`` entry names it and sets it
     aside (`sets_aside`: not a finding, with the check the judge re-ran). A demotion agrees
-    the finding is real and lowers it — it never accounts for a core finding. A
-    ``dismissed`` entry that says its finding is a copy of one the verdict keeps -- its
-    ``why`` names that finding's id -- accounts for the copy: the defect goes back once.
+    the finding is real and lowers it — it never accounts for a core finding.
 
     A receipt finding (``L*``, ``S*``, ``E*``) cannot be set aside: the platform's own
     receipt is evidence the judge cannot override.  An ``S*`` finding may be demoted
@@ -447,8 +445,7 @@ def unaccounted(judgment: Judgment, ids: list[str]) -> list[str]:
         return set().union(*(finding_ids(item) for item in items if counts(item)))
 
     kept = named(judgment.must_fix, blocks)
-    set_aside = named(judgment.dismissed, lambda item: sets_aside(item) or kept & set(
-        re.findall(r"\b[A-Z]+\d+\b", str(item.get("why") or ""))))
+    set_aside = named(judgment.dismissed, sets_aside)
     receipt_ids = {fid for fid in ids if fid[:1] in ("L", "S", "E")}
     demoted_smoke = named(judgment.must_fix, lambda item: not blocks(item)) & {
         fid for fid in ids if fid[:1] == "S"}

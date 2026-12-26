@@ -220,21 +220,13 @@ def test_only_a_bare_status_word_closes_a_restated_finding():
         assert design_ops.verdict_findings(text) == [], answer
 
 
-def test_a_copy_dismissed_as_the_same_defect_as_a_kept_finding_is_accounted_for():
-    copy = {"finding_id": "R4", "source": "code_reviewer", "finding": "returns []",
-            "why": "Same defect as R1, already in must_fix as R1.", "rerun": "confirmed",
-            "not_a_finding": False}
-    judgment = judges.Judgment(verdict="redo", must_fix=(_item("R1"),), dismissed=(copy,))
-    assert judges.unaccounted(judgment, ["R1", "R4"]) == []
-    # The finding it points at is not kept, or is kept without blocking: the copy stays open.
-    assert judges.unaccounted(judges.Judgment(verdict="redo", dismissed=(copy,)), ["R4"]) == ["R4"]
-    soft = _item("R1", kind="test", severity="low", breaks="none")
-    assert judges.unaccounted(judges.Judgment(verdict="redo", must_fix=(soft,), dismissed=(copy,)),
-                              ["R1", "R4"]) == ["R1", "R4"]
-    # A receipt finding is never set aside, as a copy either.
-    receipt = {**copy, "finding_id": "L1"}
-    assert judges.unaccounted(judges.Judgment(verdict="redo", must_fix=(_item("R1"),),
-                                              dismissed=(receipt,)), ["R1", "L1"]) == ["L1"]
+def test_a_dismissal_that_names_another_finding_in_its_reason_leaves_its_own_open():
+    for why in ("Same defect as R1, already in must_fix as R1.",
+                "Not the same as R1: a separate crash", "R1 covers a different file"):
+        other = {"finding_id": "R4", "source": "code_reviewer", "finding": "returns []",
+                 "why": why, "rerun": "confirmed", "not_a_finding": False}
+        judgment = judges.Judgment(verdict="redo", must_fix=(_item("R1"),), dismissed=(other,))
+        assert judges.unaccounted(judgment, ["R1", "R4"]) == ["R4"], why
 
 
 def test_a_json_list_of_finding_ids_is_read_as_each_id():
@@ -255,3 +247,23 @@ def test_the_report_says_what_delivery_did_with_the_result(tmp_path):
     _write(run / delivery.RECORD, {"status": "opened", "pull_request": "https://example.test/pull/7"})
     ending.say(run)
     assert "> Delivery: opened, https://example.test/pull/7\n" in (run / ending.FINAL_REPORT).read_text()
+
+
+def test_the_report_names_the_authored_cases_that_failed_and_were_not_run_again(tmp_path):
+    run = _design_run(tmp_path)
+    _write(run / ".refactory" / "run-config.json", {"mode": "default_pack/create"})
+    _write(run / "create.json", {"package": "tool", "install_result": "installed"})
+    for name in ("c2", "c1"):
+        _write(run / "authored-cases" / name / "case.json", {"id": name})
+    ending.say(run)
+    assert ("> Failed earlier and not run again: 2 authored case(s), c1, c2 (advisory; see "
+            "authored-cases/ in the run folder)") in (run / ending.FINAL_REPORT).read_text()
+
+
+def test_the_check_gate_declares_the_fact_its_send_back_rewords():
+    """The walker refuses a step that sets a fact it does not declare (`_check_produces`)."""
+    from refactory_dsh.create import CreateMode
+    from refactory_dsh.design import DesignMode
+
+    for mode in (DesignMode, CreateMode):
+        assert "qa_gate" in mode().build().nodes["gate_check"].produces
