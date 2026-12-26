@@ -165,13 +165,16 @@ def _seen(graph: Graph, state: Mapping[str, Any], there: set[tuple[str, str]],
           default: set[tuple[str, str]], sees: Any) -> list[tuple[str, str]]:
     """What a new (or rewired) step will see: ``default``, or what ``sees`` names, kept
     to what is there before it on every path, facts before files, each sorted."""
-    if sees is None:
-        # A sealed step's session log (`workspace.is_session_log`) goes with its dispatch
-        # and nothing reads it, so a default never hands it on; 'sees' may still name it.
-        from refactory_dsh.workspace import is_session_log
+    from refactory_dsh.workspace import is_session_log
 
-        chosen = {key for key in set(default) & there
-                  if not (key[0] == "file" and is_session_log(key[1]))}
+    def platform(key: tuple[str, str]) -> bool:
+        # A sealed step's session log (`workspace.is_session_log`) is the platform's
+        # record of that step's own session: it goes with its dispatch and is handed to
+        # no other step, by a default or by 'sees' (`build._handed`, for what is written).
+        return key[0] == "file" and is_session_log(key[1])
+
+    if sees is None:
+        chosen = {key for key in set(default) & there if not platform(key)}
     else:
         sees = _sees_list(sees)
         chosen = set()
@@ -182,7 +185,8 @@ def _seen(graph: Graph, state: Mapping[str, Any], there: set[tuple[str, str]],
                     raise _Refused(_no_task(graph, state, there))
                 chosen |= task
             elif name in graph.nodes:
-                made = _outputs(graph.nodes[name]) & there
+                made = {key for key in _outputs(graph.nodes[name]) & there
+                        if not platform(key)}
                 if not made:
                     all_outputs = _outputs(graph.nodes[name])
                     hint = _not_on_every_path_hint(graph, name,
@@ -193,6 +197,10 @@ def _seen(graph: Graph, state: Mapping[str, Any], there: set[tuple[str, str]],
                         "requires every path to carry the name, even when the "
                         "step tolerates its absence")
                 chosen |= made
+            elif platform(("file", str(name))):
+                raise _Refused(f"'sees' names {name!r}, the platform's record of one step's "
+                               "own session, which is handed to no other step; name the "
+                               "step, or a file or fact it makes")
             elif ("fact", name) in there or ("file", name) in there:
                 chosen |= {key for key in (("fact", name), ("file", name)) if key in there}
             else:

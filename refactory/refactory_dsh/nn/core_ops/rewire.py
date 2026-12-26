@@ -7,7 +7,7 @@ from refactory_dsh.nn.graph import Graph, Node
 
 from ._common import TASK, _IN_PROPOSAL, _PROPOSAL_PARENT, _Refused, _edits
 from .state import _available, _consumed, _kind_of, _knob_values, _system_of, _task_knob
-from .visibility import _readable, _seen, _strip_unseen, _with_sections
+from .visibility import _readable, _seen, _strip_unseen, _with_sections, _without_sections
 from .build import _Steps, _renamed, _respec
 from .checks import _owned, _plain_step
 from .remove import _bypass, _replace_hint
@@ -19,7 +19,8 @@ def _rewire_seen(graph: Graph, state: Mapping[str, Any], edit: Mapping[str, Any]
     """A rewire's collect-step name, the collect step it made before (if any), what the
     step sees now and what it will see: what 'sees' names (default ``"task"``), or --
     when only 'text' is given -- what it sees now, so new instructions alone keep its
-    inputs."""
+    inputs. With neither, a fact a prompt it keeps is written around stays with it
+    (`_prompt_facts`)."""
     gather = f"{node.id}_inputs"
     helper = gather if gather in _owned(graph, node.id, state) else None
     there = set(_available(graph).get(helper or node.id, set()))
@@ -30,7 +31,32 @@ def _rewire_seen(graph: Graph, state: Mapping[str, Any], edit: Mapping[str, Any]
         seen = _seen(graph, state, there, _readable(graph, state, now), None)
     else:
         seen = _seen(graph, state, there, set(), edit.get("sees", [TASK]))
+        # A rewire that names nothing ('sees' left to its default) takes away no fact
+        # the prompts it keeps are written around; one that names 'sees' is held to it.
+        used = set() if "sees" in edit else {
+            key for key in _readable(graph, state, now) & there
+            if key[0] == "fact" and key[1] in _prompt_facts(node, state, edit)}
+        if used - set(seen):
+            seen = sorted(set(seen) | used, key=lambda key: (key[0] != "fact", key[1]))
     return gather, helper, now, seen
+
+
+def _prompt_facts(node: Node, state: Mapping[str, Any], edit: Mapping[str, Any]) -> set[str]:
+    """The slots of the prompts a rewired agent keeps that are part of their text: every
+    slot of its system prompt, and of its task prompt -- unless the rewire gives it new
+    'text' -- each slot that is not an input's own section (a heading with the slot alone
+    under it, which goes with the input, `_without_sections`). A rewire that names no
+    'sees' gives the step these as before, beside the task's inputs."""
+    from refactory_dsh.nn.validate import template_names
+
+    if node.kind != "agent":
+        return set()
+    names = set(template_names(_system_of(node, state)))
+    if edit.get("text") is None:
+        knob = _task_knob(node)
+        text = str(_knob_values(state).get(knob) if knob else node.prompt_template)
+        names |= set(template_names(_without_sections(text, set(template_names(text)))))
+    return names
 
 
 def _own_text_slots(graph: Graph, state: Mapping[str, Any], node: Node, text: str,

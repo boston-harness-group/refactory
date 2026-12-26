@@ -90,18 +90,17 @@ def test_only_an_ops_read_of_a_session_log_may_have_no_writer():
     assert issue.code == "V6" and LOG in issue.message
 
 
-def test_a_split_ending_in_an_agent_needs_tools_to_write_the_steps_several_files():
-    """As an insert that takes a step over: an agent without tools writes its reply only,
-    so it cannot stand where a step that writes two files stood; one with tools can, and
-    is given those files, not the session log."""
+def test_a_split_ending_in_an_agent_writes_the_steps_several_files_with_its_tools():
+    """As an insert that takes a step over: an agent with tools stands where a step that
+    writes two files stood, and is given those files, not the session log. A piece of a
+    sealed step keeps that step's tools, named or not (it is that step's work)."""
     first = {"kind": "agent", "text": "Do the first part.", "tools": ["Bash"]}
-    out = _attempt([{"op": "split", "step": "plan",
-                     "into": [first, {"kind": "agent", "text": "Then the rest."}]}], mode=_steps())
-    assert isinstance(out, list) and "should be code" in out[0], out
-    nodes = _nodes(_attempt([{"op": "split", "step": "plan", "into": [
-        first, {"kind": "agent", "id": "new", "text": "Then the rest.", "tools": ["Bash"]}]}],
-        mode=_steps()))
-    assert nodes["new"]["writes"] == ["plan_reply.txt", "plan.md"]
+    for last in ({"kind": "agent", "id": "new", "text": "Then the rest."},
+                 {"kind": "agent", "id": "new", "text": "Then the rest.", "tools": ["Bash"]}):
+        nodes = _nodes(_attempt([{"op": "split", "step": "plan", "into": [first, last]}],
+                                mode=_steps()))
+        assert nodes["new"]["writes"] == ["plan_reply.txt", "plan.md"]
+        assert nodes["new"]["tools"] == ["Bash"]
 
 
 def test_a_merge_is_not_refused_for_the_first_steps_session_log():

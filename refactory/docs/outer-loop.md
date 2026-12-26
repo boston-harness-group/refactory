@@ -1443,6 +1443,47 @@ left out. With
 `neutral_rules: false` the earlier rules hold: the kept additions must differ in kind,
 the request says so, and a session without a change is a failed round.
 
+**Replacing or rewiring a step** (`reshape`, a `structure_step` strategy option, off
+unless set to `true`; it needs the neutral rules). With it, a slot of the additions may
+also be filled by one change that replaces steps of the parent with steps it makes
+(`split`, `merge`) or changes what one step is given (`rewire`). It is still one logical
+change. No protected step is replaced, every output a step it keeps reads is still
+made, each step it makes has a text knob of its own that is not frozen, and a `rewire`,
+which makes no step, needs the step it rewires to have one and must change what that
+step is given (new text alone is a knob's tuning). For the rule about changes
+already kept, its place is the steps it works on (the steps replaced, or the step
+rewired) and its kind that of the steps it makes; two rewires of one step are the same
+change. The trial watches, and its audit judges, the steps it makes, and for a `rewire`
+the step rewired. `serialize` and `remove` stay as they are. With or without the
+option, a request and an agentic session's reference list only the operators the step
+accepts a change by: in the addition phase none of `remove`, `serialize`, `reorder`,
+`bypass` and `remove_node` (nor, without the option, `split`, `merge` and `rewire`), and
+in the removal phase `remove` alone, beside the edge and knob edits that go with a
+change.
+
+A `merge` whose step is an agent with `tools` writes the files of the first step that
+later steps read, beside the second step's: each is a declared write of the merged
+step. Without tools such a merge is refused, and the refusal says so; a fact of the
+first step that a later step reads is made by no merged step.
+
+A step made from another step is that step's work, so an agent a `split` or a `merge`
+makes runs as the agents it replaces did, and the edit says only what it changes: the
+same role and route, sealed workspace and tools, timeout and retry, and every setting
+a knob holds for them (a turn cap, a bash limit), bound to the same knob, frozen or
+not. Its system prompt starts as theirs, in a knob of its own, and its task is the
+edit's `text` (a merge without one keeps the two prompts), in a knob of its own: no
+knob of a step that is gone is read on. Two merged steps that ran differently keep the
+looser limit (the longer timeout, the retry with more tries, the larger of two bound
+numbers); steps with different roles or routes are not merged. A `rewire` that names
+neither `sees` nor `text` gives the step the task's inputs and keeps the facts its
+prompts are written around.
+
+A `rewire` that only hands an existing step what the steps the same proposal adds
+make, taking nothing away, goes with that addition as an edge to a new step does: the
+two are one change, with the option or without. In a structure step an edit a refusal
+names in the refused one's place is held to the step's own check, so no request shows
+one the step would refuse.
+
 **While a try or a step run is still running** (the agent's shell may have stopped
 waiting for it), the other commands answer at once and say that one is running and
 since when. Another try or step run is not started (exit code 4) and names the file

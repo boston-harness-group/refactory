@@ -163,6 +163,87 @@ def _anchor_instructions(anchor: Node, state: Mapping[str, Any]
     return f"## What `{anchor.id}` was asked to do\n{refs}", list(live)
 
 
+#: A node's fields a knob holds its text in: what a step does. Every other bound field
+#: is a setting of how it runs.
+TEXT_FIELDS = ("prompt_template", "system_prompt_template", "code")
+
+
+def kept_tools(given: Any, sources: Sequence[Node]) -> list[str]:
+    """The tools of a step made from ``sources``: those the edit names, else those of the
+    sealed steps it replaces (a sealed step's tools come along, so the step made from it
+    stays sealed)."""
+    if given:
+        return list(given)
+    return list(dict.fromkeys(t for n in sources if _sealed(n) for t in n.tools))
+
+
+def _inherited(sources: Sequence[Node], state: Mapping[str, Any]) -> dict[str, Any]:
+    """What an agent made from the agents ``sources`` (a split's step, a merge's two) runs
+    with because they did, as node state: a step made from another is that step's work,
+    so it keeps how that one ran, and an edit says only what it changes.
+
+    One source gives all it has: its role, route and resource role (the backend), its
+    timeout and retry, and every setting a knob holds for it (a
+    field binding that is not its text, `TEXT_FIELDS`), bound to the same knob. Two give
+    what they share; where they differ the looser limit is kept (the longer timeout, the
+    retry with more tries, the binding whose knob holds the larger number), and steps
+    on different backends (role, route, a route setting that is no number) are refused:
+    one step runs on one. ``system`` is the system prompt they have (two different ones
+    joined), which the new step's own knob starts from."""
+    agents = [n for n in sources if n.kind == "agent"]
+    if not agents:
+        return {}
+    first = agents[0]
+    values = {name: (entry or {}).get("value") if isinstance(entry, Mapping) else entry
+              for name, entry in (state.get("knobs") or {}).items()}
+
+    def differ(what: str, other: Node) -> _Refused:
+        return _Refused(f"{first.id!r} and {other.id!r} run on different backends ({what}), "
+                        "and one step runs on one; merge steps that run alike")
+
+    bound: dict[str, str] = {}
+    for node in agents:
+        if (node.role, node.route) != (first.role, first.route):
+            raise differ("role" if node.role != first.role else "route", node)
+        for field_name, knob in node.field_bindings:
+            if field_name in TEXT_FIELDS:
+                continue
+            if bound.setdefault(field_name, knob) == knob:
+                continue
+            mine, other = values.get(bound[field_name]), values.get(knob)
+            if not all(isinstance(v, (int, float)) and not isinstance(v, bool)
+                       for v in (mine, other)):
+                raise differ(field_name, node)
+            if other > mine:
+                bound[field_name] = knob
+    out: dict[str, Any] = {}
+    if first.role:
+        out["role"] = first.role
+    if first.route:
+        out["route"] = dict(first.route)
+    timeouts = [n.timeout_s for n in agents if n.timeout_s]
+    if timeouts:
+        out["timeout_s"] = max(timeouts)
+    retries = [n.retry for n in agents if n.retry]
+    if retries:
+        out["retry"] = dict(max(retries, key=lambda r: int(r.get("times") or 0)))
+    if first.resource_role and all(n.resource_role == first.resource_role for n in agents):
+        out["resource_role"] = first.resource_role
+    if bound:
+        out["field_bindings"] = [[field_name, knob] for field_name, knob in bound.items()]
+    systems = list(dict.fromkeys(
+        text for text in (str(n.bound("system_prompt_template", values) or "") for n in agents)
+        if text.strip()))
+    if systems:
+        out["system"] = "\n\n".join(systems)
+    return out
+
+
+def setting_knobs(sources: Sequence[Node], state: Mapping[str, Any]) -> list[str]:
+    """The knobs holding the settings a step made from ``sources`` keeps (`_inherited`)."""
+    return [knob for _f, knob in _inherited(sources, state).get("field_bindings") or ()]
+
+
 def _handed(writes: Sequence[str]) -> list[str]:
     """The files of a step that another step may be given to write in its place: all but
     its session log (`workspace.is_session_log`). That is the platform's record of one
@@ -194,7 +275,8 @@ def _step_nodes(graph: Graph, state: Mapping[str, Any], spec: dict, node_id: str
                 seen: Sequence[tuple[str, str]], *, writes: Sequence[str] | None = None,
                 produces: Sequence[str] | None = None, settings_from: Node | None = None,
                 verdict: Sequence[str] = (), knobs: Sequence[str] = (),
-                anchor: Node | None = None) -> list[dict[str, Any]]:
+                anchor: Node | None = None, made_from: Sequence[Node] = ()
+                ) -> list[dict[str, Any]]:
     """The node states a new step takes, in run order: a ``collect`` step for the files it
     sees (agents only) and the step itself.
 
@@ -205,7 +287,11 @@ def _step_nodes(graph: Graph, state: Mapping[str, Any], spec: dict, node_id: str
     keeps them, in a fresh workspace of its own. ``verdict`` makes it a judge: its answer
     starts with one of the labels, and it writes its reply only, for the gate to read.
     ``anchor`` is the step the new one is anchored to: its instruction knobs are added
-    to the new agent's prompt so it knows what the anchor was asked to do."""
+    to the new agent's prompt so it knows what the anchor was asked to do.
+    ``made_from`` are the steps the new one replaces (a split's step, a merge's two): it
+    is their work, so it runs as they did (`_inherited`) and its system prompt starts as
+    theirs, each step with a task of its own (the edit's text, or the prompts it keeps):
+    no knob of a step that is gone is read on."""
     from refactory_dsh import snippet
 
     from refactory_dsh.nn.operators import COLLECT_CALL, collect_node
@@ -235,11 +321,14 @@ def _step_nodes(graph: Graph, state: Mapping[str, Any], spec: dict, node_id: str
                              proposal=_IN_PROPOSAL.get(), step_id=node_id, inherited=kept,
                              own=own, system=str(spec.get("system") or ""),
                              fix=COPY_FIX if kept else UNFILLED_FIX)
+        had = _inherited(made_from, state)
         tools = spec.get("tools")
         if not tools and like is not None and _sealed(like):
             # A copy of a sealed tool step is sealed as it is: its files in its own
             # workspace (as it reads them), never pasted in as text by a collect step.
             tools = list(like.tools)
+        if not tools:
+            tools = kept_tools(None, [n for n in made_from if n.kind == "agent"])
         if files and not tools:
             gather = _fresh(graph, f"{node_id}_inputs", (node_id,))
             out.append(collect_node(gather, files, gather,
@@ -255,7 +344,8 @@ def _step_nodes(graph: Graph, state: Mapping[str, Any], spec: dict, node_id: str
             text = f"{text}\n\n{verdict_rule(verdict)}"
         node: dict[str, Any] = {
             "id": node_id, "kind": "agent", "prompt_template": text,
-            "system_prompt_template": spec.get("system") or "You are one step of a pipeline.",
+            "system_prompt_template": (spec.get("system") or had.get("system")
+                                       or "You are one step of a pipeline."),
             "writes": [f"{node_id}.txt"] if verdict else list(
                 writes or spec.get("writes") or [f"{node_id}.txt"]),
             "tool_policy": "none",
@@ -290,12 +380,17 @@ def _step_nodes(graph: Graph, state: Mapping[str, Any], spec: dict, node_id: str
             node["workspace"] = {"kind": "scratch"}
             if files:
                 node["reads"] = files
+        # How the steps it replaces ran; a route or tools the edit names are its own.
+        for key, value in had.items():
+            if key != "system" and not (key == "route" and spec.get("route")):
+                node[key] = value
         if (tools or (like is not None and _uses_tools(like))) and spec.get("sees") is None \
                 and not spec.get("reads"):
             # Wired by default, so given the item's input files by default too.
             _default_wired(node_id)
         carried = _carried_knobs("agent", text, node["system_prompt_template"], knobs)
-        all_knobs = list(dict.fromkeys(carried + anchor_knobs))
+        all_knobs = list(dict.fromkeys(
+            carried + anchor_knobs + [knob for _f, knob in had.get("field_bindings") or ()]))
         if all_knobs:
             node["knobs"] = all_knobs
         out.append(node)

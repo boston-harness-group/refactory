@@ -372,21 +372,22 @@ OPERATORS: dict[str, dict[str, Any]] = {
     },
     "split": {
         "reads_as": ('step',),
-        "fields": ("step", "into", "target", "context"),
+        "fields": ("step", "into", "target"),
         "line": "replace a step by two new steps run in turn ('into' two), or by one ('into' "
-                "one: replace); each piece knows what the original was asked to do (its "
-                "instruction knobs, unless 'sees' overrides or 'context' false); the last "
-                "takes over its outputs",
+                "one: replace); each piece is the original's work, so an agent piece runs "
+                "as it did (its settings and system prompt, sealed if it was) with the "
+                "task its 'text' gives it; the last takes over its outputs",
         "example": {"op": "split", "step": "<step>",
                     "into": [{"kind": "agent", "text": "<first part>"},
                              {"kind": "agent", "text": "<second part>"}]},
     },
     "merge": {
         "reads_as": ('step',),
-        "fields": ("steps", "kind", "text", "system", "id", "route", "tools", "sealed",
-                   "context"),
+        "fields": ("steps", "kind", "text", "system", "id", "route", "tools", "sealed"),
         "line": "two consecutive steps as one, with the first's inputs and the second's "
-                "outputs; 'system' as insert's" + STEP_INHERITS + MERGE_TOOLS + STEP_SEALED,
+                "outputs; a merged agent runs as the two did (their settings and system "
+                "prompt; where they differ the looser limit, and steps on different "
+                "backends are refused); 'system' as insert's" + MERGE_TOOLS + STEP_SEALED,
         "example": {"op": "merge", "steps": ["<step>", "<next step>"],
                     "text": "<what the merged step does>"},
     },

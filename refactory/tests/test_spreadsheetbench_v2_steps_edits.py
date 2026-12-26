@@ -27,7 +27,7 @@ A, B = "PLAN-PART-A", "PLAN-PART-B"
 SPLITS = {
     "code-last": {"op": "split", "step": "plan",
                   "into": [{"kind": "code", "id": "plan_a"}, {"kind": "code", "id": "plan_b"}]},
-    "agent-last": {"op": "split", "step": "plan", "context": False, "into": [
+    "agent-last": {"op": "split", "step": "plan", "into": [
         {"kind": "agent", "id": "plan_a", "tools": ["Bash"], "text": f"{A}: read the notes."},
         {"kind": "agent", "id": "plan_b", "tools": ["Bash"], "text": f"{B}: write plan.md."}]},
 }

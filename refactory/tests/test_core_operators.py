@@ -440,14 +440,22 @@ def test_route_judge_and_new_branches_see_anchor_instructions():
     assert "## What `solve` was asked to do" in revise_prompt
 
 
-def test_split_pieces_see_anchor_instructions():
+def _system(state: dict, node_id: str) -> str:
+    values = {name: entry["value"] for name, entry in state["knobs"].items()}
+    return str(Graph.from_state(state["graph"]).nodes[node_id].bound(
+        "system_prompt_template", values))
+
+
+def test_split_pieces_have_the_replaced_step_s_system_prompt():
     _a, out = _ok("fuzz_draft_review", {"op": "split", "step": "finalize", "into": [
         {"kind": "agent", "text": "Outline."},
         {"kind": "agent", "text": "Write out."}]})
+    # A piece is the step's work: it has that step's system prompt as its own, so it
+    # is told nothing "about" a step that is gone.
+    was = _system(_a.seed_state, "finalize")
     for step_id in ("finalize_a", "finalize_b"):
-        if step_id in _graph(out).nodes:
-            prompt = _prompt(out, step_id)
-            assert "## What `finalize` was asked to do" in prompt
+        assert "## What " not in _prompt(out, step_id)
+        assert _system(out.state, step_id) == was
 
 
 def test_fallback_step_sees_anchor_instructions():
@@ -477,11 +485,14 @@ def test_parallelize_new_branches_see_anchor_instructions():
     assert "## What `solve` was asked to do" in prompt2
 
 
-def test_merge_sees_anchor_instructions():
+def test_a_merged_step_has_the_merged_steps_system_prompts():
     _a, out = _ok("fuzz_draft_review",
                    {"op": "merge", "steps": ["review", "finalize"]})
-    prompt = _prompt(out, "review_finalize")
-    assert "## What " in prompt
+    # The merged step is the two steps' work: their prompts joined, their system
+    # prompts its own; it is told nothing "about" steps that are gone.
+    assert "## What " not in _prompt(out, "review_finalize")
+    assert _system(out.state, "review_finalize") == "\n\n".join(dict.fromkeys(
+        _system(_a.seed_state, step) for step in ("review", "finalize")))
 
 
 def test_anchor_instructions_are_live_references():
