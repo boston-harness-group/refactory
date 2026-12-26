@@ -392,6 +392,71 @@ def test_an_unscored_mode_is_never_said_to_score_0(tmp_path):
     assert "checks scored 0" in run_summary(run)
 
 
+def test_unscored_mode_ending_names_open_findings(tmp_path):
+    """An unscored mode with an open platform-case finding names it in the ending,
+    not just 'the smoke ran (not scored)'.
+
+    Mutation: removing the ``open_findings`` check from the unscored branch makes the
+    ending say 'the smoke ran (not scored)' even with an open finding."""
+    from refactory_dsh import platform_cases
+
+    _p, run = _create_run(tmp_path, facts={"install_result": "installed",
+                                           "smoke_score": 0.0, "smoke_ok": True})
+    _write(run / "smoke.json", {"ok": True, "score": 0.0, "scored": False})
+    _write(run / platform_cases.RECEIPT, {"cases": [
+        {"family": "long_text", "name": "long text (repo)", "status": "finding",
+         "reason": "crash on long text"},
+    ]})
+    text = ending.ending(run)
+    assert "open platform-case finding" in text, text
+    assert "long text (repo)" in text, text
+    assert "not scored" not in text, text
+
+
+def test_ending_does_not_say_all_checks_passed_with_inconclusive_cases(tmp_path):
+    """When a platform case could not run (inconclusive) and the ending would otherwise
+    say "all checks passed", it says "N platform case(s) could not run" instead.
+
+    Mutation: removing the ``inconclusive_count`` check makes the ending say
+    "all checks passed" even with an inconclusive case."""
+    from refactory_dsh import platform_cases
+
+    _p, run = _create_run(tmp_path, facts={"install_result": "installed",
+                                           "smoke_score": 1.0, "smoke_ok": True})
+    _write(run / "smoke.json", {"ok": True, "score": 1.0, "scored": True})
+    _write(run / platform_cases.RECEIPT, {"cases": [
+        {"family": "crash", "name": "crash", "status": "pass", "reason": "stopped"},
+        {"family": "long_text", "name": "long text (repo)", "status": "inconclusive",
+         "reason": "the case was stopped before it ended"},
+    ]})
+    text = ending.ending(run)
+    assert "all checks passed" not in text, text
+    assert "1 platform case could not run" in text, text
+
+
+def test_run_summary_does_not_say_all_checks_passed_with_inconclusive_cases(tmp_path):
+    """The interactive summary line also says a platform case could not run instead of
+    "all checks passed", scored or not.
+
+    Mutation: dropping ``could_not_run_line`` from ``run_summary`` makes it say
+    "all checks passed"."""
+    from refactory_dsh import platform_cases
+    from refactory_dsh.interactive import run_summary
+
+    workdir = tmp_path / "run"
+    workdir.mkdir()
+    (workdir / "facts.json").write_text(json.dumps({
+        "name": "my_tool", "install_result": "installed", "files": ["a.py"],
+        "smoke_score": 1.0, "smoke_ok": True, "package_path": "/tmp/pkg/my_tool"}))
+    _write(workdir / "smoke.json", {"ok": True, "score": 1.0, "scored": True})
+    _write(workdir / platform_cases.RECEIPT, {"cases": [
+        {"family": "long_text", "name": "long text (repo)", "status": "inconclusive",
+         "reason": "the case was stopped before it ended"}]})
+    text = run_summary(workdir)
+    assert "all checks passed" not in text, text
+    assert "1 platform case could not run" in text, text
+
+
 def test_driver_moved_reads_as_plain_language(tmp_path):
     _p, run = _create_run(tmp_path, status="failed")
     _write(run / ".refactory" / "spine-status.json",

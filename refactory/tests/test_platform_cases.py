@@ -84,7 +84,11 @@ ENV = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
 
 def _repo(ctx):
     repo = Path(str(ctx.knob("repo", "") or "."))
-    if not repo.is_dir() or not any(repo.rglob("*.py")):
+    try:
+        is_dir = repo.is_dir()
+    except OSError:
+        is_dir = False
+    if not is_dir or not any(repo.rglob("*.py")):
         raise ValueError(f"no input: {repo} holds no Python")
     return repo
 '''
@@ -1027,3 +1031,636 @@ def test_a_build_tool_s_output_folders_are_not_searched_for_code(tmp_path):
         (tmp_path / folder / "tool.py").write_text("VALUE = 1\n")
     found = [path.relative_to(tmp_path).as_posix() for path in platform_cases._python_files(tmp_path)]
     assert found == ["src/tool.py"]
+
+
+# ── the long-text case ───────────────────────────────────────────────────────────────
+
+
+#: A tool that does ``Path(value).is_file()`` without catching OSError: crashes on long
+#: text because the name exceeds the file system's NAME_MAX.
+_LONG_TEXT_CRASHES = _COMMON + '''
+
+def work(ctx):
+    value = str(ctx.knob("repo", "") or ".")
+    p = Path(value).expanduser()
+    if p.is_file():
+        ctx.write_json("verdict.json", {"source": "file"})
+        return {"score": 1}
+    repo = _repo(ctx)
+    done = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
+                           str(repo)], cwd=repo, capture_output=True, text=True, env=ENV)
+    caught = done.returncode != 0
+    ctx.write_json("verdict.json", {"caught": caught})
+    return {"score": 1 if caught else 0}
+'''
+
+#: A tool that catches OSError from Path.is_file() and refuses with FileNotFoundError
+#: (an OSError subclass): a clean refusal, not a name-too-long crash.
+_LONG_TEXT_FILENOTFOUND = _COMMON + '''
+
+def work(ctx):
+    value = str(ctx.knob("repo", "") or ".")
+    p = Path(value).expanduser()
+    try:
+        is_file = p.is_file()
+    except OSError:
+        is_file = False
+    if is_file:
+        ctx.write_json("verdict.json", {"source": "file"})
+        return {"score": 1}
+    try:
+        is_dir = p.is_dir()
+    except OSError:
+        is_dir = False
+    if not is_dir:
+        raise FileNotFoundError(f"input is not an existing file or directory: {value[:80]!r}")
+    repo = p
+    if not any(repo.rglob("*.py")):
+        raise ValueError(f"no input: {repo} holds no Python")
+    done = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
+                           str(repo)], cwd=repo, capture_output=True, text=True, env=ENV)
+    caught = done.returncode != 0
+    ctx.write_json("verdict.json", {"caught": caught})
+    return {"score": 1 if caught else 0}
+'''
+
+#: The same tool with the fix: catch OSError from Path.is_file().
+_LONG_TEXT_FIXED = _COMMON + '''
+
+def work(ctx):
+    value = str(ctx.knob("repo", "") or ".")
+    p = Path(value).expanduser()
+    try:
+        is_file = p.is_file()
+    except OSError:
+        is_file = False
+    if is_file:
+        ctx.write_json("verdict.json", {"source": "file"})
+        return {"score": 1}
+    try:
+        is_dir = p.is_dir()
+    except OSError:
+        is_dir = False
+    if not is_dir:
+        raise ValueError(f"not a valid file or directory: {value[:80]!r}")
+    repo = p
+    if not any(repo.rglob("*.py")):
+        raise ValueError(f"no input: {repo} holds no Python")
+    done = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
+                           str(repo)], cwd=repo, capture_output=True, text=True, env=ENV)
+    caught = done.returncode != 0
+    ctx.write_json("verdict.json", {"caught": caught})
+    return {"score": 1 if caught else 0}
+'''
+
+
+def test_long_text_inputs_cover_optional_inputs_but_not_platform_settings():
+    """An optional text input the package names in ``INPUTS`` (not in ``requires_input``)
+    gets a long-text case; the platform's own text settings (a system prompt, a shell
+    command) do not; declared inputs come first so the cap keeps them.
+
+    Mutation: intersect with the declared inputs only → ``fix_patch`` is missing → fails.
+    Mutation: take every text setting → ``emit__system_prompt`` appears → fails."""
+    class Ctx:
+        def read_json(self, name, default=None):
+            return {"requires_input": ["target", "bug"]} if name == "brief.json" else default
+
+        def knob(self, name, default=""):
+            return default
+
+    described = {"knobs": ["base", "bug", "emit__system_prompt", "fix_patch", "generate",
+                           "rounds", "target"],
+                 "str_knobs": ["base", "bug", "emit__system_prompt", "fix_patch", "generate",
+                               "target", "stale"],
+                 "inputs": ["target", "fix_patch", "rounds"]}
+    assert platform_cases.long_text_inputs(Ctx(), described) == ["bug", "target", "fix_patch"]
+
+
+_OPTIONAL_PATCH_INIT = _INIT.replace('INPUTS = ("repo",)', 'INPUTS = ("repo", "patch")')
+_OPTIONAL_PATCH_MODE = _MODE.replace(
+    '{{"repo": nn.Knob("", "str", description="the repository folder")}}',
+    '{{"repo": nn.Knob("", "str", description="the repository folder"),\n'
+    '                "patch": nn.Knob("", "str", description="an optional fix, a path or inline")}}'
+).replace('knobs=("repo",)', 'knobs=("repo", "patch")')
+#: A tool whose optional ``patch`` input (in INPUTS, not in the brief's declared inputs) is
+#: read as a file whatever it holds: long inline text crashes it.
+_OPTIONAL_PATCH_CRASHES = _COMMON + '''
+
+def work(ctx):
+    patch = str(ctx.knob("patch", "") or "")
+    fix = Path(patch).expanduser().read_text() if patch else ""
+    repo = _repo(ctx)
+    done = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
+                           str(repo)], cwd=repo, capture_output=True, text=True, env=ENV)
+    caught = done.returncode != 0
+    ctx.write_json("verdict.json", {"caught": caught, "fix": bool(fix)})
+    return {"score": 1 if caught else 0}
+'''
+
+
+def test_long_text_case_reaches_an_optional_input_the_package_declares(tmp_path, monkeypatch,
+                                                                       cases_root):
+    """#1030: an optional text input the package names in ``INPUTS`` but the brief does not
+    declare gets its own long-text case, which finds the unguarded read.
+
+    Mutation: drop ``inputs`` from `empty_input.describe` → no ``long text (patch)`` row."""
+    ctx, _ = _check(tmp_path, monkeypatch, _OPTIONAL_PATCH_CRASHES, BUGGY, FIXED,
+                    extra={"__init__.py": _OPTIONAL_PATCH_INIT.format(name=NAME),
+                           "mode.py": _OPTIONAL_PATCH_MODE.format(name=NAME)})
+    rows = {c.get("name"): c for c in ctx.read_json(platform_cases.RECEIPT)["cases"]
+            if c["family"] == platform_cases.LONG_TEXT}
+    assert "long text (patch)" in rows, rows
+    assert rows["long text (patch)"]["status"] == "finding", rows["long text (patch)"]
+
+
+def test_long_text_crashes_package_is_a_finding(tmp_path, monkeypatch, cases_root):
+    """A package whose ops code does ``Path(value).is_file()`` without catching OSError
+    crashes on long multi-line text. The long-text platform case finds it.
+
+    Mutation: remove ``long_text_inputs`` → returns [] → no case runs → test fails."""
+    ctx, result = _check(tmp_path, monkeypatch, _LONG_TEXT_CRASHES, BUGGY, FIXED)
+    assert result.ok, result.stdout
+    receipt = ctx.read_json(platform_cases.RECEIPT)
+    statuses = _statuses(ctx)
+    assert statuses[platform_cases.LONG_TEXT] == "finding", receipt["cases"]
+    row = next(c for c in receipt["cases"] if c["family"] == platform_cases.LONG_TEXT)
+    assert "OSError" in row["reason"] or "NAME_MAX" in row["reason"]
+
+
+def test_long_text_fixed_package_passes(tmp_path, monkeypatch, cases_root):
+    """The same tool with try/except around Path.is_file() passes the long-text case."""
+    ctx, result = _check(tmp_path, monkeypatch, _LONG_TEXT_FIXED, BUGGY, FIXED)
+    assert result.ok, result.stdout
+    statuses = _statuses(ctx)
+    assert statuses[platform_cases.LONG_TEXT] == "pass"
+
+
+def test_long_text_filenotfound_refusal_passes(tmp_path, monkeypatch, cases_root):
+    """A mode that catches OSError from Path ops and refuses with FileNotFoundError
+    (an OSError subclass) passes the long-text case: it is a clean refusal, not an
+    ENAMETOOLONG crash.
+
+    Mutation: change the verdict check back to 'OSError' in combined → this test fails
+    (FileNotFoundError is an OSError subclass, and the traceback may mention OSError)."""
+    ctx, result = _check(tmp_path, monkeypatch, _LONG_TEXT_FILENOTFOUND, BUGGY, FIXED)
+    assert result.ok, result.stdout
+    statuses = _statuses(ctx)
+    assert statuses[platform_cases.LONG_TEXT] == "pass"
+
+
+def test_long_text_declared_not_applicable(tmp_path, monkeypatch, cases_root):
+    """A package that declares LONG_TEXT does not fit: the case is not run, and the
+    receipt shows it as declared_not_applicable.
+
+    Mutation: remove LONG_TEXT from declared()'s families tuple → it is ignored, and
+    the case runs anyway (finding, not declared_not_applicable)."""
+    why = "this tool accepts only file paths, not inline text"
+    ctx, result = _check(tmp_path, monkeypatch, _LONG_TEXT_CRASHES, BUGGY, FIXED,
+                         extra={platform_cases.DECLARATION: json.dumps(
+                             {"long_text": why})})
+    assert result.ok, result.stdout
+    receipt = ctx.read_json(platform_cases.RECEIPT)
+    row = next(c for c in receipt["cases"] if c["family"] == platform_cases.LONG_TEXT)
+    assert row["status"] == "declared_not_applicable"
+    assert row["reason"] == why
+    assert row["ran"] is False
+
+
+def test_long_text_verdict_pass_on_success():
+    """Exit 0: the mode handled the text, pass."""
+    status, _reason = platform_cases.long_text_verdict(
+        ok=True, timed_out=False, error="", stderr="")
+    assert status == "pass"
+
+
+def test_long_text_verdict_finding_on_errno_36():
+    """Non-zero exit with errno 36 (ENAMETOOLONG) in the output: a finding."""
+    status, reason = platform_cases.long_text_verdict(
+        ok=False, timed_out=False,
+        error="OSError: [Errno 36] File name too long",
+        stderr="Traceback (most recent call last):\n  File ...\nOSError: [Errno 36] ...")
+    assert status == "finding"
+    assert "NAME_MAX" in reason
+
+
+def test_long_text_verdict_pass_on_filenotfounderror():
+    """FileNotFoundError is an OSError subclass, but refusing a non-existent path is
+    a clean refusal, not an ENAMETOOLONG crash."""
+    status, _reason = platform_cases.long_text_verdict(
+        ok=False, timed_out=False,
+        error="FileNotFoundError: [Errno 2] No such file or directory",
+        stderr="Traceback ...\nFileNotFoundError: [Errno 2] No such file or directory")
+    assert status == "pass"
+
+
+def test_long_text_verdict_pass_on_oserror_in_refusal_message():
+    """A mode that catches the name-too-long error and raises a clean refusal
+    mentioning 'OSError' in the message is a pass: the string 'OSError' alone is
+    not the ENAMETOOLONG defect.
+
+    Mutation: change the verdict check to 'OSError' in combined → this test fails."""
+    status, _reason = platform_cases.long_text_verdict(
+        ok=False, timed_out=False,
+        error="ValueError: caught OSError; input is not a valid path",
+        stderr="Traceback ...\nValueError: caught OSError; input is not a valid path")
+    assert status == "pass"
+
+
+def test_long_text_verdict_pass_on_refusal_quoting_errno_36():
+    """A mode that catches the name-too-long OSError and refuses with its own error that
+    quotes it is a pass (gate_lt D2: three builds sent back for exactly this message).
+
+    Mutation: match "Errno 36" anywhere in the output → this test fails."""
+    error = ("dsh run failed (exit 1): dsh: prepare exited with code 1: ValueError: "
+             "write_check needs a directory with code in it; target is not a valid path: "
+             "[Errno 36] File name too long: 'input text'")
+    status, _reason = platform_cases.long_text_verdict(
+        ok=False, timed_out=False, error=error, stderr=error)
+    assert status == "pass"
+
+
+def test_long_text_verdict_finding_on_uncaught_oserror_after_dsh_prefix():
+    """The uncaught OSError as dsh reports it (after its own prefix) is a finding."""
+    error = ("dsh run failed (exit 1): dsh: prepare exited with code 1: OSError: "
+             "[Errno 36] File name too long: 'input text'")
+    status, _reason = platform_cases.long_text_verdict(
+        ok=False, timed_out=False, error=error, stderr="")
+    assert status == "finding"
+
+
+def test_long_text_verdict_pass_on_clean_refusal():
+    """Non-zero exit with ValueError (no OSError): a clean refusal, pass."""
+    status, _reason = platform_cases.long_text_verdict(
+        ok=False, timed_out=False,
+        error="ValueError: not a valid file or directory",
+        stderr="Traceback ...\nValueError: not a valid file or directory")
+    assert status == "pass"
+
+
+def test_long_text_verdict_finding_on_walker_error_format():
+    """The walker formats errors as ``node_id: ExceptionType: message``.  The verdict
+    must recognise this format as an uncaught crash, not reject it as an unknown line.
+
+    Mutation: remove the ``(?:\\w+:\\s+)?`` prefix from ``_PY_EXCEPTION_LINE`` → the
+    walker error is not recognised as a Python exception → verdict falls back to
+    'pass' (refused)."""
+    status, _reason = platform_cases.long_text_verdict(
+        ok=False, timed_out=False,
+        error="work: OSError: [Errno 36] File name too long: 'input text'")
+    assert status == "finding"
+    # Same format but a refusal: still pass
+    status2, _ = platform_cases.long_text_verdict(
+        ok=False, timed_out=False,
+        error="work: ValueError: not a valid file or directory")
+    assert status2 == "pass"
+
+
+# ── Fix 3: verdict judges only the last uncaught exception ───────────────────────────
+
+
+def test_long_text_verdict_pass_on_chained_traceback():
+    """A mode that catches OSError and re-raises ValueError passes: the last traceback's
+    exception is ValueError (the mode's refusal), not the original OSError."""
+    error = "ValueError: not a valid path: [Errno 36] File name too long"
+    stderr = (
+        "Traceback (most recent call last):\n"
+        '  File "mode.py", line 3, in prepare\n'
+        "    Path(target).exists()\n"
+        "OSError: [Errno 36] File name too long: 'abc'\n"
+        "\n"
+        "During handling of the above exception, another exception occurred:\n"
+        "\n"
+        "Traceback (most recent call last):\n"
+        '  File "mode.py", line 5, in prepare\n'
+        '    raise ValueError(f"not a valid path: {exc}")\n'
+        "ValueError: not a valid path: [Errno 36] File name too long")
+    status, _reason = platform_cases.long_text_verdict(
+        ok=False, timed_out=False, error=error, stderr=stderr)
+    assert status == "pass"
+
+
+
+def test_long_text_verdict_pass_on_raise_from_chain():
+    """``raise ValueError(...) from exc`` also passes: the last exception is ValueError."""
+    stderr = (
+        "OSError: [Errno 36] File name too long: 'x'\n"
+        "\n"
+        "The above exception was the direct cause of the following exception:\n"
+        "\n"
+        "Traceback (most recent call last):\n"
+        '  File "mode.py", line 5\n'
+        "ValueError: target too long")
+    status, _reason = platform_cases.long_text_verdict(
+        ok=False, timed_out=False, error="ValueError: target too long", stderr=stderr)
+    assert status == "pass"
+
+
+# ── generated-traceback tests (real Python output) ────────────────────────────────────
+
+
+def _run_snippet(code: str) -> str:
+    """Run a Python snippet and return its stderr (a real traceback)."""
+    result = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True)
+    assert result.returncode != 0, "snippet should fail"
+    return result.stderr
+
+
+def test_long_text_verdict_pass_on_real_chained_valueerror():
+    """A mode that catches OSError and raises ValueError passes: the real traceback's
+    last exception is ValueError (the mode's refusal).  Generated by running a snippet.
+
+    The caught OSError appears earlier in the same traceback; only the last exception
+    counts.  Mutation: judging the first exception line instead makes this a finding."""
+    stderr = _run_snippet(
+        "from pathlib import Path\n"
+        "try:\n"
+        "    Path('x'*300).is_file()\n"
+        "except OSError as e:\n"
+        "    raise ValueError(f'not a valid path: {e}')\n")
+    status, _reason = platform_cases.long_text_verdict(
+        ok=False, timed_out=False, error="dsh run failed (exit 1)", stderr=stderr)
+    assert status == "pass"
+
+
+def test_long_text_verdict_finding_on_real_uncaught_oserror():
+    """An uncaught OSError from a real Path operation is a finding.  Generated by
+    running a snippet.
+
+    Mutation: removing ``OSError`` from ``_OSERROR_FAMILY`` makes this pass."""
+    stderr = _run_snippet(
+        "from pathlib import Path\n"
+        "Path('x'*300).is_file()\n")
+    status, _reason = platform_cases.long_text_verdict(
+        ok=False, timed_out=False, error=stderr.splitlines()[-1], stderr=stderr)
+    assert status == "finding"
+
+
+def test_long_text_verdict_pass_on_real_raise_valueerror_str_exc():
+    """``raise ValueError(str(exc))`` passes: the last exception is ValueError, and
+    its message (which starts with ``[Errno 36]``) does not make it an OS error because
+    ValueError is not in ``_OSERROR_FAMILY``.  Generated by running a snippet.
+
+    Mutation: treating any exception whose message starts with ``[Errno 36]`` as an
+    OS error (the deleted prefix rule) makes this a finding."""
+    stderr = _run_snippet(
+        "from pathlib import Path\n"
+        "try:\n"
+        "    Path('x'*300).is_file()\n"
+        "except OSError as e:\n"
+        "    raise ValueError(str(e))\n")
+    status, _reason = platform_cases.long_text_verdict(
+        ok=False, timed_out=False, error=stderr.splitlines()[-1], stderr=stderr)
+    assert status == "pass"
+
+
+@pytest.mark.parametrize("stderr,label", [
+    ("OSError: [Errno 36] File name too long: 'x'", "python uncaught"),
+    ("FileNotFoundError: [Errno 36] File name too long: 'x'", "python subclass"),
+    ("builtins.OSError: [Errno 36] File name too long", "python qualified"),
+    ("  | OSError: [Errno 36] File name too long", "exception group"),
+    ("E   OSError: [Errno 36] File name too long", "pytest E line"),
+    ("EnvironmentError: [Errno 36] File name too long", "EnvironmentError alias"),
+], ids=lambda x: x if isinstance(x, str) and len(x) < 30 else "")
+def test_long_text_verdict_finding_on_uncaught_crash(stderr, label):
+    """An uncaught name-too-long Python OS error is a finding."""
+    status, _reason = platform_cases.long_text_verdict(
+        ok=False, timed_out=False, error="exited with code 1", stderr=stderr)
+    assert status == "finding", f"expected finding for {label}, got {status}"
+
+
+def test_long_text_verdict_pass_on_custom_refusal_quoting_errno():
+    """A custom exception type (``InputRefusedError``) that quotes ``[Errno 36]`` in its
+    message is the mode's own refusal, not an uncaught OS error: ``InputRefusedError``
+    is not in ``_OSERROR_FAMILY``.
+
+    Mutation: adding ``InputRefusedError`` to ``_OSERROR_FAMILY`` makes this a finding."""
+    status, _reason = platform_cases.long_text_verdict(
+        ok=False, timed_out=False,
+        error="InputRefusedError: not a valid path: [Errno 36] File name too long")
+    assert status == "pass"
+
+
+# ── findings dedupe and open_line ──────────────────────────────────────────────────────
+
+
+def test_findings_dedupes_by_name_not_family():
+    """With per-input long-text cases, two cases of the same family can both be findings.
+    ``findings()`` must keep both (deduped by name, not family).
+
+    Mutation: deduping by ``family`` instead of ``name`` collapses the two findings to one."""
+    receipt = {"cases": [
+        {"family": "long_text", "name": "long text (target)", "status": "finding",
+         "reason": "crash on target"},
+        {"family": "long_text", "name": "long text (bug)", "status": "finding",
+         "reason": "crash on bug"},
+    ]}
+    found = platform_cases.findings(receipt)
+    assert len(found) == 2, f"expected 2 findings, got {len(found)}"
+    names = {f["name"] for f in found}
+    assert names == {"long text (target)", "long text (bug)"}
+
+
+def test_open_line_names_cases(tmp_path):
+    """``open_line`` names the case (e.g. 'long text (bug)'), not just the family."""
+    found = [{"family": "long_text", "name": "long text (bug)"}]
+    line = platform_cases.open_line(tmp_path, found)
+    assert "long text (bug)" in line
+    assert "long_text" not in line
+
+
+# ── Fix 2: judge does not emit stale stderr warnings ─────────────────────────────────
+
+
+def test_judge_does_not_print_to_stderr(tmp_path, capsys):
+    """The judge writes the receipt but does not print warnings to stderr.
+
+    Mutation: restoring ``target_guard.warn(...)`` in judge makes this fail (the
+    finding's text appears on stderr)."""
+    stderr = "OSError: [Errno 36] File name too long"
+    result = SimpleNamespace(ok=False, timed_out=False, returncode=1, elapsed_s=1.0,
+                             payload={}, stdout="", stderr=stderr,
+                             problem=lambda: stderr.strip().splitlines()[-1])
+    group = {"planned": [{"case": {"family": platform_cases.LONG_TEXT,
+                                   "name": "long text (repo)"},
+                          "base": None}],
+             "results": [{"workdir": str(tmp_path / "case"), "elapsed_s": 1.0}],
+             "outcomes": [{"result": result}]}
+    ran = {"markers": platform_cases.Markers(tmp_path / "markers"), "first": group,
+           "holds": None, "own": {}, "declared": {}, "skipped": {}, "token": "ab",
+           "timeout_s": 500, "sample_elapsed_s": 100.0, "root": str(tmp_path / "cases")}
+
+    class Ctx:
+        def read_json(self, name, default=None):
+            return default
+
+        def write_json(self, _name, _payload):
+            return None
+
+        def exists(self, _name):
+            return False
+
+    receipt = platform_cases.judge(Ctx(), ran, smoke_score=1.0)
+    assert receipt["cases"][0]["status"] == "finding"
+    captured = capsys.readouterr()
+    assert "platform case" not in captured.err.lower()
+    assert "finding" not in captured.err.lower()
+
+
+# ── Fix 1: one long-text case per declared str input ─────────────────────────────────
+
+
+_TWO_KNOB_INIT = '''\
+"""A tool over two string inputs."""
+from refactory_dsh.nn import Package
+
+from .mode import Tool
+
+PACKAGE = Package(name="{name}", description="a tool over two inputs", modes=(Tool,),
+                  ops=("refactory_packages.{name}.ops",))
+INPUTS = ("target", "bug")
+'''
+
+_TWO_KNOB_MODE = '''\
+"""The tool's one mode."""
+from refactory_dsh import nn
+
+OPS = "refactory_packages.{name}.ops"
+
+
+class Tool(nn.Mode):
+    name = "tool"
+    description = "find defects"
+
+    @classmethod
+    def declare(cls):
+        return {{
+            "target": nn.Knob("", "str", description="the repository"),
+            "bug": nn.Knob("", "str", description="a bug report"),
+        }}
+
+    def build(self):
+        graph = nn.Graph()
+        graph.add(nn.Node("work", "op", call=OPS + ":work",
+                          knobs=("target", "bug"),
+                          writes=("verdict.json",), produces=("score",)))
+        return graph
+
+    def score(self, run):
+        return float(run.facts["score"])
+'''
+
+_TWO_KNOB_OPS = '''\
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+ENV = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
+
+
+def work(ctx):
+    target = str(ctx.knob("target", "") or "")
+    bug = str(ctx.knob("bug", "") or "")
+    if not target:
+        raise ValueError("no target given")
+    t = Path(target).expanduser()
+    try:
+        is_dir = t.is_dir()
+    except OSError:
+        is_dir = False
+    if not is_dir:
+        raise ValueError(f"target is not a directory: {target[:80]!r}")
+    if not any(t.rglob("*.py")):
+        raise ValueError(f"no Python files in target: {target[:80]!r}")
+    # Bug path checked without catching OSError — crashes on long text
+    if bug and Path(bug).is_file():
+        pass
+    done = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
+                           str(t)], cwd=t, capture_output=True, text=True, env=ENV)
+    ctx.write_json("verdict.json", {"caught": done.returncode != 0})
+    return {"score": 1 if done.returncode != 0 else 0}
+'''
+
+
+def test_long_text_tests_each_input_separately(tmp_path, monkeypatch, cases_root):
+    """With two declared str inputs, each gets its own long-text case: when both are
+    set at once, the mode refuses 'target' first and never reads 'bug', hiding the
+    crash in 'bug'.
+
+    Mutation: setting all knobs to long text at once (the old behaviour) makes the
+    'bug' case pass (the mode refuses 'target' before reaching 'bug'), so the test
+    fails because there is no finding for 'bug'."""
+    sample = _folder(tmp_path / "person-repo", BUGGY)
+    bug_file = tmp_path / "bug-report.txt"
+    bug_file.write_text("the add function is broken")
+    files = {
+        "__init__.py": _TWO_KNOB_INIT.format(name=NAME),
+        "mode.py": _TWO_KNOB_MODE.format(name=NAME),
+        "ops.py": _TWO_KNOB_OPS,
+        "README.md": (f"# {NAME}\n\n## Overview\nA tool over a Python repository.\n\n"
+                      f"## Usage\nRun `refactory run {NAME}/tool "
+                      "--knob target=<folder> --knob bug=<file>`.\n\n"
+                      "## Outputs\nA verdict JSON.\n\n## Limitations\nTest-only.\n"),
+        "adversarial_samples.json": json.dumps([{
+            "name": "nothing to find", "why": "nothing",
+            "knobs": {"target": "./fixtures/case", "bug": "./fixtures/case/calc.py"},
+            "expect": "no_success"}]),
+    }
+    files.update({f"fixtures/case/{rel}": text for rel, text in FIXED.items()})
+    ctx = _run(tmp_path, monkeypatch, files, sample, declared=("target", "bug"))
+    ctx.write_json("brief.json", {
+        **ctx.read_json("brief.json"),
+        "samples": {"target": str(sample), "bug": str(bug_file)},
+        "requires_input": ["target", "bug"],
+    })
+    result = package_check.check(ctx, attempt="a1")
+    assert result.ok, result.stdout
+    receipt = ctx.read_json(platform_cases.RECEIPT)
+    lt_cases = [c for c in receipt["cases"] if c["family"] == platform_cases.LONG_TEXT]
+    assert len(lt_cases) >= 2, f"expected one case per str knob, got {len(lt_cases)}"
+    lt_statuses = {c["name"]: c["status"] for c in lt_cases}
+    assert lt_statuses.get("long text (target)") == "pass", \
+        "target case should pass (mode catches OSError on target)"
+    assert lt_statuses.get("long text (bug)") == "finding", \
+        "bug case should be a finding (uncaught OSError on bug)"
+
+
+@pytest.mark.parametrize("described, status", [
+    (None, "inconclusive"),
+    ({"knobs": ["n"], "str_knobs": []}, "inconclusive"),  # a stored describe without inputs
+    ({"knobs": ["n"], "str_knobs": [], "inputs": []}, "not_applicable"),
+])
+def test_long_text_is_inconclusive_when_the_modes_text_inputs_are_unknown(
+        tmp_path, monkeypatch, described, status):
+    """A mode that could not be described (or a reused description without its inputs)
+    has unknown text inputs: the long-text case could not run, and says so, rather than
+    claiming no input the mode takes is a text setting.
+
+    Mutation: drop the ``unknown`` test in `run` → the first two record not_applicable."""
+    from refactory_dsh import create_ops
+
+    monkeypatch.setattr(create_ops, "run_adversarial", lambda _ctx, **_kw: None)
+    monkeypatch.setattr(create_ops, "_smoke_samples", lambda _ctx: {})
+    monkeypatch.setattr(platform_cases, "cases_root", lambda _workdir: tmp_path / "cases")
+    monkeypatch.setattr(platform_cases, "first_plan", lambda _samples: ([], {}))
+
+    class Ctx:
+        workdir = tmp_path
+        facts = {"name": "unknown"}
+
+        def knob(self, name, default=None):
+            return default
+
+        def read_json(self, name, default=None):
+            return default
+
+        def write_json(self, _name, _payload):
+            return None
+
+    ran = platform_cases.run(Ctx(), project=None, guard=tmp_path / "guard",
+                             identifier="unknown/tool", described=described, agent_nodes=None)
+    receipt = platform_cases.judge(Ctx(), ran, smoke_score=1.0)
+    [row] = [c for c in receipt["cases"] if c["family"] == platform_cases.LONG_TEXT]
+    assert row["status"] == status, row
+    assert row["ran"] is False

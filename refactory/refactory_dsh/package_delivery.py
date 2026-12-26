@@ -387,7 +387,7 @@ def install_package(ctx: Any) -> dict[str, Any]:
     # judge, is kept with the delivery, and the ending says it (`platform_cases.findings`).
     from refactory_dsh import platform_cases
 
-    open_cases = [f"{row.get('family')} ({row.get('found_in')}): {row.get('reason') or ''}"
+    open_cases = [f"{row.get('name') or row.get('family')} ({row.get('found_in')}): {row.get('reason') or ''}"
                   for row in platform_cases.open_findings(Path(ctx.workdir))]
     _note_parts = [f"installed at {shared}"]
     if dropped:
