@@ -1418,12 +1418,11 @@ establish what they saw (that takes its `parts.json`, or every session's own lis
 its workspace's items; tries and train records alone do not), none of that run's sessions is carried (their notes are free
 text), and the run says so once in its output, in its journal (`sessions_not_carried`)
 and in `earlier.md`. Text a session or its edits wrote is shown escaped onto one line,
-and notes quoted, so it never reads as the run's own line. Every session stays in
-`earlier.md` while it can: when they do not all fit whole they list fewer of their tries
-(their last ones, saying how many are left out) before any session is left to its
-folder; when not all would fit even with no try listed, each keeps its last try and
-the oldest sessions are the ones counted and left to their folders. The newest is
-always there; a copied item record
+and notes quoted, so it never reads as the run's own line. In `earlier.md`, newest to
+oldest, each session is shown with its last try up to the first that does not fit; the
+ones from there on are counted and left to their folders. Room left over goes to the
+earlier tries of the sessions shown, the newest session's first, each saying how many
+it does not list. The newest is always there; a copied item record
 over 200,000 bytes, or past 2,000,000 in all, is named in `earlier/omitted.json`
 instead. This is the one place the workspace holds a val result: a score and opaque
 keys, never an item.

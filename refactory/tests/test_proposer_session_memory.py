@@ -596,84 +596,70 @@ def test_what_a_session_kept_of_the_parent_is_used_when_the_journal_has_none(tmp
     assert "`t1` failed 0 (parent passed 1): shape 0.9714 (not recorded), values 0.25 (not recorded)" in text
 
 
-def test_sessions_that_do_not_all_fit_whole_list_fewer_tries_and_none_is_dropped(tmp_path):
-    """Six sessions whose tries do not all fit: every session is in the summary with what
-    it submitted; the one listing the most tries gives its earliest up first, the oldest
-    of those, and each says how many it does not list."""
-    edit = {"op": "set_knob", "name": "solve__system_prompt_" + "x" * 60}
-    rows = [{"id": f"t{n}", "score": 0.0, "passed": False, "components": {"shape": 0.5},
-             "parent": {"recorded": True, "score": 0.0, "passed": False,
-                        "components": {"shape": 0.25}}} for n in (1, 2, 3, 4)]
-    train = {row["id"] for row in rows}
-    for number, tries in enumerate((3, 3, 4, 2, 3, 3), 1):
-        _kept(tmp_path, number, {"submitted": [edit]}, [{"edits": [edit], "items": rows}] * tries)
-    entries = session_memory.session_entries(tmp_path, [], train)
-    text = session_memory.summary(entries, {"": "run"})
-    assert len(text) <= session_memory.SUMMARY_CHARS and "older session(s)" not in text
-    assert re.findall(r"^## Session (\d+) ", text, re.M) == ["6", "5", "4", "3", "2", "1"]
-    assert text.count("- it submitted: set_knob") == 6
-    listed = {int(number): len(re.findall(r"^- try \d+:", block, re.M))
-              for number, block in re.findall(r"^## Session (\d+) (.*?)(?=^## |\Z)", text,
-                                              re.M | re.S)}
-    assert sum(listed.values()) < 18 and max(listed.values()) - min(listed.values()) <= 1
-    assert listed[1] <= listed[6] and listed[3] <= listed[6]
-    for number, total in zip(range(1, 7), (3, 3, 4, 2, 3, 3)):
-        assert (f"- its first {total - listed[number]} of {total} tries are not listed: see "
-                f"`{FOLDER}/run/{number}/session.json`" in text) is (listed[number] < total)
-        assert f"- try {total}: the change it submitted: `t1` failed 0 (parent failed 0): shape 0.5 (0.25)" in text or not listed[number]
+def _listed(text: str) -> dict[int, int]:
+    """How many tries each session of the summary lists, by session number."""
+    return {int(number): len(re.findall(r"^- try \d+:", block, re.M))
+            for number, block in re.findall(r"^## Session (\d+) (.*?)(?=^## |\Z)", text,
+                                            re.M | re.S)}
 
 
-def test_with_many_sessions_the_newest_keep_their_last_try_and_the_oldest_are_counted(tmp_path):
-    """Thirty sessions of three tries: they cannot all be in the summary even with no try
-    listed. The newest ones are, each with its last try; the oldest are counted and left
-    to their folders. None is shown stripped of every try to make room for an older one."""
+def _many(run: Path, sessions: int, tries: int, components: int) -> list[dict[str, Any]]:
     edit = {"op": "set_knob", "name": "solve__system_prompt"}
-    rows = [{"id": "t1", "score": 0.0, "passed": False, "components": {"shape": 0.5},
+    rows = [{"id": "t1", "score": 0.0, "passed": False,
+             "components": {f"part_{n}": 0.5 for n in range(components)},
              "parent": {"recorded": True, "score": 0.0, "passed": False,
-                        "components": {"shape": 0.25}}}]
-    for number in range(1, 31):
-        _kept(tmp_path, number, {"submitted": [edit]}, [{"edits": [edit], "items": rows}] * 3)
-    entries = session_memory.session_entries(tmp_path, [], {"t1"})
-    text = session_memory.summary(entries, {"": "run"})
-    assert len(text) <= session_memory.SUMMARY_CHARS
-    shown = [int(number) for number in re.findall(r"^## Session (\d+) ", text, re.M)]
-    assert 5 < len(shown) < 30 and shown == list(range(30, 30 - len(shown), -1))
-    assert f"\n{30 - len(shown)} older session(s) are not summarised here" in text
-    assert text.count("- try 3: the change it submitted: `t1` failed 0 (parent failed 0): "
-                      "shape 0.5 (0.25)\n") == len(shown)
-    assert text.count("- its first 2 of 3 tries are not listed") == len(shown)
-    assert "3 of 3 tries are not listed" not in text
+                        "components": {f"part_{n}": 0.25 for n in range(components)}}}]
+    for number in range(1, sessions + 1):
+        _kept(run, number, {"submitted": [edit]}, [{"edits": [edit], "items": rows}] * tries)
+    return session_memory.session_entries(run, [], {"t1"})
 
 
-def test_a_last_try_is_given_up_only_where_that_lets_every_session_in(tmp_path, monkeypatch):
-    """As the room shrinks: first fewer tries each, down to the last one; then the oldest
-    sessions give that one up too, while every session still fits; only then is a session
-    left out. The newest alone, too long with its last try, is shown without it, not cut."""
-    edit = {"op": "set_knob", "name": "solve__system_prompt"}
-    rows = [{"id": "t1", "score": 0.0, "passed": False, "components": {"shape": 0.5},
-             "parent": {"recorded": False}}]
-    for number in (1, 2, 3):
-        _kept(tmp_path, number, {"submitted": [edit]}, [{"edits": [edit], "items": rows}] * 2)
-    entries = session_memory.session_entries(tmp_path, [], {"t1"})
+@pytest.mark.parametrize("components", [1, 12], ids=["normal tries", "long tries"])
+def test_each_session_shown_keeps_its_last_try_however_many_sessions_there_are(tmp_path, components):
+    """1 to 100 sessions of three tries: newest to oldest, each one shown lists at least
+    its last try, up to the first that does not fit; the rest are counted. Room left over
+    goes to earlier tries, the newest session's first. Adding sessions never takes the
+    newest's last try away, and the sessions shown never go down in number."""
+    shown_before = 0
+    for sessions in (1, 6, 10, 20, 30, 100):
+        entries = _many(tmp_path / str(sessions), sessions, 3, components)
+        text = session_memory.summary(entries, {"": "run"})
+        assert len(text) <= session_memory.SUMMARY_CHARS
+        listed = _listed(text)
+        # The newest ones, in order, none skipped; each with its last try.
+        assert list(listed) == list(range(sessions, sessions - len(listed), -1))
+        assert listed and all(count >= 1 for count in listed.values()), (sessions, listed)
+        assert text.count("- try 3: the change it submitted: `t1` failed 0") == len(listed)
+        # Earlier tries are the newest sessions': never an older one's before a newer one's.
+        counts = list(listed.values())
+        assert counts == sorted(counts, reverse=True), (sessions, listed)
+        assert (f"\n{sessions - len(listed)} older session(s) are not summarised here" in text) \
+            is (len(listed) < sessions)
+        # The first left out did not fit with its last try alone.
+        if len(listed) < sessions:
+            one_more = session_memory.summary(entries[-len(listed) - 1:], {"": "run"})
+            assert len(_listed(one_more)) == len(listed), "room, not a rule, left it out"
+            assert sum(counts) - len(counts) <= 2, "what is left over is less than a session"
+        assert len(listed) >= shown_before
+        shown_before = len(listed)
+    assert shown_before < 100
+
+
+def test_room_left_over_goes_to_the_newest_sessions_earlier_tries_first(tmp_path, monkeypatch):
+    """As the room shrinks, three sessions of two tries: the oldest gives its earlier try
+    up first; each keeps its last try until it is left out whole, the oldest first; the
+    newest alone, too long with its try, is shown without it rather than cut."""
+    entries = _many(tmp_path, 3, 2, 1)
     states = []
-    for limit in range(2600, 1200, -10):
+    for limit in range(2800, 1000, -10):
         monkeypatch.setattr(session_memory, "SUMMARY_CHARS", limit)
         text = session_memory.summary(entries, {"": "run"})
         assert len(text) <= limit
-        state = tuple(len(re.findall(r"^- try \d+:", block, re.M)) for block in
-                      re.findall(r"^## Session \d+ .*?(?=^## |\Z)", text, re.M | re.S))
+        state = tuple(_listed(text).values())
         if not states or states[-1] != state:
             states.append(state)
-    # Newest first: the oldest gives a try up first, its last one too while all three
-    # are still there; once they cannot all be, each one shown keeps its last try.
-    assert states == [(2, 2, 2), (2, 2, 1), (2, 1, 1), (1, 1, 0), (1, 0, 0), (0, 0, 0),
-                      (1, 1), (1,), (0,)]
-    # One session whose one try does not fit: there without the try, whole.
-    big = [{"id": "t1", "score": 0.0, "passed": False,
-            "components": {"c" * 40 + str(n): 0.5 for n in range(40)}, "parent": {"recorded": False}}]
-    _kept(tmp_path / "one", 1, {"submitted": [edit]}, [{"edits": [edit], "items": big}])
-    monkeypatch.setattr(session_memory, "SUMMARY_CHARS", 2000)
-    text = session_memory.summary(session_memory.session_entries(tmp_path / "one", [], {"t1"}),
-                                  {"": "run"})
-    assert "- its first 1 of 1 tries are not listed" in text and "[cut here" not in text
-    assert "- it submitted: set_knob `solve__system_prompt`" in text
+    # A session left out frees room for the earlier tries of the newer ones.
+    assert states == [(2, 2, 2), (2, 2, 1), (2, 1, 1), (1, 1, 1), (2, 2), (2, 1), (1, 1),
+                      (2,), (1,), (0,)]
+    assert "- its first 1 of 1 tries are not listed" not in text
+    assert "- its first 2 of 2 tries are not listed" in text and "[cut here" not in text

@@ -383,13 +383,12 @@ line break as `\\n`; notes are quoted.
 def summary(entries: Sequence[Mapping[str, Any]], runs: Mapping[str, str],
             left_out: Sequence[Mapping[str, Any]] = ()) -> str:
     """The summary of ``entries`` (oldest first): this run's sessions newest first, then
-    each earlier run's, within `SUMMARY_CHARS`. Every session is there while it can be:
-    when they do not all fit whole, they list fewer of their tries (their last ones,
-    saying how many are left out; the session listing the most gives one up first, the
-    oldest of those), down to none when that lets every session in. Should they not all
-    fit even so, each keeps its last try and the oldest sessions are counted and left to
-    their folders; the newest is always there, without its tries and then cut if it
-    must be, and saying so. ``left_out`` names the earlier runs none of whose
+    each earlier run's, within `SUMMARY_CHARS`. Newest to oldest, each session is there
+    with its last try, up to the first that does not fit: the ones from there on are
+    counted and left to their folders. The room left over goes to the earlier tries of
+    the sessions shown (their latest first, saying how many are left out), the newest
+    session's first. The newest is always there: without its try, then cut, if it must
+    be, and saying so. ``left_out`` names the earlier runs none of whose
     sessions is carried, with why."""
     order = sorted(entries, key=lambda e: (list(runs).index(e["run"]), -e["session"]))
     text = HEAD.format(record=RECORD_BYTES, records=RECORDS_BYTES, folder=FOLDER,
@@ -401,46 +400,36 @@ def summary(entries: Sequence[Mapping[str, Any]], runs: Mapping[str, str],
         text += (f"\nNothing of the sessions of the earlier run `{one_line(run['run'])}` is "
                  f"here: {run['why']}.\n")
     room = SUMMARY_CHARS - 200
-    listed = [len(entry["tries"]) for entry in order]
 
-    def block(index: int) -> str:
-        return "\n" + "\n".join(_session_lines(order[index], _place(order[index], runs),
-                                               listed[index]))
+    def block(index: int, tries: int) -> str:
+        return "\n" + "\n".join(_session_lines(order[index], _place(order[index], runs), tries))
 
-    blocks = [block(index) for index in range(len(order))]
-
-    def shorten(least: int) -> bool:
-        """While they do not all fit, the session listing the most tries lists one fewer
-        (the oldest of those), none going below ``least``. Whether they fit."""
-        while len(text) + sum(map(len, blocks)) > room:
-            more = [at for at in range(len(order)) if listed[at] > least]
-            if not more:
-                return False
-            index = max(more, key=lambda at: (listed[at], at))
-            listed[index] -= 1
-            blocks[index] = block(index)
-        return True
-
-    if not shorten(1):
-        last = list(listed)
-        if not shorten(0):
-            # Not all of them even with no try listed: each keeps its last try, and the
-            # oldest sessions are the ones left to their folders below.
-            listed[:] = last
-            blocks = [block(index) for index in range(len(order))]
-    said = 0
+    # Newest to oldest, each with its last try, up to the first that does not fit.
+    listed: list[int] = []
+    blocks: list[str] = []
     for index, entry in enumerate(order):
-        if not said and len(text) + len(blocks[index]) > room:
-            place = _place(entry, runs)
-            listed[index] = 0
-            blocks[index] = block(index)
-        if not said and len(text) + len(blocks[index]) > room:
-            cut = f"\n[cut here to keep this file short: the rest is in `{place}/`]\n"
-            blocks[index] = blocks[index][:max(0, room - len(text) - len(cut))] + cut
-        elif len(text) + len(blocks[index]) > room:
+        tries = min(1, len(entry["tries"]))
+        if len(text) + sum(map(len, blocks)) + len(block(index, tries)) > room:
             break
-        text += blocks[index]
-        said += 1
+        listed.append(tries)
+        blocks.append(block(index, tries))
+    # The room left over goes to their earlier tries, the newest session's first.
+    for index in range(len(blocks)):
+        while listed[index] < len(order[index]["tries"]):
+            more = block(index, listed[index] + 1)
+            if len(text) + sum(map(len, blocks)) - len(blocks[index]) + len(more) > room:
+                break
+            listed[index] += 1
+            blocks[index] = more
+    if order and not blocks:
+        # The newest is never left out: without its try, then cut, and saying so.
+        place = _place(order[0], runs)
+        blocks.append(block(0, 0))
+        if len(text) + len(blocks[0]) > room:
+            cut = f"\n[cut here to keep this file short: the rest is in `{place}/`]\n"
+            blocks[0] = blocks[0][:max(0, room - len(text) - len(cut))] + cut
+    text += "".join(blocks)
+    said = len(blocks)
     if said < len(order):
         text += (f"\n{len(order) - said} older session(s) are not summarised here (this file "
                  f"holds at most {SUMMARY_CHARS} characters): see their folders under "
