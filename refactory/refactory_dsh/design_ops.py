@@ -2278,11 +2278,16 @@ def _named_text(ctx: Any) -> str:
 def _brief_and_corrections_block(ctx: Any) -> str:
     """The brief's asks and the approved corrections, for a message that sends tests back.
 
-    The corrections go in whole; the brief whole up to about 6,000 characters, then a
+    The corrections go in whole, read from the ledger (`gate_corrections_due`); the brief
+    whole up to about 6,000 characters, then a
     "(truncated)" note. A message carries the block once.
     """
     brief = str(ctx.facts.get("brief") or "")
-    corrections = str(ctx.facts.get("gate_corrections") or "")
+    # Every correction the ledger holds now: one given since `pick_gate_corrections` last
+    # ran is not in its fact yet, and the builder is sent back without passing it.
+    _approval, due = gate_corrections_due(Path(ctx.workdir))
+    corrections = ("\n\n".join(f"- {text}" for _key, text in due)
+                   or str(ctx.facts.get("gate_corrections") or ""))
     if not brief and not corrections:
         return ""
     parts: list[str] = []
@@ -4040,6 +4045,23 @@ def _collect_review_findings(ctx: Any) -> list[str]:
     return all_findings
 
 
+#: What leads a review's send-back the builder is shown again after the check, not the
+#: reviews, sent its next build back (`reviews_were_earlier`).
+EARLIER_REVIEWS = ("From the reviews of an earlier build. They have not looked since: what "
+                   "sent you back this time is under \"What went wrong last time\".\n")
+
+
+def reviews_were_earlier(ctx: Any) -> None:
+    """Mark what the reviews refused (``qa_gate``, ``overwatch_review``) as an earlier
+    build's when the check sends a build back (`gate_check`): the builder's prompt shows both, and only
+    the check's text is about the build it just made. A note in brackets (nothing was
+    refused, the judge passed) says no finding and stays as it is."""
+    for key in ("qa_gate", "overwatch_review"):
+        said = str(ctx.facts.get(key) or "")
+        if said and not said.startswith(("(", EARLIER_REVIEWS)):
+            ctx.set_fact(key, EARLIER_REVIEWS + said)
+
+
 def _gate_check_combined_sendback(ctx: Any, check_reason: str) -> Any:
     """Check failed — compose one send-back with check failures, review findings
     and early-asks findings.
@@ -4069,6 +4091,7 @@ def _gate_check_combined_sendback(ctx: Any, check_reason: str) -> Any:
     detail = "\n".join(parts)
     ctx.write_text("check.txt", detail + "\n")
     _set_validation(ctx, detail)
+    reviews_were_earlier(ctx)
     count = int(ctx.facts.get("combined_sendback_count") or 0) + 1
     ctx.set_fact("combined_sendback_count", count)
     from refactory_dsh import repair_budget
@@ -5056,13 +5079,16 @@ def verdict_findings(text: str) -> list[str]:
     quotations (fenced blocks, block quotes, code spans), passed probes and earlier
     reports appended to this one. A line naming both verdicts is a legend, and one that
     counts or denies them (``NOT MET: 0``, ``none NOT MET``; `_denies`) or holds nothing
-    else names no ask."""
+    else names no ask. Nor does an earlier finding a re-review restates by its id and
+    answers ``fixed`` or ``rebutted`` on the next line (`delta_review`): the line quotes
+    what was found, and the answer under it says it no longer holds."""
     from refactory_dsh.create_ops import in_old_report
 
     found: list[str] = []
     fence = ""
     old = False
-    for line in text.splitlines():
+    lines = text.splitlines()
+    for index, line in enumerate(lines):
         stripped = line.strip()
         opened = _re.match(r"^(`{3,}|~{3,})", stripped)
         if opened:
@@ -5080,6 +5106,9 @@ def verdict_findings(text: str) -> list[str]:
         if cleaned.upper().startswith("PASS") or _denies(plain):
             continue
         if not _re.sub(r"[\W_]+", "", _VERDICT.sub("", plain)):
+            continue
+        answer = next((later.strip() for later in lines[index + 1:] if later.strip()), "")
+        if _re.match(r"[A-Z]+-?\d+\b", cleaned) and _re.match(r"(?i)\W*(fixed|rebutted)\b", answer):
             continue
         found.append(cleaned)
     return found
@@ -5180,11 +5209,10 @@ def _rule_disputes(ctx: Any, ow: Any) -> tuple[list[dict[str, str]], list[dict[s
     disputes = [item for item in _round_findings(ctx) if item.get("case")]
     if not disputes:
         return [], []
-    kept = {str(item.get("finding_id") or "").strip(): item
-            for item in (ow.must_fix if ow is not None else ()) if judges.blocks(item)}
-    set_aside = {str(item.get("finding_id") or "").strip(): item
-                 for item in (ow.dismissed if ow is not None else ())
-                 if judges.sets_aside(item)}
+    kept = {fid: item for item in (ow.must_fix if ow is not None else ())
+            if judges.blocks(item) for fid in judges.finding_ids(item)}
+    set_aside = {fid: item for item in (ow.dismissed if ow is not None else ())
+                 if judges.sets_aside(item) for fid in judges.finding_ids(item)}
     rejected: list[dict[str, str]] = []
     unruled: list[dict[str, str]] = []
     for item in disputes:
@@ -5402,11 +5430,21 @@ def _final_judgment(ctx: Any, name: str, verdicts: tuple[str, ...], *, who: str,
 #: How `gate_judges` names the judge in what it sends the builder and lists unresolved.
 _JUDGE = "judge"
 
-def _kept_findings(findings: list[dict[str, str]]) -> list[dict[str, str]]:
+def _kept_findings(findings: list[dict[str, str]], judgment: Any = None) -> list[dict[str, str]]:
     """The round's findings the judge left unaccounted for after its reread: they go back
-    to the builder as must-fix items (`_unaccounted`)."""
-    items = []
+    to the builder as must-fix items (`_unaccounted`). One the judge named in a must-fix
+    item that does not hold the change back goes back as that item, once, with the place
+    and severity the judge gave it."""
+    from refactory_dsh import judges
+
+    items: list[dict[str, str]] = []
     for finding in findings:
+        own = next((item for item in (judgment.must_fix if judgment is not None else ())
+                    if finding["id"] in judges.finding_ids(item)), None)
+        if own is not None:
+            if own not in items:
+                items.append(own)
+            continue
         text = finding["text"].split("BLOCKING:", 1)[-1].strip(" *")
         where, _, what = text.partition(": ")
         items.append({"finding_id": finding["id"], "source": finding["source"],
@@ -5571,7 +5609,7 @@ def gate_judges(ctx: Any) -> Any:
     blocking = [*(item for item in (ow.blocking if ow is not None else [])
                   if item.get("finding_id") not in rejected_ids),
                 *_kept_findings([item for item in _unaccounted(ctx, ow)
-                                 if item["id"] not in disputed]),
+                                 if item["id"] not in disputed], ow),
                 *rejected]
     # ── per-item correction tracking (split in code, not by the model) ──
     correction_reqs = [item for item in (ctx.read_json(evidence.EVIDENCE, {}) or {}).get("requirements", [])

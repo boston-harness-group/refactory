@@ -421,25 +421,33 @@ def sets_aside(item: dict[str, Any]) -> bool:
             and not item.get("demoted_to"))
 
 
+def finding_ids(item: dict[str, Any]) -> set[str]:
+    """The findings a must-fix item or a ``dismissed`` entry answers: every id its
+    ``finding_id`` names. One defect two reviews reported is one item with both ids."""
+    return {part for part in re.split(r"[\s,;/&+]+|\band\b", str(item.get("finding_id") or ""))
+            if part}
+
+
 def unaccounted(judgment: Judgment, ids: list[str]) -> list[str]:
     """The finding ids (``ids``, `design_ops.design_findings`) the verdict does not account
-    for (C62): a finding is accounted for when a must-fix item names it (``finding_id``)
-    and blocks (`blocks`), or a ``dismissed`` entry names it and sets it aside
-    (`sets_aside`: not a finding, with the check the judge re-ran). A demotion agrees the
-    finding is real and lowers it — it never accounts for a core finding.
+    for (C62): a finding is accounted for when a must-fix item names it (``finding_id``,
+    `finding_ids`) and blocks (`blocks`), or a ``dismissed`` entry names it and sets it
+    aside (`sets_aside`: not a finding, with the check the judge re-ran). A demotion agrees
+    the finding is real and lowers it — it never accounts for a core finding.
 
     A receipt finding (``L*``, ``S*``, ``E*``) cannot be set aside: the platform's own
     receipt is evidence the judge cannot override.  An ``S*`` finding may be demoted
     (non-blocking must_fix with any follow-up kind): visible in Known Issues, never
     silent.  ``P*`` (platform case) stays dismissable: the judge may re-run the platform
     case itself (`test_a_platform_case_failed_once_on_the_commit_goes_to_the_judge`)."""
-    kept = {item.get("finding_id", "").strip() for item in judgment.must_fix
-            if blocks(item)}
-    set_aside = {item.get("finding_id", "").strip() for item in judgment.dismissed
-                 if sets_aside(item)}
+    def named(items: list[dict[str, Any]], counts: Any) -> set[str]:
+        return set().union(*(finding_ids(item) for item in items if counts(item)))
+
+    kept = named(judgment.must_fix, blocks)
+    set_aside = named(judgment.dismissed, sets_aside)
     receipt_ids = {fid for fid in ids if fid[:1] in ("L", "S", "E")}
-    demoted_smoke = {item.get("finding_id", "").strip() for item in judgment.must_fix
-                     if not blocks(item)} & {fid for fid in ids if fid[:1] == "S"}
+    demoted_smoke = named(judgment.must_fix, lambda item: not blocks(item)) & {
+        fid for fid in ids if fid[:1] == "S"}
     return [key for key in ids if key not in kept | (set_aside - receipt_ids) | demoted_smoke]
 
 

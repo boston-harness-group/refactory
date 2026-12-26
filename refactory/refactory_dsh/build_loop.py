@@ -388,7 +388,7 @@ JUDGE_UNAVAILABLE = (
 )
 
 MUST_FIX_SHAPE = (
-    '{"finding_id": "<its id under Findings to account for, or empty>", '
+    '{"finding_id": "<the id, or ids, it answers under Findings to account for, or empty>", '
     '"source": "<the review it came from>", "where": "<path:line>", "what": "<the defect>", '
     '"why": "<the ask, correction or behaviour it breaks>", '
     '"kind": "ask" | "check" | "defect" | "test" | "docs" | "style", '
@@ -993,6 +993,9 @@ def wire_build_loop(
         writes=(*check_writes, *repo_change.CHECK_WRITES),
         produces=(*check_produces, *repo_change.CHECK_PRODUCES, "draft_delivery",
                   "combined_sendback_count",
+                  # Its send-back marks what the reviews refused as an earlier build's
+                  # (`design_ops.reviews_were_earlier`).
+                  "qa_gate", "overwatch_review",
                   "finish_rounds", OPEN_FINDINGS_FACT, ROUNDS_USED_FACT,
                   *fix_tier.FACTS, *delta_review.FACTS),
         knobs=(*check_knobs, "fix_rounds"), max_iterations=8,
