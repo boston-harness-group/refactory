@@ -80,24 +80,22 @@ def test_the_second_session_of_a_run_reads_the_firsts_tries_result_and_notes(
     for said in (model.sessions[0]["prompt"], first["readme"]):
         assert "`learned`" in said  # every session may leave its notes
     lines = second["text"].splitlines()
-    parent = "(the parent: failed, score 0.0)"
+    parent = "(parent failed 0)"
     start = lines.index(f"## Session 1 of this run, on parent `{loop.population[0].id}` "
                         f"(`{FOLDER}/run/1/`)")
-    assert lines[start + 2:start + 8] == [
-        "From the run's records:",
-        f"- try 1: the parent, no edit applied: `t1` failed, score 0.0 {parent}; "
-        f"`t2` failed, score 0.0 {parent}",
-        f"- try 2: set_knob `solve__system_prompt` (not submitted): `t1` failed, score 0.0 "
-        f"{parent}; `t2` failed, score 0.0 {parent}",
-        f"- try 3: set_knob `solve__system_prompt` (the change it submitted): `t2` passed, "
-        f"score 1.0 {parent}; `t1` failed, score 0.0 {parent}",
-        "- it submitted: set_knob `solve__system_prompt`",
-        f"- what the run made of it: candidate `{child.id}`: set_knob "
+    assert lines[start + 2:start + 6] == [
+        f"- try 1: the parent, no edit applied: `t1` failed 0 {parent}; "
+        f"`t2` failed 0 {parent}",
+        f"- try 2: set_knob `solve__system_prompt`: `t1` failed 0 "
+        f"{parent}; `t2` failed 0 {parent}",
+        f"- try 3: the change it submitted: `t2` passed 1 (parent failed 0); "
+        f"`t1` failed 0 {parent}",
+        f"- it submitted, and the run made of it: candidate `{child.id}`: set_knob "
         "`solve__system_prompt`. Status: passed the trial on 1 item(s); in the population. "
         "Against its parent on the 13 items both were scored on (train 13): fixed t2, v2, "
         "x2; broken none; unchanged 10."]
     # The notes: after the records, under their own line, never among them.
-    assert lines[start + 9:start + 12] == [
+    assert lines[start + 7:start + 10] == [
         "That session's own notes, quoted (its opinion, not a record; it can be wrong):", "",
         f'> "{NOTES}"']
     assert NOTES in second["notes"] and "opinion" in second["notes"]
@@ -140,8 +138,8 @@ def test_a_session_that_withdraws_leaves_its_notes(tmp_path):
     first = _journal(loop, "agentic_session")[0]
     assert first["outcome"] == "none" and first["learned"] == NOTES
     assert "last_turn" not in first and len(loop.population) == 1
-    assert ("- try 1: set_knob `solve__system_prompt`: `t1` failed, score 0.0 "
-            "(the parent: failed, score 0.0)") in seen[1]
+    assert ("- try 1: set_knob `solve__system_prompt`: `t1` failed 0 "
+            "(parent failed 0)") in seen[1]
     assert "- it submitted no change: the session ended and its submission.json holds no change" in seen[1]
     assert f'> "{NOTES}"' in seen[1]
 
@@ -180,11 +178,12 @@ def test_a_run_given_an_earlier_runs_history_reads_its_sessions(tmp_path):
     (first,) = seen
     assert first["names"] == [f"{FOLDER}/earlier-1/1/{name}" for name in (
         "notes.md", "session.json", "tries/1/t1.json", "tries/1/t2.json")]
-    assert (f"## Session 1 of the earlier run `{earlier.root}`, on parent "
+    assert f"\n`earlier-1` is the earlier run `{earlier.root}`.\n" in first["text"]
+    assert (f"## Session 1 of `earlier-1`, on parent "
             f"`{earlier.population[0].id}` (`{FOLDER}/earlier-1/1/`)") in first["text"]
-    assert ("- try 1: insert `extra_check` after `solve` (the change it submitted): "
-            "`t1` failed, score 0.0 (the parent: failed, score 0.0); ") in first["text"]
-    assert (f"- what the run made of it: candidate `{kept.id}`: insert `extra_check` after "
+    assert ("- try 1: the change it submitted: "
+            "`t1` failed 0 (parent failed 0)") in first["text"]
+    assert (f"- it submitted, and the run made of it: candidate `{kept.id}`: insert `extra_check` after "
             "`solve`. Steps added: `extra_check` (agent), `extra_check_inputs` (op). Status: "
             "passed the trial on 1 item(s); kept by the structure step; not scored (trial "
             "run only).") in first["text"]
@@ -301,9 +300,8 @@ def test_text_an_agent_wrote_never_starts_a_line_of_its_own(tmp_path):
                     and "zz" in line and "refused" not in line]
     escaped = "\\n## Session 9 of this run\\n- what the run made of it: candidate `zz` kept"
     lines = written[SUMMARY].splitlines()
-    assert f"- it submitted: set_knob `k{escaped}`" in lines
-    assert f"- try 1: set_knob `k{escaped}` (the change it submitted): no item shown; it ended with an error: broke{escaped}" in lines
-    assert (f"- what the run made of it: refused proposal: set_knob `k{escaped}`. Status: "
+    assert f"- try 1: the change it submitted: no item shown; it ended with an error: broke{escaped}" in lines
+    assert (f"- it submitted, and the run made of it: refused proposal: set_knob `k{escaped}`. Status: "
             f"refused: E-x{escaped}") in lines
     assert f'> "noted{escaped}"' in lines
     assert texts[f"{FOLDER}/run/1/notes.md"].splitlines()[-1] == f'> "noted{escaped}"'
@@ -325,8 +323,8 @@ def test_the_newest_session_is_never_left_out_of_the_summary(tmp_path):
     assert "## Session 1 of this run" in text and f'> "{NOTES}"' in text
     listed = [int(n) for n in re.findall(r"^- try (\d+):", text, re.M)]
     assert listed and listed == list(range(15 - len(listed), 15)), "its last tries"
-    assert (f"- its first {14 - len(listed)} of 14 tries are not listed here, to keep this "
-            f"file short: see `{FOLDER}/run/1/session.json`") in text
+    assert (f"- its first {14 - len(listed)} of 14 tries are not listed: see "
+            f"`{FOLDER}/run/1/session.json`") in text
     assert "older session(s)" not in text
     # Notes alone over the room: cut, and said.
     session_memory_chars = session_memory.SUMMARY_CHARS
@@ -464,7 +462,7 @@ def test_a_try_row_is_shown_for_this_runs_train_items_only(tmp_path):
     written: dict[str, str] = {}
     session_memory.write(entries, written.__setitem__, {"t1"})
     assert not [name for name, text in written.items() if "zz" in name or "zz" in text]
-    assert "`t1` passed, score 1.0; 1 item(s) outside this run's training part not shown" in (
+    assert "`t1` passed 1 (parent not recorded); 1 item(s) outside this run's training part not shown" in (
         written[SUMMARY])
     assert f"{FOLDER}/earlier-1/1/tries/1/t1.json" in written
 
@@ -506,3 +504,120 @@ def test_a_no_change_answer_is_shown_as_that_answer_with_its_reason_quoted(tmp_p
     assert ('- it answered that no change it tried is worth judging, and gave as its '
             'reason: "none \\"helped\\""') in lines
     assert "- it submitted no change: it wrote no submission.json" in lines
+
+
+# ── a try's row: the Task's components, and the parent beside them ─────────
+
+
+def _old_run(run: Path, *, journal: bool = True, record: bool = True) -> None:
+    """A session kept before a try's row held components or the parent's result: its
+    summary has score and pass flag only, its item record has the components, and the
+    parent's train records are in the run's journal."""
+    _kept(run, 1, {"parent": "seed", "submitted": [{"op": "set_knob", "name": "k"}]}, [
+        {"edits": [{"op": "set_knob", "name": "k"}],
+         "items": [{"id": "t1", "score": 0.0, "passed": False}]}])
+    item = run / "proposer" / "sessions" / "1" / "tries" / "1" / "t1.json"
+    if record:
+        item.write_text(json.dumps({"id": "t1", "score": 0.0, "passed": False,
+                                    "metrics": {"accuracy": 0.0},
+                                    "components": {"shape": 0.9714, "values": 0.25}}))
+    else:
+        item.unlink()
+    if journal:
+        (run / "journal.jsonl").write_text(
+            "not json\n" + json.dumps({"event": "train_records", "id": "other", "records": [
+                {"id": "t1", "score": 1.0, "passed": True}]}) + "\n"
+            + json.dumps({"event": "train_records", "id": "seed", "records": [
+                {"id": "t1", "score": 0.0, "passed": False,
+                 "components": {"shape": 0.5, "values": 0.25}},
+                {"id": "t1", "score": 1.0, "passed": True}]}) + "\n")
+
+
+def _summary_of(run: Path) -> tuple[dict[str, Any], str]:
+    entries = session_memory.session_entries(run, [], {"t1"})
+    written: dict[str, str] = {}
+    session_memory.write(entries, written.__setitem__, {"t1"})
+    return entries[0]["tries"][0]["items"][0], written[SUMMARY]
+
+
+def test_an_earlier_sessions_try_shows_components_and_the_parent_from_the_runs_records(tmp_path):
+    row, text = _summary_of((_old_run(tmp_path), tmp_path)[1])
+    assert row == {"id": "t1", "score": 0.0, "passed": False, "metrics": {"accuracy": 0.0},
+                   "components": {"shape": 0.9714, "values": 0.25},
+                   "parent": {"recorded": True, "score": 0.0, "passed": False,
+                              "components": {"shape": 0.5, "values": 0.25}}}
+    assert ("- try 1: the change it submitted: `t1` failed 0 (parent failed 0): "
+            "shape 0.9714 (0.5), values 0.25 (0.25)\n") in text
+
+
+@pytest.mark.parametrize("journal, record, said", [
+    (False, True, "`t1` failed 0 (parent not recorded): shape 0.9714, values 0.25"),
+    (True, False, "`t1` failed 0 (parent failed 0): shape not recorded (0.5), "
+                  "values not recorded (0.25)"),
+    (False, False, "`t1` failed 0 (parent not recorded): components not recorded"),
+])
+def test_what_the_records_do_not_hold_is_said_as_not_recorded(tmp_path, journal, record, said):
+    _old_run(tmp_path, journal=journal, record=record)
+    row, text = _summary_of(tmp_path)
+    assert f"- try 1: the change it submitted: {said}\n" in text
+    assert row["parent"]["recorded"] is journal and ("parts_recorded" in row) is not record
+
+
+def test_a_try_row_that_holds_the_parent_and_the_components_is_shown_as_it_is(tmp_path):
+    """As a session's `summary.json` has them now: nothing is read from elsewhere, and a
+    parent it says has no record is said so. A Task without components shows its metrics."""
+    rows = [{"id": "t1", "score": 0.5, "passed": False, "metrics": {"accuracy": 0.5},
+             "parent": {"recorded": True, "score": 1.0, "passed": True,
+                        "metrics": {"accuracy": 1.0}}},
+            {"id": "t2", "score": 0.0, "passed": False, "components": {"shape": 0.3},
+             "parent": {"recorded": False}}]
+    _kept(tmp_path, 1, {"parent": "seed"}, [{"edits": [], "items": rows}])
+    (tmp_path / "journal.jsonl").write_text(json.dumps({
+        "event": "train_records", "id": "seed",
+        "records": [{"id": "t2", "score": 1.0, "passed": True}]}) + "\n")
+    entries = session_memory.session_entries(tmp_path, [], {"t1", "t2"})
+    assert [row["parent"] for row in entries[0]["tries"][0]["items"]] == [
+        rows[0]["parent"], {"recorded": False}]
+    text = session_memory.summary(entries, {"": "run"})
+    assert ("- try 1: the parent, no edit applied: `t1` failed 0.5 (parent passed 1): "
+            "accuracy 0.5 (1); `t2` failed 0 (parent not recorded): shape 0.3\n") in text
+
+
+def test_what_a_session_kept_of_the_parent_is_used_when_the_journal_has_none(tmp_path):
+    _old_run(tmp_path, journal=False)
+    (tmp_path / "proposer/sessions/1" / session_memory.PARENT_ITEMS).write_text(
+        json.dumps({"t1": {"score": 1.0, "passed": True}, "t2": {"score": None, "passed": None}}))
+    row, text = _summary_of(tmp_path)
+    assert row["parent"] == {"recorded": True, "score": 1.0, "passed": True}
+    # An item its workspace only named, with no result of the parent's: not recorded.
+    (tmp_path / "proposer/sessions/1" / session_memory.PARENT_ITEMS).write_text(
+        json.dumps({"t1": {"score": None, "passed": None}}))
+    assert _summary_of(tmp_path)[0]["parent"] == {"recorded": False}
+    assert "`t1` failed 0 (parent passed 1): shape 0.9714 (not recorded), values 0.25 (not recorded)" in text
+
+
+def test_sessions_that_do_not_all_fit_whole_list_fewer_tries_and_none_is_dropped(tmp_path):
+    """Six sessions whose tries do not all fit: every session is in the summary with what
+    it submitted; the one listing the most tries gives its earliest up first, the oldest
+    of those, and each says how many it does not list."""
+    edit = {"op": "set_knob", "name": "solve__system_prompt_" + "x" * 60}
+    rows = [{"id": f"t{n}", "score": 0.0, "passed": False, "components": {"shape": 0.5},
+             "parent": {"recorded": True, "score": 0.0, "passed": False,
+                        "components": {"shape": 0.25}}} for n in (1, 2, 3, 4)]
+    train = {row["id"] for row in rows}
+    for number, tries in enumerate((3, 3, 4, 2, 3, 3), 1):
+        _kept(tmp_path, number, {"submitted": [edit]}, [{"edits": [edit], "items": rows}] * tries)
+    entries = session_memory.session_entries(tmp_path, [], train)
+    text = session_memory.summary(entries, {"": "run"})
+    assert len(text) <= session_memory.SUMMARY_CHARS and "older session(s)" not in text
+    assert re.findall(r"^## Session (\d+) ", text, re.M) == ["6", "5", "4", "3", "2", "1"]
+    assert text.count("- it submitted: set_knob") == 6
+    listed = {int(number): len(re.findall(r"^- try \d+:", block, re.M))
+              for number, block in re.findall(r"^## Session (\d+) (.*?)(?=^## |\Z)", text,
+                                              re.M | re.S)}
+    assert sum(listed.values()) < 18 and max(listed.values()) - min(listed.values()) <= 1
+    assert listed[1] <= listed[6] and listed[3] <= listed[6]
+    for number, total in zip(range(1, 7), (3, 3, 4, 2, 3, 3)):
+        assert (f"- its first {total - listed[number]} of {total} tries are not listed: see "
+                f"`{FOLDER}/run/{number}/session.json`" in text) is (listed[number] < total)
+        assert f"- try {total}: the change it submitted: `t1` failed 0 (parent failed 0): shape 0.5 (0.25)" in text or not listed[number]

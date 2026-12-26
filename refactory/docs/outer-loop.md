@@ -1395,10 +1395,17 @@ journal, every candidate's run folder, the val and test results) out of the agen
 set to `false`, which also leaves the prompt and the workspace as they are without
 it). A session after the first finds `earlier.md` in its workspace: per earlier session,
 from the run's records, every try it ran (the ones it dropped too) with each train
-item's result beside the parent's, the change it submitted, and what the run made of
+item's result beside the parent's on that item (pass or fail, the score and the Task's
+components; for a session kept before its tries held them, from the try's item records
+and the parent's train records in the journal; what the records do not hold is said as
+not recorded), the change it submitted, and what the run made of
 it (refused and why, or the candidate, its trial, its val score and its effect per item
 against its parent, val items under the run's opaque keys, as the one-call request
-shows structural changes). Apart from those records, and marked as that session's
+shows structural changes). A candidate or parent scored on val more than once is shown
+by the mean over every full scoring, with how many there were (a side scored once says
+so; a scoring a budget stopped or that failed is not counted), and each item is then
+compared by the mean over its scorings, not by one of them; with one scoring on each
+side the entry reads as before. Apart from those records, and marked as that session's
 opinion, come its own notes: the optional `learned` field of `submission.json` (at
 most 1200 characters), what it found out and what it would look at next. Notes are kept
 whatever becomes of the change, and when a session proposes none: a `submission.json`
@@ -1411,8 +1418,10 @@ establish what they saw (that takes its `parts.json`, or every session's own lis
 its workspace's items; tries and train records alone do not), none of that run's sessions is carried (their notes are free
 text), and the run says so once in its output, in its journal (`sessions_not_carried`)
 and in `earlier.md`. Text a session or its edits wrote is shown escaped onto one line,
-and notes quoted, so it never reads as the run's own line. The newest session is always
-in `earlier.md`, with its last tries only when it would not fit; a copied item record
+and notes quoted, so it never reads as the run's own line. Every session stays in
+`earlier.md` while it can: when they do not all fit whole they list fewer of their tries
+(their last ones, saying how many are left out) before any session is left to its
+folder, and the newest is always there; a copied item record
 over 200,000 bytes, or past 2,000,000 in all, is named in `earlier/omitted.json`
 instead. This is the one place the workspace holds a val result: a score and opaque
 keys, never an item.
@@ -1491,6 +1500,43 @@ its result will be in; `refactory-submit` checks the submission as ever;
 `refactory-graph-op` and `refactory-reset` change the pipeline for what runs next, and
 the run in progress keeps the pipeline it started with. A turn does not end while one
 runs: the session waits for it.
+
+**The session's commands block until they answer.** A try takes as long as the pipeline
+does. Each turn's shell tool waits for one command as long as the turn may last, by
+default and at most, so the command stays in the foreground and the agent has nothing to
+poll: Claude Code's `BASH_DEFAULT_TIMEOUT_MS` and `BASH_MAX_TIMEOUT_MS` (the session's
+`bash_timeout_ms`), DSH's sandbox shell limit (`DshModelClient.with_command_wall`). Only
+the session's own client: the pipeline's steps keep the limits their routes declare. The
+wait is not working time, as before. An agent that names a shorter timeout on the call
+itself does not cut its try short on Claude Code: the session's worker runs no command
+in the background (`CLAUDE_CODE_DISABLE_BACKGROUND_TASKS`), and the adapter's tool hook
+gives a call of `refactory-try` or `refactory-run-step` the session's whole limit
+whatever the call named. On DSH such a call is cut off at the timeout it named (DSH's
+workspace shell never backgrounds one); the try runs on, and its answer, which no
+command took, is handed back as below.
+
+**A try whose answer never reached the agent is handed back.** Should the agent still
+submit and stop without the result of a try (it was running when the agent stopped, or
+its command had stopped waiting and never took the answer), and that try ran exactly the
+edits submitted, the run waits for it and gives the session one more turn: where it is,
+what the try's command printed, the working time and tries it has left. It may keep,
+change or withdraw its submission (`handed_back_prompt.md`, `handed_back_reply.md`). The
+turn continues the session's own conversation where the backend can (DSH); elsewhere it
+is a new conversation in the same workspace. Once per session, in what is left of its
+working time and inside its wall, and only with at least 60 seconds of each. The
+session's record says what happened under `handed_back`: the `try`; whether its result
+was `read`, and `why` not (the try failed, too little time was left, or the turn failed:
+the submission then stands as it was); the `conversation` (`continued` or `new`); how
+the turn `ended`; what became of the `submission` (`kept`, `changed`, `withdrawn`, or
+`unreadable`); and `later_try_not_read`, a try started in that turn whose answer did not
+reach the agent either. A try of other edits than the submission is not handed back.
+
+**A try's rows show the parent beside the change.** Each item's row in
+`tries/<n>/summary.json` holds its score, whether it passed and the Task's own `metrics`
+and `components` where its record has them, and under `parent` the same from the parent's
+train record of that item, or `{"recorded": false}` where the parent has none; the
+command prints both lines per item. Facts only. A session folder kept before this has
+rows without `parent`, and reads as before.
 
 **Budgets** are the optimizer's options (`optimizer_options` in a profile, or
 `LoopConfig(optimizer_options={...})`): `session_s` (1800), `max_tries` (8) and

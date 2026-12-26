@@ -3,8 +3,9 @@
 Two kinds of thing, kept apart:
 
 - **Facts**, from the run's own records: per earlier session its parent, how it ended,
-  each try it ran (the edits applied, and per train item pass or fail and the score,
-  beside the parent's), the submitted one and the ones it dropped alike, the change it
+  each try it ran (the edits applied, and per train item pass or fail, the score and
+  the Task's own parts of the grade, beside the parent's result on that item), the
+  submitted one and the ones it dropped alike, the change it
   submitted, and what the run made of that change (`structure_memory.structural_entries`:
   refused and why, or the candidate, its trial, how it is kept, its val score and its
   effect per item against its parent, val items under the run's opaque keys).
@@ -149,6 +150,40 @@ def _key(edits: Any) -> str:
     return json.dumps(list(edits or ()), sort_keys=True, default=str)
 
 
+def _graded(record: Mapping[str, Any]) -> dict[str, Any]:
+    """A result's score and pass flag, and the Task's own parts of the grade where it
+    has them (``metrics``, ``components``), as `agentic_workspace` writes a try's row."""
+    return {"score": record.get("score"), "passed": record.get("passed"),
+            **{key: dict(record[key]) for key in ("metrics", "components")
+               if isinstance(record.get(key), dict) and record[key]}}
+
+
+def _parent_records(run: Path) -> dict[str, dict[str, dict[str, Any]]]:
+    """Each candidate's train records in the journal of the run folder ``run``, by
+    candidate id then item id (an item's first record, the last time they were
+    journaled): where a session kept before a try's row held the parent's result finds
+    it. Empty without a readable journal; a line that cannot be read is passed over."""
+    found: dict[str, dict[str, dict[str, Any]]] = {}
+    try:
+        lines = (Path(run) / "journal.jsonl").read_text().splitlines()
+    except OSError:
+        return found
+    for line in lines:
+        if '"train_records"' not in line:
+            continue
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(event, dict) and event.get("event") == "train_records":
+            items: dict[str, dict[str, Any]] = {}
+            for record in event.get("records") or ():
+                if isinstance(record, dict):
+                    items.setdefault(str(record.get("id")), record)
+            found[str(event.get("id"))] = items
+    return found
+
+
 def session_entries(run: Path, results: Sequence[Mapping[str, Any]],
                     train: Collection[str], *, label: str = "") -> list[dict[str, Any]]:
     """One entry per finished session kept under the run folder ``run``, oldest first.
@@ -157,12 +192,19 @@ def session_entries(run: Path, results: Sequence[Mapping[str, Any]],
     run's order: a session's submission is matched to the first one not yet matched
     that has the same edits. ``train`` is the reading run's train part: a try's row is
     shown for those items only, the rest counted (``other_items``). ``label`` names an
-    earlier run (its folder); empty for the running one."""
+    earlier run (its folder); empty for the running one.
+
+    A try's row holds the change's result on the item (``score``, ``passed``, and the
+    Task's ``metrics`` and ``components``: from the try's summary, else from its item
+    record; ``parts_recorded`` false when neither has them) and the ``parent``'s beside
+    it: as the summary has it, else the parent's train record in the run's journal,
+    else what the session kept of it (`PARENT_ITEMS`), else ``{"recorded": False}``."""
     root = Path(run) / _SESSIONS
     numbers = sorted(int(entry.name) for entry in root.iterdir()
                      if entry.name.isdigit()) if root.is_dir() else []
     left = list(results)
     entries = []
+    journal: dict[str, dict[str, dict[str, Any]]] | None = None
     for number in numbers:
         folder = root / str(number)
         record = _read(folder / "session.json")
@@ -178,12 +220,37 @@ def session_entries(run: Path, results: Sequence[Mapping[str, Any]],
             if not isinstance(summary, dict):
                 continue
             rows = [row for row in summary.get("items") or () if isinstance(row, dict)]
-            shown = [{"id": str(row.get("id")), "passed": row.get("passed"),
-                      "score": row.get("score"),
-                      **({"parent_passed": parent_items[str(row.get("id"))].get("passed"),
-                          "parent_score": parent_items[str(row.get("id"))].get("score")}
-                         if isinstance(parent_items.get(str(row.get("id"))), dict) else {})}
-                     for row in rows if str(row.get("id")) in train]
+            records = {}
+            for path in (folder / "tries" / str(name)).glob("*.json"):
+                kept = _read(path) if path.name != "summary.json" else None
+                if isinstance(kept, dict):
+                    records.setdefault(str(kept.get("id")), kept)
+            shown = []
+            for row in rows:
+                item = str(row.get("id"))
+                if item not in train:
+                    continue
+                own = _graded(row)
+                if not ({"metrics", "components"} & set(own)):
+                    if item in records:
+                        own.update({key: value for key, value in _graded(records[item]).items()
+                                    if key in ("metrics", "components")})
+                    else:
+                        own["parts_recorded"] = False
+                parent = row.get("parent")
+                if not isinstance(parent, dict):
+                    if journal is None:
+                        journal = _parent_records(Path(run))
+                    theirs = journal.get(str(record.get("parent")), {}).get(item)
+                    seen = parent_items.get(item)
+                    if theirs is not None:
+                        parent = {"recorded": True, **_graded(theirs)}
+                    elif isinstance(seen, dict) and (seen.get("score") is not None
+                                                     or seen.get("passed") is not None):
+                        parent = {"recorded": True, **_graded(seen)}
+                    else:
+                        parent = {"recorded": False}
+                shown.append({"id": item, **own, "parent": parent})
             tries.append({
                 "try": name, "edits": list(summary.get("edits") or ()),
                 "submitted": submitted is not None and _key(summary.get("edits")) == _key(submitted),
@@ -209,20 +276,42 @@ def session_entries(run: Path, results: Sequence[Mapping[str, Any]],
 
 
 def _item_text(row: Mapping[str, Any]) -> str:
-    def said(passed: Any, score: Any) -> str:
+    """A try's row: the change's result on the item with the parent's in brackets (pass
+    or fail and the score), then each of the Task's components by name the same way
+    (its metrics when neither has components). What the records do not hold is said as
+    not recorded."""
+    from .request.objective import fmt_score
+
+    def said(result: Mapping[str, Any]) -> str:
+        passed, score = result.get("passed"), result.get("score")
         if score is None and passed is None:
             return "no result"
         word = "passed" if passed else "failed" if passed is not None else "no pass flag"
-        return f"{word}, score {score}"
+        return f"{word} {fmt_score(score)}"
 
-    text = f"`{row['id']}` {said(row.get('passed'), row.get('score'))}"
-    if "parent_score" in row or "parent_passed" in row:
-        text += f" (the parent: {said(row.get('parent_passed'), row.get('parent_score'))})"
+    def value(parts: Mapping[str, Any], name: str) -> str:
+        return fmt_score(parts[name]) if name in parts else "not recorded"
+
+    parent = row.get("parent") or {}
+    known = bool(parent.get("recorded"))
+    text = f"`{row['id']}` {said(row)} (parent {said(parent) if known else 'not recorded'})"
+    kind = "components" if row.get("components") or parent.get("components") else "metrics"
+    own, theirs = row.get(kind) or {}, (parent.get(kind) or {}) if known else {}
+    if own or theirs:
+        text += ": " + ", ".join(
+            f"{one_line(name)} {value(own, name)}" + (f" ({value(theirs, name)})" if known else "")
+            for name in sorted({*own, *theirs}))
+    elif row.get("parts_recorded") is False:
+        text += ": components not recorded"
     return text
 
 
 def _place(entry: Mapping[str, Any], runs: Mapping[str, str]) -> str:
     return f"{FOLDER}/{runs[entry['run']]}/{entry['session']}"
+
+
+def _run_name(place: str) -> str:
+    return place.split("/")[1]
 
 
 def _session_lines(entry: Mapping[str, Any], place: str,
@@ -235,27 +324,24 @@ def _session_lines(entry: Mapping[str, Any], place: str,
         return one_line("; ".join(_edit_short(e) for e in edits or ()
                                   if isinstance(e, Mapping)) or "?")
 
-    of = f"of the earlier run `{entry['run']}`" if entry["run"] else "of this run"
+    of = f"of `{_run_name(place)}`" if entry["run"] else "of this run"
     shown = entry["tries"] if tries is None else entry["tries"][len(entry["tries"]) - tries:]
     lines = [f"## Session {entry['session']} {of}"
              + (", reopened on a refused change" if entry["reopened"] else "")
-             + f", on parent `{entry['parent']}` (`{place}/`)", "",
-             "From the run's records:"]
+             + f", on parent `{entry['parent']}` (`{place}/`)", ""]
     if len(shown) < len(entry["tries"]):
         lines.append(f"- its first {len(entry['tries']) - len(shown)} of {len(entry['tries'])} "
-                     f"tries are not listed here, to keep this file short: see `{place}/session.json`")
+                     f"tries are not listed: see `{place}/session.json`")
     for tried in shown:
-        what = (f"{short(tried['edits'])}" if tried["edits"]
-                else "the parent, no edit applied")
-        kept = ("" if not tried["edits"] or entry["submitted"] is None else
-                " (the change it submitted)" if tried["submitted"] else " (not submitted)")
+        what = ("the change it submitted" if tried["edits"] and tried["submitted"] else
+                f"{short(tried['edits'])}" if tried["edits"] else "the parent, no edit applied")
         rows = "; ".join(_item_text(row) for row in tried["items"]) or "no item shown"
         more = (f"; {tried['other_items']} item(s) outside this run's training part not shown"
                 if tried["other_items"] else "")
         ended = ("; the session's time ran out during it" if tried.get("timed_out") else
                  f"; it ended with an error: {one_line(tried['error'])}"
                  if tried.get("error") else "")
-        lines.append(f"- try {tried['try']}: {what}{kept}: {rows}{more}{ended}")
+        lines.append(f"- try {tried['try']}: {what}: {rows}{more}{ended}")
     if not entry["tries"]:
         lines.append("- it ran no try")
     if entry.get("no_change") is not None:
@@ -266,14 +352,14 @@ def _session_lines(entry: Mapping[str, Any], place: str,
         lines.append("- it submitted no change"
                      + (f": {one_line(entry['reason'])}" if entry.get("reason") else ""))
     else:
-        lines.append(f"- it submitted: {short(entry['submitted'])}")
         result = entry["result"]
         if result is None:
-            lines.append("- what the run made of it: no record found")
+            lines.append(f"- it submitted: {short(entry['submitted'])}; what the run made "
+                         "of it: no record found")
         else:
             (line,) = _structural_memory_lines(
                 [{name: value for name, value in result.items() if name != "run"}])
-            lines.append("- what the run made of it: " + one_line(line[2:]))
+            lines.append("- it submitted, and the run made of it: " + one_line(line[2:]))
     if entry["notes"]:
         lines += ["", "That session's own notes, quoted (its opinion, not a record; it can "
                   "be wrong):", "", "> " + quoted(entry["notes"])]
@@ -282,47 +368,59 @@ def _session_lines(entry: Mapping[str, Any], place: str,
 
 HEAD = """# What earlier sessions tried
 
-Sessions before this one worked on the same task. For each: its tries, the change it
-submitted and what the run made of it, from the run's records; then, apart, its own
-notes, which are that session's opinion and can be wrong. Newest first. A session's
-folder holds everything of it: `session.json` (the facts below in full), `notes.md`,
-and `tries/<n>/<item>.json` (the run's record of each training item of a try; one over
-{record} bytes, or past {records} bytes in all, is named in `{folder}/{omitted}`
-instead). Text that a session or its edits wrote is shown on one line, a line break
-as `\\n`; notes are quoted.
+Sessions before this one, on the same task, newest first. For each, from the run's
+records: its tries, then what it submitted and what the run made of it. A try's item
+reads: pass or fail and score with the change (the parent's on that item in
+brackets), then each of the Task's components the same way. Its own notes follow
+apart: its opinion, which can be wrong. Its folder has `session.json` (these facts in
+full), `notes.md` and `tries/<n>/<item>.json` (the run's record of a training item of
+a try; one over {record} bytes, or past {records} bytes in all, is named in
+`{folder}/{omitted}` instead). Text a session or its edits wrote is on one line, a
+line break as `\\n`; notes are quoted.
 """
 
 
 def summary(entries: Sequence[Mapping[str, Any]], runs: Mapping[str, str],
             left_out: Sequence[Mapping[str, Any]] = ()) -> str:
     """The summary of ``entries`` (oldest first): this run's sessions newest first, then
-    each earlier run's, within `SUMMARY_CHARS`. The newest session is always there: when
-    it does not fit whole, with its last tries only, then cut, and saying so. The other
-    sessions that do not fit are counted and left to their folders. ``left_out`` names
-    the earlier runs none of whose sessions is carried, with why."""
+    each earlier run's, within `SUMMARY_CHARS`. Every session is there while it can be:
+    when they do not all fit whole, they list fewer of their tries (their last ones,
+    saying how many are left out; the session listing the most gives one up first, the
+    oldest of those), down to none. Should they still not fit,
+    the oldest are counted and left to their folders; the newest is always there, cut
+    if it must be, and saying so. ``left_out`` names the earlier runs none of whose
+    sessions is carried, with why."""
     order = sorted(entries, key=lambda e: (list(runs).index(e["run"]), -e["session"]))
     text = HEAD.format(record=RECORD_BYTES, records=RECORDS_BYTES, folder=FOLDER,
                        omitted=OMITTED)
+    for label, name in runs.items():
+        if label:
+            text += f"\n`{name}` is the earlier run `{one_line(label)}`.\n"
     for run in left_out:
         text += (f"\nNothing of the sessions of the earlier run `{one_line(run['run'])}` is "
                  f"here: {run['why']}.\n")
     room = SUMMARY_CHARS - 200
+    listed = [len(entry["tries"]) for entry in order]
+
+    def block(index: int) -> str:
+        return "\n" + "\n".join(_session_lines(order[index], _place(order[index], runs),
+                                               listed[index]))
+
+    blocks = [block(index) for index in range(len(order))]
+    while len(text) + sum(map(len, blocks)) > room and any(listed):
+        # The session listing the most tries lists one fewer: the oldest of those.
+        index = max(range(len(order)), key=lambda at: (listed[at], at))
+        listed[index] -= 1
+        blocks[index] = block(index)
     said = 0
-    for entry in order:
-        place = _place(entry, runs)
-        block = "\n" + "\n".join(_session_lines(entry, place))
-        if not said and len(text) + len(block) > room:
-            # The newest one is never left out: fewer of its tries, then cut.
-            for tries in range(len(entry["tries"]) - 1, -1, -1):
-                block = "\n" + "\n".join(_session_lines(entry, place, tries))
-                if len(text) + len(block) <= room:
-                    break
-            else:
-                cut = f"\n[cut here to keep this file short: the rest is in `{place}/`]\n"
-                block = block[:max(0, room - len(text) - len(cut))] + cut
-        elif len(text) + len(block) > room:
+    for index, entry in enumerate(order):
+        if not said and len(text) + len(blocks[index]) > room:
+            place = _place(entry, runs)
+            cut = f"\n[cut here to keep this file short: the rest is in `{place}/`]\n"
+            blocks[index] = blocks[index][:max(0, room - len(text) - len(cut))] + cut
+        elif len(text) + len(blocks[index]) > room:
             break
-        text += block
+        text += blocks[index]
         said += 1
     if said < len(order):
         text += (f"\n{len(order) - said} older session(s) are not summarised here (this file "

@@ -1156,10 +1156,11 @@ def _effect_text(effect: Mapping[str, Any]) -> str:
     """A candidate's per-item effect against its parent (`structure_memory.
     per_item_effect`): how many items were compared and from which part, then the ids."""
     parts = ", ".join(f"{part} {count}" for part, count in sorted(effect["parts"].items()))
-    by_score = effect.get("by_score")
+    by_score, by_mean = effect.get("by_score"), effect.get("by_mean")
     count = sum(len(ids) for ids in (by_score or {}).values())
+    averaged = sum(len(ids) for ids in (by_mean or {}).values())
     said = []
-    if effect["compared"] > count or not by_score:
+    if effect["compared"] > count + averaged or not (by_score or by_mean):
         said += [f"fixed {', '.join(effect['fixed']) or 'none'}",
                  f"broken {', '.join(effect['broken']) or 'none'}",
                  f"unchanged {len(effect['unchanged'])}"]
@@ -1168,6 +1169,11 @@ def _effect_text(effect: Mapping[str, Any]) -> str:
                     f"score up {', '.join(by_score['up']) or 'none'}; "
                     f"score down {', '.join(by_score['down']) or 'none'}; "
                     f"same score {len(by_score['same'])}")
+    if by_mean:
+        said.append(f"{averaged} scored more than once on a side, compared by the mean over "
+                    f"the scorings: higher {', '.join(by_mean['up']) or 'none'}; "
+                    f"lower {', '.join(by_mean['down']) or 'none'}; "
+                    f"same {len(by_mean['same'])}")
     return (f"Against its parent on the {effect['compared']} items both were scored on"
             + (f" ({parts})" if parts else "") + ": " + "; ".join(said) + ".")
 
@@ -1215,8 +1221,19 @@ def _structural_memory_lines(entries: Sequence[Mapping[str, Any]]) -> list[str]:
             status.append(entry["kept"])
         if entry.get("val") is not None:
             parent_val = entry.get("parent_val")
-            status.append(f"scored, val {fmt_score(entry['val'])}" + (
-                f" (its parent {fmt_score(parent_val)})" if parent_val is not None else ""))
+            own, parents = entry.get("val_scorings") or 1, entry.get("parent_val_scorings") or 1
+            if own == 1 and (parents == 1 or parent_val is None):
+                status.append(f"scored, val {fmt_score(entry['val'])}" + (
+                    f" (its parent {fmt_score(parent_val)})" if parent_val is not None else ""))
+            else:
+                # Said for both sides once either was scored more than once.
+                def scored(value: Any, times: int) -> str:
+                    return (f"{fmt_score(value)}, scored once" if times == 1 else
+                            f"mean {fmt_score(value)} of {times} scorings")
+
+                status.append(f"scored, val {scored(entry['val'], own)}" + (
+                    f" (its parent {scored(parent_val, parents)})"
+                    if parent_val is not None else ""))
         effect = entry.get("per_item_effect")
         if effect is None:
             status.append("not scored (trial run only)" if trial else "not scored")
