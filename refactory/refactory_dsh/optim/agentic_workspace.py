@@ -19,6 +19,9 @@ commands the agent runs in it, and reads the change it submits:
                          step's exchange) and files/ (what the item's steps read and
                          wrote, the item's input among them)
     facts.json           what this run already tried (`loop.workbench.Workbench.facts`)
+    earlier.md, earlier/ what earlier sessions tried, what the run made of it, and their
+                         own notes (`optim.session_memory`); only with ``memory`` on and
+                         a session before this one
     tries/<n>/           each try: summary.json, and per item record.json and files/
     step_runs/<n>/       each run of one added step alone: summary.json, and per item
                          what went in, what the step returned and wrote, or its error
@@ -46,7 +49,8 @@ refused. What the run keeps of a session comes from its own memory, except the s
 
 **What the workspace never holds**: an item of another part than train, a result or
 record of one, the task, the grader, or anything of the run directory but the copies
-above. A try names train items only; any other id is refused without saying what it is.
+above; but for what the run made of an earlier session's change (`earlier.md`: its val
+score, val items under opaque keys). A try names train items only; any other id is refused without saying what it is.
 """
 
 from __future__ import annotations
@@ -69,7 +73,7 @@ from typing import Any, Sequence
 from refactory_dsh.nn import pipeline_view
 from refactory_dsh.items import sanitize_item_id
 
-from . import step_run
+from . import session_memory, step_run
 from .types import Candidate, Proposal
 
 #: The commands, in the workspace's ``bin/`` (a sealed command's PATH is the system's).
@@ -167,6 +171,12 @@ class Session:
     protected: Sequence[str] = ()
     graders: Sequence[str] = ()
     frozen: Sequence[str] = ()
+    #: Whether the session is told of the sessions before it and may leave its own notes
+    #: (`optim.session_memory`), and how many earlier sessions it was told of.
+    memory: bool = False
+    earlier: int = 0
+    #: The parent's score on each train item (`session_memory.PARENT_ITEMS`).
+    parent_items: dict[str, dict[str, Any]] = field(default_factory=dict)
     #: The session's budgets: how many tries, and how many items one may name.
     max_tries: int = 8
     try_items: int = 4
@@ -236,6 +246,8 @@ class Session:
             index.append({"id": item, "folder": folder,
                           "parent_score": record.get("score"),
                           "parent_passed": record.get("passed")})
+            self.parent_items[item] = {"score": record.get("score"),
+                                       "passed": record.get("passed")}
         if self.think_s is not None:
             # A command waits as long as the whole session may last, and its end's grace.
             self.wait_s = int(self.overall_s() + self.grace_s) + 1
@@ -248,6 +260,9 @@ class Session:
                   for item in self.bench.train_ids() if item not in known]
         self.files.write("items.json", _json(index))
         self.files.write("facts.json", _json(self.bench.facts()))
+        if self.memory:
+            self.earlier = session_memory.write(
+                self.bench.session_memory(), self.files.write, set(self.bench.train_ids()))
         if self.reference:
             self.files.write(REFERENCE, self.reference)
         self.files.write("README.md", self._readme())
@@ -362,6 +377,21 @@ class Session:
   files it reads laid beside it; a file it wrote is kept in `step_runs/<n>/<item>/`. Where what reached the step's place is
   not known for an item, it says so and why, and does not run the step on it.
 """ if self.step_records() else ""
+        earlier = f"""- `{session_memory.SUMMARY}`: what the sessions before this one tried, the change each
+  submitted and what the run made of it, and each session's own notes, kept apart
+  from the records: notes are an opinion and can be wrong. At most
+  {session_memory.SUMMARY_CHARS} characters; `{session_memory.FOLDER}/` holds every session in full.
+""" if self.earlier else ""
+        field, learned = "", ""
+        if self.memory:
+            field = f',\n     "{session_memory.LEARNED}": "..."'
+            learned = f"""
+
+`{session_memory.LEARNED}` is optional, for the sessions after this one: what you found out here and
+what you would look at next, in at most {session_memory.LEARNED_CHARS} characters. They read it as
+your opinion. It is kept whatever becomes of the change, and also when you propose
+none: a `{SUBMISSION}` holding `{session_memory.LEARNED}` and no `edits` proposes nothing and keeps
+it."""
         return f"""# This workspace
 
 It holds one pipeline (`{self.mode_id}`, "the parent"), the parent's results on the
@@ -380,7 +410,7 @@ reads and writes this folder only, and has no network.
   wrote, the item's input among them.
 - `facts.json`: what this run already tried: its candidates with their edits and train
   scores, and the proposals it refused, with why. Empty lists when nothing was tried yet.
-- `tries/<n>/`: each try you ran: `summary.json`, and per item `record.json` and `files/`.
+{earlier}- `tries/<n>/`: each try you ran: `summary.json`, and per item `record.json` and `files/`.
 {step_runs}
 ## Commands
 
@@ -410,7 +440,7 @@ reads and writes this folder only, and has no network.
 Write `{SUBMISSION}`, one JSON object:
 
     {{"edits": [...], "rationale": "...", "prediction": "...",
-     "addresses": "...", "flow_change": "..."}}
+     "addresses": "...", "flow_change": "..."{field}}}
 
 `edits` is the change you propose, as `edits.json` lists it (each edit an object naming
 its `op`). `rationale`: why it should help. `prediction`: what it will change, in a way
@@ -418,7 +448,7 @@ that can be checked. For a structural change also `addresses` (the failure it ta
 naming the steps and items that show it) and `flow_change` (how it changes what flows
 between steps or how the work is done). Then run `bin/{SUBMIT}`. The file as it stands
 when the session ends is your answer; without it, or with one the check refuses, you
-propose nothing.
+propose nothing.{learned}
 """
 
     # ── answering the commands ─────────────────────────────────────────────
@@ -762,7 +792,9 @@ propose nothing.
         try:
             proposal = self.submission()
         except SubmissionError as exc:
-            return REFUSED, "", f"{SUBMIT}: nothing to submit: {exc}\n"
+            return REFUSED, "", (f"{SUBMIT}: nothing to submit: {exc}\n" + (
+                f"note: its `{session_memory.LEARNED}` is kept for later sessions\n"
+                if self.learned() else ""))
         refused = self.refusal(proposal)
         if refused:
             return REFUSED, "", (f"{SUBMIT}: {SUBMISSION} was refused; fix it and run this "
@@ -811,6 +843,27 @@ propose nothing.
             addresses=str(raw.get("addresses", "") or ""),
             flow_change=str(raw.get("flow_change", "") or ""))
 
+    def learned(self) -> str:
+        """The session's own notes for later sessions: the ``learned`` field of
+        `SUBMISSION` as it stands (`session_memory.learned_text`), whether or not the
+        file holds a change; empty with ``memory`` off, or when there is none."""
+        if not self.memory:
+            return ""
+        try:
+            return session_memory.learned_text(json.loads(self.files.read(SUBMISSION)))
+        except (OSError, ValueError):
+            return ""
+
+    def withdrew(self) -> bool:
+        """Whether `SUBMISSION` says the session proposes nothing: it holds notes
+        (`learned`) and no edit at all."""
+        from .random_optimizer import EDIT_KEYS
+
+        if not self.learned():
+            return False
+        raw = json.loads(self.files.read(SUBMISSION))
+        return not any(key in raw for key in ("op", "edits", *EDIT_KEYS))
+
     def tried(self, edits: Sequence[Any]) -> dict[str, Any] | None:
         """The last try that ran exactly ``edits``, or ``None`` when none did."""
         wanted = json.dumps(list(edits), sort_keys=True, default=str)
@@ -833,6 +886,9 @@ propose nothing.
             pass  # none, or not a file: `submission` says which
         (folder / EDITS).write_text(_json(self.edits))
         kept.append(EDITS)
+        if self.memory:
+            (folder / session_memory.PARENT_ITEMS).write_text(_json(self.parent_items))
+            kept.append(session_memory.PARENT_ITEMS)
         for summary in self.tries:
             target = folder / "tries" / str(summary["try"])
             target.mkdir(parents=True, exist_ok=True)

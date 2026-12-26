@@ -124,6 +124,7 @@
     "refactory_dsh.optim.edit_count",
     "refactory_dsh.optim.structure_check",
     "refactory_dsh.optim.trial_audit",
+    "refactory_dsh.optim.session_memory",
     "refactory_dsh.optim.step_run",
     "refactory_dsh.optim.edit_effect",
     "refactory_dsh.optim.evidence",

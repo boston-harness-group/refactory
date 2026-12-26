@@ -282,21 +282,25 @@ def memory_paths(paths: Sequence[str | Path]) -> list[Path]:
     return found
 
 
-def structural_history_from_paths(paths: Sequence[str | Path]) -> list[dict[str, Any]]:
+def structural_history_from_paths(paths: Sequence[str | Path], *,
+                                  every: bool = False) -> list[dict[str, Any]]:
     """The structural changes earlier runs tried, from explicit run folders
     (``memory_from``): `optim.structure_memory.structural_entries` of each folder's
     ``journal.jsonl``, each entry naming its folder under ``run`` (item ids as
     journaled: `structure_memory.key_val_items` before a proposer sees them). A missing folder or
     journal (`memory_paths`) and a journal line that is not a JSON object
-    (``ValueError``, with its line number) are errors, never skipped."""
+    (``ValueError``, with its line number) are errors, never skipped. ``every`` is
+    `structural_entries`' own: the changes that are not structural too."""
     entries: list[dict[str, Any]] = []
     for path in memory_paths(paths):
         entries += [{**entry, "run": str(path)}
-                    for entry in _structural_entries_from_journal(path / "journal.jsonl")]
+                    for entry in _structural_entries_from_journal(path / "journal.jsonl",
+                                                                  every=every)]
     return entries
 
 
-def _structural_entries_from_journal(journal_path: Path) -> list[dict[str, Any]]:
+def _structural_entries_from_journal(journal_path: Path, *,
+                                     every: bool = False) -> list[dict[str, Any]]:
     """`structural_entries` from a run's journal: its ``candidate``, ``rejection``,
     ``train_records``, ``part_result`` and ``smoke`` events, as the loop that wrote
     them held them; its strategy from ``start``, and the candidates its val gate
@@ -346,7 +350,7 @@ def _structural_entries_from_journal(journal_path: Path) -> list[dict[str, Any]]
                 applied.add(str(record["applied"]))
     return structure_memory.structural_entries(
         list(candidates.values()), rejections, train_records, part_results, trials,
-        applied=applied,
+        applied=applied, every=every,
         kept=(structure_memory.KEPT_BY_STRUCTURE_STEP if strategy == "structure_step"
               else structure_memory.IN_POPULATION))
 

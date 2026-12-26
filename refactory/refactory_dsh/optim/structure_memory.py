@@ -138,7 +138,8 @@ def structural_entries(candidates: Sequence[Candidate], rejections: Sequence[Rej
                        train_records: Mapping[str, Sequence[Mapping[str, Any]]],
                        part_results: Mapping[str, Mapping[str, Sequence[Mapping[str, Any]]]],
                        trials: Mapping[str, Mapping[str, Any]], *, kept: str,
-                       applied: Collection[str] = ()) -> list[dict[str, Any]]:
+                       applied: Collection[str] = (),
+                       every: bool = False) -> list[dict[str, Any]]:
     """One entry per refused structural proposal, then per structural candidate, of one
     run: ``candidates`` (its population), ``rejections``, each candidate's
     ``train_records`` and ``part_results`` (by candidate id, as the loop holds and
@@ -154,7 +155,10 @@ def structural_entries(candidates: Sequence[Candidate], rejections: Sequence[Rej
     in the run or either graph is not a readable graph), ``trial`` (the smoke outcome
     and its item count, or ``None``), ``kept`` (``kept``, or `APPLIED_BY_GATE`), ``val`` and
     ``parent_val`` (``None`` when not scored on val) and ``per_item_effect``
-    (`per_item_effect`), which is ``None`` when the candidate has no scored item."""
+    (`per_item_effect`), which is ``None`` when the candidate has no scored item.
+
+    ``every`` lists the changes that are not structural too (a knob edit), the same
+    way: what `optim.session_memory` matches a session's submission against."""
     by_id = {c.id: c for c in candidates}
     kinds: dict[str, str] = {}
     for candidate in candidates:
@@ -167,7 +171,7 @@ def structural_entries(candidates: Sequence[Candidate], rejections: Sequence[Rej
     entries: list[dict[str, Any]] = []
     for rejection in rejections:
         steps = _steps(rejection.edit)
-        if not any(_structural_edit(step) for step in steps):
+        if not every and not any(_structural_edit(step) for step in steps):
             continue
         removed = [str(step.get(_REMOVALS[step["op"]])) for step in steps
                    if step.get("op") in _REMOVALS]
@@ -176,8 +180,8 @@ def structural_entries(candidates: Sequence[Candidate], rejections: Sequence[Rej
                         "removed": [(step, kinds.get(step, "")) for step in removed],
                         "repaired": rejection.repaired})
     for candidate in candidates:
-        if not candidate.is_structural():
-            continue
+        if not candidate.parent if every else not candidate.is_structural():
+            continue  # with ``every``: all but a seed, which is no change
         parent = by_id.get(candidate.parent or "")
         parent_state = parent.state if parent is not None else None
         readable = (parent is not None and _nodes(parent_state) is not None

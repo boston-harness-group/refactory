@@ -57,6 +57,7 @@ from typing import Any, Sequence
 
 from refactory_dsh.budgets import BudgetExhausted
 
+from . import session_memory
 from .agentic_workspace import (
     EDITS, GRAPH_OP, REFERENCE, REFUSED_CHANGE, RESET, RUN_STEP, SUBMISSION, SUBMIT, TRY, Session,
     SubmissionError)
@@ -104,7 +105,7 @@ INSTRUCTIONS = """# Improve a pipeline
 Your working directory is a workspace made for this session. It holds one pipeline
 (`{mode}`, "the parent"), the parent's results on the training items, what this run
 already tried, and commands to change the pipeline and to try it. `README.md` there
-describes every file, command and operator: read it first. `{reference}` there is the
+describes every file, command and operator: read it first.{earlier} `{reference}` there is the
 edit language: the operations, how steps compose, and the format of a code step. Everything you need is in
 the workspace; work only there.
 
@@ -136,8 +137,18 @@ run `bin/{submit}` to have it checked; a refused submission says why, so fix it 
 it again. Write it as soon as you have a change worth judging, and rewrite it when you
 find a better one: the file as it stands when the session ends is your answer. Without
 it, or with one the check refuses, you propose nothing; nobody asks again. Then stop,
-with one short line saying what you submitted.
+with one short line saying what you submitted.{learned}
 """
+
+#: Said where the session is told of the sessions before it, and where it may leave its
+#: own notes for the ones after it (``session_memory``).
+EARLIER = (" `{summary}` there is what the\nsessions before this one tried, what the run made "
+           "of it, and their own notes: read it\nbefore you choose what to work on.")
+LEARNED = """
+
+Whatever you submit, and also when you submit no change, fill the submission's
+`{field}` field (in `README.md`): what you found out in this session and what you would
+look at next. The sessions after this one read it."""
 
 
 #: A reopened session's share of a session's working time and tries (`repair`).
@@ -174,7 +185,7 @@ You have one short turn, {minutes} minute(s) of working time, for one of two thi
 
 - submit: write `{submission}` (its form is in `README.md`) with the change you
   propose, and run `bin/{submit}` to have it checked;
-- withdraw: write no `{submission}`, and say in one line that you withdraw.
+- withdraw: write no `{submission}`{notes}, and say in one line that you withdraw.
 
 No try runs in this turn. Nothing is submitted for you: without `{submission}`, or
 with one the check refuses, you propose nothing.
@@ -197,10 +208,11 @@ class AgenticOptimizer(Optimizer):
     #: One session per proposal round: ``Loop.install`` does not ask for another proposal.
     #: A refused one goes back to a reopened session through `repair`.
     asks_again = False
-    accepted_options = ("session_s", "max_tries", "try_items")
+    accepted_options = ("session_s", "max_tries", "try_items", "session_memory")
 
     def __init__(self, client: Any, *, k: int = 3, session_s: float = SESSION_S,
-                 max_tries: int = MAX_TRIES, try_items: int = TRY_ITEMS) -> None:
+                 max_tries: int = MAX_TRIES, try_items: int = TRY_ITEMS,
+                 session_memory: bool = True) -> None:
         super().__init__(k=1)  # `propose_valid` asks once too: a session is not retried
         if client is None:
             raise ValueError("the agentic optimizer needs a model client")
@@ -210,6 +222,11 @@ class AgenticOptimizer(Optimizer):
             if isinstance(value, bool) or not isinstance(value, kinds) or value <= 0:
                 raise ValueError(f"the agentic optimizer's {label} must be a positive "
                                  f"{'number' if float in kinds else 'integer'}, not {value!r}")
+        if not isinstance(session_memory, bool):
+            raise ValueError("the agentic optimizer's session_memory must be true or false, "
+                             f"not {session_memory!r}")
+        #: Whether a session is told of the sessions before it and may leave its notes.
+        self.session_memory = session_memory
         self._client = client
         #: Seconds one session may run, tries it may make, items one try may name.
         self.session_s = float(session_s)
@@ -436,7 +453,7 @@ class AgenticOptimizer(Optimizer):
             protected=tuple(ctx.protected),
             graders=tuple(ctx.graders), frozen=tuple(ctx.frozen),
             max_tries=max_tries, try_items=self.try_items,
-            at_once=self.workbench.items_at_once(parent),
+            at_once=self.workbench.items_at_once(parent), memory=self.session_memory,
             think_s=think_s, grace_s=GRACE_S)
         session.build()
         start = ""
@@ -457,6 +474,8 @@ class AgenticOptimizer(Optimizer):
             mode=ctx.mode_name, reference=REFERENCE, graph_op=GRAPH_OP, try_=TRY,
             run_step=RUN_STEP_OFFER.format(run_step=RUN_STEP) if session.step_records() else "",
             reset=RESET,
+            earlier=(EARLIER.format(summary=session_memory.SUMMARY) if session.earlier else ""),
+            learned=(LEARNED.format(field=session_memory.LEARNED) if session.memory else ""),
             submission=SUBMISSION, submit=SUBMIT, minutes=max(1, round(think_s / 60)),
             max_tries=max_tries, try_items=self.try_items)
         (folder / "prompt.md").write_text(prompt)
@@ -471,7 +490,9 @@ class AgenticOptimizer(Optimizer):
         last: dict[str, Any] | None = None
         if (spent is None and ended in ("done", "wall") and not turn["alive"] and session.edits
                 # A reopened session that left the refused change as it was has withdrawn.
-                and not (reopened is not None and _same(session.edits, reopened[0].steps))):
+                and not (reopened is not None and _same(session.edits, reopened[0].steps))
+                # So has one whose submission holds its notes and no change.
+                and not session.withdrew()):
             try:
                 session.submission()
             except SubmissionError as exc:
@@ -482,6 +503,8 @@ class AgenticOptimizer(Optimizer):
                     mode=ctx.mode_name, count=len(session.edits), edits=EDITS, why=exc,
                     how="its working time ended" if ended == "wall" else "it ended",
                     minutes=max(1, round(min(think_s, LAST_TURN_S) / 60)),
+                    notes=(f", or one holding `{session_memory.LEARNED}` and no `edits`"
+                           if session.memory else ""),
                     submission=SUBMISSION, submit=SUBMIT)
                 (folder / "last_turn_prompt.md").write_text(asked)
                 last = self._turn(session, place, client, asked, folder,
@@ -508,6 +531,9 @@ class AgenticOptimizer(Optimizer):
                                *session.budget_hits}),
             **({"command_failures": list(session.failures)} if session.failures else {}),
             **({"left_running": True} if turn["alive"] or (last or {}).get("alive") else {}))
+        if session.learned():
+            # Its own words for the sessions after it: kept whatever it submitted.
+            record[session_memory.LEARNED] = session.learned()
         (folder / "reply.md").write_text(str(turn["reply"] or ""))
         record["kept"] = session.keep(folder)
         if spent is not None:

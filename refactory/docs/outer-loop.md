@@ -1385,10 +1385,28 @@ the refused change unchanged has repaired nothing: the change is not handed to t
 again. `proposal_drafts` above 1 is
 refused with this optimizer.
 
-**Train items only.** The workspace holds no val or test item, no result of one, and
+**Train items only.** The workspace holds no val or test item, no result of one (but
+what the run made of an earlier session's change, below), and
 nothing of the task or the grader beyond the feedback a train record already carries. A
 try on any other id is refused without running. The seal keeps the rest of the run (its
 journal, every candidate's run folder, the val and test results) out of the agent's reach.
+
+**What earlier sessions tried** (`session_memory`, on unless the optimizer option is
+set to `false`, which also leaves the prompt and the workspace as they are without
+it). A session after the first finds `earlier.md` in its workspace: per earlier session,
+from the run's records, every try it ran (the ones it dropped too) with each train
+item's result beside the parent's, the change it submitted, and what the run made of
+it (refused and why, or the candidate, its trial, its val score and its effect per item
+against its parent, val items under the run's opaque keys, as the one-call request
+shows structural changes). Apart from those records, and marked as that session's
+opinion, come its own notes: the optional `learned` field of `submission.json` (at
+most 1200 characters), what it found out and what it would look at next. Notes are kept
+whatever becomes of the change, and when a session proposes none: a `submission.json`
+holding `learned` and no `edits` withdraws and keeps them. `earlier.md` holds at most
+6000 characters, newest session first; `earlier/` holds every session in full. With
+the structure step's `memory_from`, the sessions of the earlier runs it names are read
+the same way (their tries are shown for this run's train items only). This is the one
+place the workspace holds a val result: a score and opaque keys, never an item.
 
 **Budgets** are the optimizer's options (`optimizer_options` in a profile, or
 `LoopConfig(optimizer_options={...})`): `session_s` (1800), `max_tries` (8) and

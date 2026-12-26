@@ -670,7 +670,7 @@ Reading a finished run: the past an optimizer is allowed to learn from.
 | function | `memory_paths` | `(paths: 'Sequence[str \| Path]') -> 'list[Path]'` |
 | function | `prior_summaries` | `(root: 'Path', *, limit: 'int' = 3, exclude: 'Path \| None' = None) -> 'list[dict[str, Any]]'` |
 | function | `read_run` | `(path: 'Path', *, limit: 'int' = 40) -> 'RunArchive'` |
-| function | `structural_history_from_paths` | `(paths: 'Sequence[str \| Path]') -> 'list[dict[str, Any]]'` |
+| function | `structural_history_from_paths` | `(paths: 'Sequence[str \| Path]', *, every: 'bool' = False) -> 'list[dict[str, Any]]'` |
 
 - **`RunArchive`** — A finished run, as much of it as is worth carrying forward.
 - **`RunVersionError`** — A run directory was written by a different layout.

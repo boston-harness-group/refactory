@@ -16,9 +16,12 @@ loop's own:
 - ``results``: a candidate's train records as the loop holds them, with the folder each
   item's steps wrote in.
 - ``facts``: what this run tried: its candidates (edits, train score) and its refusals.
+- ``session_memory``: what earlier sessions tried and noted, of this run and of the runs
+  ``memory_from`` names: train items by id, val items under the run's opaque keys.
 
 Only the train part is ever named or read here: an id outside it is refused, and no
-record or folder of another part is returned.
+record or folder of another part is returned (``session_memory`` states a val score and
+keyed val items, as the one-call request's memory of structural changes does).
 """
 
 from __future__ import annotations
@@ -237,6 +240,26 @@ class Workbench:
                     for rejection in loop.rejections]
         return json.loads(json.dumps({"candidates": candidates, "refusals": refusals},
                                      default=str))
+
+    def session_memory(self) -> list[dict[str, Any]]:
+        """What the sessions before this one tried and noted (`optim.session_memory`):
+        this run's, then those of the earlier runs ``memory_from`` names. What the run
+        made of each submission is the loop's own memory (`Loop._structural_memory`, the
+        changes that are not structural too), val items under this run's opaque keys;
+        a try's rows are train items of this run only."""
+        from refactory_dsh.history import memory_paths
+        from refactory_dsh.optim import session_memory
+
+        loop = self._loop
+        results = loop._structural_memory(every=True)  # noqa: SLF001
+        train = set(self.train_ids())
+        entries = session_memory.session_entries(
+            loop.root, [entry for entry in results if not entry.get("run")], train)
+        for path in memory_paths(getattr(loop, "_memory_from", None) or ()):
+            entries += session_memory.session_entries(
+                path, [entry for entry in results if entry.get("run") == str(path)], train,
+                label=str(path))
+        return entries
 
     # ── where a session is kept, and the run's record of it ────────────────
     def session_dir(self) -> Path:

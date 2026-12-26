@@ -1213,13 +1213,15 @@ class _ContextMixin:
                                     child_records=child_records, graph=candidate.state)})
         return entries
 
-    def _structural_memory(self) -> list[dict[str, Any]]:
+    def _structural_memory(self, *, every: bool = False) -> list[dict[str, Any]]:
         """The structural changes this run tried (`structure_memory.structural_entries`
         of its own population, rejections, train records, val results and smoke
         records), then those of the earlier runs ``memory_from`` names, loaded when the
         strategy was configured (``StructureStep.configure``). This run only otherwise:
         never another run's history. Val items are shown under this run's opaque keys
-        (`opaque_item_key`), never by id."""
+        (`opaque_item_key`), never by id. ``every`` is `structural_entries`' own (the
+        changes that are not structural too, read again from the earlier runs' journals):
+        what a session is told of earlier sessions (`Workbench.session_memory`)."""
         from refactory_dsh.optim import structure_memory
 
         structure_step = self.name == "structure_step"
@@ -1227,10 +1229,14 @@ class _ContextMixin:
                    if self._gate_decision(c.id) in ("current", "kept")]
         entries = structure_memory.structural_entries(
             self.population, self.rejections, self._train_item_records, self._part_results,
-            self._smoke_verdicts, applied=applied,
+            self._smoke_verdicts, applied=applied, every=every,
             kept=(structure_memory.KEPT_BY_STRUCTURE_STEP if structure_step
                   else structure_memory.IN_POPULATION))
-        entries += getattr(self, "_memory_entries", ())
+        if every and getattr(self, "_memory_from", None):
+            from refactory_dsh.history import structural_history_from_paths
+            entries += structural_history_from_paths(self._memory_from, every=True)
+        elif not every:
+            entries += getattr(self, "_memory_entries", ())
         if not any(entry.get("per_item_effect") for entry in entries):
             return entries  # no item to key: the run's secret is not made for nothing
         secret = self.item_key_secret
