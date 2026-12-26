@@ -1872,6 +1872,9 @@ export function apply(ctx: Context, config: Config): void {
     warnings: string[],
   ): Promise<{ next: SpineNext; failure?: CommandFailure; item?: unknown; ran?: RanStep | undefined }> {
     if (!config.executeCommands) return { next: spine.next() }
+    // The warnings this call's boundaries put in `warnings`, with the step and the item
+    // pass each came from.
+    const held: Array<{ text: string; node: string; of: string }> = []
     // Structural boundaries have no worker or command to dispatch. Cross a sole
     // due boundary before exposing branch prompts, so their delivery snapshots
     // exist before a CEO can delegate them. Mixed cursors retain manual control:
@@ -2257,12 +2260,19 @@ export function apply(ctx: Context, config: Config): void {
       })
       recordWarnings(workdir, printed)
       const boundaryWarnings = printed.filter(({ ok }) => ok).map(({ node, line }) => `${node}: ${line}`)
-      // A node that ran again speaks for its latest run: what it warned on an earlier
-      // visit (an attempt since sent back) is in the journal, not in this call's view,
-      // which the CEO reports as how the run ended.
-      const again = automatic.map(node => `${node.id}: `)
-      const standing = warnings.filter(line => !again.some(prefix => line.startsWith(prefix)))
-      warnings.splice(0, warnings.length, ...standing, ...boundaryWarnings)
+      // A step that runs again for the same item -- a gate sent it back, or the person
+      // asked for it again -- speaks for its latest run: what it warned on the earlier
+      // attempt is in the journal, not in this call's view, which the CEO reports as
+      // how the run ended. Another item's warnings, and another step's, stay.
+      const pass = activePassForRunner === undefined ? '' : `${activePassForRunner.node}#${activePassForRunner.index}`
+      const again = new Set(automatic.map(node => node.id))
+      for (const earlier of held.filter(({ node, of }) => of === pass && again.has(node))) {
+        const at = warnings.indexOf(earlier.text)
+        if (at >= 0) warnings.splice(at, 1)
+        held.splice(held.indexOf(earlier), 1)
+      }
+      warnings.push(...boundaryWarnings)
+      held.push(...boundaryWarnings.map(text => ({ text, node: text.slice(0, text.indexOf(': ')), of: pass })))
       // F4: when a subgraph node fails during a data pass, the failure becomes
       // a failed item instead of ending the run. Record remaining subgraph
       // nodes as skipped (no complete, no verdict), run end with --failed to

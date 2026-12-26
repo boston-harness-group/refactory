@@ -1090,13 +1090,15 @@ describe('run warnings on a configured graph', () => {
     const run = scratch()
     const graph: WorkflowGraph = {
       name: 'again',
-      start_node: 'build',
+      start_node: 'prep',
       nodes: {
+        prep: { _type: 'FnNode', id: 'prep', command: 'run-prep', reads: [], writes: [] },
         build: { _type: 'FnNode', id: 'build', command: 'run-build', reads: [], writes: [] },
         check: { _type: 'GateNode', id: 'check', evaluator_type: 'fn', evaluator_command: 'run-check', reads: [], writes: [] },
         report: { _type: 'FnNode', id: 'report', command: 'run-report', reads: [], writes: [] },
       },
       edges: [
+        { source: 'prep', target: 'build' },
         { source: 'build', target: 'check' },
         { source: 'check', target: 'build', condition: 'reloop' },
         { source: 'check', target: 'report', condition: 'proceed' },
@@ -1118,7 +1120,8 @@ describe('run warnings on a configured graph', () => {
             stderr: {
               text: spec.command === 'run-build'
                 ? (first ? 'refactory: run warning: the first build failed a case\n' : '')
-                : (spec.command === 'run-check' ? `${DRIFT_WARNING}\n` : ''),
+                : (spec.command === 'run-check' ? `${DRIFT_WARNING}\n`
+                    : (spec.command === 'run-prep' ? 'refactory: run warning: the folder is not empty\n' : '')),
               truncated: false,
             },
           }),
@@ -1130,10 +1133,62 @@ describe('run warnings on a configured graph', () => {
     const view = await call(ctx, 'wf_next', {}) as { status: string; warnings?: string[] }
     expect(builds).toBe(2)
     expect(view.status).toBe('done')
-    expect(view.warnings).toEqual([`check: ${DRIFT_WARNING}`])
+    expect(view.warnings).toEqual(['prep: refactory: run warning: the folder is not empty', `check: ${DRIFT_WARNING}`])
     expect(journalledWarnings(run).map(record => record.summary)).toEqual([
+      'refactory: run warning: the folder is not empty',
       'refactory: run warning: the first build failed a case', DRIFT_WARNING, DRIFT_WARNING,
     ])
+  })
+
+  it('keep what a step warned for another item of a dataset, also when a gate sends that step back', async () => {
+    const run = scratch()
+    const graph = {
+      name: 'dataset',
+      start_node: 'data',
+      nodes: {
+        data: { _type: 'DataNode', id: 'data', task_ref: 'probe', subgraph_entry: 'work', subgraph_exit: 'fin', reads: [], writes: ['current_item.json'] },
+        work: { _type: 'FnNode', id: 'work', command: 'work', reads: [], writes: [] },
+        check: { _type: 'GateNode', id: 'check', evaluator_type: 'fn', evaluator_command: 'check', reads: [], writes: [] },
+        fin: { _type: 'FnNode', id: 'fin', command: 'fin', reads: [], writes: [] },
+        after: { _type: 'FnNode', id: 'after', command: 'after', reads: [], writes: [] },
+      },
+      edges: [
+        { source: 'data', target: 'after' },
+        { source: 'work', target: 'check' },
+        { source: 'check', target: 'work', condition: 'reloop' },
+        { source: 'check', target: 'fin', condition: 'proceed' },
+      ],
+    } as WorkflowGraph
+    const inner = stepShell(run, [], [{ id: 'a' }, { id: 'b' }]) as {
+      resolve: unknown
+      execute: (spec: { command: string }) => Promise<{ result: () => Promise<Record<string, unknown>> }>
+    }
+    let works = 0
+    const shell = {
+      resolve: inner.resolve,
+      execute: async (spec: { command: string }) => {
+        const execution = await inner.execute(spec)
+        if (spec.command === 'work') works += 1
+        const item = works
+        return {
+          result: async () => ({
+            ...await execution.result(),
+            // The second item's first attempt is sent back.
+            ...(spec.command === 'check' ? { stdout: { text: item === 2 ? 'again\nreloop\n' : 'proceed\n', truncated: false } } : {}),
+            stderr: { text: spec.command === 'work' ? `refactory: run warning: attempt ${item} is odd\n` : '', truncated: false },
+          }),
+        }
+      },
+    }
+    const ctx = await mount({ interactiveOpen: false, graph, executeCommands: true, workdir: run, dataCommand: 'python -m refactory_dsh.items' }, shell)
+
+    const view = await call(ctx, 'wf_next', {}) as { status: string; warnings?: string[] }
+    expect(view.status).toBe('done')
+    expect(view.warnings).toEqual([
+      'work: refactory: run warning: attempt 1 is odd',
+      'work: refactory: run warning: attempt 3 is odd',
+    ])
+    expect(works).toBe(3)
   })
 
   it('are journalled for the run\'s final report', async () => {

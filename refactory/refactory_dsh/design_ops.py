@@ -4045,21 +4045,23 @@ def _collect_review_findings(ctx: Any) -> list[str]:
     return all_findings
 
 
-#: What leads a review's send-back the builder is shown again after the check, not the
-#: reviews, sent its next build back (`reviews_were_earlier`).
-EARLIER_REVIEWS = ("From the reviews of an earlier build. They have not looked since: what "
-                   "sent you back this time is under \"What went wrong last time\".\n")
+#: How the judge's send-back starts (`gate_judges`), and how it starts once the check
+#: has sent a later build back (`judge_was_earlier`).
+JUDGE_SENT_BACK = "The judge sent the change back. Fix each of these:"
+JUDGE_WAS_EARLIER = ("What the judge listed on an earlier build, kept for reference. The judge "
+                     "has not seen the build the check just sent back; what to fix now is "
+                     "under \"What went wrong last time\":")
 
 
-def reviews_were_earlier(ctx: Any) -> None:
-    """Mark what the reviews refused (``qa_gate``, ``overwatch_review``) as an earlier
-    build's when the check sends a build back (`gate_check`): the builder's prompt shows both, and only
-    the check's text is about the build it just made. A note in brackets (nothing was
-    refused, the judge passed) says no finding and stays as it is."""
-    for key in ("qa_gate", "overwatch_review"):
-        said = str(ctx.facts.get(key) or "")
-        if said and not said.startswith(("(", EARLIER_REVIEWS)):
-            ctx.set_fact(key, EARLIER_REVIEWS + said)
+def judge_was_earlier(ctx: Any) -> None:
+    """When the check sends a build back (`gate_check`), the judge's last send-back
+    (``qa_gate``), which the builder's prompt still shows, stops telling the builder to
+    fix its items and says it is about an earlier build: the build since answered it,
+    and only the check's message is about the build just made. Any other text there (no
+    review refused, the judge passed) is left as it is."""
+    said = str(ctx.facts.get("qa_gate") or "")
+    if JUDGE_SENT_BACK in said:
+        ctx.set_fact("qa_gate", said.replace(JUDGE_SENT_BACK, JUDGE_WAS_EARLIER, 1))
 
 
 def _gate_check_combined_sendback(ctx: Any, check_reason: str) -> Any:
@@ -4091,7 +4093,7 @@ def _gate_check_combined_sendback(ctx: Any, check_reason: str) -> Any:
     detail = "\n".join(parts)
     ctx.write_text("check.txt", detail + "\n")
     _set_validation(ctx, detail)
-    reviews_were_earlier(ctx)
+    judge_was_earlier(ctx)
     count = int(ctx.facts.get("combined_sendback_count") or 0) + 1
     ctx.set_fact("combined_sendback_count", count)
     from refactory_dsh import repair_budget
@@ -5080,8 +5082,9 @@ def verdict_findings(text: str) -> list[str]:
     reports appended to this one. A line naming both verdicts is a legend, and one that
     counts or denies them (``NOT MET: 0``, ``none NOT MET``; `_denies`) or holds nothing
     else names no ask. Nor does an earlier finding a re-review restates by its id and
-    answers ``fixed`` or ``rebutted`` on the next line (`delta_review`): the line quotes
-    what was found, and the answer under it says it no longer holds."""
+    answers on the next line with nothing but ``fixed`` or ``rebutted`` (`delta_review`):
+    the line quotes what was found, and the answer under it says it no longer holds. Any
+    other answer -- fixed in part, rebutted but still wrong -- leaves the finding open."""
     from refactory_dsh.create_ops import in_old_report
 
     found: list[str] = []
@@ -5108,7 +5111,7 @@ def verdict_findings(text: str) -> list[str]:
         if not _re.sub(r"[\W_]+", "", _VERDICT.sub("", plain)):
             continue
         answer = next((later.strip() for later in lines[index + 1:] if later.strip()), "")
-        if _re.match(r"[A-Z]+-?\d+\b", cleaned) and _re.match(r"(?i)\W*(fixed|rebutted)\b", answer):
+        if _re.match(r"[A-Z]+-?\d+\b", cleaned) and _re.fullmatch(r"(?i)[\W_]*(fixed|rebutted)[\W_]*", answer):
             continue
         found.append(cleaned)
     return found
@@ -5678,7 +5681,7 @@ def gate_judges(ctx: Any) -> Any:
               *non_core_follow, *_unverified_follow_ups(ctx), *runner]
 
     if lines:
-        body = ["The judge sent the change back. Fix each of these:", *(f"- {line}" for line in lines)]
+        body = [JUDGE_SENT_BACK, *(f"- {line}" for line in lines)]
         if ow is not None and ow.follow_ups:
             body += ["Follow-ups (fix them only if it is cheap; otherwise the pull request "
                      "lists them):", *(f"- {item}" for item in ow.follow_ups)]

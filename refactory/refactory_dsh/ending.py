@@ -23,6 +23,7 @@ so nothing a person reads here stands in for it truncated.
 from __future__ import annotations
 
 import json
+import re
 import shlex
 import shutil
 from pathlib import Path
@@ -732,8 +733,10 @@ _OUTCOME_END = "<!-- /run-outcome -->"
 def record_lines(workdir: Path, said: str) -> list[str]:
     """What the run's records say that its ending (``said``) does not already: the builds
     and checks (`checks_line`), and the corrections the person gave with how many of their
-    points the judge found met."""
-    from refactory_dsh import judges
+    points the judge found met (a message the person numbered counts once for each
+    number), and what delivery did with the result
+    (`delivery.RECORD`): a pull request opened, or the work kept local and why."""
+    from refactory_dsh import delivery, judges
     from refactory_dsh.design_ops import gate_corrections_due
 
     workdir = Path(workdir)
@@ -747,9 +750,16 @@ def record_lines(workdir: Path, said: str) -> list[str]:
               if isinstance(item, dict)]
     if given or judged:
         met = sum(1 for item in judged if item.get("met") is True)
-        lines.append(f"Corrections: {len(given)} given by the person"
-                     + (f"; the judge found {met} of their {len(judged)} points met"
+        count = sum(len(re.findall(r"(?m)^\d+[.)]\s", text)) or 1 for _key, text in given)
+        lines.append(f"Corrections: {count} given by the person"
+                     + (f"; the judge found {met} of {len(judged)} points met"
                         if judged else "; the judge judged none"))
+    delivered = _json(workdir / delivery.RECORD)
+    if delivered.get("status"):
+        pull = str(delivered.get("pull_request") or "")
+        why = " ".join(str(delivered.get("why") or "").split())
+        lines.append(f"Delivery: {delivered['status']}" + (f", {pull}" if pull else "")
+                     + (f" ({why[:300]}{'…' if len(why) > 300 else ''})" if why else ""))
     return lines
 
 

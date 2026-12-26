@@ -72,14 +72,18 @@ def test_a_finding_a_re_review_restates_and_answers_fixed_is_not_open_again():
 # ── what the builder is shown on a visit ─────────────────────────────────────────────────
 
 
-def test_a_check_send_back_marks_what_the_reviews_refused_as_an_earlier_builds(tmp_path):
-    ctx = _Ctx(tmp_path, qa_gate="reloop: The judge sent the change back.",
-               overwatch_review="(the judge's items are in the list above)")
-    design_ops.reviews_were_earlier(ctx)
-    design_ops.reviews_were_earlier(ctx)  # a second check send-back: marked once
-    assert ctx.facts["qa_gate"] == (design_ops.EARLIER_REVIEWS
-                                    + "reloop: The judge sent the change back.")
+def test_a_check_send_back_stops_the_judges_old_list_reading_as_what_to_fix(tmp_path):
+    said = f"reloop: {design_ops.JUDGE_SENT_BACK}\n- [qa_director] pkg/fit.py:12: no flag"
+    ctx = _Ctx(tmp_path, qa_gate=said, overwatch_review="(the judge's items are in the list above)")
+    design_ops.judge_was_earlier(ctx)
+    design_ops.judge_was_earlier(ctx)  # a second check send-back changes nothing more
+    assert ctx.facts["qa_gate"] == (f"reloop: {design_ops.JUDGE_WAS_EARLIER}\n"
+                                    "- [qa_director] pkg/fit.py:12: no flag")
+    assert "Fix each" not in ctx.facts["qa_gate"]
     assert ctx.facts["overwatch_review"] == "(the judge's items are in the list above)"
+    passed = _Ctx(tmp_path, qa_gate="(the judge passed)")
+    design_ops.judge_was_earlier(passed)
+    assert passed.facts["qa_gate"] == "(the judge passed)"
 
 
 def test_a_send_back_lists_every_correction_the_ledger_holds(tmp_path):
@@ -124,14 +128,29 @@ def _design_run(tmp_path: Path) -> Path:
     return run
 
 
+def _corrected(run: Path) -> None:
+    """The person answers the plan gate with two messages: one numbered 1-2, one plain."""
+    from refactory_dsh.steering import Ledger
+
+    (run / "design.md").write_text("# placeholder\n")
+    (run / "delivery.md").write_text("delivery\n")
+    ledger = Ledger.seed(run, "Build a tool.")
+    review = ledger.visit("gate_strategy", ["design.md", "delivery.md"])
+    ledger.note("correction", "1. use Decimal\n- also in totals\n2. keep the header")
+    ledger.note("correction", "settle what an errored step means")
+    ledger.verdict("gate_strategy", "proceed", review=review, answered=True)
+
+
 def test_a_run_no_coordinator_reported_on_still_has_a_report_from_its_records(tmp_path, capsys):
     run = _design_run(tmp_path)
+    _corrected(run)
     report = run / ending.FINAL_REPORT
     assert ending.say(run)
     text = report.read_text()
     assert "> Done. default_pack/design finished." in text
     assert "> Builds and checks: self-check passed after 4 builds · the check passed" in text
-    assert "> Corrections: 0 given by the person; the judge found 1 of their 2 points met" in text
+    assert "> Corrections: 3 given by the person; the judge found 1 of 2 points met" in text
+    assert "Delivery:" not in text
     assert f"The run's full report: {report}" in capsys.readouterr().err
 
 
@@ -171,16 +190,68 @@ def test_a_dispute_named_with_another_finding_in_one_item_is_ruled(tmp_path, mon
     assert rejected[0]["finding_id"] == "R1, D1"
 
 
-def test_the_check_gate_sending_a_build_back_marks_the_reviews_text(tmp_path):
+def test_the_check_gate_sending_a_build_back_marks_the_judges_text(tmp_path):
     from refactory_dsh import nn
     from refactory_dsh.build_loop import CHECK_PREP, CHECK_VERDICT
 
-    said = "reloop: The judge sent the change back."
+    said = f"reloop: {design_ops.JUDGE_SENT_BACK}\n- pkg/fit.py:12: no flag"
     ctx = nn.RunContext(tmp_path, facts={"check": "true", "commit": "c1", "brief": "b",
                                          "artifact": str(tmp_path), "qa_gate": said})
     ctx.write_json(CHECK_PREP, {"attempt": "a2", "commit": "c1", "root": str(tmp_path)})
     ctx.write_json(CHECK_VERDICT, {"attempt": "a2", "command": "true", "verdict": "reloop",
                                    "reason": "tests failed"})
     assert design_ops.gate_check(ctx) == "reloop"
-    assert ctx.facts["qa_gate"] == design_ops.EARLIER_REVIEWS + said
+    assert ctx.facts["qa_gate"].startswith(f"reloop: {design_ops.JUDGE_WAS_EARLIER}\n- pkg/fit.py")
     assert ctx.facts["validation"].startswith("tests failed")
+
+
+_OPEN_ANSWERS = ["Fixed-point totals are still floats", "**Fixed** in part only",
+                 "rebutted by the builder, but the crash is still there", "**not_fixed**"]
+
+
+def test_only_a_bare_status_word_closes_a_restated_finding():
+    for answer in _OPEN_ANSWERS:
+        text = f"## Q4 — Totals | NOT MET for large sums\n{answer}\n"
+        assert len(design_ops.verdict_findings(text)) == 1, answer
+    # A finding the review does not restate by an id is new, whatever follows it.
+    assert len(design_ops.verdict_findings("## Totals are NOT MET for large sums\nfixed\n")) == 1
+    for answer in ["fixed", "**Fixed**", "- rebutted.", "`fixed`"]:
+        text = f"## Q4 — Totals | NOT MET for large sums\n\n{answer}\n"
+        assert design_ops.verdict_findings(text) == [], answer
+
+
+def test_a_copy_dismissed_as_the_same_defect_as_a_kept_finding_is_accounted_for():
+    copy = {"finding_id": "R4", "source": "code_reviewer", "finding": "returns []",
+            "why": "Same defect as R1, already in must_fix as R1.", "rerun": "confirmed",
+            "not_a_finding": False}
+    judgment = judges.Judgment(verdict="redo", must_fix=(_item("R1"),), dismissed=(copy,))
+    assert judges.unaccounted(judgment, ["R1", "R4"]) == []
+    # The finding it points at is not kept, or is kept without blocking: the copy stays open.
+    assert judges.unaccounted(judges.Judgment(verdict="redo", dismissed=(copy,)), ["R4"]) == ["R4"]
+    soft = _item("R1", kind="test", severity="low", breaks="none")
+    assert judges.unaccounted(judges.Judgment(verdict="redo", must_fix=(soft,), dismissed=(copy,)),
+                              ["R1", "R4"]) == ["R1", "R4"]
+    # A receipt finding is never set aside, as a copy either.
+    receipt = {**copy, "finding_id": "L1"}
+    assert judges.unaccounted(judges.Judgment(verdict="redo", must_fix=(_item("R1"),),
+                                              dismissed=(receipt,)), ["R1", "L1"]) == ["L1"]
+
+
+def test_a_json_list_of_finding_ids_is_read_as_each_id():
+    text = json.dumps({"verdict": "redo", "must_fix": [{**_item(""), "finding_id": ["Q1", "Q2"]}]})
+    judgment = judges.parse(text, judges.OVERWATCH_VERDICTS, name="verdict")
+    assert judges.unaccounted(judgment, ["Q1", "Q2", "Q3"]) == ["Q3"]
+
+
+def test_the_report_says_what_delivery_did_with_the_result(tmp_path):
+    from refactory_dsh import delivery
+
+    run = _design_run(tmp_path)
+    _write(run / delivery.RECORD, {"status": "kept local", "pull_request": "",
+                                   "why": "the check failed on the merged result:\n 5 tests"})
+    ending.say(run)
+    assert ("> Delivery: kept local (the check failed on the merged result: 5 tests)"
+            in (run / ending.FINAL_REPORT).read_text())
+    _write(run / delivery.RECORD, {"status": "opened", "pull_request": "https://example.test/pull/7"})
+    ending.say(run)
+    assert "> Delivery: opened, https://example.test/pull/7\n" in (run / ending.FINAL_REPORT).read_text()

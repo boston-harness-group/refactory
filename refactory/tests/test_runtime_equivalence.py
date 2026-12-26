@@ -327,6 +327,9 @@ BOOKKEEPING = (
     ".refactory/check-copy-home/", ".refactory/validation-history/", ".refactory/graph-control",
     ".refactory/code-graph/",
     ".refactory/run-summary.json",
+    # The ending as a file (`ending.stamp_report`): it lists the run folder's files, these
+    # among them.
+    ".refactory/final-report.md",
     ".refactory/set-aside/", "graphs/", "console.json", "recovery.log",
 )
 
