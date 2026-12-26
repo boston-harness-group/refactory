@@ -34,33 +34,58 @@ def _rewire_seen(graph: Graph, state: Mapping[str, Any], edit: Mapping[str, Any]
         # A rewire that names nothing ('sees' left to its default) takes away no input
         # the prompts it keeps are written around; one that names 'sees' is held to it.
         used = set() if "sees" in edit else _prompt_inputs(
-            node, state, edit, _readable(graph, state, now) & there)
+            graph, node, state, edit, _readable(graph, state, now) & there)
         if used - set(seen):
             seen = sorted(set(seen) | used, key=lambda key: (key[0] != "fact", key[1]))
     return gather, helper, now, seen
 
 
-def _prompt_inputs(node: Node, state: Mapping[str, Any], edit: Mapping[str, Any],
-                   given: set[tuple[str, str]]) -> set[tuple[str, str]]:
+def _prompt_inputs(graph: Graph, node: Node, state: Mapping[str, Any],
+                   edit: Mapping[str, Any], given: set[tuple[str, str]]
+                   ) -> set[tuple[str, str]]:
     """The inputs in ``given`` that the prompts a rewired agent keeps name: its system
-    prompt, and its task prompt unless the rewire gives it new 'text'. A fact is named by
-    its slot -- one that is not an input's own section (a heading with the slot alone
+    prompt, and its task prompt unless the rewire gives it new 'text', each as the step
+    gets it, its knob slots filled with the knobs' values (`_filled`). A fact is named
+    by its slot -- one that is not an input's own section (a heading with the slot alone
     under it, which goes with the input, `_without_sections`) -- and a file by its name
-    in the text. A rewire that names no 'sees' gives the step these as before, beside
-    the task's inputs."""
+    in the text. An input its maker declares to carry a knob a named one from that step
+    carries too (``knob_outputs``: one setting in two forms, a fact that says to read a
+    file) stays with it. A rewire that names no 'sees' gives the step these as before,
+    beside the task's inputs."""
     from refactory_dsh.nn.validate import template_names
 
     if node.kind != "agent":
         return set()
-    system = _system_of(node, state)
+    values = _knob_values(state)
+    system = _filled(_system_of(node, state), values)
     names, texts = set(template_names(system)), [system]
     if edit.get("text") is None:
         knob = _task_knob(node)
-        text = str(_knob_values(state).get(knob) if knob else node.prompt_template)
+        text = _filled(str(values.get(knob) if knob else node.prompt_template), values)
         names |= set(template_names(_without_sections(text, set(template_names(text)))))
         texts.append(text)
-    return {(kind, name) for kind, name in given
-            if (name in names if kind == "fact" else any(name in text for text in texts))}
+    named = {(kind, name) for kind, name in given
+             if (name in names if kind == "fact" else any(name in text for text in texts))}
+    for maker in graph.nodes.values():
+        carried = {name: set(knobs) for name, knobs in (maker.knob_outputs or {}).items()}
+        held = set().union(*(carried.get(name, set()) for _kind, name in named), set())
+        named |= {(kind, name) for kind, name in given if carried.get(name, set()) & held}
+    return named
+
+
+def _filled(text: str, values: Mapping[str, Any]) -> str:
+    """``text`` with each ``{{knob}}`` slot filled with the knob's text value, slots
+    inside a value too."""
+    import re
+
+    for _ in range(8):
+        out = re.sub(r"\{\{\s*([\w.]+)\s*\}\}",
+                     lambda m: values[m.group(1)] if isinstance(values.get(m.group(1)), str)
+                     else m.group(0), text)
+        if out == text:
+            break
+        text = out
+    return text
 
 
 def _own_text_slots(graph: Graph, state: Mapping[str, Any], node: Node, text: str,

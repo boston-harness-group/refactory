@@ -76,18 +76,21 @@ def test_a_made_step_runs_with_every_binding_of_the_step_it_replaces(shape):
 
 
 def test_a_bare_rewire_keeps_the_files_the_kept_prompt_names():
-    """A rewire that names nothing keeps every input the step's own prompt names, a
-    hand-off file as a fact; one whose 'text' replaces that prompt does not."""
+    """A rewire that names nothing keeps every input the step's own prompt names: the
+    hand-off file by its name, and the skill file with the skill fact its slot names (the
+    two outputs of one knob). One whose 'text' replaces that prompt is held to 'sees'."""
     seed = steps_mode.Steps().state_dict()
     assert "inspect_notes.md" in seed["knobs"]["plan__task"]["value"]
-    assert "inspect_notes.md" in seed["graph"]["nodes"]["plan"]["reads"]
-    bare = nn_edits.apply({"op": "rewire", "step": "plan"}, seed)["graph"]["nodes"]["plan"]
-    assert "inspect_notes.md" in bare["reads"]
-    own = nn_edits.apply({"op": "rewire", "step": "plan", "text": "Plan it."}, seed)
-    assert "inspect_notes.md" in own["graph"]["nodes"]["plan"]["reads"]  # 'text' alone keeps inputs
+    assert "SKILL.md" not in seed["knobs"]["plan__task"]["value"]
+    with pytest.raises(nn_edits.EditError) as same:
+        nn_edits.apply({"op": "rewire", "step": "plan"}, seed)
+    assert str(same.value) == (
+        "'plan' already sees exactly that (instruction, output_path, skill_section, "
+        "spreadsheet_path, SKILL.md, input.xlsx, inspect_notes.md), so rewiring would "
+        "change nothing")
     told = nn_edits.apply({"op": "rewire", "step": "plan", "sees": ["task"], "text": "Plan it."},
                           seed)["graph"]["nodes"]["plan"]
-    assert "inspect_notes.md" not in told["reads"]
+    assert told["reads"] == ["input.xlsx"]
 
 
 @pytest.mark.parametrize("step", STEPS)

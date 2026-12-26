@@ -1476,7 +1476,9 @@ knob of a step that is gone is read on. Two merged steps that ran differently ke
 looser limit (the longer timeout, the retry with more tries, the larger of two bound
 numbers); steps with different roles or routes are not merged. A `rewire` that names
 neither `sees` nor `text` gives the step the task's inputs and keeps every input its
-prompts name, a fact by its slot and a file by its name. A `split` without `into` of a
+prompts name, a fact by its slot and a file by its name, read from the prompts with
+their knobs' values filled in; an input its maker declares to carry the same knob as a
+named one (`knob_outputs`) stays with it. A `split` without `into` of a
 step that writes its files with tools is refused (the copy's files would reach no
 step): name the two pieces, and a file the first writes besides its reply is read by
 the second. A route of its own that a replaced step had stays with the steps made from

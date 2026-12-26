@@ -216,21 +216,46 @@ def test_a_split_that_names_no_tools_keeps_the_sealed_step_s_own():
     assert isinstance(_attempt([SPLIT_AGENTS], mode=_steps()), Candidate)
 
 
-def test_a_rewire_that_names_nothing_keeps_the_facts_its_prompt_is_written_around():
-    """The step's prompt names facts inside its sentences. A rewire with neither 'sees'
-    nor 'text' gives it the task's inputs and keeps those facts, so it applies; one
-    that names 'sees' is held to what it names, as before."""
-    seed = _steps().state_dict()
+def test_a_rewire_that_names_nothing_keeps_what_the_step_s_prompt_names():
+    """The step's prompt names facts inside its sentences and a hand-off file, and its
+    skill fact goes with the skill file (one knob's two outputs). A rewire with neither
+    'sees' nor 'text' keeps all of them, so here it would change nothing and says so;
+    one that names 'sees' is held to what it names, as before."""
     edit = {"op": "rewire", "step": "plan"}
-    out = _made(edit)
-    node = out.state["graph"]["nodes"]["plan"]
-    assert node["reads"] == ["input.xlsx", "inspect_notes.md"] != seed["graph"]["nodes"]["plan"]["reads"]
-    assert out.state["knobs"]["plan__task"] == seed["knobs"]["plan__task"]
-    assert _check(edit, reshape=True) == []
+    (same,) = _attempt([edit], mode=_steps())
+    assert same == (
+        "E-precondition: 'plan' already sees exactly that (instruction, output_path, "
+        "skill_section, spreadsheet_path, SKILL.md, input.xlsx, inspect_notes.md), so "
+        "rewiring would change nothing")
     (refused,) = _attempt([{**edit, "sees": ["inspect"]}], mode=_steps())
     assert refused.startswith(
         "E-precondition: the prompt of step 'plan' names {{instruction}}, {{output_path}}, "
         "{{skill_section}}, {{spreadsheet_path}}, which the step will not receive")
+
+
+@pytest.mark.parametrize("tone, nested, kept", [
+    ("Use note.txt.", None, True), ("{{how}}", "See note.txt.", True),
+    ("Be brief.", None, False), ("{{how}}", "Be brief.", False)])
+def test_a_bare_rewire_reads_the_prompt_with_its_knobs_filled_in(tone, nested, kept):
+    """On a plain graph: the file a knob's value names, a knob inside that value too, is
+    an input the kept prompt names; a knob that names no file keeps none. The note's own
+    section goes either way."""
+    from reshape_mode import Chain
+
+    state = nn_edits.apply({"op": "add_knob", "name": "tone",
+                            "spec": {"kind": "str", "default": tone}}, Chain().state_dict())
+    draft = state["graph"]["nodes"]["draft"]
+    draft["prompt_template"] = "Draft {{question}} {{tone}}\n\n## Note\n{{note}}\n"
+    draft["reads"], draft["knobs"] = ["note.txt"], [*draft.get("knobs", ()), "tone"]
+    if nested is not None:
+        state = nn_edits.apply({"op": "add_knob", "name": "how",
+                                "spec": {"kind": "str", "default": nested}}, state)
+        state["graph"]["nodes"]["draft"]["knobs"].append("how")
+    nodes = nn_edits.apply({"op": "rewire", "step": "draft"}, state)["graph"]["nodes"]
+    assert "{{note}}" not in nodes["draft"]["prompt_template"]
+    assert ("draft_inputs" in nodes) == kept
+    if kept:
+        assert nodes["draft_inputs"]["reads"] == ["note.txt"]
 
 
 # ── what a proposer is shown ───────────────────────────────────────────────────
@@ -695,7 +720,6 @@ def test_a_rewire_that_changes_no_input_is_knob_tuning_not_a_structural_change()
             "E-structure: this rewire gives plan the inputs it already has, so it changes "
             "only its text: that is a knob's tuning, not a structural change (anchor: rewire)")
     assert _check(REWIRE, reshape=True) == []
-    assert _check({"op": "rewire", "step": "plan"}, reshape=True) == []
     assert _check({"op": "rewire", "step": "verify", "sees": ["task", "prepare", "implement"]},
                   reshape=True) == []
 
