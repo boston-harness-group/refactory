@@ -514,3 +514,135 @@ def test_a_step_run_of_a_split_s_halves_says_what_the_parents_run_knows(tmp_path
         "the fact 'c1' is made by 'c1', a step this session added, and the parent's run has "
         "no such step"]}
     assert seen["kept"].returncode != OK and "they added: c1, c2" in seen["kept"].stderr
+
+
+# ── the merged step is held to the first step's files, as any step to its writes ──
+
+#: A stand-in DSH CLI: writes the named files through the seal's runner, then replies.
+_CLI = """\
+import json, pathlib, subprocess, sys
+cwd = pathlib.Path.cwd()
+last = max(i for i, arg in enumerate(sys.argv) if arg == '--patch')
+patch = json.loads(pathlib.Path(sys.argv[last + 1]).read_text())
+runner = next(row['config']['runnerCommand'] for row in patch if row.get('id') == 'sandbox')
+for name in FILES:
+    subprocess.run([*runner, '--ro-bind', '/', '/', '--', 'bash', '-c', 'echo made > ' + name],
+                   cwd=cwd, capture_output=True, text=True, timeout=60)
+print('the reply')
+"""
+
+
+def _merged_run(tmp_path: Path, runtime: str, files: list[str]) -> tuple[Path, str | None]:
+    """Two sealed steps ``a → b`` merged, where a later step reads ``a.txt``: the merged
+    step run on ``runtime`` by a scripted agent that leaves ``files`` beside its reply.
+    The run's folder and the error the step failed with, if it failed."""
+    import shlex
+    import sys
+
+    from refactory_dsh import lowering, workers
+    from refactory_dsh.model import DshModelClient
+    from refactory_dsh.nn import Graph, Node
+    from refactory_dsh.nn.executor import Executor, RunContext
+    from test_sealed_tools import _sealable
+
+    _sealable()
+    run = tmp_path / "run"
+    run.mkdir(parents=True)
+    (run / "input.txt").write_text("THE-INPUT")
+    script = tmp_path / "agent-cli"
+    script.write_text(f"#!{sys.executable}\n" + _CLI.replace("FILES", repr(files)))
+    script.chmod(0o755)
+    client = DshModelClient(worker_backend="dsh", dsh_cli=str(script), attempts=1)
+    graph = Graph()
+    for name, reads in (("a", ("input.txt",)), ("b", ("a.txt",))):
+        graph.add(Node(name, "agent", prompt_template=f"Do {name}.", reads=reads,
+                       writes=(f"{name}.txt",), tools=("bash",), workspace="scratch"))
+    graph.add(Node("c", "op", call="combo_ops:finish", reads=("a.txt", "b.txt"),
+                   produces=("done",)))
+    graph.connect("a", "b")
+    graph.connect("b", "c")
+    state = nn_edits.apply({"op": "merge", "steps": ["a", "b"], "id": "ab", "text": "Do both."},
+                           {"graph": graph.to_state(), "knobs": {}})
+    merged = state["graph"]["nodes"]["ab"]
+    assert (merged["writes"], merged["tools"]) == (["b.txt", "a.txt"], ["bash"])
+    if runtime == "walker":
+        ctx = RunContext(run, facts={}, task={},
+                         knobs={name: knob["value"] for name, knob in state["knobs"].items()})
+        ctx.model = client
+        return run, Executor(nn_edits._graph(state), ctx).run().error
+    from refactory_dsh import worker_node
+
+    lowered = workers.lower_workflow(lowering.to_workflow(state), run, client.context(),
+                                     lowering.node_declarations(state))
+    spec = json.loads(Path(shlex.split(lowered.nodes["ab"].dispatch_command)[-1]).read_text())
+    assert spec["writes"] == ["b.txt", "a.txt"]
+    try:
+        worker_node.execute(spec, run)
+    except ValueError as error:
+        return run, str(error)
+    return run, None
+
+
+@pytest.mark.parametrize("runtime", ["walker", "spine"])
+def test_a_merged_step_that_leaves_out_a_file_a_later_step_reads_fails_naming_it(
+        tmp_path, runtime):
+    """The first step's file is a declared write of the merged step, so the delivery
+    check every step's writes go through holds it to it on both runtimes: left out, the
+    step fails and the error names the file; written, the step delivers both."""
+    run, error = _merged_run(tmp_path / "out", runtime, [])
+    assert error is not None and (
+        "agent 'ab' did not deliver required outputs: a.txt (missing or unchanged from "
+        "before dispatch)") in error, error
+    assert not (run / "a.txt").exists()
+    run, error = _merged_run(tmp_path / "in", runtime, ["a.txt"])
+    assert error is None
+    assert ((run / "a.txt").read_text(), (run / "b.txt").read_text().strip()) == (
+        "made\n", "the reply")
+
+
+def test_a_sealed_claude_code_step_s_files_stay_optional_merged_or_not():
+    """SpreadsheetBench V2's steps are sealed Claude Code sessions, whose files after the
+    reply the platform lets a session leave out (`workspace.optional_writes`), and whose
+    readers run without them. The merged step is such a step: its files, the first
+    step's among them, are declared and collected, and optional as the originals' are."""
+    from refactory_dsh.workspace import is_sealed, optional_reads, sealed_backend
+
+    seed = nn_edits._graph(_steps().state_dict())
+    merged = nn_edits._graph(_made(MERGE).state)
+    for graph, step in ((seed, "inspect"), (seed, "plan"), (merged, "inspect_plan")):
+        assert is_sealed(graph.nodes[step]) and sealed_backend(graph.nodes[step].tools) == "claude_code"
+    for graph in (seed, merged):
+        assert "inspect_notes.md" in optional_reads(graph, "implement")
+        assert "plan.md" in optional_reads(graph, "implement")
+
+
+# ── a session log is never handed to another step ─────────────────────────────
+
+@pytest.mark.parametrize("edit", [
+    {"op": "rewire", "step": "verify", "sees": ["implement"], "text": "Check it."},
+    {"op": "rewire", "step": "verify", "sees": ["task", "prepare", "implement"]},
+    {"op": "loop", "step": "verify", "judge": "agent", "tools": ["Bash"], "text": "Is it right?",
+     "sees": ["implement", "verify"]},
+], ids=["rewire-text", "rewire", "loop"])
+def test_sees_naming_a_step_never_hands_over_its_session_log(edit):
+    """`sees` with a step's name gives the step's outputs, never the platform's record
+    of its session; the rewired step keeps writing its own."""
+    from refactory_dsh.workspace import is_session_log
+
+    seed = _steps().state_dict()["graph"]["nodes"]
+    nodes = _made(edit).state["graph"]["nodes"]
+    changed = {key: node for key, node in nodes.items() if node != seed.get(key)}
+    assert changed
+    reads = [name for node in changed.values() for name in (node.get("reads") or ())]
+    assert "output.xlsx" in reads and "implement_reply.txt" in reads, reads
+    assert not [name for name in reads if is_session_log(name)], reads
+    assert [w for w in nodes["verify"]["writes"] if is_session_log(w)] == [
+        "verify/.refactory-session.json"]
+
+
+def test_sees_naming_a_session_log_is_refused():
+    out = _attempt([{"op": "rewire", "step": "verify", "text": "Check it.",
+                     "sees": ["implement/.refactory-session.json", "implement"]}], mode=_steps())
+    assert out == ["E-precondition: 'sees' names 'implement/.refactory-session.json', the "
+                   "platform's record of one step's own session, which is handed to no other "
+                   "step; name the step, or a file or fact it makes"]
