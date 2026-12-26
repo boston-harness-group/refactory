@@ -125,7 +125,7 @@ def _expand_merge(edit: dict, state: dict) -> list[dict]:
                         writes=list(b.writes), produces=list(b.produces),
                         settings_from=a if a.kind == "agent" else (b if b.kind == "agent" else None),
                         knobs=_shared_knobs(a, b),
-                        anchor=mg_anchor)
+                        anchor=mg_anchor, anchor_stays=False)
     if "exit" in _data_ends(graph, b.id):
         build.add(_add_chain(nodes, {"after": b.id}))
         build.add([{"op": "add_edge", "source": e.source, "target": nodes[0]["id"],

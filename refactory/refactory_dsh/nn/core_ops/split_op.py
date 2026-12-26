@@ -109,7 +109,7 @@ def _expand_split_line(edit: dict, state: dict) -> list[dict]:
                             produces=list(node.produces) if last else None,
                             settings_from=node if node.kind == "agent" else None,
                             knobs=_shared_knobs(node) if last else (),
-                            anchor=sp_anchor)
+                            anchor=sp_anchor, anchor_stays=False)
         taken += [str(n["id"]) for n in nodes]
         built.append(nodes)
     if len(built) == 1:

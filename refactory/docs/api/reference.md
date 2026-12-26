@@ -257,6 +257,7 @@ The validator: what makes architecture-in-the-state safe.
 | function | `fallback_gate_issues` | `(graph: 'Graph') -> 'list[Issue]'` |
 | function | `feedback_channel_issues` | `(graph: 'Graph', *, grader_side: 'Iterable[str]' = ()) -> 'list[Issue]'` |
 | function | `filled_knobs` | `(node: 'Node', *, resolve_calls: 'bool' = True) -> 'tuple[str, ...]'` |
+| function | `filled_texts` | `(template: 'str', knob_values: 'Mapping[str, Any]') -> 'dict[str, str]'` |
 | function | `fills_facts` | `(node: 'Node', *, resolve_calls: 'bool' = True) -> 'bool \| None'` |
 | function | `fork_branch_conflicts` | `(graph: 'Graph', knob_values: 'Mapping[str, Any]') -> 'list[tuple[str, str]]'` |
 | function | `fork_branches` | `(graph: 'Graph', fork: 'Node', join: 'str \| None') -> 'list[set[str]]'` |
@@ -298,6 +299,7 @@ The validator: what makes architecture-in-the-state safe.
 - **`fallback_gate_issues`** — V5 for a fallback gate (`graph.FALLBACK_GATE_CALL`): it reads whether the one step
 - **`feedback_channel_issues`** — V17's one exception, held to its shape: a train-feedback node
 - **`filled_knobs`** — The knobs whose slots an op or gate fills: every knob it reads that is not bound
+- **`filled_texts`** — The knob texts the renderer fills on the way into ``template``, by knob: each
 - **`fills_facts`** — Whether an op or a gate's callable fills the ``{{name}}`` slots in the knobs it
 - **`fork_branch_conflicts`** — ``(fork, reason)`` for each fork whose branches cannot run side by side.
 - **`fork_branches`** — Each branch's members, walked as both runtimes walk it: edges and nested forks'

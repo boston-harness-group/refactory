@@ -425,11 +425,27 @@ class Verdict(str):
         return verdict
 
 
+#: A slot: ``{{name}}``, or ``{{name | filled}}`` (group 2), which `render` fills with a
+#: knob's text after filling that text's own slots.
+_SLOT = r"\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*(\|\s*filled\s*)?\}\}"
+#: How deep `render` follows a ``{{name | filled}}`` inside a text it is filling. Past it
+#: the knob's text is pasted as it is.
+FILLED_DEPTH = 8
+
+
 def render(template: str, ctx: RunContext) -> str:
     """Fill ``{{name}}`` and evaluate ``{% if/elif/else/endif %}`` blocks.
 
     Deliberately not :meth:`str.format`: a prompt is prose full of braces, and a
     single stray one must not be able to make an agent node unrunnable.
+
+    One pass: a value is pasted as it is, braces and all. ``{{name | filled}}`` is the
+    exception, for a knob whose text is itself a template (another step's prompt): that
+    text is filled first, in one pass of its own, as the step that owns it gets it (its
+    conditions and its slots; a ``{{name | filled}}`` inside it likewise, to
+    `FILLED_DEPTH`), and then pasted. Only a knob's text is filled this way, never a
+    fact: what a model or the data wrote is pasted as written, and so is the slot itself
+    when the name is no knob.
 
     When a node has ``fact_renames`` (chain compilation), bare names in the
     template resolve through the renames so a component's ``{{accuracy}}``
@@ -443,14 +459,22 @@ def render(template: str, ctx: RunContext) -> str:
     _kv = ctx.knobs_view() if hasattr(ctx, "knobs_view") else ctx.knobs
     values = {**_kv, **_fv}
 
-    def replace(match: re.Match[str]) -> str:
-        key = match.group(1).strip()
-        if key not in values:
-            return match.group(0)
-        return str(values[key])
+    def fill(text: str, depth: int) -> str:
+        def replace(match: re.Match[str]) -> str:
+            key = match.group(1).strip()
+            if key not in values:
+                return match.group(0)
+            if not match.group(2):
+                return str(values[key])
+            # Filled: a knob's own text only (no fact of that name stands in for it).
+            value = values[key]
+            if not (isinstance(value, str) and key in _kv and value is _kv[key]):
+                return match.group(0)
+            return fill(value, depth + 1) if depth < FILLED_DEPTH else value
 
-    template = _render_conditionals(template, values)
-    return re.sub(r"\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}", replace, template)
+        return re.sub(_SLOT, replace, _render_conditionals(text, values))
+
+    return fill(template, 0)
 
 
 def unfilled(template: str, values: Mapping[str, Any]) -> list[str]:

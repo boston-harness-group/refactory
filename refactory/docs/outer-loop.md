@@ -2915,6 +2915,22 @@ for. The proposer writes what kind of step (`agent`, `code`, or `op` with a `cal
   need what it declares optional; only the slots of the knobs it fills honour their
   guards. A step whose inputs cannot be read is said, never skipped.
 
+**What the neighbour is told.** A new agent step attached to an agent (a loop's judge, a
+route's judge and ways, an inserted step, a fallback, a branch, a map's runs and combine
+step) is shown that step's instructions under `## What <step> was asked to do`: its system
+prompt, then its task, between two lines of dashes, with one line saying they were
+addressed to that step. They are references to the knobs those prompts are bound to,
+never a copy, so they follow the knobs as they are tuned. A prompt that holds `{{slots}}`
+of its own is referenced as `{{<knob> | filled}}`: the renderer fills that knob's text
+first, in a pass of its own, as its owner gets it (conditions, slots, and a `| filled`
+slot inside it), then pastes it; a plain `{{<knob>}}` pastes the text as written, braces
+and all. Only a knob's text is filled this way, never a fact. The new step does not read
+the quoted knob (it is not among its `knobs`), so the knob stays its owner's alone; the
+facts its slots name count as taken in by the new step and are not required of it (one a
+later step makes stays as written). A step that takes the neighbour's place (`split`,
+`merge`) is shown only the knobs that hold no slot, and a prompt that is no knob is not
+quoted. `"context": false` or an explicit `sees` leaves the section out, as before.
+
 **Wiring.** Facts reach a model step as `{{slots}}` in its own prompt knob, files through
 a `collect` step in front of it (so a missing or binary file is said, not a crash); a
 code step gets both in `inp`. An agent's reply that is also its fact is handed over once,

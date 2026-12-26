@@ -120,18 +120,22 @@ def _output_renames(source: Node, facts: Sequence[str], files: Sequence[str]
     return out or None
 
 
-def _anchor_instructions(anchor: Node, state: Mapping[str, Any]
+def _anchor_instructions(anchor: Node, state: Mapping[str, Any], *, filled: bool = True
                          ) -> tuple[str, list[str]]:
-    """Live references to every leaf knob that reaches ``anchor``.
+    """What ``anchor`` is told, for a new step attached to it: ``(section, knob_names)``.
 
-    Returns ``(section, knob_names)`` where *section* uses ``{{name}}``
-    placeholders so the rendered prompt tracks the current knob value, and
-    *knob_names* lists the knobs to add to the new node's ``knobs``.
+    *section* quotes the anchor's prompts (system, then task) under a heading that says
+    whose they are. It holds references to the knobs they are bound to, never a copy, so
+    the rendered prompt follows those knobs as they are tuned; *knob_names* are the knobs
+    the new node reads for it (those it names plainly).
 
-    A knob whose value is itself a template (contains ``{{name}}`` slots)
-    is skipped: ``render`` does one pass, so an inner slot would stay
-    literal.  The leaf knobs those templates reference are included
-    instead.
+    A prompt that holds ``{{name}}`` slots of its own is referenced as ``{{knob |
+    filled}}``: the renderer fills its slots as the anchor gets them, then pastes it
+    (`executor.render`), where a plain reference would paste the slots as written. The
+    new step sits beside the anchor, so what those slots need is there for it; one that
+    is not (what a step after it makes) stays as written. With ``filled`` False a prompt
+    that holds slots is left out. A knob the anchor's prompts read that is no prompt of
+    its own is referenced too.
     """
     from refactory_dsh.nn.validate import template_names
 
@@ -149,18 +153,26 @@ def _anchor_instructions(anchor: Node, state: Mapping[str, Any]
             if slot in anchor.knobs and slot not in bound_set \
                     and isinstance(values.get(slot), str) and slot not in seen_knobs:
                 seen_knobs.append(slot)
+    refs: list[str] = []
     live: list[str] = []
     for k in dict.fromkeys(seen_knobs):
         val = str(values.get(k) or "")
         if not val.strip():
             continue
-        if template_names(val):
-            continue
-        live.append(k)
-    if not live:
+        if not template_names(val):
+            refs.append(f"{{{{{k}}}}}")
+            live.append(k)
+        elif filled:
+            # Quoted, not read: the knob stays its owner's alone (`Graph.knob_consumers`),
+            # so edits that change the owner's prompt still find it theirs.
+            refs.append(f"{{{{{k} | filled}}}}")
+    if not refs:
         return "", []
-    refs = "\n\n".join(f"{{{{{k}}}}}" for k in live)
-    return f"## What `{anchor.id}` was asked to do\n{refs}", list(live)
+    quoted = "\n\n".join(refs)
+    return (f"## What `{anchor.id}` was asked to do\n"
+            f"Between the two lines of dashes is what the step `{anchor.id}` received, quoted "
+            f"whole. It was addressed to `{anchor.id}`.\n"
+            f"----------\n{quoted}\n----------"), list(live)
 
 
 def _handed(writes: Sequence[str]) -> list[str]:
@@ -194,7 +206,7 @@ def _step_nodes(graph: Graph, state: Mapping[str, Any], spec: dict, node_id: str
                 seen: Sequence[tuple[str, str]], *, writes: Sequence[str] | None = None,
                 produces: Sequence[str] | None = None, settings_from: Node | None = None,
                 verdict: Sequence[str] = (), knobs: Sequence[str] = (),
-                anchor: Node | None = None) -> list[dict[str, Any]]:
+                anchor: Node | None = None, anchor_stays: bool = True) -> list[dict[str, Any]]:
     """The node states a new step takes, in run order: a ``collect`` step for the files it
     sees (agents only) and the step itself.
 
@@ -204,8 +216,10 @@ def _step_nodes(graph: Graph, state: Mapping[str, Any], spec: dict, node_id: str
     timeout and route a new agent takes, unless the spec names a route of its own; a copy (``spec["_like"]``) of an agent that uses tools
     keeps them, in a fresh workspace of its own. ``verdict`` makes it a judge: its answer
     starts with one of the labels, and it writes its reply only, for the gate to read.
-    ``anchor`` is the step the new one is anchored to: its instruction knobs are added
-    to the new agent's prompt so it knows what the anchor was asked to do."""
+    ``anchor`` is the step the new one is anchored to: what it is told is quoted in the
+    new agent's prompt, its slots filled (`_anchor_instructions`); when the new step takes
+    the anchor's place (``anchor_stays`` False: a split, a merge), only its knobs that hold
+    no slot, so a prompt knob of a step that is gone is not kept for it."""
     from refactory_dsh import snippet
 
     from refactory_dsh.nn.operators import COLLECT_CALL, collect_node
@@ -248,7 +262,7 @@ def _step_nodes(graph: Graph, state: Mapping[str, Any], spec: dict, node_id: str
         text = _with_sections(text, facts)
         anchor_knobs: list[str] = []
         if anchor is not None and spec.get("sees") is None:
-            context, anchor_knobs = _anchor_instructions(anchor, state)
+            context, anchor_knobs = _anchor_instructions(anchor, state, filled=anchor_stays)
             if context:
                 text = f"{text}\n\n{context}"
         if verdict:

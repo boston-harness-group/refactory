@@ -702,6 +702,28 @@ def _resolve_fact_renames(names: set[str], node: Node) -> set[str]:
     return {mapping.get(n, n) for n in names}
 
 
+#: ``{{name | filled}}``: a knob's text, pasted with its own slots filled
+#: (``nn.executor.render``).
+_FILLED = re.compile(r"\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\|\s*filled\s*\}\}")
+
+
+def filled_texts(template: str, knob_values: Mapping[str, Any]) -> dict[str, str]:
+    """The knob texts the renderer fills on the way into ``template``, by knob: each
+    text knob it names as ``{{name | filled}}``, and those such a text names in turn.
+    Their slots are filled where ``template`` is rendered, from what the run holds by
+    then: the reader takes them in (`consumed`) but does not require them (a quoted
+    prompt may name what a later step makes, which stays as written)."""
+    found: dict[str, str] = {}
+    pending = [template]
+    while pending:
+        for name in _FILLED.findall(pending.pop()):
+            value = knob_values.get(name)
+            if isinstance(value, str) and name not in found:
+                found[name] = value
+                pending.append(value)
+    return found
+
+
 def template_facts(node: Node, knob_values: Mapping[str, Any]) -> set[str]:
     """The run facts an agent's prompts fill in: their ``{{name}}`` slots, less the knobs
     (rendered from the run's knob values) and the node's ``feedback_keys`` (re-derived
@@ -1593,6 +1615,10 @@ def consumed(node: Node, knob_values: Mapping[str, Any], *,
         except Exception:  # a bad binding is V14's to report
             text = getattr(node, field_name, "")
         facts |= template_names(str(text or ""))
+        # A text it quotes filled (``{{name | filled}}``) is another step's: its slots
+        # are filled where they can be, and one this node makes itself is none it reads.
+        for inner in filled_texts(str(text or ""), knob_values).values():
+            facts |= template_names(inner) - set(node.produces)
     # An op that fills facts takes in the slots of the knobs it reads.
     facts |= knob_slot_facts(node, knob_values, guarded=True, resolve_calls=resolve_calls)
     facts -= set(knob_values)
