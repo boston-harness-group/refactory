@@ -13,10 +13,10 @@ passed (`Loop._trial_audit`), from what the runtime itself recorded:
   directory afterwards, where a later step may have rewritten the file; a map's elements
   step is held to one file per element the item's list had (`operators.elements_written`);
 - an added code step is run again on the inputs its visit found (`checks.code_dry_run`):
-  a failure refuses (``E-trial-audit``), a different result is a note;
-- one model call per step judges whether the step did what its definition says
-  (``E-trial-verdict``). A refusal counts only when it quotes the evidence it was given.
-  A step a macro adds only to hand files on or to route (`plumbing`) gets no call.
+  a failure refuses (``E-trial-audit``), a different result is a note.
+
+No model judges whether the step's output is right: the proposer checks its own step
+while it writes it, and the scoring decides whether the change is kept.
 
 A step no trial item reached is noted "not exercised". A step whose visit left no
 snapshot (a run on the spine keeps none) is recorded inconclusive: the audit never
@@ -26,24 +26,13 @@ reads the item's current files in their place.
 from __future__ import annotations
 
 import json
-import re
 from pathlib import Path
-from typing import Any, Callable, Mapping, Sequence
+from typing import Any, Mapping, Sequence
 
 TRIAL_AUDIT_CODE = "E-trial-audit"
-TRIAL_VERDICT_CODE = "E-trial-verdict"
 #: The verdicts of a candidate that went on with its added steps not audited: the audit
 #: could not run, or there was no passed trial to read. Never reused: asked again.
 UNAUDITED = ("error", "not audited")
-
-#: The most characters of one file, prompt or reply the model audit is shown.
-EVIDENCE_CHARS = 4000
-#: The most characters of the receiving step's worker session it is shown: the whole
-#: session up to this, else its start and its end with the cut marked between them.
-SESSION_CHARS = 20000
-#: A quote this long counts when the evidence holds it anywhere; a shorter one only
-#: when it is the whole of one piece of evidence (a file that holds ``NO``).
-QUOTE_CHARS = 10
 
 
 # ── what the runtime recorded of a step on one item ──────────────────────
@@ -108,29 +97,9 @@ def output_refusals(step: str, writes: Sequence[str], after: Path, item: str) ->
             for name in writes if not (after / name).exists() or _blank(after / name)]
 
 
-def session(step: str, folder: Path) -> str:
-    """The plain transcript of ``step``'s latest worker session in ``folder``
-    (`items._step_worker`: its tool calls and errors), whole up to `SESSION_CHARS`;
-    a longer one as its first and last halves of that, with a line between them saying
-    how much was left out and where. Empty when the step has no worker record or no
-    transcript beside it."""
-    from refactory_dsh.items import _step_worker
-
-    path, _record, _why = _step_worker(step, Path(folder) / ".refactory" / "workers")
-    transcript = path.with_name(path.stem + ".transcript.jsonl") if path is not None else None
-    if transcript is None or not transcript.is_file():
-        return ""
-    text = _text(transcript)
-    if len(text) <= SESSION_CHARS:
-        return text
-    half = SESSION_CHARS // 2
-    return (f"{text[:half]}\n[session cut here: characters {half} to {len(text) - half} of "
-            f"{len(text)} are left out; the first and last {half} are shown]\n{text[-half:]}")
-
-
 def plumbing(node: Any) -> bool:
     """Whether a step only hands on or routes what other steps made, so there is
-    nothing of its own for the model audit to judge: an op with no effect on the score
+    nothing of its own to exercise: an op with no effect on the score
     (a macro's ``_inputs`` collector), and a gate that routes on another step's word or
     failure (`snippet.VERDICT`, `graph.FALLBACK_GATE_CALL`)."""
     from refactory_dsh.nn.graph import FALLBACK_GATE_CALL
@@ -140,160 +109,26 @@ def plumbing(node: Any) -> bool:
             or (node.kind == "gate" and node.evaluator in (VERDICT, FALLBACK_GATE_CALL)))
 
 
-# ── the model audit ──────────────────────────────────────────────────────
-
-SYSTEM = ("You audit one step that was added to a pipeline, from the record of a trial "
-          "run. You answer in the format asked for, and quote the record exactly.")
-
-#: The same for every pipeline and task: only the definition and the evidence differ.
-AUDIT_PROMPT = """\
-# Audit of an added step
-
-A step was added to a pipeline, and the pipeline was then run on a few trial items. \
-Judge whether the added step did, on these items, what its definition says it does.
-
-## The added step
-
-{definition}
-
-## What the trial run recorded
-
-{evidence}
-
-## What to answer
-
-Going only by the definition and the record above:
-1. Given what the step read, is what it wrote what its definition says it makes?
-2. Did the step after it receive that output in a form it could use?
-
-Answer `passed` unless the record shows the step did not do its job. Refuse only for \
-what the record shows, never for what it leaves out.
-
-First line, exactly one of:
-
-VERDICT: passed
-VERDICT: refused
-
-Then say why in one to three sentences. A refusal must quote, between backticks and \
-character for character, the part of the record above that shows the problem; a \
-refusal that quotes nothing from the record is not counted.
-"""
-
-
-def _cut(text: Any) -> str:
-    text = str(text)
-    return text if len(text) <= EVIDENCE_CHARS else (
-        text[:EVIDENCE_CHARS] + f"\n[cut: {len(text) - EVIDENCE_CHARS} more characters]")
-
-
-def definition(step: str, graph: Any, values: Mapping[str, Any]) -> list[tuple[str, str]]:
-    """The added step as the run had it, as labelled pieces: its kind, what it reads
-    and writes, and its prompts or code with the run's knob values (`Node.bound`)."""
-    node = graph.nodes[step]
-    pieces = [("Step", f"`{step}` ({node.kind}); reads {list(node.reads)}; writes "
-                       f"{list(node.writes)}; facts {list(node.produces)}")]
-    for field, label in (("system_prompt_template", "System prompt"),
-                         ("prompt_template", "Prompt"), ("code", "Code")):
-        value = node.bound(field, values) if hasattr(node, field) else None
-        if value:
-            pieces.append((label, _cut(value)))
-    return pieces
-
-
-def item_evidence(step: str, receiver: str | None, folder: Path, snapshot: Path,
-                  reads: Sequence[str], writes: Sequence[str]) -> list[tuple[str, str]]:
-    """What one trial item recorded of the step, as labelled pieces: the files and the
-    facts it read and made (its visit's snapshot), its model calls and visits, and the step after
-    it: its model calls and its worker's session (`session`)."""
-    item = _item(folder)
-    pieces = [(f"Item {item}: `{name}` as the step read it", _cut(text))
-              for name, text in _files(snapshot / "before", reads).items()]
-    pieces += [(f"Item {item}: fact `{name}` as the step read it", _cut(text))
-               for name, text in _facts(snapshot, "before").items()]
-    pieces += [(f"Item {item}: `{name}` as the step left it", _cut(text))
-               for name, text in _files(snapshot / "after", writes).items()]
-    pieces += [(f"Item {item}: fact `{name}` as the step left it", _cut(text))
-               for name, text in _facts(snapshot, "after").items()]
-    for who, label in ((step, "the step"), (receiver, f"the step after it, `{receiver}`")):
-        for visit in _visits(who, folder) if who else ():
-            for key in ("prompt", "response", "output", "verdict", "reason"):
-                if visit.get(key) not in (None, ""):
-                    pieces.append((f"Item {item}: {key} of {label}", _cut(visit[key])))
-    if receiver and (said := session(receiver, folder)):
-        pieces.append((f"Item {item}: worker session of the step after it, `{receiver}`", said))
-    return pieces
-
-
-def _shown(pieces: Sequence[tuple[str, str]]) -> str:
-    return "\n\n".join(f"### {label}\n\n````\n{text}\n````" for label, text in pieces) or "(nothing)"
-
-
-def audit_prompt(defined: Sequence[tuple[str, str]], evidence: Sequence[tuple[str, str]]) -> str:
-    """The model audit's request: `AUDIT_PROMPT` with the definition and the evidence."""
-    return AUDIT_PROMPT.format(definition=_shown(defined), evidence=_shown(evidence))
-
-
-_VERDICT = re.compile(r"^\s*VERDICT:\s*(passed|refused)\b", re.MULTILINE | re.IGNORECASE)
-_QUOTES = (re.compile(r"```[^\n]*\n(.*?)```", re.DOTALL), re.compile(r"`([^`\n]+)`"),
-           re.compile(r'"([^"\n]+)"'))
-
-
-def cited(reasoning: str, pieces: Sequence[tuple[str, str]]) -> bool:
-    """Whether ``reasoning`` quotes the evidence: a quote of `QUOTE_CHARS` or more that
-    one piece holds, or a shorter one that is the whole of a piece."""
-    texts = [text for _label, text in pieces]
-    for pattern in _QUOTES:
-        for match in pattern.finditer(reasoning):
-            quote = match.group(1).strip()
-            if quote and (any(quote == text.strip() for text in texts)
-                          or len(quote) >= QUOTE_CHARS and any(quote in text for text in texts)):
-                return True
-    return False
-
-
-def audit_verdict(reply: str, pieces: Sequence[tuple[str, str]]) -> tuple[str, str]:
-    """The reply as ``(verdict, why)``: ``passed``; ``refused`` with the reply's reason,
-    when it quotes ``pieces`` (`cited`); else ``inconclusive`` with what was wrong with
-    the reply (no verdict line, or a refusal that quotes nothing it was given)."""
-    match = _VERDICT.search(str(reply))
-    if not match:
-        return "inconclusive", "its reply has no VERDICT line"
-    if match.group(1).lower() == "passed":
-        return "passed", ""
-    reasoning = str(reply)[match.end():].strip()
-    if not cited(reasoning, pieces):
-        return "inconclusive", "its refusal quotes nothing from the record it was given"
-    return "refused", " ".join(reasoning.split())[:1000]
-
-
 # ── the audit ────────────────────────────────────────────────────────────
 
 
-def audit(state: Mapping[str, Any], steps: Sequence[str], run_dir: Path,
-          ask: Callable[[str, str], str], *, parent_id: str = "") -> dict[str, Any]:
+def audit(state: Mapping[str, Any], steps: Sequence[str], run_dir: Path, *,
+          parent_id: str = "") -> dict[str, Any]:
     """Audit the added ``steps`` of ``state`` on its trial run in ``run_dir``:
-    ``{"verdict", "reasons", "notes", "errors"}``. ``verdict`` is ``refused`` (with
-    ``reasons``), else ``error`` (a model call failed: ``errors``), else ``inconclusive``
-    (a step that is not `plumbing` was not judged: no trial item reached it, it had no
-    snapshot, or the reply did not count), else ``passed``.
-    ``ask(prompt, step)`` is the model call; what it raises is recorded, not raised,
-    but a spent budget."""
+    ``{"verdict", "reasons", "notes"}``. ``verdict`` is ``refused`` (with ``reasons``),
+    else ``inconclusive`` (a step that is not `plumbing` was not audited: no trial item
+    reached it, or it had no snapshot), else ``passed``."""
     from refactory_dsh import snippet
-    from refactory_dsh.budgets import BudgetExhausted
     from refactory_dsh.items import missing_steps
     from refactory_dsh.nn.graph import Graph
     from refactory_dsh.nn.operators import MAP_CALL, elements_written
     from refactory_dsh.optim.checks import _recorded_dirs, code_dry_run, recorded_inputs
 
     graph = Graph.from_state(dict(state.get("graph") or {}))
-    values = {name: (entry or {}).get("value") for name, entry in (state.get("knobs") or {}).items()}
     recorded = recorded_inputs(run_dir)
     reasons: list[str] = []
     notes: list[str] = []
-    errors: list[str] = []
     unsure: list[str] = []
-    #: Each step to judge, with the items it ran on and each one's snapshot.
-    exercised: dict[str, list[tuple[Path, Path]]] = {}
 
     for step in steps:
         if step not in graph.nodes:
@@ -327,7 +162,6 @@ def audit(state: Mapping[str, Any], steps: Sequence[str], run_dir: Path,
                           "snapshot of what it read and wrote (this runtime keeps none), "
                           "and the item's files afterwards may be a later step's")
             continue
-        exercised[step] = kept
         for folder, found in kept:
             # A map's elements step leaves one file per element the item's list had.
             expected = (elements_written(node, _facts(found, "after"))
@@ -361,32 +195,5 @@ def audit(state: Mapping[str, Any], steps: Sequence[str], run_dir: Path,
                                  f"the inputs it had on trial item {_item(folder)!r}, gave a "
                                  f"different {', '.join(differs)}")
 
-    if not reasons:
-        for step, kept in exercised.items():
-            node = graph.nodes[step]
-            if plumbing(node):
-                continue
-            out = graph.out_edges(step)
-            receiver = out[0].target if out else None
-            defined = definition(step, graph, values)
-            evidence = [piece for folder, found in kept
-                        for piece in item_evidence(step, receiver, folder, found,
-                                                   node.reads, node.writes)]
-            try:
-                reply = ask(audit_prompt(defined, evidence), step)
-            except BudgetExhausted:
-                raise
-            except Exception as exc:  # noqa: BLE001 - recorded as the audit's error
-                errors.append(f"the model audit of the added step {step!r} could not run: "
-                              f"{type(exc).__name__}: {exc}")
-                continue
-            verdict, why = audit_verdict(reply, [*defined, *evidence])
-            if verdict == "refused":
-                reasons.append(f"{TRIAL_VERDICT_CODE}: the added step {step!r} did not do on "
-                               f"its trial run what its definition says: {why}")
-            elif verdict == "inconclusive":
-                unsure.append(f"the model audit of the added step {step!r} is not counted: {why}")
-    verdict = ("refused" if reasons else "error" if errors else "inconclusive" if unsure
-               else "passed")
-    return {"verdict": verdict, "reasons": reasons, "notes": [*unsure, *notes],
-            **({"errors": errors} if errors else {})}
+    verdict = "refused" if reasons else "inconclusive" if unsure else "passed"
+    return {"verdict": verdict, "reasons": reasons, "notes": [*unsure, *notes]}

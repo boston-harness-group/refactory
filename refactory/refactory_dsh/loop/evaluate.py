@@ -1518,19 +1518,14 @@ class _EvaluateMixin:
         """Audit what each step a structure step's proposal adds did on its trial run
         (`optim.trial_audit.audit`): ``candidate``, or the refusal: ``E-trial-audit`` (the
         step went missing, left a declared output absent or empty, or its code failed
-        when run again; a mechanics refusal a repair may fix) or ``E-trial-verdict`` (one
-        model call per step, through the optimizer's route, found it did not do what its
-        definition says, quoting the trial's record).
+        when run again; a mechanics refusal a repair may fix). No model is asked.
 
         Journaled (``trial_audit``) with its verdict, reasons and notes, so a resumed
         run audits no candidate twice and the report shows each. A candidate with no
         passed trial to read (``not audited``: no trial ran, or it was inconclusive) and
-        an audit that could not run (``error``: a model call failed, or the audit's own
-        code did, ``internal``) are journaled too and pass, marked unaudited
+        an audit that could not run (``error``: its own code failed, ``internal``) are journaled too and pass, marked unaudited
         (`_unaudited`); the next attempt of the same candidate, as after a resume, audits
-        it again. Only a spent budget is raised. A candidate that adds no step has
-        nothing to audit."""
-        from refactory_dsh.budgets import BudgetExhausted
+        it again. A candidate that adds no step has nothing to audit."""
         from refactory_dsh.optim import trial_audit
         from refactory_dsh.optim.feedback import added_steps
 
@@ -1554,13 +1549,8 @@ class _EvaluateMixin:
                     found = trial_audit.audit(
                         candidate.state, added,
                         self.root / "runs" / candidate.id / "occasions" / f"smoke_{number}",
-                        lambda prompt, step: self._trial_audit_call(
-                            prompt, candidate=candidate.id, parent=parent.id, step=step),
                         parent_id=parent.id)
-            except BudgetExhausted:
-                raise
             except Exception as exc:  # noqa: BLE001 - an audit that cannot run is recorded
-                # Not a model call that failed (`audit` records those): the audit's own code.
                 found = {"verdict": "error", "reasons": [], "notes": [], "internal": True,
                          "errors": [f"the audit itself failed: {type(exc).__name__}: {exc}"]}
             held = {"id": candidate.id, "parent": parent.id, "epoch": self.epoch,
@@ -1582,33 +1572,6 @@ class _EvaluateMixin:
         if held.get("verdict") not in (*trial_audit.UNAUDITED, "inconclusive"):
             return None
         return "; ".join([*(held.get("errors") or ()), *(held.get("notes") or ())]) or str(held["verdict"])
-
-    def _trial_audit_call(self, prompt: str, **fields: Any) -> str:
-        """One model call of the post-trial audit: the judge's client (`_judge_client`:
-        the optimizer's route, no tools), recorded in the optimizer trace (kind
-        ``trial_audit``). Raises what the client raises, and `LoopError` with no model."""
-        from refactory_dsh.optim import trial_audit
-
-        client = self._judge_client()
-        if client is None:
-            raise LoopError("this run has no model to audit an added step with (the audit "
-                            "uses the optimizer's model route)")
-        import inspect
-        options: dict[str, Any] = {}
-        try:
-            if "workdir" in inspect.signature(client.complete).parameters:
-                options["workdir"] = self.root / "proposer"
-        except (TypeError, ValueError):
-            pass
-        call = {"kind": "trial_audit", "epoch": self.epoch, "generation": self.generation,
-                **fields, "system": trial_audit.SYSTEM, "prompt": prompt}
-        try:
-            reply = str(client.complete(prompt, system=trial_audit.SYSTEM, **options))
-        except Exception as exc:
-            self.optimizer.record_call(**call, reply=None, error=f"{type(exc).__name__}: {exc}")
-            raise
-        self.optimizer.record_call(**call, reply=reply, error=None)
-        return reply
 
     def _trial_audit_report(self) -> dict[str, Any]:
         """The report's ``trial_audit``: each audited candidate's verdict, with how many

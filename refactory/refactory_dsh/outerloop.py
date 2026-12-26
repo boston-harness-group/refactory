@@ -165,9 +165,8 @@ class Run:
         strategy's proposals are not smoked.
 
         In a structure step, a proposal whose trial passed is then audited
-        (``Loop._trial_audit``): a step it adds that went missing, left no output, or
-        that the audit's model call found did not do its job is refused
-        (``E-trial-audit``, ``E-trial-verdict``)."""
+        (``Loop._trial_audit``): a step it adds that went missing, left a declared output
+        absent or empty, or fails when run again is refused (``E-trial-audit``)."""
         outcome = self.mechanics(proposal, parent)
         # The wiring warnings the edit adds, shown to the proposer before anything judges
         # or runs the candidate (``Loop._wiring_check``): it may fix them or keep the change.
