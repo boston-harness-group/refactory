@@ -547,7 +547,9 @@ def _prepass_smoke(ctx: Any, view: Path, guard: Path) -> BaseException | None:
 
     Returns ``None`` when the smoke passed or could not run (the full check
     handles infrastructure issues), or the exception when the mode itself
-    failed (``smoke.json`` written with ``sandboxed=True, ok=False``).
+    failed (``smoke.json`` written with ``sandboxed=True, ok=False``), a write into the
+    person's input included: this run is over before any other window opens, so only its
+    own window can tell the file it wrote from the person's.
     """
     import shutil
     from refactory_dsh import create_ops
@@ -558,8 +560,7 @@ def _prepass_smoke(ctx: Any, view: Path, guard: Path) -> BaseException | None:
     smoke_dir = ctx.workdir / "smoke"
     before = set(smoke_dir.iterdir()) if smoke_dir.is_dir() else set()
     try:
-        create_ops.smoke(ctx, project=view, guard=guard / "prepass-smoke",
-                         check_input=False)
+        create_ops.smoke(ctx, project=view, guard=guard / "prepass-smoke")
         for d in (smoke_dir.iterdir() if smoke_dir.is_dir() else ()):
             if d not in before:
                 shutil.rmtree(d, ignore_errors=True)
