@@ -192,7 +192,7 @@ class Run:
         return outcome
 
     def mechanics(self, proposal: Proposal, parent: Candidate, *, record: bool = True,
-                  dry_run_code: bool = True) -> Candidate | list[str]:
+                  dry_run_code: bool = True, hints: bool = True) -> Candidate | list[str]:
         """Every check `attempt` makes but the model-judged integrity one, and no
         rejection recorded (``record`` False records no optimizer call either;
         ``dry_run_code`` False skips running new code on recorded inputs): the catalogue (an unknown or unpermitted operation), then
@@ -202,7 +202,9 @@ class Run:
 
         When ``_loop.structure_step`` is set (a string: ``"addition"`` or ``"removal"``),
         the structural check runs after the existing mechanics and refuses proposals that
-        are not a legal single structural change."""
+        are not a legal single structural change; an edit a refusal names in its place
+        (`checked_hint`) is held to the same check (``hints``), so none is shown that the
+        step would refuse."""
         # Unknown and unpermitted are two facts with two fixes; see Loop._refinement.
         reason = proposal_refusal(
             proposal, permitted=self._loop.permitted_ops(),
@@ -223,6 +225,12 @@ class Run:
             dry_run_code=dry_run_code,
         )
         structure_mode = getattr(self._loop, "structure_step", None)
+        if isinstance(outcome, list) and structure_mode and hints:
+            from refactory_dsh.optim.request.composition import HINT_NOT_RUN, checked_hint
+
+            return [checked_hint(str(reason).replace(HINT_NOT_RUN, "", 1), lambda edit: (
+                self.mechanics(Proposal(edit=edit), parent, record=False,
+                               dry_run_code=False, hints=False))) for reason in outcome]
         if isinstance(outcome, list) or not structure_mode:
             return outcome
         from refactory_dsh.optim.structure_check import check_structure

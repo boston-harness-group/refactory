@@ -7,7 +7,7 @@ from refactory_dsh.nn.graph import Node
 
 from ._common import _Refused, _edits
 from .state import _available, _consumed, _data_ends, _forks_naming, _fresh, _outputs, _sealed, _sole_out, _text_of, _uses_tools
-from .build import _Steps, _add_chain, _carried_knobs, _drop_orphans, _frozen_settings, _handed, _shared_knobs, _spec, _step_nodes
+from .build import _Steps, _add_chain, _carried_knobs, _drop_orphans, _frozen_settings, _handed, _shared_knobs, _spec, _step_nodes, kept_tools, setting_knobs
 from .checks import _inputs_helper, _plain_step
 from .remove import _bypass
 from .parallelize import _chain_of
@@ -17,9 +17,7 @@ from .visibility import _seen
 def _merge_tools(edit: Mapping[str, Any], a: Node, b: Node) -> list[str]:
     """The merged step's tools: the edit's, else those of the sealed steps it merges (a
     sealed step's tools come along, so the merged step stays sealed)."""
-    if edit.get("tools"):
-        return list(edit["tools"])
-    return list(dict.fromkeys(t for n in (a, b) if _sealed(n) for t in n.tools))
+    return kept_tools(edit.get("tools"), [a, b])
 
 
 def _first_files(graph: Any, state: Mapping[str, Any], a: Node, b: Node
@@ -101,6 +99,10 @@ def _pre_merge(edit: dict, state: dict) -> str | None:
     _spec({**edit, "kind": kind})
     carried = _carried_knobs(kind, _merge_text(edit, a, b, kind, state), edit.get("system"),
                              _shared_knobs(a, b))
+    if kind == "agent":
+        # How the two ran, which the merged step keeps: refused here when no one step
+        # could run as both did (`_inherited`).
+        carried = [*carried, *setting_knobs([a, b], state)]
     frozen = [k for k in _frozen_settings(graph, state, {a.id, b.id}) if k not in carried]
     if frozen:
         raise _Refused(f"{a.id!r} and {b.id!r} alone read the frozen knob(s) {frozen}")
@@ -139,18 +141,14 @@ def _expand_merge(edit: dict, state: dict) -> list[dict]:
         # wrote: the prompts it keeps, for what a proposal may take out of them.
         spec["_kept_parts"] = [_text_of(n, state) for n in (a, b) if n.kind == "agent"]
     node_id = spec.get("id") or _fresh(graph, f"{a.id}_{b.id}")
-    mg_anchor_node = a if a.kind == "agent" else (b if b.kind == "agent" else None)
-    mg_anchor = (mg_anchor_node if mg_anchor_node is not None
-                 and edit.get("context") is not False else None)
     nodes = _step_nodes(graph, state, spec, node_id,
                         _seen(graph, state, there, view, spec.get("sees")),
                         # With tools it writes what later steps read of the first step's
                         # files too (`_first_files`): each a declared write, so held to.
                         writes=[*b.writes, *(_first_files(graph, state, a, b)[0] if tools else ())],
                         produces=list(b.produces),
-                        settings_from=a if a.kind == "agent" else (b if b.kind == "agent" else None),
-                        knobs=_shared_knobs(a, b),
-                        anchor=mg_anchor)
+                        made_from=[a, b],
+                        knobs=_shared_knobs(a, b))
     if "exit" in _data_ends(graph, b.id):
         build.add(_add_chain(nodes, {"after": b.id}))
         build.add([{"op": "add_edge", "source": e.source, "target": nodes[0]["id"],

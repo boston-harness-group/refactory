@@ -737,7 +737,8 @@ def _fitting_ids(name: str, ids: Mapping[str, str], node_states: Sequence[dict[s
             continue
         if _precheck(example, state) is None \
                 and _completed(state, [example]) == [example] \
-                and not _new_input_issues(state, [example]):
+                and not _new_input_issues(state, [example]) \
+                and _taken_as_a_proposal(example, state):
             return option
     return placeholders
 
@@ -776,6 +777,27 @@ def _precheck(edit: dict[str, Any], state: Mapping[str, Any] | None) -> str | No
     return _nn_edits.precheck(edit, state or {})
 
 
+def _taken_as_a_proposal(edit: dict[str, Any], state: Mapping[str, Any]) -> bool:
+    """Whether the operator takes ``edit`` on ``state`` as a proposal's edit: an attempt
+    of it (`Optimizer.attempt`, where a proposal's edits are applied) is not refused by
+    the operator's own precondition, which holds a proposal to more than a build (a
+    prompt it would leave with a slot unfilled). Any other refusal is the run's to say."""
+    from refactory_dsh.optim.base import Candidate, Optimizer, Proposal
+
+    try:
+        out = Optimizer().attempt(Proposal(edit=edit), Candidate.from_state(dict(state)),
+                                  (), False, (), record=False, check_hints=False,
+                                  dry_run_code=False)
+    except Exception:  # noqa: BLE001 - an example that cannot be tried is not shown
+        return False
+    return not (isinstance(out, list)
+                and any(str(reason).startswith("E-precondition") for reason in out))
+
+
+#: What a kept hint whose new code was not run on recorded inputs says after its edit.
+HINT_NOT_RUN = " (not dry-run)"
+
+
 def checked_hint(reason: str, check: Callable[[dict[str, Any]], Any]) -> str:
     """``reason`` with the replacing edit it names checked by ``check`` (an attempt's
     verdict: a candidate, or its refusals): kept when it would be accepted, otherwise
@@ -800,7 +822,7 @@ def checked_hint(reason: str, check: Callable[[dict[str, Any]], Any]) -> str:
                    for step in edit.get("into") or ())
         # Accepted without running the new code on recorded inputs (`attempt` skips that
         # for a hint: a process per request), which an attempt of the edit itself does.
-        return (f"{reason[:end]} (not dry-run){reason[end:]}" if code else reason)
+        return (f"{reason[:end]}{HINT_NOT_RUN}{reason[end:]}" if code else reason)
     why = "; ".join(str(r).removeprefix("E-precondition: ") for r in verdict)
     rest = reason[end:].removeprefix(CODE_HINT_NOTE)
     refused = ("giving it its own text is refused too" if phrase == OWN_TEXT_HINT

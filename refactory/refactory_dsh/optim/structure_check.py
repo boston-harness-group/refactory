@@ -348,6 +348,48 @@ def _unmade(parent_state: Mapping[str, Any], applied_state: Mapping[str, Any]) -
             and not (kind == "file" and is_session_log(name))]
 
 
+def _given(state: Mapping[str, Any], step: str) -> set[tuple[str, str]]:
+    """What ``step`` is given in ``state``: the files and facts it reads, with those the
+    platform's own step beside it hands it (`platform_step`) in place of that step's
+    fact. Its prompt, tools and settings are no part of it."""
+    from refactory_dsh.nn import edits as nn_edits
+    from refactory_dsh.nn.core_ops.state import _consumed, _outputs
+
+    graph = nn_edits._graph(dict(state))
+    given = set(_consumed(graph.nodes[step], state))
+    for edge in graph.in_edges(step):
+        helper = graph.nodes[edge.source]
+        if platform_step(helper.to_state()) and _outputs(helper) & given:
+            given = (given - _outputs(helper)) | set(_consumed(helper, state))
+    return given
+
+
+def _without_wiring(edits: Sequence[Mapping[str, Any]], parent_state: Mapping[str, Any],
+                    applied_state: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    """``edits`` without each ``rewire`` that only connects the steps the proposal adds:
+    one with no 'text', of a step of the parent, after which that step is given all it
+    was and besides only what the added steps make. It goes with the addition, as an
+    edge to a new step does (`edit_count`), so the two are one change -- the form a
+    request's own examples and the operators' hints write an addition in."""
+    edits = list(edits)
+    before, after = _nodes(parent_state), _nodes(applied_state)
+    made = {str(name) for node_id, node in after.items()
+            if node_id not in before and isinstance(node, Mapping)
+            for key in ("writes", "produces") for name in node.get(key) or ()}
+    if not made:
+        return edits
+    kept = []
+    for edit in edits:
+        step = str(edit.get("step"))
+        if edit.get("op") == "rewire" and edit.get("text") is None \
+                and step in before and step in after:
+            was, now = _given(parent_state, step), _given(applied_state, step)
+            if was < now and {name for _kind, name in now - was} <= made:
+                continue
+        kept.append(edit)
+    return kept
+
+
 def _check_reshape(anchor: str, edits_list: Sequence[Mapping[str, Any]],
                    parent_state: Mapping[str, Any], applied_state: Mapping[str, Any],
                    protected: Sequence[str]) -> list[str]:
@@ -356,7 +398,8 @@ def _check_reshape(anchor: str, edits_list: Sequence[Mapping[str, Any]],
     replaces steps of the parent with at least one step it makes, each of which has a
     text knob of its own that is not frozen; a ``rewire`` makes and replaces no step,
     and the step it rewires has a text knob that is not frozen (so the change it makes
-    can be tuned)."""
+    can be tuned), and is given other inputs than before (new text alone is a knob's
+    tuning)."""
     from refactory_dsh.optim.feedback import PLUMBING_KINDS, _node_kind
 
     before, after = _nodes(parent_state), _nodes(applied_state)
@@ -380,6 +423,10 @@ def _check_reshape(anchor: str, edits_list: Sequence[Mapping[str, Any]],
         groups = tally.get("groups") or []
         index = groups[0][0] if groups and groups[0] else 0
         step = str(edits_list[index].get("step"))
+        if step in before and _given(parent_state, step) == _given(applied_state, step):
+            return [f"E-structure: this rewire gives {step} the inputs it already has, so it "
+                    "changes only its text: that is a knob's tuning, not a structural change "
+                    f"(anchor: {anchor})"]
         if not _unfrozen_text_knobs(applied_state, {step}):
             return [f"E-structure: the rewired step {step} has no unfrozen text knob to "
                     f"tune (anchor: {anchor})"]
@@ -418,6 +465,7 @@ def check_structure(
     by one `RESHAPE_OPS` operator is checked by `_check_reshape` in place of the
     addition's rules, and held to the same rule about the places kept.
     """
+    edits_list = _without_wiring(edits_list, parent_state, applied_state)
     tally = edit_count(list(edits_list), parent_state)
 
     # 1. logical == 1

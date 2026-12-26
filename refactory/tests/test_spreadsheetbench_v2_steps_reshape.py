@@ -19,35 +19,114 @@ from refactory_dsh.nn import edits as nn_edits
 from refactory_dsh.optim import Candidate
 from refactory_dsh.optim.structure_check import check_structure
 from refactory_dsh.workspace import SEALED_SESSION
-from refactory_packages.spreadsheetbench_v2 import steps_mode, steps_port
+from refactory_packages.spreadsheetbench_v2 import steps_mode, steps_port, swe_port
 from test_judge_tools import _attempt
 from test_spreadsheetbench_v2_steps import (  # noqa: F401 - fixtures
     AGENT_ROUTE, STEPS, VAL, fake_lo, needs_linux, needs_spine, office, sb2_data, sb2_env,
     sb_python)
+from test_spreadsheetbench_v2_swe import ROUTE
+
+#: What each replaced step is made into.
+MADE = {"split": {"plan": ["plan_a", "plan_b"]}, "merge": {"inspect": ["both"], "plan": ["both"]}}
+#: A step's own text: the one thing a step made from it does not share with it.
+TEXT = ("prompt_template", "system_prompt_template")
+
+
+def _runs_with(node: dict[str, Any]) -> dict[str, Any]:
+    """Every binding and setting ``node`` runs with, its own text aside."""
+    bound = {field: knob for field, knob in node.get("field_bindings") or () if field not in TEXT}
+    own = {knob for field, knob in node.get("field_bindings") or () if field in TEXT}
+    return {"bindings": bound, "knobs": sorted(set(node.get("knobs") or ()) - own),
+            **{key: node.get(key) for key in (
+                "role", "route", "retry", "timeout_s", "tools", "tool_policy", "workspace",
+                "keeps_tool_markup", "resource_role")}}
+
+
+@pytest.mark.parametrize("shape", sorted(MADE))
+def test_a_made_step_runs_with_every_binding_of_the_step_it_replaces(shape):
+    """Side by side on the real graph: each replaced step's bindings and settings, and
+    those of each step made from it. The edit names none of them."""
+    seed = steps_mode.Steps()
+    before = seed.state_dict()
+    out = _attempt([EDITS[shape]], mode=seed)
+    assert isinstance(out, Candidate), out
+    after = out.state["graph"]["nodes"]
+    rows = [(old, new, _runs_with(before["graph"]["nodes"][old]), _runs_with(after[new]))
+            for old, made in MADE[shape].items() for new in made]
+    assert rows and all(old not in after for old, *_ in rows)
+    for old, new, had, has in rows:
+        assert has == had, (old, new)
+        assert had["bindings"] == {"route.max_turns": "max_turns",
+                                   "route.bash_timeout_ms": "bash_timeout_ms",
+                                   "route.bash_output_chars": "bash_output_chars"}
+        assert (had["retry"], had["timeout_s"], had["tools"], had["role"]) == (
+            {"on": ["crash"], "times": 1, "timeout_factor": 2}, 900, ["Bash"], "solver")
+        # Its text is its own: a task and a system prompt knob named after it, the
+        # system prompt starting as the replaced step's; no knob of that step is left.
+        own = dict(after[new]["field_bindings"])
+        assert (own["prompt_template"], own["system_prompt_template"]) == (
+            f"{new}__task", f"{new}__system_prompt")
+        knobs = out.state["knobs"]
+        assert knobs[f"{new}__system_prompt"]["value"] == swe_port.SYSTEM_TEMPLATE
+        assert not knobs[f"{new}__task"]["spec"].get("frozen")
+        assert not [name for name in knobs if name.startswith(f"{old}__")]
+    # The frozen limits are the ones the seed froze, at their values.
+    for name in ("max_turns", "bash_timeout_ms", "bash_output_chars"):
+        assert out.state["knobs"][name] == before["knobs"][name]
+
+
+def test_two_steps_that_ran_differently_merge_to_the_looser_limit_or_are_refused():
+    """The merged step keeps the longer timeout, the retry with more tries and the
+    larger of two bound limits; steps on different backends are not merged."""
+    seed = steps_mode.Steps().state_dict()
+
+    def merged(**changes: Any) -> Any:
+        state = json.loads(json.dumps(seed))
+        state["graph"]["nodes"]["plan"].update(changes)
+        return state
+
+    state = merged(timeout_s=1200, retry={"on": ["crash"], "times": 3})
+    state = nn_edits.apply({"op": "add_knob", "name": "plan_turns",
+                            "spec": {"kind": "int", "default": 80, "frozen": True}}, state)
+    plan = state["graph"]["nodes"]["plan"]
+    plan["field_bindings"] = [[f, "plan_turns" if f == "route.max_turns" else k]
+                              for f, k in plan["field_bindings"]]
+    plan["knobs"] = [*plan["knobs"], "plan_turns"]
+    node = nn_edits.apply(EDITS["merge"], state)["graph"]["nodes"]["both"]
+    assert (node["timeout_s"], node["retry"]) == (
+        1200, {"on": ["crash"], "times": 3, "timeout_factor": 2})
+    assert dict(node["field_bindings"])["route.max_turns"] == "plan_turns"
+    assert dict(node["field_bindings"])["route.bash_timeout_ms"] == "bash_timeout_ms"
+    for changes, what in (({"role": "ceo"}, "role"), ({"route": {"model": "other"}}, "route")):
+        with pytest.raises(nn_edits.EditError) as refused:
+            nn_edits.apply(EDITS["merge"], merged(**changes))
+        assert str(refused.value) == (
+            f"'inspect' and 'plan' run on different backends ({what}), and one step runs "
+            "on one; merge steps that run alike")
 
 A, B, M, R = "PLAN-PART-A", "PLAN-PART-B", "BOTH-STEPS", "PLAN-AGAIN"
 MARKS = [A, B, M, R]
 EDITS = {
-    "split": {"op": "split", "step": "plan", "context": False, "into": [
-        {"kind": "agent", "id": "plan_a", "tools": ["Bash"], "text": f"{A}: read the notes."},
-        {"kind": "agent", "id": "plan_b", "tools": ["Bash"], "text": f"{B}: write plan.md."}]},
-    "merge": {"op": "merge", "steps": ["inspect", "plan"], "id": "both", "tools": ["Bash"],
-              "context": False, "text": f"{M}: note the sheets, then write plan.md."},
-    "rewire": {"op": "rewire", "step": "plan", "text": f"{R}: plan from the notes."},
+    # Neither names tools, a route or a limit: a step made from another runs as it did.
+    "split": {"op": "split", "step": "plan", "into": [
+        {"kind": "agent", "id": "plan_a", "text": f"{A}: read the notes."},
+        {"kind": "agent", "id": "plan_b", "text": f"{B}: write plan.md."}]},
+    "merge": {"op": "merge", "steps": ["inspect", "plan"], "id": "both",
+              "text": f"{M}: note the sheets, then write plan.md."},
+    "rewire": {"op": "rewire", "step": "plan", "sees": ["task", "prepare", "inspect"],
+               "text": f"{R}: plan from the notes."},
 }
 _BASE = sb._commands(implement=8, verify=7)  # noqa: SLF001
 COMMANDS = {**_BASE,
             A: ["cat inspect_notes.md"], B: ["echo 'set B1' > plan.md && echo PLANNED"],
-            # The merged step writes both steps' files: the first's reply file among them.
-            M: [*_BASE["inspect"], *_BASE["plan"], "echo 'noted' > inspect_reply.txt"],
+            M: [*_BASE["inspect"], *_BASE["plan"]],
             R: _BASE["plan"]}
 ORDER = {"split": ["inspect", A, B, "implement", "verify"],
          "merge": [M, "implement", "verify"],
          "rewire": ["inspect", R, "implement", "verify"]}
 #: The files of the pass each new or rewired step wrote, with what the test's commands put there.
 WROTE = {"split": {"plan.md": "set B1\n", "plan_reply.txt": f"{B} done."},
-         "merge": {"plan.md": "set B1\n", "plan_reply.txt": f"{M} done.",
-                   "inspect_reply.txt": "noted\n"},
+         "merge": {"plan.md": "set B1\n", "plan_reply.txt": f"{M} done."},
          "rewire": {"plan.md": "set B1\n", "plan_reply.txt": f"{R} done."}}
 
 
@@ -78,9 +157,13 @@ def reshaped(request, monkeypatch):
     return request.param
 
 
-def _checked(shape: str, calls: list[dict[str, Any]], record: dict[str, Any], work: Path) -> None:
+def _checked(shape: str, calls: list[dict[str, Any]], record: dict[str, Any], work: Path,
+             limits: list[Any]) -> None:
     assert (record["id"], record["passed"]) == (VAL, True), record
     assert [c["step"] for c in calls] == ORDER[shape]
+    # Every call, of a made step as of a kept one, runs under the frozen turn cap and
+    # bash limits, with Bash and the system prompt the steps had.
+    assert limits == [(ROUTE, ["Bash"], swe_port.SYSTEM_TEMPLATE)] * len(calls)
     by = {c["step"]: c for c in calls}
     for step in ("implement", "verify"):
         assert by[step]["prompt"].strip() == steps_port.render(step, "Put 7 in B1.").strip()
@@ -94,10 +177,18 @@ def _checked(shape: str, calls: list[dict[str, Any]], record: dict[str, Any], wo
         assert (pass_dir / name).read_text().strip() == text.strip(), name
     assert "Sheet1" in (pass_dir / "inspect_notes.md").read_text()
     # Graded as before; a replaced step ran no session, so its turns are unknown.
-    assert final["fail_reason"] == "" and "steps_without_reply" not in final
+    assert final["fail_reason"] == ""
+    assert final.get("steps_without_reply") == (["inspect"] if shape == "merge" else None)
     replaced = {"split": ["plan"], "merge": ["inspect", "plan"], "rewire": []}[shape]
     assert all(final["step_turns"][step] is None for step in replaced)
     assert record["prediction"].startswith("## Eval Result: PASS")
+    # Known limit: the merged step answers once, saved as the second step's reply file,
+    # so the mode's own count names the first step as silent. It changes neither the
+    # item's pass nor its score, and no field of the record a proposer is shown says it.
+    assert (record["passed"], record["score"], record["error_text"], record["error_kind"]) == (
+        True, 1.0, None, None)
+    said = " ".join(str(record.get(key) or "") for key in ("prediction", "details"))
+    assert "reply" not in said and "steps_without_reply" not in said
 
 
 @needs_linux
@@ -106,7 +197,9 @@ def test_a_reshaped_pipeline_runs_and_scores_on_the_walker(tmp_path, sb2_env, of
     model = sb.StepsStub(COMMANDS)
     (record,) = sb._walk(tmp_path, model).item_records  # noqa: SLF001
     calls = [{**c, "files": sorted(c["files"])} for c in model.calls]
-    _checked(reshaped, calls, record, tmp_path / "walk")
+    assert len(model.routes) == len(calls)
+    limits = [(route, list(c["tools"]), c["system"]) for route, c in zip(model.routes, calls)]
+    _checked(reshaped, calls, record, tmp_path / "walk", limits)
 
 
 @needs_linux
@@ -131,4 +224,10 @@ def test_a_reshaped_pipeline_runs_and_scores_on_the_spine(tmp_path, sb2_env, off
     client = DshModelClient(**AGENT_ROUTE, dsh_cli=str(cli), attempts=1, timeout_s=120)
     record = sb._drain(tmp_path, client)  # noqa: SLF001
     calls = [json.loads(line) for line in log.read_text().splitlines()]
-    _checked(reshaped, calls, record, tmp_path / "spine")
+    envs = [c["config"]["env"] for c in calls]
+    limits = [({"max_turns": env["REFACTORY_MAX_TURNS"],
+                "bash_timeout_ms": env["REFACTORY_BASH_TIMEOUT_MS"],
+                "bash_output_chars": env["REFACTORY_BASH_OUTPUT_CHARS"]},
+               env["REFACTORY_SEALED_TOOLS"].split(","), env["REFACTORY_SYSTEM_PROMPT"])
+              for env in envs]
+    _checked(reshaped, calls, record, tmp_path / "spine", limits)

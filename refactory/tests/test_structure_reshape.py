@@ -32,7 +32,8 @@ SPLIT_AGENTS = {"op": "split", "step": "plan", "into": [
     {"kind": "agent", "tools": ["Bash"], "text": "Read the notes."},
     {"kind": "agent", "tools": ["Bash"], "text": "Write plan.md."}]}
 MERGE = {"op": "merge", "steps": ["inspect", "plan"]}
-REWIRE = {"op": "rewire", "step": "plan", "text": "Plan the change."}
+REWIRE = {"op": "rewire", "step": "plan", "sees": ["task", "prepare", "inspect"],
+          "text": "Plan the change."}
 V2 = {"split": SPLIT_CODE, "merge": MERGE, "rewire": REWIRE}
 
 
@@ -44,6 +45,12 @@ def _steps():
 
 def _made(edit: dict[str, Any], mode: Any = None) -> Candidate:
     out = _attempt([edit], mode=mode or _steps())
+    assert isinstance(out, Candidate), out
+    return out
+
+
+def _made_all(edits: list[dict[str, Any]]) -> Candidate:
+    out = _attempt(edits, mode=_steps())
     assert isinstance(out, Candidate), out
     return out
 
@@ -139,6 +146,7 @@ def test_a_reshape_s_place_is_the_steps_it_works_on():
     assert not refused({"op": "merge", "steps": ["implement", "verify"]}, MERGE)
     assert refused({"op": "rewire", "step": "plan", "sees": ["task", "prepare"],
                     "text": "Plan from the task alone."}, REWIRE)
+    assert place({**REWIRE, "sees": ["task", "prepare"]})["at"] == [["plan"]]
     assert not refused({**REWIRE, "step": "verify"}, REWIRE)
     assert not refused(REWIRE, SPLIT_CODE) and not refused(SPLIT_CODE, REWIRE)
     insert = {"op": "insert", "after": "inspect", "kind": "agent", "text": "Check the notes."}
@@ -197,13 +205,32 @@ def test_a_merge_without_tools_stays_refused_and_says_what_to_do():
                        "step would no longer make"], out
 
 
-def test_a_split_ending_in_an_agent_without_tools_says_tools_would_do():
-    out = _attempt([{"op": "split", "step": "plan", "into": [
-        {"kind": "agent", "text": "First."}, {"kind": "agent", "text": "Then."}]}], mode=_steps())
-    assert out == ["E-precondition: 'plan' writes ['plan_reply.txt', 'plan.md']; a new agent "
-                   "writes one file (its reply), so the step taking its place should be code, "
-                   "or an agent with 'tools', which writes each of them"]
+def test_a_split_that_names_no_tools_keeps_the_sealed_step_s_own():
+    """The halves of a sealed step are sealed as it was, so the last writes each of its
+    files: no 'tools' needs naming."""
+    out = _made({"op": "split", "step": "plan", "into": [
+        {"kind": "agent", "text": "First."}, {"kind": "agent", "text": "Then."}]})
+    nodes = out.state["graph"]["nodes"]
+    assert [nodes[n]["tools"] for n in ("plan_a", "plan_b")] == [["Bash"], ["Bash"]]
+    assert nodes["plan_b"]["writes"] == ["plan_reply.txt", "plan.md"]
     assert isinstance(_attempt([SPLIT_AGENTS], mode=_steps()), Candidate)
+
+
+def test_a_rewire_that_names_nothing_keeps_the_facts_its_prompt_is_written_around():
+    """The step's prompt names facts inside its sentences. A rewire with neither 'sees'
+    nor 'text' gives it the task's inputs and keeps those facts, so it applies; one
+    that names 'sees' is held to what it names, as before."""
+    seed = _steps().state_dict()
+    edit = {"op": "rewire", "step": "plan"}
+    out = _made(edit)
+    node = out.state["graph"]["nodes"]["plan"]
+    assert node["reads"] == ["input.xlsx"] != seed["graph"]["nodes"]["plan"]["reads"]
+    assert out.state["knobs"]["plan__task"] == seed["knobs"]["plan__task"]
+    assert _check(edit, reshape=True) == []
+    (refused,) = _attempt([{**edit, "sees": ["inspect"]}], mode=_steps())
+    assert refused.startswith(
+        "E-precondition: the prompt of step 'plan' names {{instruction}}, {{output_path}}, "
+        "{{skill_section}}, {{spreadsheet_path}}, which the step will not receive")
 
 
 # ── what a proposer is shown ───────────────────────────────────────────────────
@@ -646,3 +673,181 @@ def test_sees_naming_a_session_log_is_refused():
     assert out == ["E-precondition: 'sees' names 'implement/.refactory-session.json', the "
                    "platform's record of one step's own session, which is handed to no other "
                    "step; name the step, or a file or fact it makes"]
+
+
+# ── what a reshape must be ────────────────────────────────────────────────
+
+def test_a_rewire_that_changes_no_input_is_knob_tuning_not_a_structural_change():
+    """New text alone, or `sees` naming what the step already has, changes nothing a
+    knob could not: refused. One input more or fewer is a change."""
+    for edit in ({"op": "rewire", "step": "plan", "text": "Plan the change."},
+                 {"op": "rewire", "step": "plan", "text": "Plan the change.",
+                  "sees": ["instruction", "output_path", "skill_section", "spreadsheet_path",
+                           "SKILL.md", "input.xlsx", "inspect_notes.md"]}):
+        (reason,) = _check(edit, reshape=True)
+        assert reason == (
+            "E-structure: this rewire gives plan the inputs it already has, so it changes "
+            "only its text: that is a knob's tuning, not a structural change (anchor: rewire)")
+    assert _check(REWIRE, reshape=True) == []
+    assert _check({"op": "rewire", "step": "plan"}, reshape=True) == []
+    assert _check({"op": "rewire", "step": "verify", "sees": ["task", "prepare", "implement"]},
+                  reshape=True) == []
+
+
+def test_a_rewire_makes_no_step_and_a_split_replaces_and_makes_one():
+    """The graph the change made is what is judged, whatever its operator is called."""
+    seed = _steps().state_dict()
+    extra = {"id": "extra", "kind": "agent", "prompt_template": "More.", "tool_policy": "none",
+             "writes": ["extra.txt"]}
+    rewired = nn_edits.apply({"op": "add_node", "node": extra, "position": {"after": "verify"}},
+                             _made(REWIRE).state)
+    (reason,) = check_structure([REWIRE], seed, rewired, reshape=True)
+    assert reason == ("E-structure: a rewire makes and replaces no step, but this one made "
+                      "extra and replaced none")
+    added = nn_edits.apply({"op": "add_node", "node": extra, "position": {"after": "verify"}},
+                           seed)
+    (reason,) = check_structure([SPLIT_CODE], seed, added, reshape=True)
+    assert reason == ("E-structure: a split replaces steps of the parent with steps it makes, "
+                      "but this one made extra and replaced none")
+    # A step taken out with nothing in its place, and no reader left of what it made.
+    gone = copy.deepcopy(seed)
+    graph = gone["graph"]
+    del graph["nodes"]["plan"]
+    graph["edges"] = [e for e in graph["edges"] if "plan" not in (e["source"], e["target"])]
+    graph["edges"].append({"source": "inspect", "target": "implement", "condition": None})
+    for node in graph["nodes"].values():
+        node["reads"] = [name for name in node.get("reads") or ()
+                         if name not in ("plan.md", "plan_reply.txt")]
+    (reason,) = check_structure([SPLIT_CODE], seed, gone, reshape=True)
+    assert reason == ("E-structure: a split replaces steps of the parent with steps it makes, "
+                      "but this one made none and replaced plan")
+
+
+def test_the_trial_item_is_one_a_try_ran_the_rewired_step_on(tmp_path):
+    """A rewire adds no step: the item the trial adds is one on which a try of the
+    session ran the step it rewired, not "added steps not reached"."""
+    from types import SimpleNamespace
+
+    from refactory_dsh.items import PASS_MARKER, STEP_SNAPSHOTS
+
+    seed = _steps().state_dict()
+    out = _made(REWIRE)
+    parent = SimpleNamespace(id="p", state=seed)
+    folder = tmp_path / "runs" / out.id / "occasions" / "try_1" / "passes" / "data" / "0"
+    (folder / STEP_SNAPSHOTS / "plan").mkdir(parents=True)
+    (folder / PASS_MARKER).parent.mkdir(parents=True, exist_ok=True)
+    (folder / PASS_MARKER).write_text(json.dumps({"item": "t7"}))
+    loop = SimpleNamespace(structure_step="addition", neutral_rules=True, root=tmp_path,
+                           optimizer=SimpleNamespace(uses_tools=True),
+                           _train_item_records={}, NOT_REACHED=Loop.NOT_REACHED)
+    assert Loop._reach_item(loop, parent, out) == {"item": "t7", "steps": 1, "of": 1}
+
+
+# ── every edit a request writes out is one the step takes ────────────────────────
+
+class _Answering(StructureModel):
+    """Answers each request of the phase ``when`` names with ``proposals``, any other
+    with none."""
+
+    def __init__(self, when: str = "", proposals: list[dict[str, Any]] | None = None) -> None:
+        super().__init__()
+        self.when, self.proposals = when, proposals or []
+
+    def for_node(self, node_id, role=None):
+        view = super().for_node(node_id, role)
+        view.__class__ = _Answering
+        return view
+
+    def complete(self, prompt, *, system="", **rest):
+        root = getattr(self, "_root", self)
+        if prompt.startswith("# Update request"):
+            root.requests.append(prompt)
+            answer = root.proposals if root.when and root.when in prompt else []
+            return json.dumps({"diagnosis": "scripted", "proposals": answer})
+        return super().complete(prompt, system=system, **rest)
+
+
+ADDS, REMOVES = "- purpose: Propose exactly one structural change", "- purpose: Propose exactly one removal"
+
+
+def _shown(request: str, steps: set[str]) -> list[list[dict[str, Any]]]:
+    """Every edit ``request`` writes out whole on this graph: each JSON object in it
+    with an ``op`` or ``edits``, whose every step named is one of ``steps`` (a form with
+    a ``<step>`` to fill in is no edit yet)."""
+    found, decoder, at = [], json.JSONDecoder(), 0
+    while (at := request.find('{"', at)) >= 0:
+        try:
+            value, end = decoder.raw_decode(request, at)
+        except ValueError:
+            at += 1
+            continue
+        at = end
+        edits = value.get("edits") if isinstance(value.get("edits"), list) else (
+            [value] if "op" in value else [])
+        named = [name for edit in edits for key in ("step", "after", "before", "fork")
+                 if isinstance(name := edit.get(key), str)]
+        named += [name for edit in edits for name in edit.get("steps") or ()]
+        if edits and named and set(named) <= steps | {e.get("id") for e in edits}:
+            found.append(edits)
+    return found
+
+
+@pytest.mark.parametrize("reshape", [True, False])
+def test_every_edit_a_request_writes_out_is_taken_by_the_step(tmp_path, reshape):
+    """Each worked example and each edit a refusal names, in the request of an addition
+    and of a removal, submitted as it stands: none is refused, with the option or
+    without."""
+    from reshape_mode import Chain
+
+    options = {"reshape": True} if reshape else {}
+    seen = _Answering()
+    _chain_loop(tmp_path / "seen", seen, variants=2, removals=1, **options)
+    steps = set(Chain().state_dict()["graph"]["nodes"])
+    by_phase = {phase: [r for r in seen.requests if phase in r][0] for phase in (ADDS, REMOVES)}
+    shown = {phase: _shown(request, steps) for phase, request in by_phase.items()}
+    # The worked examples: an agent step, a fork, a loop, a route, a code op, a tool step.
+    assert len(shown[ADDS]) >= 6 and any(len(edits) == 2 for edits in shown[ADDS])
+    assert [e["op"] for edits in shown[ADDS] for e in edits if e["op"] == "rewire"]
+    for phase, examples in shown.items():
+        for index, edits in enumerate(examples):
+            model = _Answering(phase, [{"edits": edits, "rationale": "as the request shows"}])
+            loop = _chain_loop(tmp_path / f"{'ar'[phase == REMOVES]}{index}", model,
+                               variants=2, removals=1, **options)
+            # Taken: it went on to its trial run. Whether a scripted model's answers pass
+            # that run (a judge's verdict) is not the step's check of the edit.
+            refused = [(r.edit, r.reasons) for r in loop.rejections
+                       if not all(reason.startswith("E-smoke") for reason in r.reasons)]
+            assert not refused, (phase, edits, refused)
+            assert _events(loop, "smoke"), (phase, edits)
+
+
+@pytest.mark.parametrize("reshape", [True, False])
+def test_a_rewire_that_only_hands_on_what_the_addition_makes_is_part_of_it(reshape):
+    """An insert and the rewire giving the step after it the new step's output are one
+    change, as a request's example writes it. A rewire that also takes an input away,
+    or adds one the proposal did not make, is a change of its own."""
+    from reshape_mode import Chain
+
+    seed = Chain().state_dict()
+    insert = {"op": "insert", "before": "draft", "kind": "agent", "text": "Look first.",
+              "id": "look"}
+
+    def reasons(rewire: dict[str, Any]) -> list[str]:
+        out = _attempt([insert, rewire], mode=Chain())
+        assert isinstance(out, Candidate), out
+        return check_structure(out.own_edits(), seed, out.state, reshape=reshape)
+
+    two = ["E-structure: a structure step allows exactly one logical change, got 2"]
+    assert reasons({"op": "rewire", "step": "draft", "sees": ["note", "question", "look"]}) == []
+    assert reasons({"op": "rewire", "step": "draft", "sees": ["question", "look"],
+                    "text": "Draft from {{question}} and {{look}}."}) == two
+    # On the steps pipeline, where a step reads files a rewire can take away.
+    look = {"op": "insert", "after": "inspect", "kind": "agent", "text": "Look.", "id": "look"}
+    facts = ["instruction", "output_path", "skill_section", "spreadsheet_path"]
+    for sees, expected in ((["SKILL.md", "input.xlsx", "inspect_notes.md", "look"], []),
+                           (["inspect_notes.md", "look"], two)):
+        out = _made_all([look, {"op": "rewire", "step": "plan", "sees": [*facts, *sees]}])
+        assert check_structure(out.own_edits(), _steps().state_dict(), out.state,
+                               protected=_steps().edit_protected(), reshape=reshape) == expected
+    assert reasons({"op": "rewire", "step": "solve",
+                    "sees": ["prep", "note", "draft", "look"]}) == two
