@@ -8,7 +8,7 @@ from refactory_dsh.nn.graph import Node
 from ._common import _Refused, _edits
 from .state import _consumed, _data_ends, _outputs, _require_step
 from .build import _Steps, _drop_orphans, _frozen_settings, _renamed, _respec, _simulate
-from .checks import _losses, _owned, _strip_steps, _upstream
+from .checks import _carrier, _losses, _owned, _strip_steps, _upstream
 from .map_op import _map_removed, _pre_remove_map, _remove_map
 from .fallback import _fallback_owner, _unfallback
 from .serialize import _serialize_steps
@@ -102,7 +102,7 @@ def _pre_remove(edit: dict, state: dict) -> str | None:
             for e in graph.in_edges(node.id)):
         raise _Refused(f"a gate sends work back to {node.id!r}; remove that gate first (remove "
                        "it with 'keep')")
-    gone = {node.id, *_owned(graph, node.id, state)}
+    gone = {node.id, *_owned(graph, node.id, state), *_carrier(graph, node.id)}
     frozen = _frozen_settings(graph, state, gone)
     if frozen:
         raise _Refused(f"{node.id!r} alone reads the frozen knob(s) {frozen}, which keep their "
@@ -193,14 +193,14 @@ def _expand_remove(edit: dict, state: dict) -> list[dict]:
             for helper in [*_owned(after, judge, build.state), judge]:
                 build.add(_bypass(build.state, helper))
     else:
-        gone = {node.id, *_owned(graph, node.id, state)}
+        gone = {node.id, *_owned(graph, node.id, state), *_carrier(graph, node.id)}
         _hard, strip, drop = _losses(graph, state, gone)
         build.add(_strip_steps(state, strip))
         for reader, names in sorted(drop.items()):
             changed = build.graph.nodes[reader].to_state()
             changed["reads"] = [r for r in changed.get("reads") or () if r not in names]
             build.add(_respec(build.state, reader, changed))
-        for helper in [*_owned(graph, node.id, state), node.id]:
+        for helper in [*_owned(graph, node.id, state), *_carrier(graph, node.id), node.id]:
             build.add(_bypass(build.state, helper))
     build.add(_fold_forks(build.state))
     _drop_orphans(build)

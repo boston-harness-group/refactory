@@ -8,6 +8,7 @@ from ._common import _IN_PROPOSAL, _Refused, _edits
 from .state import _consumed, _outputs, _require_step, _system_of, _task_knob
 from .visibility import _strip_unseen
 from .build import _respec
+from refactory_dsh.nn.operators import COLLECT_CALL
 
 
 def _plain_step(graph: Graph, node_id: Any, what: str) -> Node:
@@ -123,6 +124,16 @@ def _owned(graph: Graph, step: str, state: Mapping[str, Any]) -> list[str]:
         if readers <= {step}:
             out.append(helper)
     return out
+
+
+def _carrier(graph: Graph, step: str) -> list[str]:
+    """The collect step put right after ``step`` to hand its files on as a fact
+    (`placement._wire_files`), which has nothing to hand on once the step is gone."""
+    carrier = graph.nodes.get(f"{step}_files")
+    if carrier is not None and carrier.call == COLLECT_CALL \
+            and [e.source for e in graph.in_edges(carrier.id)] == [step]:
+        return [carrier.id]
+    return []
 
 
 def _inputs_helper(graph: Graph, step: str, state: Mapping[str, Any]) -> str | None:

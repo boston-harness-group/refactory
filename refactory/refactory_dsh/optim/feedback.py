@@ -659,11 +659,31 @@ def added_steps(parent_state: Mapping[str, Any] | None,
             if node_id not in before and _node_kind(node) not in PLUMBING_KINDS]
 
 
+def _named_inputs(edits: Any) -> set[str]:
+    """The inputs a proposal's edits name themselves: every slot of a text they wrote, and
+    every entry of a 'sees' they gave."""
+    from refactory_dsh.nn.core_ops._common import _written_slots
+
+    def sees(value: Any) -> set[str]:
+        if isinstance(value, Mapping):
+            own = {str(name) for name in value.get("sees") or () if isinstance(name, str)} \
+                if isinstance(value.get("sees"), (list, tuple)) else set()
+            return own.union(*(sees(item) for item in value.values()))
+        if isinstance(value, (list, tuple)):
+            return set().union(*(sees(item) for item in value))
+        return set()
+
+    return _written_slots(list(edits or ())) | sees(list(edits or ()))
+
+
 def trial_holds(parent_state: Mapping[str, Any] | None,
-                child_state: Mapping[str, Any] | None) -> dict[str, Any]:
+                child_state: Mapping[str, Any] | None,
+                edits: Sequence[Mapping[str, Any]] = ()) -> dict[str, Any]:
     """What a structure step's trial holds its proposal to (`items.hold_trial`): only what
     the proposal introduced. ``slots``: by agent step, the slots of the prompt it sends
-    that the parent's prompt for that step had not (every slot of an added step);
+    that the parent's prompt for that step had not; of an added step, those the proposal
+    named itself (``edits``: in a text it wrote, or a 'sees') or whose fact a step it added
+    makes -- not an input the platform copied to the new step from a step of the parent;
     ``fillers``: the step that declares each fact of the child; ``code``: the code steps
     it added or changed (their declaration or their code); ``gates``: the gates it added.
     Nothing for a state whose graph does not parse."""
@@ -691,10 +711,14 @@ def trial_holds(parent_state: Mapping[str, Any] | None,
     put: dict[str, list[str]] = {}
     changed: list[str] = []
     fillers: dict[str, str] = {}
+    own = _named_inputs(edits) | {fact for node in after.nodes.values()
+                                  if node.id not in before.nodes for fact in node.produces}
     for node in after.nodes.values():
         was = before.nodes.get(node.id)
         if node.kind == "agent":
             added = slots(node, new) - (slots(was, old) if was is not None else set())
+            if was is None:
+                added &= own
             if added:
                 put[node.id] = sorted(added)
         elif node.kind == "op" and snippet.is_code_node(node) \
