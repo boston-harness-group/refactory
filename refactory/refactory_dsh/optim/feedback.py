@@ -659,15 +659,17 @@ def added_steps(parent_state: Mapping[str, Any] | None,
             if node_id not in before and _node_kind(node) not in PLUMBING_KINDS]
 
 
-def _named_inputs(edits: Any) -> set[str]:
+def _named_inputs(edits: Any, graph: Any, state: Mapping[str, Any]) -> set[str]:
     """The inputs a proposal's edits name themselves: every slot of a text they wrote, and
-    every entry of a 'sees' they gave."""
+    everything a 'sees' they gave names, in any form the edit layer takes
+    (`core_ops.visibility.sees_names`, on the graph the edits made)."""
     from refactory_dsh.nn.core_ops._common import _written_slots
+    from refactory_dsh.nn.core_ops.visibility import sees_names
 
     def sees(value: Any) -> set[str]:
         if isinstance(value, Mapping):
-            own = {str(name) for name in value.get("sees") or () if isinstance(name, str)} \
-                if isinstance(value.get("sees"), (list, tuple)) else set()
+            own = sees_names(graph, state, value["sees"]) if value.get("sees") is not None \
+                else set()
             return own.union(*(sees(item) for item in value.values()))
         if isinstance(value, (list, tuple)):
             return set().union(*(sees(item) for item in value))
@@ -685,7 +687,7 @@ def trial_holds(parent_state: Mapping[str, Any] | None,
     named itself (``edits``: in a text it wrote, or a 'sees') or whose fact a step it added
     makes -- not an input the platform copied to the new step from a step of the parent;
     ``fillers``: the step that declares each fact of the child; ``code``: the code steps
-    it added or changed (their declaration or their code); ``gates``: the gates it added.
+    it added or changed (their declaration or their code), and ``needs``: what each reads; ``gates``: the gates it added.
     Nothing for a state whose graph does not parse."""
     from refactory_dsh import snippet
     from refactory_dsh.nn.graph import Graph
@@ -711,7 +713,7 @@ def trial_holds(parent_state: Mapping[str, Any] | None,
     put: dict[str, list[str]] = {}
     changed: list[str] = []
     fillers: dict[str, str] = {}
-    own = _named_inputs(edits) | {fact for node in after.nodes.values()
+    own = _named_inputs(edits, after, child_state or {}) | {fact for node in after.nodes.values()
                                   if node.id not in before.nodes for fact in node.produces}
     for node in after.nodes.values():
         was = before.nodes.get(node.id)
@@ -726,7 +728,15 @@ def trial_holds(parent_state: Mapping[str, Any] | None,
             changed.append(node.id)
         for fact in node.produces:
             fillers.setdefault(fact, node.id)
-    return {"slots": put, "fillers": fillers, "code": sorted(changed),
+    from refactory_dsh.nn.validate import consumed
+
+    needs: dict[str, list[str]] = {}
+    for step in changed:
+        try:
+            needs[step] = sorted({name for _kind, name in consumed(after.nodes[step], new)})
+        except Exception:  # noqa: BLE001 - a node that cannot be read is the validator's to say
+            needs[step] = []
+    return {"slots": put, "fillers": fillers, "code": sorted(changed), "needs": needs,
             "gates": added_gates(parent_state, child_state)}
 
 

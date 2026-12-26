@@ -131,6 +131,36 @@ def _not_on_every_path_hint(graph: Graph, name: str,
     return "; ".join(parts)
 
 
+def _sees_list(sees: Any) -> list[str]:
+    """A 'sees' as the list it is: one name alone is a list of it. Refused for any other
+    form."""
+    if isinstance(sees, str):
+        sees = [sees]
+    if not isinstance(sees, list) or not all(isinstance(s, str) for s in sees):
+        raise _Refused("'sees' is a list of \"task\", step ids, and fact or file names "
+                       "there before the new step")
+    return sees
+
+
+def sees_names(graph: Graph, state: Mapping[str, Any], sees: Any) -> set[str]:
+    """Every fact and file name a 'sees' names, in each form `_seen` takes: "task" (the
+    task's inputs), a step id (its outputs), a fact or file name; nothing for a form it
+    refuses."""
+    try:
+        names = _sees_list(sees)
+    except _Refused:
+        return set()
+    out: set[str] = set()
+    for name in names:
+        if name == TASK:
+            out |= {key[1] for key in _task_inputs(graph, state)}
+        elif name in graph.nodes:
+            out |= {key[1] for key in _outputs(graph.nodes[name])}
+        else:
+            out.add(name)
+    return out
+
+
 def _seen(graph: Graph, state: Mapping[str, Any], there: set[tuple[str, str]],
           default: set[tuple[str, str]], sees: Any) -> list[tuple[str, str]]:
     """What a new (or rewired) step will see: ``default``, or what ``sees`` names, kept
@@ -143,11 +173,7 @@ def _seen(graph: Graph, state: Mapping[str, Any], there: set[tuple[str, str]],
         chosen = {key for key in set(default) & there
                   if not (key[0] == "file" and is_session_log(key[1]))}
     else:
-        if isinstance(sees, str):
-            sees = [sees]
-        if not isinstance(sees, list) or not all(isinstance(s, str) for s in sees):
-            raise _Refused("'sees' is a list of \"task\", step ids, and fact or file names "
-                           "there before the new step")
+        sees = _sees_list(sees)
         chosen = set()
         for name in sees:
             if name == TASK:

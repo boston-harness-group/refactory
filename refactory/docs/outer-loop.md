@@ -2642,13 +2642,14 @@ step's prompt and the run leaves unfilled fails the item at that step, naming th
 the step that declares the fact (a slot the parent's prompt already had, and any slot on
 any other run, stays a run warning; a slot inside an `{% if %}` that is not met is not
 unfilled; of an added step, only a slot the proposal named itself, in a text it wrote
-or a `sees`, or whose fact a step it added makes, is held: an input the platform copied
+or a `sees` (in any form: a name, a list, a step id, `"task"`), or whose fact a step it added makes, is held: an input the platform copied
 to the new step from the steps beside it is not); a code step the proposal added or changed that declares a fact and does not
 return it fails (`snippet.checked_result`; any other code step, and any other run, leaves
 the fact unset); and a judge whose answer names none of its gate's verdicts, also when
 asked again, fails a gate the proposal added (`items.strict_gate`; any other gate takes its
-declared way on). A held code step that fails is the trial's failure also when it is
-the fallback of a step that crashed: the item is not counted as having no answer
+declared way on). A held code step that fails while everything it reads was there is
+the trial's failure, also when it is the fallback of a step that crashed; when a crashed
+step made one of its inputs, the item has no answer, as for any step after a crashed one
 (`items.no_answer`). An item a step stopped at its own declared
 `timeout_s` is a miss, not an error: it does not refuse the candidate (its train score
 counts it). An interrupted run, a harness timeout or
@@ -2873,7 +2874,8 @@ wired the same way when that agent's prompt is a template: the platform makes th
 `<id>__task` knob, marked `platform` in its spec, its default the declared prompt and its
 value that prompt with the `## <Fact>` section. The step itself, its declared prompt
 included, stays as the mode has it. As with `to`, the knob holds the whole prompt, so a
-later round can set it. `remove` (of the step, or of a map) takes the section out, and
+later round can set it. A proposal's `to` naming such an agent makes the same marked
+knob. `remove` (of the step, or of a map) takes the section out, and
 when nothing but the declared prompt is left the knob goes too: the candidate is its
 parent again. A knob that still holds another step's section, or a text a later round
 set, stays. Only a proposal's edit does this; a mode's own build is unchanged, and

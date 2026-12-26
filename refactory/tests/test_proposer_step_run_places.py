@@ -213,9 +213,10 @@ def test_a_place_after_a_gate_the_parents_run_says_nothing_of_is_unknown(tmp_pat
     graph = Graph.from_state(state["graph"])
     body = graph.data_body("data")
     ids = set(parent["graph"]["nodes"])
-    # The new step, the step its output was handed to (its node reads one more file),
-    # and the op after it, which may open any file.
-    assert step_run.changed(parent, state, graph, body) == ({"echo", "mid", "polish"}, set())
+    # The new step, the step that hands its file on past the join, the step it was
+    # handed to, and the op after it, which may open any file.
+    assert step_run.changed(parent, state, graph, body) == (
+        {"echo", "echo_files", "mid", "polish"}, set())
     went, why = step_run.way(parent, graph, ids, body, "echo", tmp_path, {"route"})
     assert went == "unknown" and "the gate 'route' before this place is new or changed" in why
     found = step_run.inputs_at(graph, ids, body, "echo", tmp_path, bad={"route"},

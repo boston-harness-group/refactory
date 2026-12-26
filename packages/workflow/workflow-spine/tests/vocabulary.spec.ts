@@ -494,7 +494,7 @@ describe('cross-runtime parity', () => {
       FnNode: ['id', 'reads', 'writes', 'command', 'command_timeout_s', 'knob_outputs', 'knobs',
         'produces', 'falls_back', 'notes'],
       GateNode: ['id', 'reads', 'writes', 'evaluator_type', 'evaluator_command', 'gate_prompt', 'gate_ask',
-        'max_iterations', 'on_exhausted', 'command_timeout_s'],
+        'max_iterations', 'on_exhausted', 'reason_to', 'command_timeout_s'],
       ForkNode: ['id', 'targets', 'optional_targets'],
       JoinNode: ['id', 'sources'],
       DataNode: ['id', 'reads', 'writes', 'task_ref', 'source_path', 'source_format',
@@ -514,7 +514,7 @@ describe('cross-runtime parity', () => {
       'resource_role', 'max_iterations', 'missing_on_crash', 'falls_back', 'workspace',
       'route', 'tool_policy', 'dispatch_command', 'command_timeout_s', 'command',
       'knob_outputs', 'knobs', 'produces', 'notes', 'evaluator_type', 'evaluator_command',
-      'gate_prompt', 'gate_ask', 'on_exhausted', 'targets', 'optional_targets', 'sources', 'task_ref',
+      'gate_prompt', 'gate_ask', 'on_exhausted', 'reason_to', 'targets', 'optional_targets', 'sources', 'task_ref',
       'source_path', 'source_format', 'inline_items', 'subgraph_entry', 'subgraph_exit',
       'limit', 'parallelism',
     ])

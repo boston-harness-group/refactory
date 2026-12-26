@@ -185,8 +185,9 @@ def _place(state: Mapping[str, Any], fact: str, *, readers: Sequence[str],
                     and node.kind == "agent" and _task_knob(node) is None:
                 # An agent 'to' names whose prompt is no knob (a template a step's fact
                 # fills, say) is re-slotted in place, as `rewire` re-slots one: the same
-                # step, with a section for the fact after its prompt.
-                return _reslotted(state, node, fact, section)
+                # step, with a section for the fact after its prompt (in a proposal, in
+                # the knob the platform makes for it, which `remove` takes back).
+                return _reslotted(state, node, fact, section, platform=_IN_PROPOSAL.get())
             if to is None and _IN_PROPOSAL.get() and node is not None \
                     and node.kind == "agent" and _task_knob(node) is None:
                 # The next model step's prompt is no knob: a proposal's new output still

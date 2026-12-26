@@ -369,3 +369,35 @@ def test_a_file_every_path_makes_stays_a_read_of_the_step_after_it():
     assert not isinstance(out, list), out
     assert "echo.txt" in out.state["graph"]["nodes"]["polish"]["reads"]
     assert "echo_files" not in out.state["graph"]["nodes"]
+
+
+@pytest.mark.parametrize("mode", list(MODES))
+def test_removing_the_writer_gives_a_to_step_its_prompt_back(mode):
+    """'to' naming a step, its prompt a knob or not: `remove` of the step that wrote the
+    file gives the candidate before it back, the receiver's prompt as it was."""
+    applier = sf.Applier(sf.Seed("polished", MODES[mode]))
+    routed = applier.attempt(applier.seed_candidate(), {
+        "op": "route", "after": "solve", "judge": "code", "text": _judge("revise")}, set())
+    echoed = applier.attempt(routed, _ECHO, set())
+    assert not isinstance(echoed, list), echoed
+    back = applier.attempt(echoed, {"op": "remove", "step": "echo"}, set())
+    assert not isinstance(back, list), back
+    assert back.state == routed.state
+
+
+def test_removing_a_map_gives_a_knobless_step_its_declared_prompt_back():
+    """A map's combine is wired into the next agent's prompt by a knob the platform makes
+    (`map_op._unplaced` takes it back): removing the map is the seed again."""
+    from refactory_dsh.nn.operators import MAP_CALL
+
+    applier = sf.Applier(sf.Seed("polished", Polished))
+    mapped = applier.attempt(applier.seed_candidate(), {
+        "op": "map", "after": "solve", "over": "solve", "text": "Check this line.",
+        "combine": {"kind": "agent", "text": "Combine."}}, set())
+    assert not isinstance(mapped, list), mapped
+    assert mapped.state["knobs"]["polish__task"]["spec"]["platform"] is True
+    [op] = [name for name, node in mapped.state["graph"]["nodes"].items()
+            if node.get("call") == MAP_CALL]
+    back = applier.attempt(mapped, {"op": "remove", "step": op}, set())
+    assert not isinstance(back, list), back
+    assert back.state == _seed()
