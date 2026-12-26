@@ -96,6 +96,26 @@ def test_a_step_whose_sees_leaves_the_input_out_is_accepted_without_it():
             f"{ifo.INPUT}" in out.notes, out.notes
 
 
+def test_the_note_names_a_file_the_step_reads_that_was_made_from_the_input():
+    """[edit layer] A step that reads a file another step wrote after reading the item's
+    input is still said not to see the input file itself, which is true of its reads;
+    the note names the file it does read and the step that made it from the input."""
+    from refactory_dsh.nn.core_ops.catalog import item_input_notes
+    from refactory_dsh.nn.graph import Graph
+
+    parent = ifo.AgentPass().state_dict()
+    graph = Graph.from_state(parent["graph"])
+    graph.nodes["solve"] = graph.nodes["solve"].with_fields(reads=(ifo.INPUT,))
+    staged = {**parent, "graph": graph.to_state()}
+    out = nn_edits.apply({"op": "insert", "after": "solve", "id": "look", "kind": "agent",
+                          "text": "Look at the answer.", "tools": ["bash"],
+                          "sees": [ifo.ANSWER]}, staged)
+    notes = [note for note in item_input_notes(staged, out) if note.startswith("look ")]
+    assert notes == [f"look (tools, in the per-item part) does not see the item's input "
+                     f"file(s) {ifo.INPUT} itself; it reads {ifo.ANSWER}, which solve writes "
+                     f"after reading {ifo.INPUT}"], notes
+
+
 def _add_node(**node) -> list[dict]:
     return [
         {"op": "add_node", "position": {"before": "solve"},

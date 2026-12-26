@@ -1340,7 +1340,7 @@ answers it in its own process:
   from the step before the place, from the item's folder when no later step writes the
   file, or from the step after the place. Where the run does not say (a name another
   added step makes, a file a later step rewrites with no copy from that place, an item
-  the run did not take that far, a run on the spine, which keeps no snapshots), the item
+  the run did not take that far), the item
   is reported unknown with the reason and the step is not run on it; a later file is
   never used instead. The same holds for what the session itself changed: what a step
   makes is unknown when the session changed it (its node, a knob it reads, the steps
@@ -1355,6 +1355,16 @@ answers it in its own process:
   changed, or the run does not say, the item is unknown. In a loop the reply names
   the visit shown (the last). A step run does not start once the session's time is
   over, and stops at the wall: items left are reported as not run.
+  The parent's run keeps those records only under this optimizer on the walker. A
+  start from `--seed-results` whose cached train run kept none measures the train
+  part for real (journaled `seed_cache_miss`, one line on stderr; val and test are
+  still reused). A parent that arrives without them otherwise is not measured again:
+  a run on the spine (`evaluator: dsh`), a parent measured before a resume by a
+  version that kept none, or one whose results were carried in. For such a parent the
+  README and the instructions do not offer the command, and the command answers
+  once that the parent's run kept no step records; a parent that has them for some
+  items reports the others as "kept no record", which is not "did not get to this
+  place".
 - `refactory-reset` returns to the parent.
 - `refactory-submit` checks `submission.json` with the same checks, so a refused
   submission is fixed inside the session.

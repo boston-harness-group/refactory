@@ -1085,8 +1085,17 @@ def item_input_notes(parent: Mapping[str, Any], final: Mapping[str, Any]) -> lis
             notes.append(f"{node_id} (tools, in the per-item part) has the item's input "
                          f"file(s) {', '.join(has)} in its sealed workspace")
         if missing:
+            # The file itself is not among its reads; a file another step makes after
+            # reading it may be, and is named (whether it is a copy is that step's to say).
+            made = sorted(
+                f"{name}, which {other} writes after reading "
+                f"{', '.join(path for path in missing if path in new.nodes[other].reads)}"
+                for name in node.reads for other in sorted(new.nodes)
+                if other != node_id and name in new.nodes[other].writes
+                and set(missing) & set(new.nodes[other].reads))
             notes.append(f"{node_id} (tools, in the per-item part) does not see the item's "
-                         f"input file(s) {', '.join(missing)}")
+                         f"input file(s) {', '.join(missing)}"
+                         + (f" itself; it reads {'; '.join(made)}" if made else ""))
     return notes
 
 

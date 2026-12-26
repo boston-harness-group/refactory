@@ -1454,6 +1454,9 @@ class _TrainBench:
 def test_a_step_run_takes_at_most_eight_items_and_does_not_start_after_the_wall(tmp_path):
     session = _bare_session(tmp_path, ends_at=time.monotonic() + 60.0)
     session.bench = _TrainBench()
+    kept = tmp_path / "t1_0" / ".refactory" / "step_snapshots"
+    kept.mkdir(parents=True)
+    session.folders = {"t1": kept.parents[1]}  # the parent's run kept step records
     code, out, err = session._run_step(["check", *[f"t{n}" for n in range(1, 10)]])
     assert code == USAGE and "at most 8 items per call, got 9; nothing ran" in err
     # Eight are taken: it goes on to run (and here reaches the bench).
