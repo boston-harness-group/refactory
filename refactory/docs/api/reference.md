@@ -1441,6 +1441,7 @@ The per-item half of a data node, from the command line.
 | function | `data_node` | `(workdir: 'Path', node_id: 'str') -> 'Node'` |
 | function | `detach_read_through` | `(workdir: 'Path', name: 'str') -> 'None'` |
 | function | `error_kind` | `(error: 'BaseException') -> 'str'` |
+| function | `files_before` | `(workdir: 'Path', writes: 'Iterable[str]' = ()) -> 'dict[str, str \| None]'` |
 | function | `finished_pass_record` | `(pass_dir: 'Path') -> 'dict[str, Any] \| None'` |
 | function | `first_line` | `(text: 'Any') -> 'str'` |
 | function | `gate_visit` | `(node: 'str', verdict: 'Any') -> 'dict[str, Any]'` |
@@ -1458,7 +1459,7 @@ The per-item half of a data node, from the command line.
 | function | `merge_pass_results` | `(run_dir: 'Path', pass_dir: 'Path', produces: 'tuple[str, ...]') -> 'None'` |
 | function | `missing_steps` | `(pass_dir: 'Path') -> 'dict[str, dict[str, Any]]'` |
 | function | `no_answer` | `(pass_dir: 'Path', error_text: 'str', outputs_of: 'Callable[[str], Iterable[str]]') -> 'dict[str, dict[str, Any]]'` |
-| function | `op_visit` | `(workdir: 'Path', node: 'str', produced: 'Any', writes: 'Iterable[str]' = ()) -> 'dict[str, Any]'` |
+| function | `op_visit` | `(workdir: 'Path', node: 'str', produced: 'Any', writes: 'Iterable[str]' = (), before: 'Mapping[str, str \| None] \| None' = None) -> 'dict[str, Any]'` |
 | function | `pass_dir_of` | `(run_dir: 'Path', node_id: 'str', item_id: 'str', index: 'int') -> 'Path'` |
 | function | `pass_read_through` | `(declared: 'dict[str, tuple[tuple[str, ...] \| list[str], tuple[str, ...] \| list[str]]]', body: 'set[str] \| list[str] \| tuple[str, ...]', data_writes: 'tuple[str, ...] \| list[str]' = ()) -> 'tuple[str, ...]'` |
 | function | `prepare_pass_dir` | `(run_dir: 'Path', node_id: 'str', item_id: 'str', index: 'int', declared_reads: 'tuple[str, ...] \| list[str]' = (), *, starting: 'bool' = True, task_ref: 'str' = '') -> 'Path'` |
@@ -1492,6 +1493,7 @@ The per-item half of a data node, from the command line.
 - **`data_node`** — The data node the declarations describe, as the graph language's own node.
 - **`detach_read_through`** — Before a write to *name* in a pass directory, cut it loose from the run.
 - **`error_kind`** — A failed item's ``error_kind``: ``"harness_incident"`` for a harness fault
+- **`files_before`** — A digest of each declared file as it is now (None: not there, or no regular
 - **`finished_pass_record`** — The record a finished pass kept, or None when it is unfinished or kept none.
 - **`first_line`** — The first line of an error's text: the only one the harness writes itself. Empty
 - **`gate_visit`** — One code-gate visit of an item's pass: the verdict it answered and its reason.

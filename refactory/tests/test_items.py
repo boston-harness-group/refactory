@@ -281,7 +281,8 @@ def test_driving_the_commands_produces_the_walkers_facts(tmp_path):
         _drive(node, driven, index)
 
     assert [record.get("steps") for record in result.facts["item_scores"]] == [
-        [{"node": "work", "kind": "op", "output": ANY, "digest": ANY, "empty": False}]] * 2
+        [{"node": "work", "kind": "op", "output": ANY, "digest": ANY, "empty": False,
+          "files": {"seen.json": "new"}}]] * 2
 
     assert untimed(json.loads((driven / "facts.json").read_text())["item_scores"]) == (
         untimed(result.facts["item_scores"])

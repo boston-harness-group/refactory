@@ -514,12 +514,41 @@ def _blank(value: Any) -> bool:
     return False
 
 
-def op_visit(workdir: Path, node: str, produced: Any, writes: Iterable[str] = ()) -> dict[str, Any]:
+#: What an op visit says of each declared file (``files``), against the bytes it held
+#: before the visit: written for the first time, written with other bytes, left with
+#: the same bytes, or not there after the visit.
+FILE_STATES = ("new", "changed", "unchanged", "missing")
+
+
+def files_before(workdir: Path, writes: Iterable[str] = ()) -> dict[str, str | None]:
+    """A digest of each declared file as it is now (None: not there, or no regular
+    file), taken before an op runs so its visit can say what it changed (`op_visit`)."""
+    import hashlib
+
+    state: dict[str, str | None] = {}
+    for name in writes:
+        path = Path(workdir) / str(name)
+        try:
+            state[str(name)] = (hashlib.sha256(path.read_bytes()).hexdigest()
+                                if path.is_file() and not path.is_symlink() else None)
+        except OSError:
+            state[str(name)] = None
+    return state
+
+
+def op_visit(workdir: Path, node: str, produced: Any, writes: Iterable[str] = (),
+             before: Mapping[str, str | None] | None = None) -> dict[str, Any]:
     """One op visit of an item's pass, as its record's ``steps`` keep it: the facts it
     returned and the declared files it wrote, as a short preview, a digest of the whole
     (two visits gave the same output when their digests match) and whether all of it was
-    empty (``empty``: the op said nothing on this item)."""
+    empty (``empty``: the op said nothing on this item). With ``before`` (`files_before`,
+    taken ahead of the visit) it also says, for each declared file, whether the visit
+    left other bytes than it found (``files``, `FILE_STATES`): a file that is no text
+    shows in no preview, and a step that rewrites a file it was given may leave it as
+    it was."""
     import hashlib
+
+    writes = [str(name) for name in writes]
 
     facts = dict(produced) if isinstance(produced, dict) else {}
     files: dict[str, str] = {}
@@ -534,9 +563,16 @@ def op_visit(workdir: Path, node: str, produced: Any, writes: Iterable[str] = ()
     shown = " ".join(shown.split())
     if len(shown) > STEP_PREVIEW_CHARS:
         shown = shown[:STEP_PREVIEW_CHARS] + f"… [cut: {len(shown) - STEP_PREVIEW_CHARS} chars]"
-    return {"node": node, "kind": "op", "output": shown,
-            "digest": hashlib.sha256(whole.encode()).hexdigest()[:16],
-            "empty": _blank(facts) and _blank(files)}
+    visit = {"node": node, "kind": "op", "output": shown,
+             "digest": hashlib.sha256(whole.encode()).hexdigest()[:16],
+             "empty": _blank(facts) and _blank(files)}
+    if before is not None and writes:
+        after = files_before(workdir, writes)
+        visit["files"] = {
+            name: ("missing" if after[name] is None else "new" if before.get(name) is None
+                   else "unchanged" if after[name] == before[name] else "changed")
+            for name in writes}
+    return visit
 
 
 def gate_visit(node: str, verdict: Any) -> dict[str, Any]:

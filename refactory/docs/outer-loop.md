@@ -2581,6 +2581,10 @@ the reply of a visit a later one replaced is kept in `<step>/visit-<n>/`
 that declares no session log (one the search added) still leaves its tool calls in
 `<step>/.refactory-session.json`, where a mode's own steps declare theirs
 (`workspace.own_session_log`); a step on another backend has no such log.
+A code step's visit says, for each file it declares, whether the visit left other bytes
+than it found (`files`: `new`, `changed`, `unchanged` or `missing`; `items.op_visit`),
+so a step that wrote a file again as it was, or a file that is no text, does not read
+as a visit that said nothing.
 Design mode's gates are outside any pass, so they halt as before.
 
 `loop` also works on the last step of a pass (a step with no out-edge): it first adds a

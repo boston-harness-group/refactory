@@ -628,3 +628,70 @@ def test_collecting_a_sealed_claude_code_step_keeps_the_session_log_it_did_not_d
         workspaces.collect(place, tmp_path, ["judge.txt"], final_response="ok")
     assert (tmp_path / "judge" / ".refactory-session.json").read_text() == (
         '{"tool_calls": [{"tool": "Bash"}]}')
+
+
+# ── a code step's record says whether it changed its files ────────────────
+
+
+def test_an_op_visit_says_what_it_did_to_each_declared_file(tmp_path):
+    from refactory_dsh import items
+
+    (tmp_path / "same.bin").write_bytes(b"\xff\x00one")
+    (tmp_path / "other.bin").write_bytes(b"\xff\x00one")
+    (tmp_path / "gone.txt").write_text("x")
+    names = ["same.bin", "other.bin", "fresh.txt", "gone.txt", "never.txt"]
+    before = items.files_before(tmp_path, names)
+    assert before["fresh.txt"] is None and before["same.bin"] == before["other.bin"]
+    (tmp_path / "same.bin").write_bytes(b"\xff\x00one")       # rewritten with the same bytes
+    (tmp_path / "other.bin").write_bytes(b"\xff\x00two")
+    (tmp_path / "fresh.txt").write_text("new")
+    (tmp_path / "gone.txt").unlink()
+    visit = items.op_visit(tmp_path, "fix", {}, names, before)
+    assert visit["files"] == {"same.bin": "unchanged", "other.bin": "changed",
+                              "fresh.txt": "new", "gone.txt": "missing", "never.txt": "missing"}
+    assert set(visit["files"].values()) <= set(items.FILE_STATES)
+    # Without the state before the visit, or with no declared file, the visit is as it was.
+    assert "files" not in items.op_visit(tmp_path, "fix", {}, names)
+    assert "files" not in items.op_visit(tmp_path, "fix", {"a": 1}, [], {})
+
+
+#: A code step that writes again the file it is given: as it was, or with more.
+_REWRITE = ("def main(inp):\n"
+            "    return {'files': {'answer.txt': inp['files']['answer.txt'] + '%s'}}\n")
+
+
+@pytest.mark.parametrize("runtime", RUNTIMES)
+def test_a_code_step_that_rewrites_a_file_is_recorded_as_having_changed_it_or_not(tmp_path, runtime):
+    """[walker; spine] The step writes again a file it was given. Its visit says
+    ``changed`` or ``unchanged`` by the file's bytes."""
+    import json
+
+    from refactory_dsh.model import DshModelClient
+
+    script = tmp_path / "agent-cli"
+    script.write_text(f"#!{sys.executable}\n" + REDO_AGENT)
+    script.chmod(0o755)
+    client = DshModelClient(worker_backend="dsh", dsh_cli=str(script), attempts=1)
+    for keep, said in ((False, "changed"), (True, "unchanged")):
+        seed_mode = ifo.AgentPass()
+        out = _attempt([{"op": "insert", "after": "solve", "kind": "code", "id": "fix",
+                         "text": _REWRITE.replace("answer.txt", ifo.ANSWER)
+                         % ("" if keep else " (fixed)"),
+                         "writes": [ifo.ANSWER], "produces": []}], mode=seed_mode)
+        assert isinstance(out, Candidate), out
+        mode = _code_mode(out, seed_mode)
+        if runtime == "walker":
+            assert mode.run(tmp_path / said / "walker", model=client).exit_ok
+        else:
+            state = mode.state_dict()
+            assert _spine(Graph.from_state(state["graph"]), tmp_path / said / "spine",
+                          tmp_path / said, mode_state=state, agent_responses={},
+                          transform=lambda wf: workers.lower_workflow(
+                              wf, tmp_path / said / "specs", client.context(),
+                              lowering.node_declarations(state))) == 0
+        items = sorted((tmp_path / said).glob(f"{runtime}/passes/*/*/"))
+        assert len(items) == 2
+        for item in items:
+            record = json.loads((item / ".item_record.json").read_text())
+            [visit] = [s for s in record["steps"] if s.get("node") == "fix"]
+            assert visit["files"] == {ifo.ANSWER: said}, visit

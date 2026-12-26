@@ -11,7 +11,7 @@ import time
 import warnings
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Mapping
 
 from ..graph import PROCEED, Graph, Node, op_io
 from ..loops import loop_edges
@@ -1423,11 +1423,13 @@ class Executor:
         is a user gate's, read before its visit started."""
         if node.kind == "op":
             timeout = self._effective_timeout(node)
+            from refactory_dsh.items import files_before
+            before = files_before(self.ctx.workdir, node.writes)
             produced = self._run_op_timed(node.call, node, timeout)
             if isinstance(produced, dict):
                 for key, value in produced.items():
                     self.ctx.set_fact(key, value)
-            self._keep_visit(node, produced)
+            self._keep_visit(node, produced, before)
         elif node.kind == "agent":
             self._visit_agent(node)
         else:
@@ -1435,7 +1437,8 @@ class Executor:
         out = self.graph.out_edges(node.id)
         return (out[0].target if out else None), None
 
-    def _keep_visit(self, node: Node, produced: Any) -> None:
+    def _keep_visit(self, node: Node, produced: Any,
+                    before: Mapping[str, str | None] | None = None) -> None:
         """Inside a data-node pass, keep what this op produced, or the verdict this code
         gate answered, beside the item's model calls (`items.op_visit`, `items.
         gate_visit`), as the spine's runner does (`run.record_visit`)."""
@@ -1446,7 +1449,7 @@ class Executor:
         try:
             self._item_exchanges.append(
                 items.gate_visit(node.id, produced) if node.kind == "gate"
-                else items.op_visit(self.ctx.workdir, node.id, produced, node.writes))
+                else items.op_visit(self.ctx.workdir, node.id, produced, node.writes, before))
         except Exception as exc:  # noqa: BLE001 - the item's evidence, never its outcome
             warnings.warn(f"could not record the visit of {node.id}: "
                           f"{type(exc).__name__}: {exc}", RuntimeWarning, stacklevel=2)
