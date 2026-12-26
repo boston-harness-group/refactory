@@ -1417,12 +1417,12 @@ class _EvaluateMixin:
         (`items.STEP_SNAPSHOTS`). An item its parent ended on with an error is not
         taken: the trial's items are ones the parent ran without one."""
         from refactory_dsh.items import PASS_MARKER, STEP_SNAPSHOTS
-        from refactory_dsh.optim.feedback import added_steps
+        from refactory_dsh.optim.structure_check import trial_steps
 
         if not (getattr(self, "structure_step", None) and getattr(self, "neutral_rules", False)
                 and getattr(self.optimizer, "uses_tools", False)):
             return None
-        added = [step for step, _kind in added_steps(parent.state, candidate.state)]
+        added = trial_steps(candidate.own_edits(), parent.state, candidate.state)
         if not added:
             return None
         errored = {str(r.get("id")) for r in self._train_item_records.get(parent.id) or ()
@@ -1514,9 +1514,9 @@ class _EvaluateMixin:
         # A structure step's trial keeps what each added step read and wrote as it ran,
         # for the audit after it (`_trial_audit`, `items.STEP_SNAPSHOTS`).
         from refactory_dsh.items import watching_steps
-        from refactory_dsh.optim.feedback import added_steps
+        from refactory_dsh.optim.structure_check import trial_steps
 
-        watched = ([step for step, _kind in added_steps(parent.state, candidate.state)]
+        watched = (trial_steps(candidate.own_edits(), parent.state, candidate.state)
                    if getattr(self, "structure_step", None) else ())
         if getattr(self, "structure_step", None):
             # And it holds the proposal to what it introduced, on both runtimes: a slot it
@@ -1599,16 +1599,17 @@ class _EvaluateMixin:
         passed trial to read (``not audited``: no trial ran, or it was inconclusive) and
         an audit that could not run (``error``: its own code failed, ``internal``) are journaled too and pass, marked unaudited
         (`_unaudited`); the next attempt of the same candidate, as after a resume, audits
-        it again. A candidate that adds no step has nothing to audit."""
+        it again. A candidate that adds no step has nothing to audit; a rewire's audit is
+        of the step it rewires (`structure_check.trial_steps`)."""
         from refactory_dsh.optim import trial_audit
-        from refactory_dsh.optim.feedback import added_steps
+        from refactory_dsh.optim.structure_check import trial_steps
 
         if not getattr(self, "structure_step", None):
             return candidate
         held = self._trial_audit_verdicts.get(candidate.id)
         if held is None or held.get("verdict") in trial_audit.UNAUDITED:
             # Not audited yet, or not to the end (a resumed run asks again).
-            added = [step for step, _kind in added_steps(parent.state, candidate.state)]
+            added = trial_steps(candidate.own_edits(), parent.state, candidate.state)
             if not added:
                 return candidate
             smoke = self._smoke_verdicts.get(candidate.id)

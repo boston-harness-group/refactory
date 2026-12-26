@@ -9,7 +9,8 @@ Active only in a structure step. Enforces:
 - when ``kept_kinds`` is given, a duplicate kind is refused (at most one code variant);
 - when ``kept_places`` is given (the neutral rule, `change_place`), only a change by
   the same operator at the same place that adds the same kind of step as one already
-  kept is refused.
+  kept is refused;
+- with ``reshape``, one `RESHAPE_OPS` operator is a legal change too (`_check_reshape`).
 """
 
 from __future__ import annotations
@@ -37,6 +38,27 @@ ALWAYS_OUT: frozenset[str] = frozenset({
     "remove_edge", "reorder", "serialize", "rewire", "split", "merge",
     "remove_node", "bypass",
 })
+
+
+#: Operators that replace steps of the parent with steps the change makes (``split``,
+#: ``merge``) or change what one step is given (``rewire``): `ALWAYS_OUT` unless the
+#: structure step's ``reshape`` option is on (`_check_reshape`).
+RESHAPE_OPS: frozenset[str] = frozenset({"split", "merge", "rewire"})
+
+#: Operators that only go with a structural edit (`edit_count`): never an anchor's rival.
+_COMPANION_OPS: frozenset[str] = frozenset({
+    "add_edge", "remove_edge", "add_knob", "set_knob", "remove_knob"})
+
+
+def refused_ops(phase: str, reshape: bool = False) -> frozenset[str]:
+    """The operators a structure step in ``phase`` (``"addition"`` or ``"removal"``)
+    accepts no change by, so the run lists none of them to a proposer: what a request
+    or a session's reference lists is what `check_structure` takes. An edge or knob edit
+    that goes with a change (`_COMPANION_OPS`) is never one."""
+    if phase == "removal":
+        return (ADDITIVE_ALWAYS | ADDITIVE_WITH_CHECK | ALWAYS_OUT) - _COMPANION_OPS
+    return ((ALWAYS_OUT | REMOVAL_OPS) - _COMPANION_OPS
+            - (RESHAPE_OPS if reshape else frozenset()))
 
 
 def _nodes(state: Mapping[str, Any] | None) -> dict[str, Any]:
@@ -171,9 +193,28 @@ def candidate_kind(
     tally = edit_count(list(edits), parent_state)
     anchor = _anchor_op(list(edits), tally)
     added = set(_nodes(applied_state)) - set(_nodes(parent_state))
+    if anchor == "rewire":
+        return anchor, "rewire"  # it makes and removes no step: neither kind fits
     if not added:
         return anchor, "removal"
     return anchor, step_kind(applied_state, added, anchor)
+
+
+def trial_steps(edits: Sequence[Mapping[str, Any]], parent_state: Mapping[str, Any],
+                applied_state: Mapping[str, Any]) -> list[str]:
+    """The steps a structural candidate's trial watches and its audit judges: each step
+    it has that its parent does not (`feedback.added_steps`: an addition's, and the
+    steps a split or a merge makes), and for a ``rewire``, which makes none, the step
+    it rewires."""
+    from refactory_dsh.optim.feedback import added_steps
+
+    steps = [step for step, _kind in added_steps(parent_state, applied_state)]
+    edits = list(edits)
+    if edits and _anchor_op(edits, edit_count(edits, parent_state)) == "rewire":
+        steps += [str(edit.get("step")) for edit in edits
+                  if edit.get("op") == "rewire" and str(edit.get("step")) not in steps
+                  and str(edit.get("step")) in _nodes(applied_state)][:1]
+    return steps
 
 
 #: The operators that put one new step on an edge: one operator, for the rule.
@@ -240,6 +281,8 @@ def change_place(edits: Sequence[Mapping[str, Any]], parent_state: Mapping[str, 
     edit = edits[index] if index < len(edits) else {}
     before = set(_nodes(parent_state))
     added = set(_nodes(applied_state)) - before
+    if anchor in RESHAPE_OPS:
+        return _reshape_place(str(anchor), edit, parent_state, applied_state)
     sources, targets = set(), set()
     for edge in ((applied_state or {}).get("graph") or {}).get("edges") or ():
         if not isinstance(edge, Mapping):
@@ -264,6 +307,95 @@ def change_place(edits: Sequence[Mapping[str, Any]], parent_state: Mapping[str, 
     return {"op": op, "at": at, "kind": kind, "said": f"`{op}` ({said}{adds})"}
 
 
+def _replaced(parent_state: Mapping[str, Any], applied_state: Mapping[str, Any]) -> list[str]:
+    """The parent's own steps a change took out: not a step the platform had laid beside
+    one of them (`platform_step`), which goes with it."""
+    after = _nodes(applied_state)
+    return sorted(node_id for node_id, node in _nodes(parent_state).items()
+                  if node_id not in after and not platform_step(node))
+
+
+def _reshape_place(anchor: str, edit: Mapping[str, Any], parent_state: Mapping[str, Any],
+                   applied_state: Mapping[str, Any]) -> dict[str, Any]:
+    """`change_place` for a `RESHAPE_OPS` change. Its place is the parent's steps it
+    works on (``at`` is ``[steps]``): the steps it replaces, or the one step a rewire
+    names. Its kind is that of the steps it makes; a rewire makes none, so two rewires
+    of one step are the same change whatever each gives it."""
+    steps = ([str(edit.get("step"))] if anchor == "rewire"
+             else _replaced(parent_state, applied_state))
+    kind = [] if anchor == "rewire" else _added_kinds(parent_state, applied_state)
+    named = " and ".join(f"`{step}`" for step in steps)
+    said = (f"of {named}" if anchor == "rewire" else
+            f"in place of {named}" + (f", adding {' and '.join(kind)}" if kind else ""))
+    return {"op": anchor, "at": [steps], "kind": kind, "said": f"`{anchor}` ({said})"}
+
+
+def _unmade(parent_state: Mapping[str, Any], applied_state: Mapping[str, Any]) -> list[str]:
+    """What a step the change kept still reads that a step of the parent made and no
+    step makes now, as ``"<step> reads <name>"``. A session log is no such output: it is
+    the record of one step's own session, and goes with the step
+    (`workspace.is_session_log`)."""
+    from refactory_dsh.nn import edits as nn_edits
+    from refactory_dsh.nn.core_ops.state import _consumed
+    from refactory_dsh.nn.operators import made_by
+    from refactory_dsh.workspace import is_session_log
+
+    old, new = (nn_edits._graph(dict(state)) for state in (parent_state, applied_state))
+    was, now = made_by(old), made_by(new)
+    return [f"{node.id} reads {name}" for node in new.nodes.values() if node.id in old.nodes
+            for kind, name in sorted(_consumed(node, applied_state))
+            if was.get((kind, name)) and not now.get((kind, name))
+            and not (kind == "file" and is_session_log(name))]
+
+
+def _check_reshape(anchor: str, edits_list: Sequence[Mapping[str, Any]],
+                   parent_state: Mapping[str, Any], applied_state: Mapping[str, Any],
+                   protected: Sequence[str]) -> list[str]:
+    """Check one `RESHAPE_OPS` change (the ``reshape`` option): no protected step is
+    replaced; every output a step it kept reads is still made; a ``split`` or ``merge``
+    replaces steps of the parent with at least one step it makes, each of which has a
+    text knob of its own that is not frozen; a ``rewire`` makes and replaces no step,
+    and the step it rewires has a text knob that is not frozen (so the change it makes
+    can be tuned)."""
+    from refactory_dsh.optim.feedback import PLUMBING_KINDS, _node_kind
+
+    before, after = _nodes(parent_state), _nodes(applied_state)
+    replaced = _replaced(parent_state, applied_state)
+    made = sorted(node_id for node_id, node in after.items()
+                  if node_id not in before and not platform_step(node)
+                  and _node_kind(node) not in PLUMBING_KINDS)
+    hit = sorted(set(protected) & set(replaced))
+    if hit:
+        return [f"E-structure: cannot replace protected step(s): {', '.join(hit)}"]
+    unmade = _unmade(parent_state, applied_state)
+    if unmade:
+        return [f"E-structure: every output a later step reads must still be made, but "
+                f"no step makes what {'; '.join(unmade)} (anchor: {anchor})"]
+    if anchor == "rewire":
+        if made or replaced:
+            return [f"E-structure: a rewire makes and replaces no step, but this one "
+                    f"made {', '.join(made) or 'none'} and replaced "
+                    f"{', '.join(replaced) or 'none'}"]
+        tally = edit_count(list(edits_list), parent_state)
+        groups = tally.get("groups") or []
+        index = groups[0][0] if groups and groups[0] else 0
+        step = str(edits_list[index].get("step"))
+        if not _unfrozen_text_knobs(applied_state, {step}):
+            return [f"E-structure: the rewired step {step} has no unfrozen text knob to "
+                    f"tune (anchor: {anchor})"]
+        return []
+    if not made or not replaced:
+        return [f"E-structure: a {anchor} replaces steps of the parent with steps it makes, "
+                f"but this one made {', '.join(made) or 'none'} and replaced "
+                f"{', '.join(replaced) or 'none'}"]
+    bare = [step for step in made if not _unfrozen_text_knobs(applied_state, {step},
+                                                              parent_state)]
+    if bare:
+        return [f"E-structure: the new step(s) {', '.join(bare)} have no unfrozen text "
+                f"knob to tune (anchor: {anchor})"]
+    return []
+
+
 def check_structure(
     edits_list: Sequence[Mapping[str, Any]],
     parent_state: Mapping[str, Any],
@@ -273,6 +405,7 @@ def check_structure(
     is_removal: bool = False,
     kept_kinds: frozenset[str] | None = None,
     kept_places: Sequence[Mapping[str, Any]] | None = None,
+    reshape: bool = False,
 ) -> list[str]:
     """Check whether a proposal is a legal structural change.
 
@@ -281,7 +414,9 @@ def check_structure(
     whose kind duplicates one already kept is refused with ``E-structure-kind``.
     When ``kept_places`` is given (each a `change_place`, with the ``candidate`` kept),
     an addition by the same operator at the same place, adding the same kind of step,
-    as one of them is refused with ``E-structure-place``.
+    as one of them is refused with ``E-structure-place``. With ``reshape``, a change
+    by one `RESHAPE_OPS` operator is checked by `_check_reshape` in place of the
+    addition's rules, and held to the same rule about the places kept.
     """
     tally = edit_count(list(edits_list), parent_state)
 
@@ -302,8 +437,11 @@ def check_structure(
 
     if is_removal:
         return _check_removal(anchor, added, removed, protected, applied_state, parent_state)
-    reasons = _check_addition(anchor, added, removed, applied_state, tally, edits_list,
-                              parent_state)
+    reshaped = reshape and anchor in RESHAPE_OPS
+    reasons = (_check_reshape(anchor, edits_list, parent_state, applied_state, protected)
+               if reshaped else
+               _check_addition(anchor, added, removed, applied_state, tally, edits_list,
+                               parent_state))
     if reasons:
         return reasons
 
@@ -314,7 +452,7 @@ def check_structure(
             return [f"E-structure-kind: a {kind} variant is already kept "
                     f"(kinds taken: {', '.join(sorted(kept_kinds))}); "
                     "propose a different kind of step"]
-    if kept_places and added:
+    if kept_places and (added or reshaped):
         place = change_place(edits_list, parent_state, applied_state)
         for kept in kept_places:
             if ((kept.get("op"), kept.get("at"), kept.get("kind"))

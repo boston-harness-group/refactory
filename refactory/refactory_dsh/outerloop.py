@@ -235,6 +235,7 @@ class Run:
             is_removal=(structure_mode == "removal"),
             kept_kinds=frozenset(kept_kinds) if kept_kinds is not None else None,
             kept_places=getattr(self._loop, "kept_places", None),
+            reshape=bool(getattr(self._loop, "reshape", False)),
         )
         if reasons:
             return reasons

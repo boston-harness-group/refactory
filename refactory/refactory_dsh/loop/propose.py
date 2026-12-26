@@ -27,7 +27,6 @@ from refactory_dsh import task as task_module
 from refactory_dsh.evaluators import create as create_evaluator
 from refactory_dsh import registry
 from refactory_dsh.nn import Knob, PackageError
-from refactory_dsh.nn import edits as nn_edits
 from refactory_dsh.nn import validate_state
 from refactory_dsh.nn import pipeline_view
 from refactory_dsh.optim import (
@@ -951,8 +950,7 @@ class _ProposeMixin:
         nodes are offered, the protected nodes and the change cap. Not a whole request."""
         return ProposalContext(
             epoch=self.epoch, generation=self.generation, mode_name=self.mode_id,
-            catalogue=[op for op in nn_edits.catalogue(self.config.edit_preset)
-                       if not self.config.allowed_ops or op["op"] in self.config.allowed_ops],
+            catalogue=self._catalogue(),
             protected=list(self.protected), preset=self.config.edit_preset,
             code_nodes=self._code_nodes_offered(self._sandbox_answer()),
             person_gates=False, max_edits=MAX_EDITS_PER_PROPOSAL)

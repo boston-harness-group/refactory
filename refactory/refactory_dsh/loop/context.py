@@ -27,7 +27,6 @@ from refactory_dsh import task as task_module
 from refactory_dsh.evaluators import create as create_evaluator
 from refactory_dsh import registry
 from refactory_dsh.nn import Knob, PackageError
-from refactory_dsh.nn import edits as nn_edits
 from refactory_dsh.nn import validate_state
 from refactory_dsh.nn import pipeline_view
 from refactory_dsh.optim import (
@@ -98,8 +97,7 @@ class _ContextMixin:
                 self.root.parent, limit=self.config.prior_runs, exclude=self.root
             ),
             traces=[self.gradient] if self.gradient else [],
-            catalogue=[op for op in nn_edits.catalogue(self.config.edit_preset)
-                       if not self.config.allowed_ops or op["op"] in self.config.allowed_ops],
+            catalogue=self._catalogue(),
             insertable=[node.to_state() for node in self.mode.insertable()],
             frozen=list(self.config.frozen),
             protected=list(self.protected),
@@ -1266,8 +1264,7 @@ class _ContextMixin:
         if parent is None:
             return []
         run = Run(_loop=self)
-        catalogue = [op for op in nn_edits.catalogue(self.config.edit_preset)
-                     if not self.config.allowed_ops or op["op"] in self.config.allowed_ops]
+        catalogue = self._catalogue()
         knobs = [{"name": name, **spec} for name, spec in described["knobs"].items()]
         failures: list[dict[str, str]] = []
         facts = graph_facts(described.get("node_states", []), described["edges"], knobs,

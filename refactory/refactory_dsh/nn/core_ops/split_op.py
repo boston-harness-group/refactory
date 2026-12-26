@@ -64,8 +64,10 @@ def _pre_split_line(edit: dict, state: dict) -> str | None:
     # step over does; without, its reply only.
     if last["kind"] == "agent" and len(_handed(node.writes)) != 1 \
             and not (last.get("tools") and _handed(node.writes)):
+        fix = (", or an agent with 'tools', which writes each of them"
+               if _handed(node.writes) else "")
         raise _Refused(f"{node.id!r} writes {_handed(node.writes) or 'no file'}; a new agent writes "
-                       "one file (its reply), so the step taking its place should be code")
+                       f"one file (its reply), so the step taking its place should be code{fix}")
     ends = _data_ends(graph, node.id)
     if len(specs) == 1 and "exit" in ends and ("entry" in ends or node.id == graph.start):
         raise _Refused(f"{node.id!r} both starts and ends its pass; split it into two steps")

@@ -831,6 +831,12 @@ class StructureStep(Loop):
     (`Workbench.accepts_no_change`). With ``neutral_rules: false``, as before: the kept
     candidates must differ in kind (agent, judge/gate, parallel, loop/retry, route,
     code), with at most one code variant, and the request says so.
+
+    With ``reshape`` (off by default; it needs the neutral rules) a proposal may also be
+    one change that replaces steps of the parent with steps it makes, or changes what one
+    step is given (`structure_check.RESHAPE_OPS`, `structure_check._check_reshape`),
+    filling a slot of the additions. Either way a request and a session's reference
+    list only the operators the step accepts a change by (`Loop._catalogue`).
     """
 
     name = "structure_step"
@@ -839,9 +845,11 @@ class StructureStep(Loop):
     #: Its result is the kept candidates, not a winner: reaching its end is success.
     names_winner = False
     accepted_options: tuple[str, ...] | None = ("variants", "removals", "memory_from",
-                                                "neutral_rules")
+                                                "neutral_rules", "reshape")
     #: Whether the step's rules are the neutral ones (class docstring).
     neutral_rules: bool = True
+    #: Whether a change may replace steps or change what one is given (class docstring).
+    reshape: bool = False
     _variants: int = 3
     _removals: int = 1
     _memory_from: list[str] = []
@@ -862,6 +870,12 @@ class StructureStep(Loop):
         if not isinstance(neutral, bool):
             raise ValueError(f"neutral_rules must be true or false, not {neutral!r}")
         self.neutral_rules = neutral
+        reshape = options.get("reshape", False)
+        if not isinstance(reshape, bool):
+            raise ValueError(f"reshape must be true or false, not {reshape!r}")
+        if reshape and not neutral:
+            raise ValueError("reshape needs the neutral rules: drop neutral_rules: false")
+        self.reshape = reshape
         raw = options.get("memory_from", "")
         self._memory_from = [p.strip() for p in str(raw).split(",") if p.strip()] if raw else []
         # Read here, when the strategy is configured, so a missing folder or a journal
@@ -904,15 +918,34 @@ class StructureStep(Loop):
         "removes none of the parent's, and a step it adds has at least one text knob of "
         "its own that is not frozen.")
 
+    #: What a change is with ``reshape``, as the checks have it
+    #: (`structure_check._check_addition`, `structure_check._check_reshape`).
+    _NEUTRAL_RESHAPE = (
+        "Propose exactly one structural change: one logical change, by any operator this "
+        "run allows for it. It adds at least one step and removes none of the parent's; "
+        "or it replaces steps of the parent with at least one step it makes; or it changes "
+        "what one step of the parent is given, making and replacing no step. A step it "
+        "makes, or changes what is given to, has at least one text knob of its own that is "
+        "not frozen. No protected step is replaced, and every output a step it keeps reads "
+        "is still made.")
+
     @classmethod
-    def _neutral_purpose(cls, kept_places: Sequence[Mapping[str, Any]]) -> str:
+    def _neutral_purpose(cls, kept_places: Sequence[Mapping[str, Any]],
+                         reshape: bool = False) -> str:
         """The addition's purpose under the neutral rules: what the checks allow, then
         the changes kept so far in this round, as facts, and the one rule about them."""
+        if reshape:
+            return cls._NEUTRAL_RESHAPE  # its kept changes are a line of their own
         if not kept_places:
             return cls._NEUTRAL_ADDITION
+        return f"{cls._NEUTRAL_ADDITION} Kept so far in this round: {cls._kept_said(kept_places)}"
+
+    @staticmethod
+    def _kept_said(kept_places: Sequence[Mapping[str, Any]]) -> str:
+        """The changes kept so far in this round, as facts, and the one rule about them."""
         kept = "; ".join(f"{place['said']}, candidate `{place['candidate']}`"
                          for place in kept_places)
-        return (f"{cls._NEUTRAL_ADDITION} Kept so far in this round: {kept}. A change by "
+        return (f"{kept}. A change by "
                 "the same operator at the same place that adds the same kind of step as "
                 "one already kept is refused; `insert`, `insert_after` and `insert_before` "
                 "count as one operator.")
@@ -962,9 +995,12 @@ class StructureStep(Loop):
             self.kept_places = list(places) if neutral else None
             # The parent named, so the request shows its train items (and analysts).
             self.strategy_decision = {"parent": seed.id, "purpose": (
-                self._neutral_purpose(places) if neutral else
+                self._neutral_purpose(places, self.reshape) if neutral else
                 self._addition_purpose(kept_kinds) if phase == "addition"
                 else self._REMOVAL_PURPOSE)}
+            if neutral and self.reshape and places:
+                # Its own line of the request, so the rules above it are shown whole.
+                self.strategy_decision["kept so far in this round"] = self._kept_said(places)
             self._editing_parent = seed.id
             before = len(self.rejections)
             got = self.install(run, self.propose(run, [seed], 1), [seed])
