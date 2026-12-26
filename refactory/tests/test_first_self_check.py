@@ -969,7 +969,7 @@ def test_the_fixup_carries_the_corrections_whole_and_the_brief_to_6000_character
 
     facts = T._facts(run)
     long_brief = "A" * 6000 + "TAIL"
-    ctx = type("Ctx", (), {"facts": {**facts, "brief": long_brief}})()
+    ctx = type("Ctx", (), {"facts": {**facts, "brief": long_brief}, "workdir": run})()
     block = design_ops._brief_and_corrections_block(ctx)
     assert "A" * 6000 + "\n(truncated)" in block and "TAIL" not in block
 

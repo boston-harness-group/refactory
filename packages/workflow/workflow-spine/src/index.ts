@@ -2257,7 +2257,12 @@ export function apply(ctx: Context, config: Config): void {
       })
       recordWarnings(workdir, printed)
       const boundaryWarnings = printed.filter(({ ok }) => ok).map(({ node, line }) => `${node}: ${line}`)
-      warnings.push(...boundaryWarnings)
+      // A node that ran again speaks for its latest run: what it warned on an earlier
+      // visit (an attempt since sent back) is in the journal, not in this call's view,
+      // which the CEO reports as how the run ended.
+      const again = automatic.map(node => `${node.id}: `)
+      const standing = warnings.filter(line => !again.some(prefix => line.startsWith(prefix)))
+      warnings.splice(0, warnings.length, ...standing, ...boundaryWarnings)
       // F4: when a subgraph node fails during a data pass, the failure becomes
       // a failed item instead of ending the run. Record remaining subgraph
       // nodes as skipped (no complete, no verdict), run end with --failed to

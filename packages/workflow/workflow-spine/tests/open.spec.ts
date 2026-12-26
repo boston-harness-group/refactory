@@ -1086,6 +1086,56 @@ describe('run warnings on a configured graph', () => {
     expect(view).toMatchObject({ status: 'failed', node: 'n2', warnings: [`n1: ${DRIFT_WARNING}`] })
   })
 
+  it('leave out what a step warned on a visit it has since repeated', async () => {
+    const run = scratch()
+    const graph: WorkflowGraph = {
+      name: 'again',
+      start_node: 'build',
+      nodes: {
+        build: { _type: 'FnNode', id: 'build', command: 'run-build', reads: [], writes: [] },
+        check: { _type: 'GateNode', id: 'check', evaluator_type: 'fn', evaluator_command: 'run-check', reads: [], writes: [] },
+        report: { _type: 'FnNode', id: 'report', command: 'run-report', reads: [], writes: [] },
+      },
+      edges: [
+        { source: 'build', target: 'check' },
+        { source: 'check', target: 'build', condition: 'reloop' },
+        { source: 'check', target: 'report', condition: 'proceed' },
+      ],
+    }
+    let builds = 0
+    const shell = {
+      resolve: (request: { command: string; workdir?: string; env?: Record<string, string> }) => ({
+        command: request.command, workdir: request.workdir ?? run, timeoutMs: 10_000,
+        onExpiry: 'kill', stdoutMaxBytes: 1_000_000, env: request.env,
+      }),
+      execute: async (spec: { command: string }) => {
+        if (spec.command === 'run-build') builds += 1
+        const first = builds === 1
+        return {
+          result: async () => ({
+            exitCode: 0, signal: null, timedOut: false, aborted: false, timeoutMs: 10_000,
+            stdout: { text: spec.command === 'run-check' ? (first ? 'one case failed\nreloop\n' : 'proceed\n') : '', truncated: false },
+            stderr: {
+              text: spec.command === 'run-build'
+                ? (first ? 'refactory: run warning: the first build failed a case\n' : '')
+                : (spec.command === 'run-check' ? `${DRIFT_WARNING}\n` : ''),
+              truncated: false,
+            },
+          }),
+        }
+      },
+    }
+    const ctx = await mount({ interactiveOpen: false, graph, executeCommands: true, workdir: run }, shell)
+
+    const view = await call(ctx, 'wf_next', {}) as { status: string; warnings?: string[] }
+    expect(builds).toBe(2)
+    expect(view.status).toBe('done')
+    expect(view.warnings).toEqual([`check: ${DRIFT_WARNING}`])
+    expect(journalledWarnings(run).map(record => record.summary)).toEqual([
+      'refactory: run warning: the first build failed a case', DRIFT_WARNING, DRIFT_WARNING,
+    ])
+  })
+
   it('are journalled for the run\'s final report', async () => {
     const run = scratch()
     const shell = warningShell(run, [], { 'run-n2': `${DRIFT_WARNING}\n` })
