@@ -176,8 +176,8 @@ def candidate_kind(
     return anchor, step_kind(applied_state, added, anchor)
 
 
-#: The operators that put one new step on an edge: one operator, for a place.
-_INSERTS = {"insert": None, "insert_after": "after", "insert_before": "before"}
+#: The operators that put one new step on an edge: one operator, for the rule.
+_INSERTS = ("insert", "insert_after", "insert_before")
 
 
 def _added_kinds(parent_state: Mapping[str, Any], applied_state: Mapping[str, Any],
@@ -210,63 +210,50 @@ def _added_kinds(parent_state: Mapping[str, Any], applied_state: Mapping[str, An
 
 
 def change_place(edits: Sequence[Mapping[str, Any]], parent_state: Mapping[str, Any],
-                 applied_state: Mapping[str, Any] | None = None) -> dict[str, Any]:
-    """Where a structural change is applied, and what kind of step it adds.
+                 applied_state: Mapping[str, Any]) -> dict[str, Any]:
+    """Where a structural change lands, and what kind of step it adds.
 
     ``op`` is its anchor operator, the inserting operators as one (`_INSERTS`).
-    ``at`` is its place. For an insert, the edges of the parent it lands on: after a
-    step, that step's out-edges; before a step, that step's in-edges; so ``insert``
-    with ``after``, ``insert_after`` and an ``insert`` with ``before`` that land on the
-    same edge are at one place. For any other operator, every step of the parent its
-    anchor edit names, under the field that names it. ``kind`` is the kinds of the
-    steps added (`_added_kinds`; empty without ``applied_state``). Two changes are the
-    same for the structure step's rule when all three are equal: a new step's id, text
-    or code is no part of it. ``said`` is the change in words, for a request or a
+    ``at`` is its place, read from the graph the change makes, not from the fields of
+    its edit (each operator names its place its own way, and a field such as ``sees``
+    is no place): the steps of the parent that hand on to the steps it adds, and the
+    steps of the parent those hand on to (``[from, to]``). So ``insert`` with
+    ``after``, ``insert_after``, an ``insert`` with ``before`` and an ``add_node`` that
+    land on one edge are at one place, and so are two loops on one step whatever each
+    sees. ``kind`` is the kinds of the steps added (`_added_kinds`). Two changes are
+    the same for the structure step's rule when all three are equal: a new step's id,
+    text or code is no part of it. ``said`` is the change in words, for a request or a
     refusal."""
-    import json
-
     edits = list(edits)
     tally = edit_count(edits, parent_state)
     anchor = _anchor_op(edits, tally)
     groups = tally.get("groups") or []
     index = groups[0][0] if groups and groups[0] else 0
     edit = edits[index] if index < len(edits) else {}
-    steps = set(_nodes(parent_state))
-    graph_edges = [(str(e.get("source")), str(e.get("target")))
-                   for e in ((parent_state or {}).get("graph") or {}).get("edges") or ()
-                   if isinstance(e, Mapping)]
-    at: list[Any] = []
-    op = anchor
-    side = step = None
-    if anchor in _INSERTS:
-        op = "insert"
-        side = _INSERTS[anchor] or next(
-            (name for name in ("after", "before") if isinstance(edit.get(name), str)), None)
-        step = edit.get("target") if _INSERTS[anchor] else edit.get(side or "")
-    if side and isinstance(step, str) and step in steps:
-        edges = sorted([source, target] for source, target in graph_edges
-                       if (source if side == "after" else target) == step)
-        at = [["edges", edges or [[step, None] if side == "after" else [None, step]]]]
-        said = " and ".join(
-            f"between `{source}` and `{target}`" if source and target else
-            f"after `{source}`, the last step" if source else f"before `{target}`, the first step"
-            for source, target in at[0][1])
-    else:
-        for field in sorted(edit):
-            value = edit[field]
-            if isinstance(value, str) and value in steps:
-                at.append([field, value])
-            elif (isinstance(value, (list, tuple)) and value
-                  and all(isinstance(item, str) and item in steps for item in value)):
-                at.append([field, list(value)])
-        said = ", ".join(f"{field} " + (f"`{value}`" if isinstance(value, str) else
-                                        ", ".join(f"`{item}`" for item in value))
-                         for field, value in at) or "no step of the parent named"
-    kind = (_added_kinds(parent_state, applied_state, edit)
-            if applied_state is not None else [])
+    before = set(_nodes(parent_state))
+    added = set(_nodes(applied_state)) - before
+    sources, targets = set(), set()
+    for edge in ((applied_state or {}).get("graph") or {}).get("edges") or ():
+        if not isinstance(edge, Mapping):
+            continue
+        source, target = str(edge.get("source")), str(edge.get("target"))
+        if target in added and source in before:
+            sources.add(source)
+        if source in added and target in before:
+            targets.add(target)
+    at = [sorted(sources), sorted(targets)]
+
+    def named(steps: list[str]) -> str:
+        return ", ".join(f"`{step}`" for step in steps)
+
+    said = (f"after {named(at[0])} and before {named(at[1])}" if at[0] and at[1] else
+            f"after {named(at[0])}, handing on to no step of the parent" if at[0] else
+            f"before {named(at[1])}, after no step of the parent" if at[1] else
+            "joined to no step of the parent")
+    op = "insert" if anchor in _INSERTS else anchor
+    kind = _added_kinds(parent_state, applied_state, edit)
     adds = f", adding {' and '.join(kind)}" if kind else ""
-    return {"op": op, "at": json.loads(json.dumps(at)), "kind": kind,
-            "said": f"`{op}` ({said}{adds})"}
+    return {"op": op, "at": at, "kind": kind, "said": f"`{op}` ({said}{adds})"}
 
 
 def check_structure(

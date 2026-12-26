@@ -427,7 +427,7 @@ it."""
 
 If no change you tried is worth judging, that is an answer too: write `{SUBMISSION}` with
 no `edits` and `"{NO_CHANGE}": "<why, in a line>"`. It is recorded as your answer, and
-no change is judged."""
+no change is judged. Notes alone do not say it."""
         return f"""# This workspace
 
 It holds one pipeline (`{self.mode_id}`, "the parent"), the parent's results on the
@@ -986,17 +986,22 @@ propose nothing.{learned}
             raw = json.loads(self.files.read(SUBMISSION))
         except (OSError, ValueError):
             return False
-        if not isinstance(raw, dict) or any(key in raw for key in ("op", "edits", *EDIT_KEYS)):
+        # No edit at all: none of the keys, or each of them empty (``"edits": []``).
+        if not isinstance(raw, dict) or any(raw.get(key) for key in ("op", *EDIT_KEYS)):
             return False
         return bool(self.learned() or (self.no_change and raw.get(NO_CHANGE)))
 
     def no_change_answer(self) -> str | None:
         """The session's answer that no change it tried is worth judging, where the run
         takes that answer: the reason it gave (one line, at most `NO_CHANGE_CHARS`
-        characters; empty when it gave none), or ``None`` when that is not its answer."""
+        characters; empty when `NO_CHANGE` is set without one), or ``None`` when that is
+        not its answer. Only `NO_CHANGE` in a submission with no edit says it: notes
+        alone (`learned`) are notes, not this answer."""
         if not self.no_change or not self.withdrew():
             return None
         said = json.loads(self.files.read(SUBMISSION)).get(NO_CHANGE)
+        if not said:
+            return None
         return session_memory.one_line(said)[:NO_CHANGE_CHARS] if isinstance(said, str) else ""
 
     def tried(self, edits: Sequence[Any]) -> dict[str, Any] | None:

@@ -914,7 +914,8 @@ class StructureStep(Loop):
                          for place in kept_places)
         return (f"{cls._NEUTRAL_ADDITION} Kept so far in this round: {kept}. A change by "
                 "the same operator at the same place that adds the same kind of step as "
-                "one already kept is refused.")
+                "one already kept is refused; `insert`, `insert_after` and `insert_before` "
+                "count as one operator.")
 
     _REMOVAL_PURPOSE = ("Propose exactly one removal: a single `remove` of one step. "
                         "Add no step.")
@@ -1012,7 +1013,10 @@ class StructureStep(Loop):
             kept.append({"candidate": candidate.id, "kind": kind, "anchor": anchor,
                          **({"unaudited": unaudited} if unaudited else {}),
                          # No try of its session ran a step it adds (`_reach_item`).
-                         **({"trial_reach": reach["note"]} if reach.get("note") else {})})
+                         **({"trial_reach": reach["note"]} if reach.get("note") else
+                            {"trial_reach": f"the trial left out item {reach['item']}: "
+                                            f"{reach['left_out']}"}
+                            if reach.get("left_out") else {})})
         self._strategy_state = {
             "kept": kept,
             "no_legal_removal": no_legal_removal,

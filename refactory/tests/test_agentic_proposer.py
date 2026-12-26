@@ -1782,6 +1782,53 @@ def test_no_change_is_an_answer_and_its_slot_is_not_asked_again(tmp_path):
     assert "proposal_failed" not in progress
 
 
+def test_no_change_with_an_empty_edits_list_is_the_answer_too(tmp_path):
+    """``{"no_change": "x", "edits": []}`` with edits left applied: the answer, with no
+    last turn and no second session for the slot."""
+    def agent(shell: Shell) -> str:
+        applied = shell.run(GRAPH_OP, MODE, "insert", "--args", json.dumps(NEW_STEP))
+        assert applied.returncode == OK, applied.stderr
+        (shell.cwd / SUBMISSION).write_text(json.dumps({"no_change": "x", "edits": []}))
+        return ""
+
+    loop, model = _loop(tmp_path, agent, strategy="structure_step", batch_size=4,
+                        strategy_options={"variants": 1, "removals": 0})
+    _session_ok(model)
+    assert len(model.sessions) == 1
+    (session,) = _journal(loop, "agentic_session")
+    assert (session["outcome"], session["no_change"]) == ("no_change", "x")
+    assert "last_turn" not in session and loop.optimizer.proposal_failures == []
+
+
+def test_notes_alone_are_not_the_answer_that_no_change_is_worth_judging(tmp_path):
+    """``{"learned": ...}`` and nothing else, under the neutral rules: the session is
+    recorded as one that proposed nothing, with its note; not as having answered that
+    no change is worth judging, and the next session's summary does not say it did.
+    Its slot is asked once, as every slot of a structure step is."""
+    seen: list[str] = []
+
+    def agent(shell: Shell) -> str:
+        if (shell.cwd / "earlier.md").exists():
+            seen.append((shell.cwd / "earlier.md").read_text())
+        (shell.cwd / SUBMISSION).write_text(json.dumps({"learned": "only a note"}))
+        shell.checked = shell.run(SUBMIT)
+        return ""
+
+    loop, model = _loop(tmp_path, agent, strategy="structure_step", batch_size=4,
+                        strategy_options={"variants": 2, "removals": 0})
+    _session_ok(model)
+    assert len(model.sessions) == 2, "one session per slot"
+    assert model.sessions[0]["shell"].checked.returncode == REFUSED
+    sessions = _journal(loop, "agentic_session")
+    assert [(s["outcome"], s["learned"], "no_change" in s) for s in sessions] == [
+        ("none", "only a note", False)] * 2
+    assert len(loop.optimizer.proposal_failures) == 2
+    (summary,) = seen
+    assert "worth judging" not in summary
+    assert "- it submitted no change: the session ended and its submission.json holds no change" in summary
+    assert '> "only a note"' in summary
+
+
 def test_without_the_neutral_rules_no_change_is_a_round_that_proposed_nothing(tmp_path):
     """``neutral_rules: false``: as before. The check refuses a submission with no
     change, the round is recorded as failed, and neither the prompt nor the README
@@ -1820,8 +1867,10 @@ def _adds_and_tries(*items: str) -> Script:
     return run
 
 
-def _structure(tmp_path: Path, script: Script, **options: Any) -> tuple[Loop, dict[str, Any]]:
+def _structure(tmp_path: Path, script: Script, resume: bool = False,
+               **options: Any) -> tuple[Loop, dict[str, Any]]:
     loop, model = _loop(tmp_path, script, strategy="structure_step", batch_size=4,
+                        resume=resume,
                         strategy_options={"variants": 1, "removals": 0, **options})
     _session_ok(model)
     (smoke,) = _journal(loop, "smoke")
@@ -1893,3 +1942,43 @@ def test_the_item_reached_is_the_one_with_most_added_steps_and_no_parent_error(t
     assert loop._reach_item(parent, parent) is None, "it adds no step"
     loop.optimizer = SimpleNamespace(uses_tools=False)
     assert loop._reach_item(parent, child) is None, "a one-call proposer has no tries"
+
+
+def test_the_trial_leaves_the_added_item_out_when_no_rollout_is_left_for_it(tmp_path, monkeypatch):
+    """The run has rollouts for the trial's own items and not for one more: the trial
+    runs those, and its record and the kept entry say the added item was left out."""
+    check = Loop._smoke_check
+
+    def capped(self, parent, candidate, **kwargs):  # type: ignore[no-untyped-def]
+        # Room for exactly the trial's own items, as the check itself counts it.
+        self.config = dataclasses.replace(
+            self.config, max_rollouts=self.rollouts + len(self._smoke_items(parent)))
+        return check(self, parent, candidate, **kwargs)
+
+    monkeypatch.setattr(Loop, "_smoke_check", capped)
+    loop, smoke = _structure(tmp_path, _adds_and_tries("t5", "t4"))
+    assert smoke["items"] == loop._smoke_items(loop.population[0]) and smoke["outcome"] == "passed"
+    assert smoke["reach"] == {"item": "t4", "steps": 2, "of": 2,
+                              "left_out": "the run had no rollout left for it (max_rollouts)"}
+    (kept,) = loop.strategy_state_dict()["kept"]
+    assert kept["trial_reach"] == ("the trial left out item t4: the run had no rollout left "
+                                   "for it (max_rollouts)")
+
+
+def test_a_resumed_run_s_trial_adds_the_item_its_own_session_tried(tmp_path, monkeypatch):
+    """Killed as the trial was about to run, after a session that tried t5 and t4. The
+    resumed run's session tries the same change on t3 only: its try takes the place of
+    the earlier one (same candidate, try 1), and the trial adds t3."""
+    check = Loop._smoke_check
+
+    def killed(self, *args, **kwargs):  # type: ignore[no-untyped-def]
+        raise KeyboardInterrupt("killed")
+
+    monkeypatch.setattr(Loop, "_smoke_check", killed)
+    with pytest.raises(KeyboardInterrupt):
+        _structure(tmp_path, _adds_and_tries("t5", "t4"))
+    monkeypatch.setattr(Loop, "_smoke_check", check)
+    loop, smoke = _structure(tmp_path, _adds_and_tries("t3"), resume=True)
+    assert smoke["reach"] == {"item": "t3", "steps": 2, "of": 2}
+    assert smoke["items"][-1] == "t3" and "t4" not in smoke["items"]
+    assert loop.strategy_state_dict()["additions_kept"] == 1

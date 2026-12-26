@@ -1422,20 +1422,24 @@ unless set to `false`) choose nothing between changes. An addition is one logica
 change by any operator the run allows for it, which adds at least one step with a text
 knob of its own and removes none; it is refused (`E-structure-place`) only when it is
 by the same operator, at the same place, adding the same kind of step as a change
-already kept in this round. The inserting operators are one operator, and their place
-is the edge they land on (`insert` with `after`, `insert_after`, and an `insert` with
-`before` on the same edge are one place); any other operator's place is the steps of
-the parent it names. The kind is the added step's (agent, code, op); a judge a loop
+already kept in this round. `insert`, `insert_after` and `insert_before` count as one
+operator. The place is where the added steps land in the changed graph, whatever field
+of the edit named it: the steps of the parent that hand on to them and the steps they
+hand on to (so an `add_node` is placed by its `position`, and a loop on a step is at
+one place whatever it `sees`). The kind is the added step's (agent, code, op); a judge a loop
 or a route adds counts by what answers it (agent, code, callable). The request, to
 either proposer, states this and names the changes kept so far as facts. An agentic
 session may also answer that no change it tried is worth judging (`submission.json`
-with `no_change` and no `edits`): it is recorded as that answer (`outcome:
+with `no_change` and no edit; notes alone do not say it, and a session that leaves
+only notes is recorded as one that proposed nothing): it is recorded as that answer (`outcome:
 no_change`), not as a failed round, and its slot is not asked again. The trial of a
 change an agentic session tried runs one more item beside its own: the item of the
 session's tries of that change on which the most added steps ran (the first on a tie),
 for the trial's mechanical checks only; its pass or fail decides nothing. When no try
 ran an added step, the candidate is kept and marked `added steps not reached` (the
-trial's `reach`, the kept entry's `trial_reach`). With
+trial's `reach`, the kept entry's `trial_reach`); when the run has no rollout left for
+the added item (`max_rollouts`), the trial runs its own items and says the item was
+left out. With
 `neutral_rules: false` the earlier rules hold: the kept additions must differ in kind,
 the request says so, and a session without a change is a failed round.
 

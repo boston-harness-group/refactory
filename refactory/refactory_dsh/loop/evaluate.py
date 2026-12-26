@@ -1489,12 +1489,17 @@ class _EvaluateMixin:
         # One more item, from the session's own tries, on which the added steps ran: for
         # the trial's mechanical checks only (its pass or fail is no part of the outcome).
         reach = self._reach_item(parent, candidate)
-        if reach and reach.get("item") and reach["item"] not in items:
-            items = [*items, reach["item"]]
+        extra = (reach["item"] if reach and reach.get("item") and reach["item"] not in items
+                 else None)
         with self._state_lock:
             cap = self.config.max_rollouts
             if cap is not None and self.rollouts + len(items) > cap:
                 return candidate
+            if extra and cap is not None and self.rollouts + len(items) + 1 > cap:
+                # No rollout left for it: the trial runs its own items, and says so.
+                reach = {**reach, "left_out": "the run had no rollout left for it (max_rollouts)"}
+            elif extra:
+                items = [*items, extra]
             self.rollouts += len(items)
             number = self._smoke_runs.get(candidate.id, 0) + 1
         seed = self._train_seed(self.epoch + 1)
