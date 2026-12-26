@@ -1417,6 +1417,19 @@ over 200,000 bytes, or past 2,000,000 in all, is named in `earlier/omitted.json`
 instead. This is the one place the workspace holds a val result: a score and opaque
 keys, never an item.
 
+**The structure step's rules** (`neutral_rules`, a `structure_step` strategy option, on
+unless set to `false`) choose nothing between changes. An addition is one logical
+change by any operator the run allows for it, which adds at least one step with a text
+knob of its own and removes none; it is refused (`E-structure-place`) only when it is
+by the same operator at the same place (the same steps of the parent named in the same
+fields) as a change already kept in this round, whatever it adds. The request, to
+either proposer, states this and names the changes kept so far as facts. An agentic
+session may also answer that no change it tried is worth judging (`submission.json`
+with `no_change` and no `edits`): it is recorded as that answer (`outcome:
+no_change`), not as a failed round, and its slot is not asked again. With
+`neutral_rules: false` the earlier rules hold: the kept additions must differ in kind,
+the request says so, and a session without a change is a failed round.
+
 **While a try or a step run is still running** (the agent's shell may have stopped
 waiting for it), the other commands answer at once and say that one is running and
 since when. Another try or step run is not started (exit code 4) and names the file

@@ -6,7 +6,9 @@ Active only in a structure step. Enforces:
 - an addition adds ≥1 step and removes none of the parent's steps;
 - a removal is one ``remove`` that adds no step, removes ≥1, touches no protected step;
 - each addition's new step has at least one unfrozen text knob (from knob bindings);
-- when ``kept_kinds`` is given, a duplicate kind is refused (at most one code variant).
+- when ``kept_kinds`` is given, a duplicate kind is refused (at most one code variant);
+- when ``kept_places`` is given (the neutral rule, `change_place`), only a change by
+  the same operator at the same place as one already kept is refused, whatever it adds.
 """
 
 from __future__ import annotations
@@ -173,6 +175,36 @@ def candidate_kind(
     return anchor, step_kind(applied_state, added, anchor)
 
 
+def change_place(edits: Sequence[Mapping[str, Any]],
+                 parent_state: Mapping[str, Any]) -> dict[str, Any]:
+    """Where a structural change is applied: its anchor operator (``op``) and every step
+    of the parent its anchor edit names, under the field that names it (``at``: one
+    step, or a list of them), in a fixed order. Two changes are at the same place when
+    both are equal: what they add (a new step's id, kind, text or code) is no part of
+    it. ``said`` is the place in words, for a request or a refusal."""
+    import json
+
+    edits = list(edits)
+    tally = edit_count(edits, parent_state)
+    anchor = _anchor_op(edits, tally)
+    groups = tally.get("groups") or []
+    index = groups[0][0] if groups and groups[0] else 0
+    edit = edits[index] if index < len(edits) else {}
+    steps = set(_nodes(parent_state))
+    at = []
+    for field in sorted(edit):
+        value = edit[field]
+        if isinstance(value, str) and value in steps:
+            at.append([field, value])
+        elif (isinstance(value, (list, tuple)) and value
+              and all(isinstance(item, str) and item in steps for item in value)):
+            at.append([field, list(value)])
+    said = ", ".join(f"{field} " + (f"`{value}`" if isinstance(value, str) else
+                                    ", ".join(f"`{item}`" for item in value))
+                     for field, value in at) or "no step of the parent named"
+    return {"op": anchor, "at": json.loads(json.dumps(at)), "said": f"`{anchor}` ({said})"}
+
+
 def check_structure(
     edits_list: Sequence[Mapping[str, Any]],
     parent_state: Mapping[str, Any],
@@ -181,12 +213,16 @@ def check_structure(
     protected: Sequence[str] = (),
     is_removal: bool = False,
     kept_kinds: frozenset[str] | None = None,
+    kept_places: Sequence[Mapping[str, Any]] | None = None,
 ) -> list[str]:
     """Check whether a proposal is a legal structural change.
 
     Returns an empty list when it passes; a list of reason strings (mechanics
     refusals) when it does not.  When ``kept_kinds`` is given, an addition
     whose kind duplicates one already kept is refused with ``E-structure-kind``.
+    When ``kept_places`` is given (each a `change_place`, with the ``candidate`` kept),
+    an addition by the same operator at the same place as one of them is refused with
+    ``E-structure-place``.
     """
     tally = edit_count(list(edits_list), parent_state)
 
@@ -219,6 +255,13 @@ def check_structure(
             return [f"E-structure-kind: a {kind} variant is already kept "
                     f"(kinds taken: {', '.join(sorted(kept_kinds))}); "
                     "propose a different kind of step"]
+    if kept_places and added:
+        place = change_place(edits_list, parent_state)
+        for kept in kept_places:
+            if (kept.get("op"), kept.get("at")) == (place["op"], place["at"]):
+                return [f"E-structure-place: this round already keeps a change by "
+                        f"{place['said']}: candidate `{kept.get('candidate')}`. A change by "
+                        "the same operator at the same place as one already kept is refused"]
     return []
 
 

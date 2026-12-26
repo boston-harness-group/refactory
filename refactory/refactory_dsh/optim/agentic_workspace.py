@@ -100,6 +100,10 @@ SUBMIT = "refactory-submit"
 #: The file the agent writes its change to, and the edits applied so far.
 SUBMISSION = "submission.json"
 EDITS = "edits.json"
+#: The submission field that says no change the session tried is worth judging, and the
+#: most characters kept of the reason it gives.
+NO_CHANGE = "no_change"
+NO_CHANGE_CHARS = 400
 #: In a reopened session: the refused change it starts from, and why it was refused.
 REFUSED_CHANGE = "refused.json"
 #: The file that holds the edit language, in the one-call request's own lines.
@@ -187,6 +191,9 @@ class Session:
     #: earlier runs it was told are not carried).
     memory: bool = False
     earlier: int = 0
+    #: Whether "no change is worth judging" is an answer the run takes (`NO_CHANGE` in the
+    #: submission; `Workbench.accepts_no_change`), not a round that failed.
+    no_change: bool = False
     #: Every train item the workspace names, with the parent's score on it where it has
     #: one (`session_memory.PARENT_ITEMS`): what this session could see.
     parent_items: dict[str, dict[str, Any]] = field(default_factory=dict)
@@ -415,6 +422,12 @@ what you would look at next, in at most {session_memory.LEARNED_CHARS} character
 your opinion. It is kept whatever becomes of the change, and also when you propose
 none: a `{SUBMISSION}` holding `{session_memory.LEARNED}` and no `edits` proposes nothing and keeps
 it."""
+        if self.no_change:
+            learned += f"""
+
+If no change you tried is worth judging, that is an answer too: write `{SUBMISSION}` with
+no `edits` and `"{NO_CHANGE}": "<why, in a line>"`. It is recorded as your answer, and
+no change is judged."""
         return f"""# This workspace
 
 It holds one pipeline (`{self.mode_id}`, "the parent"), the parent's results on the
@@ -898,6 +911,10 @@ propose nothing.{learned}
         try:
             proposal = self.submission()
         except SubmissionError as exc:
+            if self.no_change_answer() is not None:
+                return OK, (f"{SUBMIT}: {SUBMISSION} says that no change you tried is worth "
+                            "judging, and proposes none; it is your answer as it stands "
+                            "when the session ends.\n"), ""
             return REFUSED, "", (f"{SUBMIT}: nothing to submit: {exc}\n" + (
                 f"note: its `{session_memory.LEARNED}` is kept for later sessions\n"
                 if self.learned() else ""))
@@ -961,14 +978,26 @@ propose nothing.{learned}
             return ""
 
     def withdrew(self) -> bool:
-        """Whether `SUBMISSION` says the session proposes nothing: it holds notes
-        (`learned`) and no edit at all."""
+        """Whether `SUBMISSION` says the session proposes nothing: it holds no edit at
+        all, and notes (`learned`) or, where the run takes that answer, `NO_CHANGE`."""
         from .random_optimizer import EDIT_KEYS
 
-        if not self.learned():
+        try:
+            raw = json.loads(self.files.read(SUBMISSION))
+        except (OSError, ValueError):
             return False
-        raw = json.loads(self.files.read(SUBMISSION))
-        return not any(key in raw for key in ("op", "edits", *EDIT_KEYS))
+        if not isinstance(raw, dict) or any(key in raw for key in ("op", "edits", *EDIT_KEYS)):
+            return False
+        return bool(self.learned() or (self.no_change and raw.get(NO_CHANGE)))
+
+    def no_change_answer(self) -> str | None:
+        """The session's answer that no change it tried is worth judging, where the run
+        takes that answer: the reason it gave (one line, at most `NO_CHANGE_CHARS`
+        characters; empty when it gave none), or ``None`` when that is not its answer."""
+        if not self.no_change or not self.withdrew():
+            return None
+        said = json.loads(self.files.read(SUBMISSION)).get(NO_CHANGE)
+        return session_memory.one_line(said)[:NO_CHANGE_CHARS] if isinstance(said, str) else ""
 
     def tried(self, edits: Sequence[Any]) -> dict[str, Any] | None:
         """The last try that ran exactly ``edits``, or ``None`` when none did."""

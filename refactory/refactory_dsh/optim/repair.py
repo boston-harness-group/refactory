@@ -66,7 +66,7 @@ GUARD_RULES = ("V17",)
 MECHANICS_CODES = ("E-precondition", "E-shape", "E-node-text", "E-binding",
                    "E-lowering", "E-node", "E-edge", "E-knob", "E-patch",
                    "E-op", "E-gate-kind", "E-code-run", "E-wiring", "E-smoke",
-                   "E-structure", "E-structure-kind", "E-trial-audit")
+                   "E-structure", "E-structure-kind", "E-structure-place", "E-trial-audit")
 #: The most characters the slim request spends on the nodes in full and the schemas.
 REPAIR_NODE_CHARS = 14000
 #: The most characters of one touched knob's current value the slim request shows.

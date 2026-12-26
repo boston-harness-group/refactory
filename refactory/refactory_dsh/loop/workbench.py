@@ -289,6 +289,12 @@ class Workbench:
         folder.mkdir()
         return folder
 
+    def accepts_no_change(self) -> bool:
+        """Whether a session may answer that no change it tried is worth judging, which
+        the run records as that answer and not as a failed round: under a strategy's
+        neutral rules (``StructureStep.neutral_rules``)."""
+        return bool(getattr(self._loop, "neutral_rules", False))
+
     def items_at_once(self, candidate: Candidate) -> int:
         """How many items a run of ``candidate`` works on at once: the most its data
         nodes declare (a ``parallelism_knob`` honoured), under the run's

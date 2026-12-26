@@ -492,3 +492,17 @@ def test_changes_that_are_not_structural_are_listed_only_when_asked():
     assert structural_entries(*args, kept=IN_POPULATION) == []
     listed = structural_entries(*args, kept=IN_POPULATION, every=True)
     assert [(e["refused"], e.get("candidate")) for e in listed] == [(True, None), (False, "c1")]
+
+
+def test_a_no_change_answer_is_shown_as_that_answer_with_its_reason_quoted(tmp_path):
+    """A session that answered that no change is worth judging is shown as having
+    answered so, its reason quoted on one line; not as one that failed to submit."""
+    _kept(tmp_path, 1, {"outcome": "no_change", "no_change": 'none "helped"'})
+    _kept(tmp_path, 2, {"outcome": "none", "reason": "it wrote no submission.json"})
+    written: dict[str, str] = {}
+    session_memory.write(session_memory.session_entries(tmp_path, [], set()),
+                         written.__setitem__, set())
+    lines = written[SUMMARY].splitlines()
+    assert ('- it answered that no change it tried is worth judging, and gave as its '
+            'reason: "none \\"helped\\""') in lines
+    assert "- it submitted no change: it wrote no submission.json" in lines

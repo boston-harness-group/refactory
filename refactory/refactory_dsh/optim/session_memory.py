@@ -202,6 +202,8 @@ def session_entries(run: Path, results: Sequence[Mapping[str, Any]],
             "ended": record.get("ended"), "reason": record.get("reason"),
             "budget_hit": list(record.get("budget_hit") or ()),
             "submitted": submitted, "result": result, "tries": tries,
+            "no_change": (str(record.get("no_change") or "")
+                          if record.get("outcome") == "no_change" else None),
             "notes": learned_text(record)})
     return entries
 
@@ -256,7 +258,11 @@ def _session_lines(entry: Mapping[str, Any], place: str,
         lines.append(f"- try {tried['try']}: {what}{kept}: {rows}{more}{ended}")
     if not entry["tries"]:
         lines.append("- it ran no try")
-    if entry["submitted"] is None:
+    if entry.get("no_change") is not None:
+        lines.append("- it answered that no change it tried is worth judging"
+                     + (f", and gave as its reason: {quoted(entry['no_change'])}"
+                        if entry["no_change"] else ""))
+    elif entry["submitted"] is None:
         lines.append("- it submitted no change"
                      + (f": {one_line(entry['reason'])}" if entry.get("reason") else ""))
     else:

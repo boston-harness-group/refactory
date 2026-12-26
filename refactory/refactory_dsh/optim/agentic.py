@@ -149,6 +149,11 @@ LEARNED = """
 Whatever you submit, and also when you submit no change, fill the submission's
 `{field}` field (in `README.md`): what you found out in this session and what you would
 look at next. The sessions after this one read it."""
+#: Said where the run takes "no change is worth judging" for an answer.
+NO_CHANGE = """
+
+If no change you tried is worth judging, say so instead of submitting one: that is an
+answer too, and its form is in `README.md`."""
 
 
 #: A reopened session's share of a session's working time and tries (`repair`).
@@ -283,7 +288,9 @@ class AgenticOptimizer(Optimizer):
             return []
         parent = next((p for p in parents if p.id == ctx.parent), parents[0])
         self._contexts = {**dict(list(self._contexts.items())[-7:]), parent.id: ctx}
-        return [self._run(ctx, parent)]
+        answer = self._run(ctx, parent)
+        # ``None``: the session answered that no change is worth judging.
+        return [answer] if answer is not None else []
 
     def repair(self, ctx: ProposalContext, proposal: Proposal, reasons: Sequence[str],
                parent: Candidate) -> Proposal | None:
@@ -300,12 +307,13 @@ class AgenticOptimizer(Optimizer):
         except SessionFailed:
             return None
         # The refused change again is no fix: it would only be refused again.
-        return None if _same(answer.steps, proposal.steps) else answer
+        return None if answer is None or _same(answer.steps, proposal.steps) else answer
 
     def _run(self, ctx: ProposalContext, parent: Candidate,
-             reopened: tuple[Proposal, list[str]] | None = None) -> Proposal:
+             reopened: tuple[Proposal, list[str]] | None = None) -> Proposal | None:
         """One session against ``parent`` (reopened on a refused change, or a first one),
-        journaled and recorded however it ends; the change it submits."""
+        journaled and recorded however it ends; the change it submits, or ``None`` when
+        it answered that no change is worth judging (where the run takes that answer)."""
         bench = self.workbench
         folder = bench.session_dir()
         share = REOPENED_SHARE if reopened is not None else 1.0
@@ -335,7 +343,7 @@ class AgenticOptimizer(Optimizer):
 
     def _session(self, ctx: ProposalContext, parent: Candidate, folder: Path,
                  record: dict[str, Any],
-                 reopened: tuple[Proposal, list[str]] | None = None) -> Proposal:
+                 reopened: tuple[Proposal, list[str]] | None = None) -> Proposal | None:
         from refactory_dsh import workspace as workspaces
 
         try:
@@ -449,7 +457,7 @@ class AgenticOptimizer(Optimizer):
 
     def _work(self, ctx: ProposalContext, parent: Candidate, folder: Path,
               record: dict[str, Any], place: Any, client: Any,
-              reopened: tuple[Proposal, list[str]] | None = None) -> Proposal:
+              reopened: tuple[Proposal, list[str]] | None = None) -> Proposal | None:
         """The session in its prepared workspace ``place``: fill it (with the refused
         change applied, for a reopened one), run the agent while answering its commands,
         keep what the run keeps, and read the submission."""
@@ -461,6 +469,7 @@ class AgenticOptimizer(Optimizer):
             graders=tuple(ctx.graders), frozen=tuple(ctx.frozen),
             max_tries=max_tries, try_items=self.try_items,
             at_once=self.workbench.items_at_once(parent), memory=self.session_memory,
+            no_change=self.workbench.accepts_no_change(),
             think_s=think_s, grace_s=GRACE_S)
         session.build()
         start = ""
@@ -482,7 +491,8 @@ class AgenticOptimizer(Optimizer):
             run_step=RUN_STEP_OFFER.format(run_step=RUN_STEP) if session.step_records() else "",
             reset=RESET,
             earlier=(EARLIER.format(summary=session_memory.SUMMARY) if session.earlier else ""),
-            learned=(LEARNED.format(field=session_memory.LEARNED) if session.memory else ""),
+            learned=((LEARNED.format(field=session_memory.LEARNED) if session.memory else "")
+                     + (NO_CHANGE if session.no_change else "")),
             submission=SUBMISSION, submit=SUBMIT, minutes=max(1, round(think_s / 60)),
             max_tries=max_tries, try_items=self.try_items)
         (folder / "prompt.md").write_text(prompt)
@@ -511,7 +521,9 @@ class AgenticOptimizer(Optimizer):
                     how="its working time ended" if ended == "wall" else "it ended",
                     minutes=max(1, round(min(think_s, LAST_TURN_S) / 60)),
                     notes=(f", or one holding `{session_memory.LEARNED}` and no `edits`"
-                           if session.memory else ""),
+                           if session.memory else "")
+                    + (" (or the answer that no change is worth judging, as `README.md` "
+                       "has it)" if session.no_change else ""),
                     submission=SUBMISSION, submit=SUBMIT)
                 (folder / "last_turn_prompt.md").write_text(asked)
                 last = self._turn(session, place, client, asked, folder,
@@ -556,6 +568,11 @@ class AgenticOptimizer(Optimizer):
         how = "its wall clock ended" if ended == "wall" else "the session ended"
         used = (f" (its {max_tries} tries were spent)"
                 if "max_tries" in session.budget_hits else "")
+        answer = session.no_change_answer()
+        if answer is not None:
+            # Its answer, not a failed round: no change is judged, and nobody asks again.
+            record.update(outcome="no_change", no_change=answer)
+            return None
         try:
             proposal = session.submission()
         except SubmissionError as exc:

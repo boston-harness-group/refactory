@@ -644,7 +644,7 @@ def _patched_combo():
 
 
 def _combo_loop(tmp_path, *, variants=2, removals=0, model=None, seed=1,
-                run=True):
+                run=True, **options):
     """Create and optionally run a structure_step Loop with the combo mode."""
     from combo_mode import Combo
     from test_loop import _patch_mode
@@ -659,7 +659,7 @@ def _combo_loop(tmp_path, *, variants=2, removals=0, model=None, seed=1,
         )
         loop = strategies.create(
             "structure_step", "fake/combo", config,
-            strategy_options={"variants": variants, "removals": removals},
+            strategy_options={"variants": variants, "removals": removals, **options},
             project=".", model=model,
         )
         if run:
@@ -758,7 +758,7 @@ def test_structure_step_keeps_one_candidate_per_kind_and_a_removal(tmp_path):
     agent insert is refused as a repeated kind; a code step and a removal are kept.
     Every kept candidate is in the population, smoked, and journaled with its kind."""
     model = StructureModel([[AGENT_INSERT, A2_INSERT], [A2_INSERT], [CODE_INSERT], [REMOVAL]])
-    loop = _combo_loop(tmp_path, variants=3, removals=1, model=model)
+    loop = _combo_loop(tmp_path, variants=3, removals=1, model=model, neutral_rules=False)
     state = loop.strategy_state_dict()
     kinds = sorted(k["kind"] for k in state["kept"])
     assert kinds == ["agent", "code", "removal"], state
@@ -771,6 +771,78 @@ def test_structure_step_keeps_one_candidate_per_kind_and_a_removal(tmp_path):
     assert not state["no_legal_removal"]
     assert loop.population[0].state != next(
         c for c in loop.population if c.id in kept).state
+
+
+# ── the neutral rules: one change per operator and place, stated as facts ──
+
+#: An agent step again, by another operator.
+BEFORE_INSERT = {"edit": {"op": "insert", "after": "solve", "id": "other_check",
+                          "takes_over": "solve"}, "rationale": "another agent step"}
+#: The old rule's words: none of them is in a request under the neutral rules.
+OLD_WORDS = ("Kinds already taken", "different kind", "At most one code step",
+             "one new step, with the edges")
+
+
+def test_a_change_is_refused_only_at_the_place_of_one_already_kept():
+    """`check_structure` with the places kept: the same operator at the same place is
+    refused whatever it adds (another kind, other text); the same operator at another
+    place, and another operator at the same place, pass. The kind decides nothing."""
+    from refactory_dsh.optim.structure_check import change_place
+
+    seed = _seed()
+    agent = {"op": "insert", "after": "decide", "kind": "agent", "text": "Check.",
+             "takes_over": "decide"}
+    code = {**agent, "kind": "code", "text": 'def main(inp): return {"r": 1}'}
+    place = change_place([agent], seed.state)
+    assert (place["op"], place["at"]) == ("insert", [["after", "decide"], ["takes_over", "decide"]])
+    assert place["said"] == "`insert` (after `decide`, takes_over `decide`)"
+    assert change_place([code], seed.state) == place, "what it adds is no part of the place"
+    kept = [{**place, "candidate": "c1"}]
+    (reason,) = check_structure([code], seed.state, _apply(code, seed.state), kept_places=kept)
+    assert reason == ("E-structure-place: this round already keeps a change by `insert` "
+                      "(after `decide`, takes_over `decide`): candidate `c1`. A change by "
+                      "the same operator at the same place as one already kept is refused")
+    elsewhere = [{**place, "at": [["after", "somewhere"]], "candidate": "c1"}]
+    assert check_structure([agent], seed.state, _apply(agent, seed.state),
+                           kept_places=elsewhere) == []
+    other_op = [{**place, "op": "wrap", "candidate": "c1"}]
+    assert check_structure([agent], seed.state, _apply(agent, seed.state),
+                           kept_places=other_op) == []
+
+
+def test_neutral_rules_keep_two_changes_of_one_kind_and_refuse_one_place_twice(tmp_path):
+    """The default. Three slots: an agent step after `solve`; another agent step after
+    `solve` is refused for its place (not its kind), and the slot's next answer, an
+    agent step by another operator, is kept, though an agent step is kept already; then a
+    code step after `solve` is refused for its place. The requests state what the
+    checks allow, name the kept changes as facts, and ask for no kind."""
+    model = StructureModel([[AGENT_INSERT], [A2_INSERT], [BEFORE_INSERT]] + [[CODE_INSERT]] * 12)
+    loop = _combo_loop(tmp_path, variants=3, removals=0, model=model)
+    state = loop.strategy_state_dict()
+    assert [(k["kind"], k["anchor"]) for k in state["kept"]] == [
+        ("agent", "insert_after"), ("agent", "insert")], state
+    first = state["kept"][0]["candidate"]
+    refused = [r.reasons[0] for r in loop.rejections]
+    assert refused and all(reason.startswith(
+        "E-structure-place: this round already keeps a change by `insert_after` (target "
+        f"`solve`): candidate `{first}`.") for reason in refused), refused
+    assert not [r for r in model.requests if any(word in r for word in OLD_WORDS)]
+    allowed = ("Propose exactly one structural change that adds to the pipeline: one logical "
+               "change, by any operator this run allows for it. It adds at least one step and "
+               "removes none of the parent's, and a step it adds has at least one text knob of "
+               "its own that is not frozen.")
+    flat = [" ".join(r.split()) for r in model.requests]
+    assert all(allowed in r for r in flat)
+    assert "Kept so far in this round" not in flat[0]
+    assert (f"Kept so far in this round: `insert_after` (target `solve`), candidate `{first}`. "
+            "A change by the same operator at the same place as one already kept is "
+            "refused.") in flat[1]
+    assert "`insert` (after `solve`, takes_over `solve`), candidate `" in flat[-1]
+
+
+def test_neutral_rules_is_a_checked_option(tmp_path):
+    with pytest.raises(ValueError, match="neutral_rules must be true or false"):
+        _combo_loop(tmp_path, model=StructureModel([]), run=False, neutral_rules="no")
 
 
 def test_structure_step_refuses_a_knob_only_change(tmp_path):
@@ -799,7 +871,7 @@ def test_structure_step_requests_are_bounded_and_carry_the_guidance(tmp_path):
     from refactory_dsh.optim.feedback import STRUCTURE_GUIDANCE
 
     model = StructureModel([[AGENT_INSERT]] * 40)
-    loop = _combo_loop(tmp_path, variants=3, removals=1, model=model)
+    loop = _combo_loop(tmp_path, variants=3, removals=1, model=model, neutral_rules=False)
     state = loop.strategy_state_dict()
     assert (state["additions_kept"], state["removals_kept"]) == (1, 0), state
     per_slot = loop.config.attempts + 1

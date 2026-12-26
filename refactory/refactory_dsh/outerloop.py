@@ -234,6 +234,7 @@ class Run:
             protected=getattr(self._loop, "protected", ()),
             is_removal=(structure_mode == "removal"),
             kept_kinds=frozenset(kept_kinds) if kept_kinds is not None else None,
+            kept_places=getattr(self._loop, "kept_places", None),
         )
         if reasons:
             return reasons

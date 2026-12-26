@@ -822,8 +822,14 @@ class StructureStep(Loop):
     candidate is a single logical change whose anchor operator is on the additive
     list (``structure_check``).
 
-    The kept candidates must differ in kind (agent, judge/gate, parallel,
-    loop/retry, route, code), with at most one code variant.
+    With ``neutral_rules`` (the default) the step's own rules choose nothing between
+    changes: an addition is refused only when it is by the same operator at the same
+    place as one already kept in this round (`structure_check.change_place`), the
+    request states what the checks allow and names the changes kept as facts, and an
+    agentic session may answer that no change it tried is worth judging
+    (`Workbench.accepts_no_change`). With ``neutral_rules: false``, as before: the kept
+    candidates must differ in kind (agent, judge/gate, parallel, loop/retry, route,
+    code), with at most one code variant, and the request says so.
     """
 
     name = "structure_step"
@@ -831,7 +837,10 @@ class StructureStep(Loop):
     normal_ends = ("epochs", "structure_complete")
     #: Its result is the kept candidates, not a winner: reaching its end is success.
     names_winner = False
-    accepted_options: tuple[str, ...] | None = ("variants", "removals", "memory_from")
+    accepted_options: tuple[str, ...] | None = ("variants", "removals", "memory_from",
+                                                "neutral_rules")
+    #: Whether the step's rules are the neutral ones (class docstring).
+    neutral_rules: bool = True
     _variants: int = 3
     _removals: int = 1
     _memory_from: list[str] = []
@@ -848,6 +857,10 @@ class StructureStep(Loop):
             raise ValueError(
                 f"removals ({self._removals}) must be between 0 and variants "
                 f"({self._variants})")
+        neutral = options.get("neutral_rules", True)
+        if not isinstance(neutral, bool):
+            raise ValueError(f"neutral_rules must be true or false, not {neutral!r}")
+        self.neutral_rules = neutral
         raw = options.get("memory_from", "")
         self._memory_from = [p.strip() for p in str(raw).split(",") if p.strip()] if raw else []
         # Read here, when the strategy is configured, so a missing folder or a journal
@@ -883,6 +896,24 @@ class StructureStep(Loop):
         return ("Propose exactly one structural addition: one new step, with the edges "
                 "and knobs it needs. At most one code step per structure step." + taken)
 
+    #: What an addition is, as the checks have it (`structure_check._check_addition`).
+    _NEUTRAL_ADDITION = (
+        "Propose exactly one structural change that adds to the pipeline: one logical "
+        "change, by any operator this run allows for it. It adds at least one step and "
+        "removes none of the parent's, and a step it adds has at least one text knob of "
+        "its own that is not frozen.")
+
+    @classmethod
+    def _neutral_purpose(cls, kept_places: Sequence[Mapping[str, Any]]) -> str:
+        """The addition's purpose under the neutral rules: what the checks allow, then
+        the changes kept so far in this round, as facts, and the one rule about them."""
+        if not kept_places:
+            return cls._NEUTRAL_ADDITION
+        kept = "; ".join(f"{place['said']}, candidate `{place['candidate']}`"
+                         for place in kept_places)
+        return (f"{cls._NEUTRAL_ADDITION} Kept so far in this round: {kept}. A change by "
+                "the same operator at the same place as one already kept is refused.")
+
     _REMOVAL_PURPOSE = ("Propose exactly one removal: a single `remove` of one step. "
                         "Add no step.")
 
@@ -915,16 +946,20 @@ class StructureStep(Loop):
         left empty and the next one is asked; at most ``wanted`` slots are asked in all,
         so a stubborn proposer cannot loop, nor spend the other phase's calls."""
         from refactory_dsh.loop.propose import record_refusals
-        from refactory_dsh.optim.structure_check import candidate_kind
+        from refactory_dsh.optim.structure_check import candidate_kind, change_place
 
         self.structure_step = phase
         kept: list[Candidate] = []
+        places: list[dict[str, Any]] = []
         asked = 0
+        neutral = self.neutral_rules and phase == "addition"
         while asked < wanted and run.budget_left() > 0:
             asked += 1
-            self.kept_kinds = kept_kinds if phase == "addition" else None
+            self.kept_kinds = kept_kinds if phase == "addition" and not neutral else None
+            self.kept_places = list(places) if neutral else None
             # The parent named, so the request shows its train items (and analysts).
             self.strategy_decision = {"parent": seed.id, "purpose": (
+                self._neutral_purpose(places) if neutral else
                 self._addition_purpose(kept_kinds) if phase == "addition"
                 else self._REMOVAL_PURPOSE)}
             self._editing_parent = seed.id
@@ -937,6 +972,8 @@ class StructureStep(Loop):
             kept.append(candidate)
             kept_kinds.add(candidate_kind(candidate.own_edits(), seed.state,
                                           candidate.state)[1])
+            places.append({**change_place(candidate.own_edits(), seed.state),
+                           "candidate": candidate.id})
             run.keep(candidate)
         return kept
 
@@ -961,6 +998,7 @@ class StructureStep(Loop):
                 removals = self._fill(run, seed, "removal", self._removals, set())
         self.structure_step = None  # type: ignore[assignment]
         self.kept_kinds = None  # type: ignore[assignment]
+        self.kept_places = None  # type: ignore[assignment]
 
         kept = []
         for candidate in additions + removals:

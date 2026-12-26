@@ -695,7 +695,8 @@ def test_structure_step_keeps_one_addition_from_an_agentic_session(tmp_path):
                         strategy_options={"variants": 1, "removals": 0})
     _session_ok(model)
     assert len(model.sessions) == 1
-    assert "Propose exactly one structural addition" in model.sessions[0]["prompt"]
+    assert "Propose exactly one structural change that adds to the pipeline" in (
+        model.sessions[0]["prompt"])
     state = loop.strategy_state_dict()
     assert (state["additions_kept"], state["removals_kept"]) == (1, 0), state
     (kept,) = state["kept"]
@@ -1742,3 +1743,63 @@ def test_a_running_try_is_not_counted_as_working_time(tmp_path):
     assert 9.0 < session.left() <= 10.0
     session.running = None
     assert session.left() < -80.0
+
+
+# ── no change is an answer (the structure step's neutral rules) ────────────
+
+
+def _says_no_change(shell: Shell) -> str:
+    applied = shell.run(GRAPH_OP, MODE, "insert", "--args", json.dumps(NEW_STEP))
+    assert applied.returncode == OK, applied.stderr
+    assert shell.run(TRY, "t1").returncode == OK
+    (shell.cwd / SUBMISSION).write_text(json.dumps(
+        {"no_change": "nothing tried\nhelped", "learned": "a note"}))
+    shell.checked = shell.run(SUBMIT)
+    return "no change"
+
+
+def test_no_change_is_an_answer_and_its_slot_is_not_asked_again(tmp_path):
+    """Under the structure step's neutral rules a session may answer that no change it
+    tried is worth judging: the check takes it, the session is recorded with that
+    answer and its reason, no round failed, no last turn is given, and each slot is
+    asked once."""
+    loop, model = _loop(tmp_path, _says_no_change, strategy="structure_step", batch_size=4,
+                        strategy_options={"variants": 2, "removals": 0})
+    _session_ok(model)
+    assert len(model.sessions) == 2, "one session per slot, none asked again"
+    for seen in model.sessions:
+        checked = seen["shell"].checked
+        assert checked.returncode == OK and "says that no change you tried is worth judging" in (
+            checked.stdout)
+        assert "If no change you tried is worth judging, say so" in seen["prompt"]
+    sessions = _journal(loop, "agentic_session")
+    assert [(s["outcome"], s["no_change"], s["learned"]) for s in sessions] == [
+        ("no_change", "nothing tried\\nhelped", "a note")] * 2
+    assert all("last_turn" not in s and "reason" not in s for s in sessions)
+    assert loop.optimizer.proposal_failures == [] and len(loop.population) == 1
+    assert loop.strategy_state_dict()["additions_kept"] == 0
+    progress = (loop.root / "progress.jsonl").read_text()
+    assert "proposal_failed" not in progress
+
+
+def test_without_the_neutral_rules_no_change_is_a_round_that_proposed_nothing(tmp_path):
+    """``neutral_rules: false``: as before. The check refuses a submission with no
+    change, the round is recorded as failed, and neither the prompt nor the README
+    offers the answer."""
+    readmes: list[str] = []
+
+    def agent(shell: Shell) -> str:
+        readmes.append((shell.cwd / "README.md").read_text())
+        return _says_no_change(shell)
+
+    loop, model = _loop(tmp_path, agent, strategy="structure_step", batch_size=4,
+                        strategy_options={"variants": 1, "removals": 0,
+                                          "neutral_rules": False})
+    _session_ok(model)
+    (seen,) = model.sessions
+    assert seen["shell"].checked.returncode == REFUSED
+    assert "no change you tried" not in seen["prompt"] + readmes[0]
+    assert "Propose exactly one structural addition: one new step" in seen["prompt"]
+    (session,) = _journal(loop, "agentic_session")
+    assert session["outcome"] == "none" and "no_change" not in session
+    assert loop.optimizer.proposal_failures == [f"SessionFailed: {session['reason']}"]
