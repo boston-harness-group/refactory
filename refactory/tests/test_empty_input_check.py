@@ -69,7 +69,11 @@ from pathlib import Path
 
 def _tables(ctx):
     folder = Path(str(ctx.knob("input_dir", "") or "."))
-    return sorted(folder.glob("*.csv")) if folder.is_dir() else []
+    try:
+        is_dir = folder.is_dir()
+    except OSError:
+        is_dir = False
+    return sorted(folder.glob("*.csv")) if is_dir else []
 
 
 def _rows(paths):
