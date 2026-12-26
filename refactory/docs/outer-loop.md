@@ -1395,10 +1395,17 @@ journal, every candidate's run folder, the val and test results) out of the agen
 set to `false`, which also leaves the prompt and the workspace as they are without
 it). A session after the first finds `earlier.md` in its workspace: per earlier session,
 from the run's records, every try it ran (the ones it dropped too) with each train
-item's result beside the parent's, the change it submitted, and what the run made of
+item's result beside the parent's on that item (pass or fail, the score and the Task's
+components; for a session kept before its tries held them, from the try's item records
+and the parent's train records in the journal; what the records do not hold is said as
+not recorded), the change it submitted, and what the run made of
 it (refused and why, or the candidate, its trial, its val score and its effect per item
 against its parent, val items under the run's opaque keys, as the one-call request
-shows structural changes). Apart from those records, and marked as that session's
+shows structural changes). A candidate or parent scored on val more than once is shown
+by the mean over every full scoring, with how many there were (a side scored once says
+so; a scoring a budget stopped or that failed is not counted), and each item is then
+compared by the mean over its scorings, not by one of them; with one scoring on each
+side the entry reads as before. Apart from those records, and marked as that session's
 opinion, come its own notes: the optional `learned` field of `submission.json` (at
 most 1200 characters), what it found out and what it would look at next. Notes are kept
 whatever becomes of the change, and when a session proposes none: a `submission.json`
@@ -1411,8 +1418,10 @@ establish what they saw (that takes its `parts.json`, or every session's own lis
 its workspace's items; tries and train records alone do not), none of that run's sessions is carried (their notes are free
 text), and the run says so once in its output, in its journal (`sessions_not_carried`)
 and in `earlier.md`. Text a session or its edits wrote is shown escaped onto one line,
-and notes quoted, so it never reads as the run's own line. The newest session is always
-in `earlier.md`, with its last tries only when it would not fit; a copied item record
+and notes quoted, so it never reads as the run's own line. Every session stays in
+`earlier.md` while it can: when they do not all fit whole they list fewer of their tries
+(their last ones, saying how many are left out) before any session is left to its
+folder, and the newest is always there; a copied item record
 over 200,000 bytes, or past 2,000,000 in all, is named in `earlier/omitted.json`
 instead. This is the one place the workspace holds a val result: a score and opaque
 keys, never an item.

@@ -24,6 +24,9 @@ KEPT_BY_STRUCTURE_STEP = "kept by the structure step"
 IN_POPULATION = "in the population"
 APPLIED_BY_GATE = "applied by the val gate"
 
+#: The per-item comparisons of an effect that are not by pass flag (`per_item_effect`).
+_BY = ("by_score", "by_mean")
+
 #: The edit ops that remove a step, with the field naming it.
 _REMOVALS = {"remove": "step", "remove_node": "id"}
 
@@ -33,29 +36,44 @@ def scored_items(train_records: Sequence[Mapping[str, Any]] | None,
     """Each item a candidate was scored on: ``{"passed", "score", "part"}`` by item id.
 
     From its train records (the Task's own ``passed``; an item the harness timed out
-    is not a score of the candidate's) and its first finished val rollout
-    (``part_result``: ``item_scores``, and ``item_passed``, the Task's own flag). A val
-    result journaled before ``item_passed`` was has no flag: ``passed`` is ``None``,
-    never guessed from the score. An item with repeats passes when every repeat did,
-    and its score is their mean."""
+    is not a score of the candidate's) and every full scoring of it on val
+    (`full_scorings`; ``part_result``: ``item_scores``, and ``item_passed``, the Task's
+    own flag). A val result journaled before ``item_passed`` was has no flag: ``passed``
+    is ``None``, never guessed from the score. Scored once, an item with repeats passes
+    when every repeat did, and its score is their mean. Scored more than once, a val
+    item also says so: ``scorings`` (how many it was in), its ``score`` the mean over
+    them all, ``pass_rate`` the share of them it passed (``None`` when one has no
+    flag), and ``passed`` only where they agree (else ``None``)."""
     items: dict[str, dict[str, Any]] = {}
     for record in train_records or ():
         if isinstance(record.get("passed"), bool) and not harness_timeout(record):
             items[str(record.get("id"))] = {"passed": record["passed"],
                                             "score": record.get("score"), "part": "train"}
-    done = [r for r in val_results or ()
-            if not r.get("budget_stopped") and r.get("score") is not None]
-    if not done:
-        return items
-    flags: dict[str, list[bool]] = {}
-    for item, passed, _repeat in done[0].get("item_passed") or ():
-        flags.setdefault(str(item), []).append(bool(passed))
-    scores: dict[str, list[float]] = {}
-    for item, score, _repeat in done[0].get("item_scores") or ():
-        scores.setdefault(str(item), []).append(float(score))
-    for item, values in scores.items():
-        items.setdefault(item, {"passed": all(flags[item]) if item in flags else None,
-                                "score": statistics.mean(values), "part": "val"})
+    done = full_scorings(val_results)
+    seen: dict[str, list[dict[str, Any]]] = {}
+    for result in done:
+        flags: dict[str, list[bool]] = {}
+        for item, passed, _repeat in result.get("item_passed") or ():
+            flags.setdefault(str(item), []).append(bool(passed))
+        scores: dict[str, list[float]] = {}
+        for item, score, _repeat in result.get("item_scores") or ():
+            scores.setdefault(str(item), []).append(float(score))
+        for item, values in scores.items():
+            seen.setdefault(item, []).append(
+                {"passed": all(flags[item]) if item in flags else None,
+                 "score": statistics.mean(values), "part": "val"})
+    for item, each in seen.items():
+        if item in items:
+            continue
+        if len(done) == 1:
+            items[item] = each[0]
+            continue
+        flags_ = [one["passed"] for one in each]
+        flagged = None not in flags_
+        items[item] = {"passed": flags_[0] if flagged and len(set(flags_)) == 1 else None,
+                       "score": statistics.mean(one["score"] for one in each), "part": "val",
+                       "scorings": len(each),
+                       "pass_rate": statistics.mean(map(float, flags_)) if flagged else None}
     return items
 
 
@@ -65,7 +83,10 @@ def per_item_effect(parent_items: Mapping[str, Mapping[str, Any]],
     only one of them saw: two train minibatches differ): ``compared`` (how many, and
     ``parts``: how many from each part), and the ids ``fixed``, ``broken`` and
     ``unchanged`` by the Task's pass flag. Items with no pass flag on either side are
-    compared by score instead, under ``by_score`` (``up``, ``down``, ``same``). The val
+    compared by score instead, under ``by_score`` (``up``, ``down``, ``same``). An item
+    either of them was scored on more than once (``scorings``) is compared by the mean
+    over its scorings instead, under ``by_mean`` (``up``, ``down``, ``same``): the share
+    of them it passed, or its mean score when a pass flag is missing. The val
     items among them are listed under ``val_items``, for `key_val_items`."""
     shared = sorted(set(parent_items) & set(child_items))
     effect: dict[str, Any] = {"compared": len(shared), "parts": {},
@@ -73,11 +94,19 @@ def per_item_effect(parent_items: Mapping[str, Mapping[str, Any]],
                               "val_items": [item for item in shared
                                             if child_items[item].get("part") == "val"]}
     by_score: dict[str, list[str]] = {"up": [], "down": [], "same": []}
+    by_mean: dict[str, list[str]] = {"up": [], "down": [], "same": []}
     for item in shared:
         parent, child = parent_items[item], child_items[item]
         part = str(child.get("part") or "")
         effect["parts"][part] = effect["parts"].get(part, 0) + 1
-        if parent.get("passed") is None or child.get("passed") is None:
+        if parent.get("scorings") or child.get("scorings"):
+            rates = [side["pass_rate"] if side.get("scorings") else
+                     None if side.get("passed") is None else float(side["passed"])
+                     for side in (parent, child)]
+            before, after = rates if None not in rates else (
+                float(parent["score"]), float(child["score"]))
+            by_mean["up" if after > before else "down" if after < before else "same"].append(item)
+        elif parent.get("passed") is None or child.get("passed") is None:
             before, after = float(parent["score"]), float(child["score"])
             by_score["up" if after > before else "down" if after < before else "same"].append(item)
         elif child["passed"] and not parent["passed"]:
@@ -88,6 +117,8 @@ def per_item_effect(parent_items: Mapping[str, Mapping[str, Any]],
             effect["unchanged"].append(item)
     if any(by_score.values()):
         effect["by_score"] = by_score
+    if any(by_mean.values()):
+        effect["by_mean"] = by_mean
     return effect
 
 
@@ -108,7 +139,7 @@ def key_val_items(entries: Sequence[Mapping[str, Any]], key: Callable[[str], str
             if train is not None and entry.get("run"):
                 val |= {item for name in ("fixed", "broken", "unchanged")
                         for item in effect[name] if item not in train}
-                val |= {item for items in (effect.get("by_score") or {}).values()
+                val |= {item for name in _BY for items in (effect.get(name) or {}).values()
                         for item in items if item not in train}
 
             def shown(items: Sequence[str]) -> list[str]:
@@ -116,9 +147,9 @@ def key_val_items(entries: Sequence[Mapping[str, Any]], key: Callable[[str], str
 
             effect = {name: value for name, value in effect.items() if name != "val_items"}
             effect.update({name: shown(effect[name]) for name in ("fixed", "broken", "unchanged")})
-            if "by_score" in effect:
-                effect["by_score"] = {name: shown(items)
-                                      for name, items in effect["by_score"].items()}
+            for by in _BY:
+                if by in effect:
+                    effect[by] = {name: shown(items) for name, items in effect[by].items()}
         keyed.append({**entry, "per_item_effect": effect} if effect is not None else dict(entry))
     return keyed
 
@@ -136,11 +167,20 @@ def _steps(edit: Any) -> list[dict[str, Any]]:
     return [step for step in Proposal(edit=edit).steps if isinstance(step, dict)]
 
 
-def _val(results: Sequence[Mapping[str, Any]] | None) -> float | None:
-    """The score of the first finished val rollout, as `scored_items` reads it."""
-    done = [r for r in results or ()
-            if not r.get("budget_stopped") and r.get("score") is not None]
-    return float(done[0]["score"]) if done else None
+def full_scorings(results: Sequence[Mapping[str, Any]] | None) -> list[Mapping[str, Any]]:
+    """The full scorings among a candidate's val results: each one that finished with a
+    score. One a budget stopped part-way (``budget_stopped``), or that failed (an
+    ``error``, or ``exit_ok`` false), is not counted."""
+    return [r for r in results or ()
+            if not r.get("budget_stopped") and r.get("score") is not None
+            and not r.get("error") and r.get("exit_ok") is not False]
+
+
+def _val(results: Sequence[Mapping[str, Any]] | None) -> tuple[float | None, int]:
+    """The mean score over a candidate's full val scorings (`full_scorings`), and how
+    many there are: ``(None, 0)`` when it was not scored."""
+    done = full_scorings(results)
+    return (statistics.mean(float(r["score"]) for r in done) if done else None), len(done)
 
 
 def structural_entries(candidates: Sequence[Candidate], rejections: Sequence[Rejection],
@@ -163,8 +203,10 @@ def structural_entries(candidates: Sequence[Candidate], rejections: Sequence[Rej
     against its parent's graph, `feedback.added_steps`; ``None`` when its parent is not
     in the run or either graph is not a readable graph), ``trial`` (the smoke outcome
     and its item count, or ``None``), ``kept`` (``kept``, or `APPLIED_BY_GATE`), ``val`` and
-    ``parent_val`` (``None`` when not scored on val) and ``per_item_effect``
-    (`per_item_effect`), which is ``None`` when the candidate has no scored item.
+    ``parent_val`` (the mean over every full scoring on val, `full_scorings`; ``None``
+    when not scored), ``val_scorings`` and ``parent_val_scorings`` (how many those were)
+    and ``per_item_effect`` (`per_item_effect`), which is ``None`` when the candidate has
+    no scored item.
 
     ``every`` lists the changes that are not structural too (a knob edit), the same
     way: what `optim.session_memory` matches a session's submission against."""
@@ -201,6 +243,9 @@ def structural_entries(candidates: Sequence[Candidate], rejections: Sequence[Rej
         if own and parent is not None:
             effect = per_item_effect(
                 scored_items(train_records.get(parent.id), val_results(parent.id)), own)
+        val, scorings = _val(val_results(candidate.id))
+        parent_val, parent_scorings = (_val(val_results(parent.id)) if parent is not None
+                                       else (None, 0))
         entries.append({
             "candidate": candidate.id, "edits": candidate.own_edits(), "refused": False,
             # ``None``: not known (no parent in the run, or a graph that cannot be read).
@@ -209,8 +254,8 @@ def structural_entries(candidates: Sequence[Candidate], rejections: Sequence[Rej
             "trial": ({"outcome": str(trial.get("outcome")),
                        "items": len(trial.get("items") or ())} if trial else None),
             "kept": APPLIED_BY_GATE if candidate.id in applied else kept,
-            "val": _val(val_results(candidate.id)),
-            "parent_val": _val(val_results(parent.id)) if parent is not None else None,
+            "val": val, "val_scorings": scorings,
+            "parent_val": parent_val, "parent_val_scorings": parent_scorings,
             "per_item_effect": effect,
         })
     return entries

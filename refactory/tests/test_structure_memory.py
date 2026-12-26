@@ -627,3 +627,101 @@ def test_build_by_group_always_returns_list():
         [record("t1", True, topic="math", level="easy"),
          record("t2", False, topic="science", level="hard")], None)
     assert isinstance(two, list) and sorted(table["field"] for table in two) == ["level", "topic"]
+
+
+# ── a candidate scored on val more than once ───────────────────────────────
+
+
+def _scoring(passed: dict[str, bool], **more: Any) -> dict[str, Any]:
+    """One val result as the loop journals it (``part_result``)."""
+    return {"part": "val", "score": sum(passed.values()) / len(passed), "exit_ok": True,
+            "error": None, "item_scores": [[item, float(ok), 1] for item, ok in passed.items()],
+            "item_passed": [[item, ok, 1] for item, ok in passed.items()], **more}
+
+
+def _scored_run(tmp_path: Path, parent: list[dict[str, Any]], child: list[dict[str, Any]]) -> Path:
+    """A run folder whose journal holds a seed and one structural candidate of it, each
+    with these val results."""
+    run = tmp_path / "scored"
+    run.mkdir(exist_ok=True)
+    graph = {"graph": {"nodes": {"solve": {"kind": "agent"}}}}
+    events = [{"event": "start", "config": {"strategy": "structure_step"}},
+              {"event": "candidate", "id": "seed", "parent": None, "state": graph, "edits": []},
+              {"event": "candidate", "id": "child", "parent": "seed", "state": graph,
+               "edits": [{"op": "insert", "after": "solve", "id": "check", "kind": "agent"}]}]
+    events += [{"event": "part_result", "id": cid, "part": "val", "result": result}
+               for cid, results in (("seed", parent), ("child", child)) for result in results]
+    (run / "journal.jsonl").write_text("".join(json.dumps(event) + "\n" for event in events))
+    return run
+
+
+def _entry_and_line(run: Path) -> tuple[dict[str, Any], str]:
+    from refactory_dsh.history import structural_history_from_paths
+    from refactory_dsh.optim.request.context import _structural_memory_lines
+
+    (entry,) = structural_history_from_paths([run])
+    return entry, _structural_memory_lines([entry])[1]
+
+
+def test_every_full_scoring_counts_and_a_partial_or_failed_one_does_not(tmp_path):
+    """The parent scored three times in full (and once stopped by the budget, once failed:
+    neither counts), the change once. Val is the mean over the full scorings and says how
+    many; an item is compared by the share of scorings it passed, never by one of them."""
+    from refactory_dsh.optim.structure_memory import key_val_items
+
+    parent = [_scoring({"a": False, "b": True, "c": False, "d": True}),
+              _scoring({"a": True, "b": True, "c": False, "d": True}, budget_stopped=True),
+              _scoring({"a": True, "b": True, "c": False, "d": False}),
+              _scoring({"a": True, "b": True, "c": True, "d": True}, error="the run broke"),
+              _scoring({"a": True, "b": True, "c": True, "d": True}, exit_ok=False),
+              _scoring({"a": True, "b": True, "c": True, "d": False})]
+    child = [_scoring({"a": True, "b": True, "c": False, "d": False})]
+    entry, line = _entry_and_line(_scored_run(tmp_path, parent, child))
+    assert (entry["val"], entry["val_scorings"]) == (0.5, 1)
+    assert (round(entry["parent_val"], 4), entry["parent_val_scorings"]) == (0.5833, 3)
+    # One scoring of the parent alone (its first) would read: fixed a, broken d.
+    assert entry["per_item_effect"] == {
+        "compared": 4, "parts": {"val": 4}, "fixed": [], "broken": [], "unchanged": [],
+        "val_items": ["a", "b", "c", "d"],
+        "by_mean": {"up": ["a"], "down": ["c", "d"], "same": ["b"]}}
+    assert ("scored, val 0.5, scored once (its parent mean 0.5833 of 3 scorings). Against its "
+            "parent on the 4 items both were scored on (val 4): 4 scored more than once on a "
+            "side, compared by the mean over the scorings: higher a; lower c, d; same 1.") in line
+    # A val item stays under the run's opaque key on this path too.
+    (keyed,) = key_val_items([entry], lambda item: "key-" + item, train={"t1"})
+    assert keyed["per_item_effect"]["by_mean"] == {
+        "up": ["key-a"], "down": ["key-c", "key-d"], "same": ["key-b"]}
+    assert "val_items" not in keyed["per_item_effect"]
+    # It is the share of scorings passed that is compared, not the score, where every
+    # scoring has the Task's flag: a partial score that never passed is no change.
+    never = _scoring({"a": False})
+    closer = {**never, "score": 0.9, "item_scores": [["a", 0.9, 1]]}
+    partial, _line = _entry_and_line(_scored_run(tmp_path, [never, never], [closer]))
+    assert partial["per_item_effect"]["by_mean"] == {"up": [], "down": [], "same": ["a"]}
+    # Both scored more than once: each says its mean and how many.
+    entry, line = _entry_and_line(_scored_run(tmp_path, parent, child * 2))
+    assert "scored, val mean 0.5 of 2 scorings (its parent mean 0.5833 of 3 scorings)." in line
+    assert entry["per_item_effect"]["by_mean"]["up"] == ["a"]
+
+
+def test_one_full_scoring_on_both_sides_reads_as_it_always_did(tmp_path):
+    """Nothing of means or counts: the same entry text as before, and the comparison by
+    the Task's pass flag. A scoring that does not count leaves it so."""
+    parent = [_scoring({"a": False, "b": True}, budget_stopped=True),
+              _scoring({"a": False, "b": True})]
+    child = [_scoring({"a": True, "b": False})]
+    entry, line = _entry_and_line(_scored_run(tmp_path, parent, child))
+    assert line == ("- candidate `child`: insert `check` (agent) after `solve`. Status: kept by "
+                    "the structure step; scored, val 0.5 (its parent 0.5). Against its parent on "
+                    "the 2 items both were scored on (val 2): fixed a; broken b; unchanged 0.")
+    assert "by_mean" not in entry["per_item_effect"]
+
+
+def test_an_item_without_a_pass_flag_in_a_scoring_is_compared_by_its_mean_score(tmp_path):
+    unflagged = _scoring({"a": False})
+    del unflagged["item_passed"]
+    unflagged["item_scores"] = [["a", 0.9, 1]]
+    entry, _line = _entry_and_line(_scored_run(
+        tmp_path, [_scoring({"a": True}), unflagged], [_scoring({"a": True})]))
+    # By pass flags it could not be said; by score the parent's mean is 0.95, below 1.
+    assert entry["per_item_effect"]["by_mean"] == {"up": ["a"], "down": [], "same": []}
