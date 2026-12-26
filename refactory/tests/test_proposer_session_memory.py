@@ -658,8 +658,28 @@ def test_room_left_over_goes_to_the_newest_sessions_earlier_tries_first(tmp_path
         state = tuple(_listed(text).values())
         if not states or states[-1] != state:
             states.append(state)
+            first = text  # the first summary in this state
     # A session left out frees room for the earlier tries of the newer ones.
     assert states == [(2, 2, 2), (2, 2, 1), (2, 1, 1), (1, 1, 1), (2, 2), (2, 1), (1, 1),
                       (2,), (1,), (0,)]
-    assert "- its first 1 of 1 tries are not listed" not in text
-    assert "- its first 2 of 2 tries are not listed" in text and "[cut here" not in text
+    assert "- its first 2 of 2 tries are not listed" in first and "[cut here" not in first
+    assert "[cut here" in text, "with still less room it is cut, and says so"
+
+
+def test_the_summary_stops_at_the_first_session_that_does_not_fit(tmp_path, monkeypatch):
+    """A session too long for the room left ends the list: a shorter, older one is not
+    shown in its place, so the sessions shown are always the newest ones, none skipped."""
+    edit = {"op": "set_knob", "name": "solve__system_prompt"}
+
+    def rows(components: int) -> list[dict[str, Any]]:
+        return [{"id": "t1", "score": 0.0, "passed": False, "parent": {"recorded": False},
+                 "components": {f"part_{n}": 0.5 for n in range(components)}}]
+
+    for number, components in ((1, 1), (2, 150), (3, 1)):
+        _kept(tmp_path, number, {"submitted": [edit]}, [{"edits": [edit], "items": rows(components)}])
+    entries = session_memory.session_entries(tmp_path, [], {"t1"})
+    monkeypatch.setattr(session_memory, "SUMMARY_CHARS", 2500)
+    text = session_memory.summary(entries, {"": "run"})
+    assert _listed(text) == {3: 1} and "\n2 older session(s) are not summarised here" in text
+    # The oldest alone would have fitted beside the newest.
+    assert _listed(session_memory.summary([entries[0], entries[2]], {"": "run"})) == {3: 1, 1: 1}
