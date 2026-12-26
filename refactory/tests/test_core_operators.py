@@ -681,14 +681,18 @@ def test_a_removed_steps_own_knobs_are_not_news():
     assert notes and "removed finalize, review" in notes[0] and "dropped" not in notes[0], notes
 
 
-def test_splitting_a_step_that_uses_tools_says_its_tools_went():
+def test_a_step_that_uses_tools_in_the_run_directory_is_not_split():
+    """Its tools would be dropped, or kept unsealed: refused, as a merge of it is."""
     applier = sf.Applier(sf.seeds()["fuzz_draft_review"])
     state = json.loads(json.dumps(applier.seed_state))
     state["graph"]["nodes"]["review"].pop("tool_policy", None)  # the default: tools
-    edit = {"op": "split", "step": "review", "into": [{"kind": "agent", "text": "Review {{draft}}."}]}
-    _applier, out = _ok("fuzz_draft_review", edit, state)
-    notes = core_ops.wiring_notes(edit, state, out.state)
-    assert notes and "the tools of review went with it" in notes[0], notes
+    for into in ([{"kind": "agent", "text": "Review {{draft}}."}],
+                 [{"kind": "agent", "text": "Read {{draft}}."}, {"kind": "agent", "text": "Review."}]):
+        with pytest.raises(nn_edits.EditError) as refused:
+            nn_edits.apply({"op": "split", "step": "review", "into": into}, state)
+        assert str(refused.value) == (
+            "'review' uses tools in the run directory, which a step made from it could not "
+            "keep; split a step that does not, or a sealed one")
 
 @needs_spine
 @pytest.mark.parametrize("seed, edit", [

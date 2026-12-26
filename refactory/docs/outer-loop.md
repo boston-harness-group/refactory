@@ -1454,12 +1454,11 @@ step is given (new text alone is a knob's tuning). For the rule about changes
 already kept, its place is the steps it works on (the steps replaced, or the step
 rewired) and its kind that of the steps it makes; two rewires of one step are the same
 change. The trial watches, and its audit judges, the steps it makes, and for a `rewire`
-the step rewired. `serialize` and `remove` stay as they are. With or without the
+the step rewired. `serialize` and `remove` stay as they are. With the
 option, a request and an agentic session's reference list only the operators the step
 accepts a change by: in the addition phase none of `remove`, `serialize`, `reorder`,
-`bypass` and `remove_node` (nor, without the option, `split`, `merge` and `rewire`), and
-in the removal phase `remove` alone, beside the edge and knob edits that go with a
-change.
+`bypass` and `remove_node`, and in the removal phase `remove` alone, beside the edge
+and knob edits that go with a change. Without it a request is what it was.
 
 A `merge` whose step is an agent with `tools` writes the files of the first step that
 later steps read, beside the second step's: each is a declared write of the merged
@@ -1480,7 +1479,8 @@ read is named in `sees`, never guessed from its prompt. One whose `sees` leaves 
 something the step reads is taken, and the candidate's notes say what it no longer
 reads; a slot of its kept prompt that would go unfilled is refused with the step that
 makes it. An agent that used tools unsealed in a workspace of its own hands them to
-the steps made from it, unless a piece names its own `tools`. A `split` without `into` of a
+the steps made from it, unless a piece names its own `tools`; one that used them in the run directory is not
+split, as it is not merged. A `split` without `into` of a
 step that writes its files with tools is refused (the copy's files would reach no
 step): name the two pieces, and a file the first writes besides its reply is read by
 the second. A route of its own that a replaced step had stays with the steps made from
@@ -1489,9 +1489,8 @@ it.
 A `rewire` that only hands an existing step what the steps the same proposal adds
 make, taking nothing away, goes with that addition as an edge to a new step does: the
 two are one change with the option; without it a `rewire` stays a change of its
-own. In a structure step an edit a refusal names in the refused one's place is held to the step's own check, so no request shows
-one the step would refuse, and a worked example is written only with operators the
-request lists.
+own. With the option, an edit a refusal names in the refused one's place is held to
+the step's own check, so no request shows one the step would refuse.
 
 **While a try or a step run is still running** (the agent's shell may have stopped
 waiting for it), the other commands answer at once and say that one is running and

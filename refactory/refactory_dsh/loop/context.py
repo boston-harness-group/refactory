@@ -98,6 +98,8 @@ class _ContextMixin:
             ),
             traces=[self.gradient] if self.gradient else [],
             catalogue=self._catalogue(),
+            examples_tried=bool(getattr(self, "structure_step", None)
+                                and getattr(self, "reshape", False)),
             insertable=[node.to_state() for node in self.mode.insertable()],
             frozen=list(self.config.frozen),
             protected=list(self.protected),

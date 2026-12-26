@@ -203,8 +203,8 @@ class Run:
         When ``_loop.structure_step`` is set (a string: ``"addition"`` or ``"removal"``),
         the structural check runs after the existing mechanics and refuses proposals that
         are not a legal single structural change; an edit a refusal names in its place
-        (`checked_hint`) is held to the same check (``hints``), so none is shown that the
-        step would refuse."""
+        (`checked_hint`) is held to the same check with ``reshape`` (``hints``), so none
+        is shown that the step would refuse."""
         # Unknown and unpermitted are two facts with two fixes; see Loop._refinement.
         reason = proposal_refusal(
             proposal, permitted=self._loop.permitted_ops(),
@@ -225,7 +225,8 @@ class Run:
             dry_run_code=dry_run_code,
         )
         structure_mode = getattr(self._loop, "structure_step", None)
-        if isinstance(outcome, list) and structure_mode and hints:
+        if isinstance(outcome, list) and structure_mode and hints \
+                and getattr(self._loop, "reshape", False):
             from refactory_dsh.optim.request.composition import HINT_NOT_RUN, checked_hint
 
             return [checked_hint(str(reason).replace(HINT_NOT_RUN, "", 1), lambda edit: (

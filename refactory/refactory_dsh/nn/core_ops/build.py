@@ -227,10 +227,10 @@ def _inherited(sources: Sequence[Node], state: Mapping[str, Any]) -> dict[str, A
     retries = [n.retry for n in agents if n.retry]
     if retries:
         out["retry"] = dict(max(retries, key=lambda r: int(r.get("times") or 0)))
-    loose = next((n for n in agents if _uses_tools(n) and not _sealed(n) and n.workspace), None)
+    loose = next((n for n in agents if _uses_tools(n) and not _sealed(n)), None)
     if loose is not None:
-        # Tools it used in a workspace of its own stay with the step made from it, there.
-        # (In the run directory they go with it, as a new step never works there.)
+        # Tools it used in a workspace of its own stay with the step made from it, there
+        # (a step that uses them in the run directory is not split, `_pre_split_line`).
         out["tool_policy"] = loose.tool_policy
         if loose.tools:
             out["tools"] = list(loose.tools)

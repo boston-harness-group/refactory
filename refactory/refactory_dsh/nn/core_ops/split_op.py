@@ -5,7 +5,7 @@ from typing import Any, Mapping
 from refactory_dsh.nn.graph import Graph, Node
 
 from ._common import NEUTRAL_REVIEW, _Refused, _edits
-from .state import _available, _consumed, _data_ends, _forks_naming, _fresh, _sole_out, _uses_tools
+from .state import _available, _consumed, _data_ends, _forks_naming, _fresh, _sealed, _sole_out, _uses_tools
 from .build import _Steps, _add_chain, _carried_knobs, _copy_spec, _drop_orphans, _frozen_settings, _handed, _shared_knobs, _spec, _step_nodes, kept_tools, setting_knobs
 from .visibility import _seen
 from .checks import _plain_step
@@ -62,6 +62,9 @@ def _pre_split_line(edit: dict, state: dict) -> str | None:
     graph = _edits()._graph(state)
     node = _plain_step(graph, edit.get("step", edit.get("target")), "split")
     _sole_out(graph, node.id)
+    if _uses_tools(node) and not _sealed(node) and node.workspace is None:
+        raise _Refused(f"{node.id!r} uses tools in the run directory, which a step made from "
+                       "it could not keep; split a step that does not, or a sealed one")
     if edit.get("into") is None and _uses_tools(node):
         # The copy would write its reply only, and the review after it the step's files:
         # what the copy made with its tools would reach no step.

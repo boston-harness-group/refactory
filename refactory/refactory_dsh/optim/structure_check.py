@@ -50,15 +50,14 @@ _COMPANION_OPS: frozenset[str] = frozenset({
     "add_edge", "remove_edge", "add_knob", "set_knob", "remove_knob"})
 
 
-def refused_ops(phase: str, reshape: bool = False) -> frozenset[str]:
-    """The operators a structure step in ``phase`` (``"addition"`` or ``"removal"``)
-    accepts no change by, so the run lists none of them to a proposer: what a request
-    or a session's reference lists is what `check_structure` takes. An edge or knob edit
-    that goes with a change (`_COMPANION_OPS`) is never one."""
+def refused_ops(phase: str) -> frozenset[str]:
+    """The operators a structure step with ``reshape`` in ``phase`` (``"addition"`` or
+    ``"removal"``) accepts no change by, so the run lists none of them to a proposer:
+    what a request or a session's reference lists is what `check_structure` takes. An
+    edge or knob edit that goes with a change (`_COMPANION_OPS`) is never one."""
     if phase == "removal":
         return (ADDITIVE_ALWAYS | ADDITIVE_WITH_CHECK | ALWAYS_OUT) - _COMPANION_OPS
-    return ((ALWAYS_OUT | REMOVAL_OPS) - _COMPANION_OPS
-            - (RESHAPE_OPS if reshape else frozenset()))
+    return (ALWAYS_OUT | REMOVAL_OPS) - _COMPANION_OPS - RESHAPE_OPS
 
 
 def _nodes(state: Mapping[str, Any] | None) -> dict[str, Any]:
