@@ -384,6 +384,24 @@ def test_spine_a_misnamed_metric_fails_the_node_not_the_item(tmp_path, monkeypat
         assert items.main(["end", "--node", "data", "--index", "0", "--failed",
                            "a reason that says nothing of it", *flags]) == items.MISMATCH_EXIT_CODE
         assert "not declared accuracy" in capsys.readouterr().err
+    # Items that end at once: while another item's ``end`` is writing the record, this
+    # item's ``end --failed`` still reads it, and refuses.
+    write_text, between = Path.write_text, []
+
+    def writing(path: Path, text: str, *args: Any, **kwargs: Any) -> int:
+        if path.name.startswith(Path(objective.MISMATCH_FILE).name) and not between:
+            path.write_bytes(b"")  # opened for writing, nothing in it yet
+            between.append(items.main(["end", "--node", "data", "--index", "0", "--failed",
+                                       "ObjectiveMismatch: said by the end that failed",
+                                       "--concurrent"]))
+        return write_text(path, text, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "write_text", writing)
+    assert items.main(["begin", "--node", "data", "--index", "1", "--concurrent"]) == 0
+    assert items.main(["end", "--node", "data", "--index", "1", "--concurrent"]) == items.MISMATCH_EXIT_CODE
+    monkeypatch.setattr(Path, "write_text", write_text)
+    assert between == [items.MISMATCH_EXIT_CODE]
+    capsys.readouterr()
     # No record was written for the item on any call.
     facts = tmp_path / "facts.json"
     assert not facts.exists() or not json.loads(facts.read_text()).get("item_scores")

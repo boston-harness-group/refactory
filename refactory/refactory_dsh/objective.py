@@ -389,13 +389,18 @@ MISMATCH_FILE = ".refactory/objective_mismatch.json"
 def record_mismatch(workdir: Any, node: str, error: BaseException | str) -> None:
     """Record in the run directory that data node ``node``'s Task misreported
     (`MISMATCH_FILE`): the run is failed for it, and no item may be recorded as merely
-    failed in its place."""
+    failed in its place. Written beside and renamed: items that end at once each record
+    it, and one's ``end --failed`` reads the record while another writes it, whole."""
     import json
+    import os
+    import threading
     from pathlib import Path
 
     path = Path(workdir) / MISMATCH_FILE
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps({"node": str(node), "error": str(error)}))
+    beside = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}")
+    beside.write_text(json.dumps({"node": str(node), "error": str(error)}))
+    os.replace(beside, path)
 
 
 def recorded_mismatch(workdir: Any) -> dict[str, str] | None:

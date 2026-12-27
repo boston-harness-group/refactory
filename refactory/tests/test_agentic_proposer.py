@@ -452,17 +452,46 @@ def test_the_try_budget_ends_trying_and_a_session_that_submits_nothing_proposes_
     assert loop.rollouts == len(TRAIN + VAL + TEST) + 2  # the seed's train run, and two tries
 
 
+class _WorkingTime:
+    """A turn's working time, ended when the test says so and not by how fast the machine
+    answers a command: `end` makes the turn's time over (until the next turn begins) and
+    returns once the session has stopped taking commands."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.over, self.session = threading.Event(), None
+        left, begin = Session.left, Session.begin
+
+        def is_left(session: Session) -> float:
+            self.session = session
+            return -1.0 if self.over.is_set() else left(session)
+
+        def begins(session: Session, think_s: float) -> None:
+            self.over.clear()
+            begin(session, think_s)
+
+        monkeypatch.setattr(Session, "left", is_left)
+        monkeypatch.setattr(Session, "begin", begins)
+
+    def end(self) -> None:
+        self.over.set()
+        until = time.monotonic() + 120
+        while self.session is None or not self.session.closed:
+            assert time.monotonic() < until, "the session's time did not end"
+            time.sleep(0.02)
+
+
 def test_the_wall_clock_ends_a_session_that_does_not_submit(tmp_path, monkeypatch):
     monkeypatch.setattr(agentic, "GRACE_S", 20.0)
+    clock = _WorkingTime(monkeypatch)
     late: dict[str, Any] = {}
 
     def slow(shell: Shell) -> str:
         assert shell.run(GRAPH_OP, MODE, "set_knob", "--args", json.dumps(FIX)).returncode == OK
-        time.sleep(4.0)
+        clock.end()
         late["command"] = shell.run(TRY, "t2")  # after its time: answered, not run
         return "too late"
 
-    loop, model = _loop(tmp_path, _turns(slow, lambda shell: "I withdraw"), options={"session_s": 3.0})
+    loop, model = _loop(tmp_path, _turns(slow, lambda shell: "I withdraw"), options={"session_s": 600})
     _session_ok(model)
     session = _no_proposal(loop)
     assert session["ended"] == "wall" and session["budget_hit"] == ["session_s"]
@@ -476,14 +505,15 @@ def test_the_wall_clock_ends_a_session_that_does_not_submit(tmp_path, monkeypatc
 
 def test_the_wall_clock_takes_the_submission_as_it_stands(tmp_path, monkeypatch):
     monkeypatch.setattr(agentic, "GRACE_S", 20.0)
+    clock = _WorkingTime(monkeypatch)
 
     def submits_then_lingers(shell: Shell) -> str:
         assert shell.run(GRAPH_OP, MODE, "set_knob", "--args", json.dumps(FIX)).returncode == OK
         shell.submit()
-        time.sleep(4.0)
+        clock.end()
         return "still exploring"
 
-    loop, model = _loop(tmp_path, submits_then_lingers, options={"session_s": 3.0})
+    loop, model = _loop(tmp_path, submits_then_lingers, options={"session_s": 600})
     _session_ok(model)
     (session,) = _journal(loop, "agentic_session")
     assert session["outcome"] == "proposal" and session["ended"] == "wall"
@@ -946,6 +976,7 @@ def test_a_request_the_run_cannot_handle_is_recorded_and_the_rest_are_served(tmp
     recorded once as a failure of the session, the commands after it are answered, also
     after the session's time is over, and the session ends in its proposal."""
     monkeypatch.setattr(agentic, "GRACE_S", 20.0)
+    clock = _WorkingTime(monkeypatch)
 
     def blocks(shell: Shell) -> str:
         made = shell.script("mkdir -p .commands/request-abc/sub && chmod 000 .commands/request-abc")
@@ -955,14 +986,14 @@ def test_a_request_the_run_cannot_handle_is_recorded_and_the_rest_are_served(tmp
             applied = shell.run(GRAPH_OP, MODE, "set_knob", "--args", json.dumps(FIX))
             assert applied.returncode == OK, applied.stderr
             shell.submit()
-            time.sleep(1.6)  # past the session's time
+            clock.end()  # past the session's time
             late = shell.run(RESET)
             assert late.returncode == BUDGET and "seconds are over" in late.stderr
         finally:
             shell.script("chmod 700 .commands/request-abc")
         return ""
 
-    loop, model = _loop(tmp_path, blocks, options={"session_s": 1.5})
+    loop, model = _loop(tmp_path, blocks, options={"session_s": 600})
     _session_ok(model)
     (session,) = _journal(loop, "agentic_session")
     assert session["outcome"] == "proposal" and session["ended"] == "wall"
