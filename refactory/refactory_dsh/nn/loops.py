@@ -187,30 +187,6 @@ def unseen_reads(blind: Mapping[str, Mapping[str, Mapping[str, Any]]], step: str
     as ``{gate: {condition: [files]}}``."""
     return {gate: found for gate, labels in blind.items()
             if (found := {label: list(steps[step]) for label, steps in labels.items() if step in steps})}
-    for gate_id, target_id, condition in retries:
-        gate, target = graph.nodes.get(gate_id), graph.nodes.get(target_id)
-        if gate is None or target is None or target.kind != "agent" or gate.gate_kind != "fn":
-            continue
-        if target.feedback_keys:
-            continue
-        files = list(dict.fromkeys((*gate.reads, *gate.required_reads)))
-        given = {*target.reads, *target.required_reads}
-        names = prompt_names(target)
-
-        def seen(name: str) -> bool:
-            """Whether the target is shown ``name``: handed it, or a fact or file made
-            by a node that reads or writes that very file."""
-            if name in given:
-                return True
-            touching = [node for node in graph.nodes.values()
-                        if name in (*node.reads, *node.required_reads, *node.writes)]
-            return any(set(node.produces) & names or set(node.writes) & given
-                       for node in touching)
-
-        unseen = [name for name in files if not seen(name)]
-        if unseen:
-            out.setdefault(gate_id, {})[condition.strip().lower()] = unseen
-    return out
 
 
 def cycle_nodes(graph: Graph, target: str, gate: str) -> set[str]:

@@ -8,7 +8,7 @@ from refactory_dsh.nn.graph import Graph, Node
 from ._common import MAP_ELEMENT_PROMPT, MAP_ELEMENT_TOOLS_PROMPT, MAP_MAX, NEUTRAL_COMBINE, NEUTRAL_ELEMENT, _IN_PROPOSAL, _Refused, _default_wired, _edits
 from .state import _available, _consumed, _fresh, _outputs, _sole_out
 from .visibility import _heading, _readable, _seen, _strip_unseen, _with_sections
-from .build import NEUTRAL_SYSTEM, _Steps, _add_chain, _add_detached, _anchor_instructions, _as_received, _beside, _drop_orphans, _nearest_agent, _neighbour_tools, _run_as, _respec, _simulate, _spec, _step_nodes
+from .build import _Steps, _add_chain, _add_detached, _anchor_instructions, _beside, _drop_orphans, _nearest_agent, _neighbour_tools, _run_as, _respec, _simulate, _spec, _step_nodes
 from .placement import _file_writer, _new_facts, _new_files, _place_all
 from .checks import _losses, _owned, _plain_step, _prompt_back, _strip_steps
 from .insert import _neighbour_view
@@ -123,22 +123,12 @@ def _expand_map(edit: dict, state: dict) -> list[dict]:
     if tools:
         # Named for the backend the step it is attached to runs on (`_neighbour_tools`).
         tools = _neighbour_tools(tools, [beside], base)
-    # Every run's system prompt: the edit's 'system', as insert's, else that of the agent
-    # it is attached to, as that agent gets it (`_as_received`), else the default.
-    run_system, system_knobs = edit.get("system") or "", []
-    shared = not run_system and anchor.kind == "agent"
-    if shared:
-        run_system, system_knobs = _as_received(anchor, "system_prompt_template", state)
-        shared = bool(run_system)
-    run_system = run_system or NEUTRAL_SYSTEM
+    # Every run's system prompt: the edit's 'system', as insert's, else the default.
+    run_system = edit.get("system") or "You are one step of a pipeline."
     map_context = ""
-    map_anchor_knobs: list[str] = list(system_knobs)
+    map_anchor_knobs: list[str] = []
     if anchor.kind == "agent" and edit.get("context") is not False and edit.get("sees") is None:
-        # A run that has the anchor's system prompt for its own is quoted its task.
-        map_context, quoted_knobs = _anchor_instructions(
-            anchor, state, ("prompt_template",) if shared else
-            ("system_prompt_template", "prompt_template"))
-        map_anchor_knobs = [*system_knobs, *quoted_knobs]
+        map_context, map_anchor_knobs = _anchor_instructions(anchor, state)
     branch = []
     systems = []
     for copy in copies:

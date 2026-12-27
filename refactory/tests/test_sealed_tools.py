@@ -351,8 +351,15 @@ def test_a_sealed_command_opens_its_sessions_saved_tool_results_and_nothing_besi
     assert sealed(f"cat '{own}/saved.txt'").returncode != 0
     absent = sealed("echo ran", "--own-read", str(project / "no-session" / "tool-results"))
     assert absent.stdout.strip() == "ran"
-    refused = sealed("echo ran", "--own-read", str(config))
-    assert refused.returncode == 97 and "not a session's tool results" in refused.stderr
+    # A folder merely named so is refused too, and so is a path that climbs with `..`.
+    stray = config / "tool-results"
+    stray.mkdir()
+    (tmp_path / "home" / "tool-results").mkdir()
+    for folder in (config, stray, tmp_path / "home" / "tool-results",
+                   f"{project}/this-session/tool-results/../../../../tool-results",
+                   f"{own}/../../other-session/tool-results"):
+        refused = sealed("echo ran", "--own-read", str(folder))
+        assert refused.returncode == 97 and "not a session's tool results" in refused.stderr, folder
     # What the command itself passes after ``--`` names nothing.
     late = subprocess.run([*place.runner, "--", "/bin/bash", "-c", f"cat '{own}/saved.txt'; echo ran",
                            "--own-read", str(own)], cwd=place.path, capture_output=True, text=True,

@@ -27,7 +27,9 @@ while [ "$i" -le "$#" ] && [ "${!i}" != "--" ]; do
     i=$((i + 1))
 done
 if [ -n "$own" ] && [ -d "$own" ] && [ ! -L "$own" ]; then
-    case "$own" in /*/tool-results) ;; *) fail "not a session's tool results: $own" ;; esac
+    # By its real path: <config>/projects/<project>/<session>/tool-results, said plainly.
+    case "$own//$(realpath -e -- "$own")" in */../*|*/..//*) fail "not a session's tool results: $own" ;;
+        /*//*/projects/*/*/tool-results) ;; *) fail "not a session's tool results: $own" ;; esac
     exec {own_fd}<"$own" || fail "cannot open $own"
 fi
 exec 3<"$ws" || fail "cannot open the workspace"

@@ -430,6 +430,27 @@ class Verdict(str):
 FILLED_DEPTH = 8
 
 
+#: Where a prompt says the files its step leaves beside its reply: a line of its own,
+#: which a delivery makes that sentence from the step's writes as they are then
+#: (:func:`with_writes`), so no edit that renames or drops one can leave it untrue.
+WRITES_MARK = '{% writes %}'
+#: The sentence (the step's declared writes after the first, which its reply is kept as).
+WRITES_RULE = ('When you finish, these files are in your working directory, each written '
+               'by you, whole: {files}. The steps after you read them as you leave them.')
+
+
+def with_writes(prompt: str, writes: Sequence[str]) -> str:
+    """``prompt`` with each `WRITES_MARK` line as `WRITES_RULE` of the step's ``writes``;
+    a step that writes its reply alone has the line left out, with the blank line
+    before it."""
+    files = ', '.join(f'`{name}`' for name in list(writes)[1:])
+    if files:
+        return prompt.replace(WRITES_MARK, WRITES_RULE.format(files=files))
+    import re
+
+    return re.sub(r'\n*^' + re.escape(WRITES_MARK) + r'$', '', prompt, flags=re.M)
+
+
 def render(template: str, ctx: RunContext) -> str:
     """Fill ``{{name}}`` and evaluate ``{% if/elif/else/endif %}`` blocks.
 
@@ -448,7 +469,9 @@ def render(template: str, ctx: RunContext) -> str:
     made after the step that quotes it runs (a step put in before it, whose output it
     reads). So in a filled text a slot with no value yet is never pasted as a slot: a
     section that holds nothing but such slots is left out, heading and all
-    (`_without_sections_to_come`), and such a slot anywhere else is left out alone.
+    (`_without_sections_to_come`), and such a slot anywhere else is left out alone. A
+    line that stands for the files its owner writes (`WRITES_MARK`) is
+    left out too: only the owner's own delivery knows them.
 
     When a node has ``fact_renames`` (chain compilation), bare names in the
     template resolve through the renames so a component's ``{{accuracy}}``
@@ -479,7 +502,8 @@ def render(template: str, ctx: RunContext) -> str:
 
         kept = _render_conditionals(text, values)
         if depth:
-            kept = _without_sections_to_come(kept, values)
+            # The line for its owner's files is its owner's delivery's to fill.
+            kept = with_writes(_without_sections_to_come(kept, values), ())
         return ANY_SLOT.sub(replace, kept)
 
     return fill(template, 0)

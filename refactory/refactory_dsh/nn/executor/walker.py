@@ -1585,7 +1585,8 @@ class Executor:
         # the spine's worker reads it (`agent_delivery.previous_output`).
         previous = previous_output(self.ctx.workdir, node.writes, node=node.id, sees_run_dir=(
             not tool_policies.no_effect(node.tool_policy) and not node.workspace)) if feedback else ""
-        prompt = delivered_prompt(self.ctx.workdir, node.id, render(_pt, self.ctx), feedback, previous, _earlier)
+        prompt = delivered_prompt(self.ctx.workdir, node.id, render(_pt, self.ctx), feedback, previous, _earlier,
+                                  writes=node.writes)
         # A step the person's pause stopped mid-work is told so, with what it had changed
         # (`interruption`), as the spine's worker tells it.
         from refactory_dsh import interruption

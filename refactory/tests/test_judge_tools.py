@@ -1028,10 +1028,8 @@ def test_a_file_left_alone_over_several_visits_is_unchanged_since_the_first_of_t
     assert _restored(tmp_path, "work", ["notes.md"])["notes.md"]["since"] == 3
 
 
-def test_a_step_beside_another_shares_its_route_limits_and_follows_its_system_prompt():
-    """Its neighbour's other bound settings stay the neighbour's. Its system prompt is a
-    knob of its own that starts as the neighbour's, read from the neighbour's knob (so it
-    follows that knob as it is tuned, and the neighbour's knob stays the neighbour's)."""
+def test_a_step_beside_another_shares_its_route_limits_and_nothing_else_of_its_own():
+    """Its neighbour's other bound settings and its system prompt stay the neighbour's."""
     import copy
 
     mode, optimizer = _steps(), Optimizer()
@@ -1048,14 +1046,8 @@ def test_a_step_beside_another_shares_its_route_limits_and_follows_its_system_pr
     assert [list(pair) for pair in new["field_bindings"] if pair[0] == "max_iterations"] == []
     assert [list(p) for p in new["field_bindings"] if p[0].startswith("route.")] == _LIMITS
     knobs = out.state["knobs"]
-    assert knobs["review__system_prompt"]["value"] == "{{plan__system_prompt | filled}}"
-    graph = Graph.from_state(out.state["graph"])
-    assert graph.knob_consumers(quotes=False)["plan__system_prompt"] == ["plan"]
-    values = {name: entry["value"] for name, entry in knobs.items()}
-    assert "review" in graph.knob_consumers(values)["plan__system_prompt"]
-    # Not quoted a second time in its task, which quotes the neighbour's task alone.
-    assert "{{plan__system_prompt | filled}}" not in knobs["review__task"]["value"]
-    assert "{{plan__task | filled}}" in knobs["review__task"]["value"]
+    assert knobs["review__system_prompt"]["value"] == "You are one step of a pipeline."
+    assert knobs["plan__system_prompt"]["value"] != knobs["review__system_prompt"]["value"]
     # A step made from it keeps that setting on the same knob, as it keeps the limits.
     out = optimizer.attempt(
         Proposal(edits=[{"op": "split", "step": "plan", "into": [
@@ -1150,12 +1142,16 @@ def test_a_quote_keeps_the_text_of_a_step_that_is_split_or_merged_away(goes, whe
     assert "plan__task" not in two.state["knobs"]
     # The same text, said of a step that is gone: ``plan`` is no step any more.
     from refactory_dsh.nn import edits as nn_edits
-    from refactory_dsh.nn.core_ops.build import QUOTE_INTRO, QUOTE_INTRO_GONE
+    from refactory_dsh.nn.core_ops.build import QUOTE_INTRO, QUOTE_INTRO_GONE, QUOTE_NOW
 
     assert "plan" not in two.state["graph"]["nodes"]
     assert QUOTE_INTRO.format(step="plan") in before
-    assert _sent(two, "review") == before.replace(QUOTE_INTRO.format(step="plan"),
-                                                  QUOTE_INTRO_GONE.format(step="plan"))
+    # ... and the step that writes its output now is named (the one whose send-back the
+    # quote opens with from here on).
+    [writer] = [name for name, node in two.state["graph"]["nodes"].items()
+                if "plan_reply.txt" in (node.get("writes") or ())]
+    gone = QUOTE_INTRO_GONE.format(step="plan") + QUOTE_NOW.format(now=writer)
+    assert _sent(two, "review") == before.replace(QUOTE_INTRO.format(step="plan"), gone)
     values = knob_values(two.state)
     review = Graph.from_state(two.state["graph"]).nodes["review"]
     assert review.quoted_knobs(values) == []
@@ -1190,8 +1186,59 @@ def test_a_quote_keeps_the_text_of_a_step_that_is_split_or_merged_away(goes, whe
     assert "## Review" in plan_text if where == "before" else "## Review" not in plan_text
     for candidate in (one, two):
         assert "{{" not in first_visit(candidate) and "## Review" not in first_visit(candidate)
-    assert first_visit(two) == first_visit(one).replace(QUOTE_INTRO.format(step="plan"),
-                                                        QUOTE_INTRO_GONE.format(step="plan"))
+    assert first_visit(two) == first_visit(one).replace(QUOTE_INTRO.format(step="plan"), gone)
+
+
+def test_a_kept_quote_opens_with_the_send_back_of_the_step_that_writes_the_output_now(tmp_path):
+    """A judge of ``verify`` quotes what ``verify`` received. ``verify`` is split: the piece
+    that writes its reply is the one judged now, and the judge's quote opens with what
+    that piece was handed when it was sent back, as it did with ``verify``'s. Split again,
+    the sentence follows the piece that writes it then; removed, it names none."""
+    from refactory_dsh.agent_delivery import FEEDBACK_HEADING, delivered_prompt
+    from refactory_dsh.nn.core_ops.build import QUOTE_INTRO_GONE, QUOTE_NOW
+    from refactory_dsh.nn.graph import knob_values
+
+    mode = _steps()
+    optimizer = Optimizer()
+    optimizer.sealed_tools = (True, "")
+
+    def attempt(edit, parent):
+        out = optimizer.attempt(Proposal(edits=[edit]), parent, mode.invariants(), True, (),
+                                protected=mode.edit_protected(), record=False)
+        assert isinstance(out, Candidate), out
+        return out
+
+    def judge_prompt(candidate) -> str:
+        knobs = knob_values(candidate.state)
+        node = Graph.from_state(candidate.state["graph"]).nodes["verify_check_judge"]
+        return str(node.bound("prompt_template", knobs))
+
+    def writer(candidate) -> str:
+        [name] = [name for name, node in _nodes(candidate).items()
+                  if "verify_reply.txt" in (node.get("writes") or ())]
+        return name
+
+    parts = [{"kind": "agent", "text": "The first part."}, {"kind": "agent", "text": "The second part."}]
+    one = attempt({"op": "loop", "step": "verify", "judge": "agent", "text": "Check it.",
+                   "tools": ["bash"]}, seed_candidate(mode))
+    two = attempt({"op": "split", "step": "verify", "into": parts}, one)
+    piece = writer(two)
+    assert piece != "verify"
+    said = QUOTE_INTRO_GONE.format(step="verify") + QUOTE_NOW.format(now=piece)
+    assert judge_prompt(two).count(said) == 1
+    # The piece is sent back; the judge's next prompt says what it was handed.
+    delivered_prompt(tmp_path, piece, "Its task.", "The totals are wrong.")
+    sent = delivered_prompt(tmp_path, "verify_check_judge", judge_prompt(two), "")
+    assert f"{said}\n----------\n{FEEDBACK_HEADING}\n\nThe totals are wrong.\n\n" in sent
+    # A visit handed nothing: the quote as it is.
+    delivered_prompt(tmp_path, piece, "Its task.", "")
+    assert delivered_prompt(tmp_path, "verify_check_judge", judge_prompt(two), "") == judge_prompt(two)
+    # Split again: the sentence follows the step that writes the reply then.
+    three = attempt({"op": "split", "step": piece, "into": parts}, two)
+    assert writer(three) not in (piece, "verify")
+    assert judge_prompt(three).count(
+        QUOTE_INTRO_GONE.format(step="verify") + QUOTE_NOW.format(now=writer(three))) == 1
+    assert f"`{piece}`" not in judge_prompt(three)
 
 
 def test_a_quote_that_becomes_text_reads_the_knobs_that_text_names():
@@ -1353,11 +1400,12 @@ def test_a_quote_does_not_free_a_frozen_knob_of_its_step(edit, why):
 def test_a_new_step_that_uses_tools_is_told_every_file_it_writes():
     """A route's way that takes over a step writes that step's files in its place. Its
     own task may name one of them, and the quote of the step it stands in for is
-    addressed to that step: its prompt names each file it is expected to leave, once,
-    ahead of the quote. A step that writes only its reply is told nothing more."""
-    from refactory_dsh.nn.core_ops.build import WRITES_RULE
+    addressed to that step: its prompt has one line for the files it is expected to
+    leave, ahead of the quote, which each delivery makes from the step's writes as they
+    are then. A step that writes only its reply is told nothing more."""
+    from refactory_dsh.nn.executor.context import WRITES_MARK, WRITES_RULE, with_writes
 
-    said = WRITES_RULE.split("{files}")[0]
+    said = WRITES_MARK
     routed = _nodes(_attempt([{
         "op": "route", "after": "verify", "judge": "agent", "text": "Good?",
         "to": {"proceed": "finalize", "repair": {
@@ -1366,9 +1414,20 @@ def test_a_new_step_that_uses_tools_is_told_every_file_it_writes():
     repair = routed["verify_repair"]
     assert repair["writes"] == ["verify_reply.txt", "verify_report.md", "output.xlsx"]
     assert repair["prompt_template"].startswith(
+        f"Fix output.xlsx.\n\n{WRITES_MARK}\n\n## What `verify` was asked to do\n")
+    assert repair["prompt_template"].count(said) == 1
+    assert with_writes(repair["prompt_template"], repair["writes"]).startswith(
         "Fix output.xlsx.\n\n" + WRITES_RULE.format(files="`verify_report.md`, `output.xlsx`")
         + "\n\n## What `verify` was asked to do\n")
-    assert repair["prompt_template"].count(said) == 1
+    # Left writing its reply alone, it is sent no such line; a quote of it has none.
+    assert with_writes(repair["prompt_template"], repair["writes"][:1]).startswith(
+        "Fix output.xlsx.\n\n## What `verify` was asked to do\n")
+    from types import SimpleNamespace
+
+    from refactory_dsh.nn.executor.context import render
+
+    quoting = SimpleNamespace(knobs={"told": "Fix it.\n\n" + WRITES_MARK + "\n\nThen stop."}, facts={})
+    assert render("Q:\n{{told | filled}}", quoting) == "Q:\nFix it.\n\nThen stop."
     # The judge writes its reply alone, as a step with no tools does.
     assert said not in routed["verify_route_judge"]["prompt_template"]
     plain = _nodes(_attempt([{"op": "insert", "after": "plan", "kind": "agent", "id": "review",
@@ -1378,21 +1437,39 @@ def test_a_new_step_that_uses_tools_is_told_every_file_it_writes():
     named = _nodes(_attempt([{"op": "insert", "after": "plan", "kind": "agent", "id": "review",
                               "text": "Review the plan.", "tools": ["bash"],
                               "writes": ["review.txt", "risks.md"]}], mode=_steps()))["review"]
-    assert WRITES_RULE.format(files="`risks.md`") in named["prompt_template"]
+    assert WRITES_RULE.format(files="`risks.md`") in with_writes(named["prompt_template"],
+                                                                 named["writes"])
 
 
-def test_a_maps_runs_have_the_system_prompt_of_the_step_they_are_attached_to():
-    """Each run of a map is an agent beside the step it is attached to: its system prompt
-    is a knob of its own that starts as that step's, read from that step's knob, and the
-    quote in its task is that step's task alone."""
-    out = _attempt([{"op": "map", "after": "plan", "over": "plan", "text": "Do this one.",
-                     "max": 2, "tools": ["bash"],
-                     "combine": {"kind": "agent", "text": "Put them together.", "tools": ["bash"]}}],
-                   mode=_steps())
-    nodes, knobs = _nodes(out), out.state["knobs"]
-    runs = ["plan_map_1", "plan_map_2"]
-    assert all(nodes[name]["kind"] == "agent" for name in runs)
-    for name in runs:
-        assert knobs[f"{name}__system_prompt"]["value"] == "{{plan__system_prompt | filled}}"
-        task = nodes[name]["prompt_template"]
-        assert "{{plan__task | filled}}" in task and "{{plan__system_prompt | filled}}" not in task
+def test_copies_of_a_step_that_is_told_its_files_are_each_told_their_own():
+    """A fallback writes the files of the step it stands in for; run as two branches, each
+    copy writes files of its own name. No copy's prompt names a file it does not write:
+    the edit is accepted, and each delivery names that copy's files."""
+    from refactory_dsh.nn.executor.context import WRITES_MARK, with_writes
+    from refactory_dsh.optim import Optimizer, Proposal
+
+    mode = _steps()
+    optimizer = Optimizer()
+    optimizer.sealed_tools = (True, "")
+
+    def attempt(edit, parent):
+        return optimizer.attempt(Proposal(edits=[edit]), parent, mode.invariants(), True, (),
+                                 protected=mode.edit_protected(), record=False)
+
+    one = attempt({"op": "fallback", "step": "plan", "kind": "agent", "text": "A simpler way.",
+                   "tools": ["bash"]}, seed_candidate(mode))
+    two = attempt({"op": "parallelize", "steps": ["plan_fallback"], "copies": 2}, one)
+    assert isinstance(two, Candidate), two
+    knobs = {name: entry["value"] for name, entry in two.state["knobs"].items()}
+    copies = [node for name, node in _nodes(two).items()
+              if name.startswith("plan_fallback") and node["kind"] == "agent"]
+    # The two copies, and the step that puts their work together under the step's name.
+    assert sorted(c["id"] for c in copies) == [
+        "plan_fallback", "plan_fallback_copy1", "plan_fallback_copy2"]
+    for copy in copies:
+        text = str(Graph.from_state(two.state["graph"]).nodes[copy["id"]].bound("prompt_template", knobs))
+        assert WRITES_MARK in text
+        sent = with_writes(text, copy["writes"]).split("## What ")[0]
+        assert all(f"`{name}`" in sent for name in copy["writes"][1:]), sent
+        assert not any(f"`{name}`" in sent for other in copies if other is not copy
+                       for name in other["writes"] if name not in copy["writes"])

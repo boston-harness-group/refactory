@@ -3008,19 +3008,21 @@ for. The proposer writes what kind of step (`agent`, `code`, or `op` with a `cal
 
 **The files a new step writes.** A new agent step that writes more than its reply (the
 files its edit names, or those of a step it takes over, as a route's way does) is told
-each of them in one line of its prompt, after its own task and ahead of any quote
-(`core_ops.build.WRITES_RULE`): its task may name only some, and a quote is addressed
-to the step it quotes.
+each of them in one line of its prompt, after its own task and ahead of any quote: its
+task may name only some, and a quote is addressed to the step it quotes. The prompt
+holds a mark on a line of its own (`{% writes %}`, `executor.context.WRITES_MARK`) and each
+delivery, on both runtimes, makes the sentence from the step's writes as they are then
+(`executor.context.with_writes`), so a copy of the step is told its own files and no edit
+has to rewrite the line; a step left writing its reply alone is sent no such line, and a
+quote of the prompt leaves the line out.
 
 **What the neighbour is told.** A new agent step attached to an agent (a loop's judge, a
 route's judge and ways, an inserted step, a fallback, a branch, a map's runs and combine
-step) has that step's system prompt for its own, as that step gets it (`_as_received`: read
-from that step's knob, so it follows the knob as it is tuned; the edit's `system`
-overrides; a step beside no agent starts with the neutral one), and is shown what that
-step is told under `## What <step> was asked to do`: its task (and its system prompt,
-for a step that has another), as the step gets them, between two lines of dashes, with
-one line saying they were addressed to that step
-(`core_ops.build._anchor_instructions`). The item's record says the system prompt each
+step) is shown what that step is told under `## What <step> was asked to do`: its system
+prompt, then its task, as the step gets them, between two lines of dashes, with one line
+saying they were addressed to that step (`core_ops.build._anchor_instructions`). Its own
+system prompt stays the neutral one unless the edit gives a `system`. The item's record
+says the system prompt each
 model call was sent with (`exchanges[].system`), on both runtimes. A
 prompt bound to a knob is referenced as `{{<knob> | filled}}`, never copied: the
 renderer fills that knob's text first, in a pass of its own, as its owner gets it
@@ -3038,7 +3040,10 @@ all, and such a slot elsewhere is left out alone (`executor.render`). When the q
 step goes (a split, a merge, a removal), the quote becomes that text as it stood, in
 the quoting step's own prompt, its slots filled as before and the same sections left
 out; the prompt's field and its knob's default get that text too, and the sentence over
-it says the step is no longer a step of the pipeline (`core_ops.build._keep_quoted`). A prompt that quotes a knob the run does not declare
+it says the step is no longer a step of the pipeline and, when another step writes its
+output now (the file its reply was kept as: a split's last piece, a merged step), which
+one: that step's send-back is what the quote opens with from then on, and the sentence
+follows it through later edits (`core_ops.build._keep_quoted`, `_says_gone`). A prompt that quotes a knob the run does not declare
 as text is refused (V7): no prompt is sent with a `| filled` slot left in it. A prompt that is no knob is the step's own template, which the
 renderer fills the same way in the new step's prompt. The quoted step's own feedback
 is filled only when it is there. When a gate sent the quoted step back, the quote opens
@@ -3050,8 +3055,7 @@ setting gets its section only while it holds something, and a file the quote nam
 the quoted step's: the new step is not refused for not reading one that step writes
 (V15). One the quoted step reads, a step with sealed tools has in its workspace too (a
 map's runs get them with the quote), and an edit that takes it away is refused (V15).
-`"context": false` or an explicit `sees` leaves the quote out, as before, and the
-neighbour's system prompt with it: such a step is sent what the edit names and no more.
+`"context": false` or an explicit `sees` leaves the quote out, as before.
 
 **Running the way the neighbour does.** A new agent step takes, from the agent it is
 attached to or is a copy of, its role, timeout and route (unless the edit names a

@@ -1,7 +1,8 @@
 /** The patched Claude Code adapter's tool hook keeps a waiting command of a sealed
  * session in the foreground for the route's whole Bash timeout, whatever the call named.
  * Runs sealedToolUse itself; no product or model starts. */
-import { readFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import vm from 'node:vm'
 import assert from 'node:assert/strict'
@@ -13,9 +14,9 @@ const part = name => {
   assert.ok(start >= 0, `${name} is in the adapter`)
   return source.slice(start, source.indexOf('\n/**', start))
 }
-const scope = { join }
+const scope = { join, statSync, readdirSync }
 vm.createContext(scope)
-vm.runInContext(part('shellQuote') + '\n' + part('sealedOwn') + '\n' + part('sealedToolUse'), scope)
+vm.runInContext(part('shellQuote') + '\n' + part('sealedOwn') + '\n' + part('sealedProject') + '\n' + part('sealedToolUse'), scope)
 
 const seal = (more = {}) => ({ tools: ['Read', 'Bash'], runner: ['/seal/run', '--root', '/ws'], root: '/ws', ...more })
 const bash = (input, more) => scope.sealedToolUse({ tool_name: 'Bash', tool_input: input }, seal(more)).hookSpecificOutput
@@ -41,8 +42,24 @@ for (const more of [{}, { waitFor: [], waitMs: 60000 }, { waitFor: ['refactory-t
 }
 // Once the session has an id, the runner is told its own tool-results folder (where
 // Claude Code saves a large result), and no other folder of Claude Code's.
-const told = { project: '/home/.claude/projects/-ws', temporary: '/tmp/claude-1/-ws', sessionId: 'abc-1' }
+const told = { configDir: '/home/.claude', project: '/home/.claude/projects/-ws', temporary: '/tmp/claude-1/-ws', sessionId: 'abc-1' }
 assert.equal(bash({ command: 'ls' }, told).updatedInput.command,
   "'/seal/run' '--root' '/ws' '--own-read' '/home/.claude/projects/-ws/abc-1/tool-results' '--' '/bin/bash' '-c' 'ls'")
 assert.equal(bash({ command: 'ls' }, { ...told, sessionId: '../other' }).updatedInput.command, under('ls'))
+// Claude Code cuts a long working directory's name and adds a hash: the folder is the
+// one that holds the session, found by its id, not the one the name would give.
+const home = mkdtempSync(join(tmpdir(), 'cc-wait-'))
+try {
+  const cut = join(home, 'projects', '-a-very-long-workspace-pa-1a2b3c')
+  mkdirSync(join(home, 'projects', '-another'), { recursive: true })
+  mkdirSync(cut, { recursive: true })
+  const long = { ...told, configDir: home, project: join(home, 'projects', '-a-very-long-workspace-path') }
+  // Before the session has written anything: the name from the working directory.
+  assert.ok(bash({ command: 'ls' }, long).updatedInput.command.includes(`'${long.project}/abc-1/tool-results'`))
+  writeFileSync(join(cut, 'abc-1.jsonl'), '{}')
+  writeFileSync(join(home, 'projects', '-another', 'abc-2.jsonl'), '{}')
+  assert.ok(bash({ command: 'ls' }, long).updatedInput.command.includes(`'--own-read' '${cut}/abc-1/tool-results' '--'`))
+} finally {
+  rmSync(home, { recursive: true, force: true })
+}
 console.log('ok')

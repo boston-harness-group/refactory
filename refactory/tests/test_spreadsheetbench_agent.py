@@ -447,10 +447,13 @@ export function query({ prompt, options }) {
       record.decisions.write_tool = (await ask('Write', { file_path: join(options.cwd, 'x.py'), content: '' }))?.permissionDecision
       // Claude Code's own project folder for this session (a large tool result's file).
       if (process.env.CLAUDE_CONFIG_DIR) {
-        const slug = realpathSync(options.cwd).replace(/[^a-zA-Z0-9]/g, '-')
+        // Named as Claude Code names it for a long working directory: cut, with a hash,
+        // so it is not the working directory's name with its punctuation replaced.
+        const slug = realpathSync(options.cwd).replace(/[^a-zA-Z0-9]/g, '-').slice(0, 24) + '-1a2b3c'
         const saved = join(process.env.CLAUDE_CONFIG_DIR, 'projects', slug, 'fake-session', 'tool-results', 'big.txt')
         mkdirSync(dirname(saved), { recursive: true })
         writeFileSync(saved, 'BIG OUTPUT')
+        writeFileSync(join(process.env.CLAUDE_CONFIG_DIR, 'projects', slug, 'fake-session.jsonl'), '{}')
         record.decisions.read_own_output = (await ask('Read', { file_path: saved }))?.permissionDecision
         // The same file through the sealed Bash, at the path Claude Code names.
         const sealedSh = async (command) => execSync((await ask('Bash', { command })).updatedInput.command,
@@ -461,7 +464,9 @@ export function query({ prompt, options }) {
         record.ownProject = join(process.env.CLAUDE_CONFIG_DIR, 'projects', slug)
       }
       if (process.env.CLAUDE_CONFIG_DIR && !process.env.FAKE_AGENT_ALONE) {
-        const slug = realpathSync(options.cwd).replace(/[^a-zA-Z0-9]/g, '-')
+        // Named as Claude Code names it for a long working directory: cut, with a hash,
+        // so it is not the working directory's name with its punctuation replaced.
+        const slug = realpathSync(options.cwd).replace(/[^a-zA-Z0-9]/g, '-').slice(0, 24) + '-1a2b3c'
         // Another session's folder of the same name (an earlier attempt's, or a workspace
         // whose name differs only in punctuation): its transcript and its tool results.
         const other = join(process.env.CLAUDE_CONFIG_DIR, 'projects', slug, 'other-session', 'tool-results', 'theirs.txt')

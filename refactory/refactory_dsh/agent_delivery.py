@@ -262,20 +262,22 @@ def with_received(prompt: str, workdir: Path) -> str:
     """``prompt`` with each quote of what another step received (`core_ops.build.
     _anchor_instructions`) opened by what a gate handed that step on its latest visit,
     under the heading that step saw it under: the step's prompts alone are what it got
-    on a first visit, and a step sent back got the send-back too. A judge of a step's
+    on a first visit, and a step sent back got the send-back too. For a quoted step
+    that is gone it is what the step that writes its output now was handed. A judge of a step's
     second answer reads what that answer was asked for."""
     from refactory_dsh.nn.core_ops.build import quote_opening
 
     def opened(match: re.Match[str]) -> str:
-        said = received(workdir, match.group('step'))
+        said = received(workdir, match.group('now') or match.group('step'))
         return match.group(0) + (f'{FEEDBACK_HEADING}\n\n{said}\n\n' if said else '')
 
     return quote_opening().sub(opened, prompt)
 
 
 def delivered_prompt(workdir: Path, node: str, prompt: str, feedback: str, previous: str = '',
-                     earlier: Sequence[str] = ()) -> str:
+                     earlier: Sequence[str] = (), writes: Sequence[str] = ()) -> str:
     """The rendered ``prompt`` as ``node`` is sent it on this visit, on both runtimes:
+    saying the files it writes where it has a line for them (`executor.context.with_writes`),
     with its feedback (:func:`with_feedback`), and with each quote of another step
     saying what that step was handed too (:func:`with_received`). What ``node`` is handed
     is kept for the steps that quote it (:func:`received`), in place of its last visit's."""
@@ -288,6 +290,9 @@ def delivered_prompt(workdir: Path, node: str, prompt: str, feedback: str, previ
             kept.unlink(missing_ok=True)
     except OSError:  # a quote then says less; the step itself is told all the same
         pass
+    from refactory_dsh.nn.executor.context import with_writes
+
+    prompt = with_writes(prompt, writes)
     sent = with_feedback(prompt, feedback, previous, earlier)
     return sent[:len(sent) - len(prompt)] + with_received(prompt, workdir)
 

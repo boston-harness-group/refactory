@@ -336,6 +336,59 @@ def test_both_runtimes_tell_each_step_its_own_files(tmp_path):
     assert f"{signed}\n{rules}" in sent["look"] and "look.txt" not in sent["look"].split("Look at it.")[0]
 
 
+def test_both_runtimes_say_the_files_a_step_writes_where_its_prompt_has_the_line(tmp_path):
+    """[both runtimes] A prompt with the line for its step's files (`WRITES_MARK`) is sent
+    with that step's writes after its reply, as they are declared when it runs; a step
+    with no such line is sent none."""
+    from refactory_dsh import lowering, worker_node
+    from refactory_dsh.nn.executor.context import WRITES_MARK, WRITES_RULE
+    from refactory_dsh.run import NODE_ENV
+
+    graph = _two_step_loop()
+    graph.nodes["make"] = dataclasses.replace(graph.nodes["make"],
+                                              prompt_template=f"Make it.\n\n{WRITES_MARK}")
+    said = WRITES_RULE.format(files="`book.bin`")
+    walk = tmp_path / "walk"
+    walk.mkdir()
+    (walk / "rules.md").write_text("Totals add up.")
+    model = _Maker(walk)
+    assert nn.execute(graph, walk, model=model).exit_ok
+    makes = [p for _s, p in model.prompts if "Make it." in p]
+    looks = [p for _s, p in model.prompts if "Look at it." in p]
+    assert makes and all(f"Make it.\n\n{said}" in p and WRITES_MARK not in p for p in makes)
+    assert looks and not any(said.split(":")[0] in p for p in looks)
+
+    spine = tmp_path / "spine"
+    spine.mkdir()
+    lowering.write_declarations({"graph": graph.to_state()}, spine)
+    sent: dict[str, str] = {}
+
+    class Client:
+        def __init__(self, **_kw: Any) -> None: ...
+        def for_node(self, _node: str, role: str = "worker") -> "Client": return self
+        def context(self) -> dict: return {}
+        def route(self) -> dict: return {"worker_backend": "dsh"}
+
+    def deliver(_workdir: Path, node: str, *, prompt: str, **_kw: Any):
+        sent[node] = prompt
+        return "done", {"node": node, "status": "delivered"}
+
+    step = graph.nodes["make"]
+    spec = {"schema_version": 1, "node_id": "make", "prompt": step.prompt_template,
+            "reads": list(step.reads), "writes": list(step.writes),
+            "model_context": {"provider": "test", "model": "test"}}
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv(NODE_ENV, json.dumps({"id": "make"}))
+        patch.setattr("refactory_dsh.model.DshModelClient", Client)
+        patch.setattr("refactory_dsh.node_retry.deliver", deliver)
+        patch.setattr("refactory_dsh.workers.resumable", lambda client, *_a, **_k: client)
+        try:
+            worker_node.execute(spec, spine)
+        except Exception:  # noqa: BLE001 - only what it sent is read here
+            assert "make" in sent
+    assert f"Make it.\n\n{said}" in sent["make"] and WRITES_MARK not in sent["make"]
+
+
 def _quoting_loop() -> nn.Graph:
     """The review loop, its reviewer told what ``write`` was asked to do, as a step an
     operator adds beside ``write`` is (`core_ops.build._anchor_instructions`)."""

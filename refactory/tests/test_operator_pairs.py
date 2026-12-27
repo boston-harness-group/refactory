@@ -50,8 +50,8 @@ PIPELINES = {
 #: validator will not take.
 ACCEPTED_AT_LEAST = {
     "sealed steps": {"insert": 137, "remove": 68, "parallelize": 126, "serialize": 45,
-                     "branch": 52, "rewire": 43, "loop": 62, "route": 84, "split": 69,
-                     "merge": 50, "fallback": 56, "map": 54},
+                     "branch": 52, "rewire": 43, "loop": 62, "route": 84, "split": 71,
+                     "merge": 52, "fallback": 58, "map": 54},
     "plain prompts": {"insert": 59, "remove": 46, "parallelize": 29, "serialize": 67,
                       "branch": 43, "rewire": 66, "loop": 63, "route": 98, "split": 59,
                       "merge": 22, "fallback": 46},
@@ -207,8 +207,8 @@ def _setting(node: dict, key: str, knobs: dict | None = None) -> Any:
     return node.get(key)
 
 
-def _unsaid(edit: Any, state: dict) -> list[str]:
-    """The texts ``edit`` gives its steps that no prompt of the pipeline ``state`` holds."""
+def _texts(edit: Any) -> list[str]:
+    """The texts ``edit`` gives its steps."""
     texts: list[str] = []
 
     def walk(value: Any) -> None:
@@ -221,6 +221,12 @@ def _unsaid(edit: Any, state: dict) -> list[str]:
                 walk(inner)
 
     walk(edit)
+    return texts
+
+
+def _unsaid(edit: Any, state: dict) -> list[str]:
+    """The texts ``edit`` gives its steps that no prompt of the pipeline ``state`` holds."""
+    texts = _texts(edit)
     held = [str(v) for v in _values(state).values()] + [
         str(node.get(field) or "") for node in state["graph"]["nodes"].values()
         for field in ("prompt_template", "system_prompt_template")]
@@ -256,6 +262,13 @@ def pairs(pipeline: Pipeline, first: str) -> tuple[list[tuple[str, str]], list[s
                 for target in [pipeline.step, pipeline.next, *_added(pipeline, one)]:
                     for then in _edits(second, one.state, target, pipeline.tools):
                         two = pipeline.attempt(one, then)
+                        if (not isinstance(two, Candidate) and not _texts(then)
+                                and target in _added(pipeline, one)):
+                            # An edit that writes no prompt, on a step the first edit
+                            # added, is never refused for a file that step's prompt names:
+                            # what the platform put there holds for a copy of it too.
+                            wrong += [f"{edit}, then {then}: refused, {why}" for why in two
+                                      if "the prompt names file" in str(why)]
                         if isinstance(two, Candidate):
                             accepted[(repr(edit), repr(then))] = None
                             wrong += [f"{edit}, then {then}: {p}" for p in

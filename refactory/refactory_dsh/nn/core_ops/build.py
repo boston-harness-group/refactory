@@ -5,6 +5,7 @@ import contextvars
 import re
 from typing import Any, Collection, Iterator, Mapping, Sequence
 
+from refactory_dsh.nn.executor.context import WRITES_MARK
 from refactory_dsh.nn.graph import TEXT_FIELDS, Graph, Node
 
 from ._common import NEUTRAL_STEP, STEP_KINDS, _IN_PROPOSAL, _PROPOSAL_PARENT, _PROPOSAL_SLOTS, _Refused, _default_wired, _edits, verdict_rule
@@ -121,14 +122,11 @@ def _output_renames(source: Node, facts: Sequence[str], files: Sequence[str]
     return out or None
 
 
-#: The system prompt of a new agent step with no neighbour to take one from.
-NEUTRAL_SYSTEM = "You are one step of a pipeline."
-#: What a new step is told of the files it is expected to leave beside
-#: its reply (its declared writes after the first, which its reply is kept as): the ones
-#: its edit names, and the ones of a step it takes over (a route's way). Its own task
+#: What a new step is told of the files it is expected to leave beside its reply: the
+#: ones its edit names, and the ones of a step it takes over (a route's way). Its own task
 #: may name only some, and a quote of the step it stands in for is addressed to that step.
-WRITES_RULE = ("When you finish, these files are in your working directory, each written "
-               "by you, whole: {files}. The steps after you read them as you leave them.")
+#: Its prompt holds the mark; the sentence is made from the step's writes when the prompt
+#: is delivered (`executor.context.with_writes`), so it names a copy's files as the copy's.
 #: The heading of a quote of what a step is told, in the prompt of a step added beside it.
 QUOTE_HEADING = "## What `{step}` was asked to do"
 #: The sentence under the heading of a quote: whose text it is, and whom it addressed.
@@ -141,82 +139,94 @@ QUOTE_INTRO = ("Between the two lines of dashes is what the step `{step}` receiv
 QUOTE_INTRO_GONE = ("Between the two lines of dashes is what a step `{step}` received, quoted "
                     "whole. It was addressed to `{step}`, which is no longer a step of this "
                     "pipeline.")
+#: What follows it when another step writes the gone step's output now: that step is
+#: the one whose send-back the quote opens with from then on (`quote_opening`).
+QUOTE_NOW = " `{now}` writes its output now."
 
 
-def _says_gone(text: str, steps: Collection[str]) -> str:
-    """``text`` with each quote's sentence about a step that is not among ``steps`` said
-    of a step that is gone (`QUOTE_INTRO_GONE`)."""
-    first, *rest = QUOTE_INTRO.split("{step}")
-    pattern = re.compile(re.escape(first) + r"(?P<step>[^`\n]+)"
-                         + r"(?P=step)".join(re.escape(part) for part in rest))
-    return pattern.sub(lambda m: m.group(0) if m.group("step") in steps
-                       else QUOTE_INTRO_GONE.format(step=m.group("step")), text)
+def _says_gone(text: str, before: Graph, after: Graph) -> str:
+    """``text`` with each quote's sentence said of the steps as they are in ``after``
+    (``before``: the pipeline the edit started from): a quoted step that is gone is said
+    to be (`QUOTE_INTRO_GONE`), with the step that writes its output now when one does
+    (`QUOTE_NOW`: the one that writes the file its reply was kept as); and a step named
+    as writing a gone step's output that is itself gone gives way to the one that
+    writes it now, the same way."""
+    def now(step: str) -> str:
+        was = before.nodes.get(step)
+        reply = was.writes[0] if was is not None and was.writes else None
+        return next((QUOTE_NOW.format(now=node.id) for node in after.nodes.values()
+                     if reply and node.kind == "agent" and reply in node.writes), "")
+
+    def named(sentence: str, group: str) -> re.Pattern[str]:
+        first, *rest = sentence.split("{" + group + "}")
+        return re.compile(re.escape(first) + rf"(?P<{group}>[^`\n]+)"
+                          + rf"(?P={group})".join(re.escape(part) for part in rest))
+
+    text = named(QUOTE_INTRO, "step").sub(
+        lambda m: m.group(0) if m.group("step") in after.nodes
+        else QUOTE_INTRO_GONE.format(step=m.group("step")) + now(m.group("step")), text)
+    return named(QUOTE_NOW, "now").sub(
+        lambda m: m.group(0) if m.group("now") in after.nodes else now(m.group("now")), text)
 
 
 def quote_opening() -> re.Pattern[str]:
     """How a quote opens in a rendered prompt (heading, sentence, the first line of
-    dashes), the quoted step's id as ``step``: where a delivery puts what that step was
-    handed on its latest visit (`agent_delivery.with_received`)."""
+    dashes): where a delivery puts what the quoted step was handed on its latest visit
+    (`agent_delivery.with_received`). The quoted step's id is ``step``; once that step
+    is gone, ``now`` is the step that writes its output (`QUOTE_NOW`), if one does."""
     from refactory_dsh.nn.validate import QUOTE_LINE
 
-    parts = f"{QUOTE_HEADING}\n{QUOTE_INTRO}\n{QUOTE_LINE}\n".split("{step}")
-    return re.compile(re.escape(parts[0]) + r"(?P<step>[^`\n]+)"
-                      + r"(?P=step)".join(re.escape(part) for part in parts[1:]))
+    def named(sentence: str) -> str:
+        parts = sentence.split("{step}")
+        return r"(?P=step)".join(re.escape(part) for part in parts)
+
+    heading = QUOTE_HEADING.split("{step}")
+    gone = named(QUOTE_INTRO_GONE) + "(?:" + re.escape(QUOTE_NOW.split("{now}")[0]) \
+        + r"(?P<now>[^`\n]+)" + re.escape(QUOTE_NOW.split("{now}")[1]) + ")?"
+    return re.compile(re.escape(heading[0]) + r"(?P<step>[^`\n]+)" + re.escape(heading[1])
+                      + r"\n(?:" + named(QUOTE_INTRO) + "|" + gone + r")\n"
+                      + re.escape(QUOTE_LINE) + r"\n")
 
 
-def _as_received(anchor: Node, field: str, state: Mapping[str, Any]) -> tuple[str, list[str]]:
-    """One prompt of ``anchor`` (``field``) as another step's prompt says it, so that it
-    renders there as ``anchor`` gets it: ``(text, knob_names)``, empty for a blank one.
-
-    A prompt bound to a knob is referenced as ``{{knob | filled}}``, never copied: the
-    renderer fills its slots as the anchor gets them, then pastes it (`executor.render`),
-    so the text follows the knob as it is tuned and the knob stays its owner's alone
-    (`Graph.knob_consumers`). A prompt with no knob to follow is the anchor's text
-    itself, which the renderer fills the same way in the other step's prompt; the
-    anchor's own feedback (``feedback_keys``) that step has not, so those slots are
-    filled only when there is something to fill them. *knob_names* are the knobs that
-    text names, which the other step reads."""
-    from refactory_dsh.nn.validate import template_names
-
-    knob_values = state.get("knobs") or {}
-    knob = anchor.bound_knob(field)
-    text = getattr(anchor, field)
-    if knob:
-        entry = knob_values.get(knob)
-        text = (entry or {}).get("value") if isinstance(entry, Mapping) else entry
-    text = str(text or "")
-    if not text.strip():
-        return "", []
-    if knob:
-        return f"{{{{{knob} | filled}}}}", []
-    slots = template_names(text)
-    for key in sorted(set(anchor.feedback_keys) & slots):
-        text = re.sub(r"\{\{\s*" + re.escape(key) + r"\s*\}\}",
-                      f"{{% if {key} %}}{{{{{key}}}}}{{% endif %}}", text)
-    return text, sorted(name for name in slots if name in knob_values)
-
-
-def _anchor_instructions(anchor: Node, state: Mapping[str, Any],
-                         fields: Sequence[str] = ("system_prompt_template", "prompt_template")
-                         ) -> tuple[str, list[str]]:
+def _anchor_instructions(anchor: Node, state: Mapping[str, Any]) -> tuple[str, list[str]]:
     """What ``anchor`` is told, for a new step attached to it: ``(section, knob_names)``.
 
-    *section* quotes the anchor's prompts (``fields``: system, then task; the task alone
-    for a step that has the anchor's system prompt for its own, `_step_nodes`) as the
-    anchor gets them (`_as_received`), under a heading that says whose they are.
-    *knob_names* are the knobs that text names, which the new node reads. What a gate
-    handed the anchor on its latest visit is added where the new step's prompt is
-    delivered (`quote_opening`), so the quote is what the anchor received on that visit.
+    *section* quotes the anchor's two prompts (system, then task) as the anchor gets
+    them, under a heading that says whose they are. A prompt bound to a knob is
+    referenced as ``{{knob | filled}}``, never copied: the renderer fills its slots as the
+    anchor gets them, then pastes it (`executor.render`), so the quote follows the knob
+    as it is tuned and the knob stays its owner's alone (`Graph.knob_consumers`). A
+    prompt with no knob to follow is the anchor's text itself, which the renderer fills
+    the same way in the new step's prompt. *knob_names* are the knobs that text names,
+    which the new node reads. A new step beside the anchor has what the slots need; the
+    anchor's own feedback (``feedback_keys``) it has not, so those slots are filled only
+    when there is something to fill them. What a gate handed the anchor on its latest
+    visit is added where the new step's prompt is delivered (`quote_opening`), so the
+    quote is what the anchor received on that visit.
     """
-    from refactory_dsh.nn.validate import QUOTE_LINE
+    from refactory_dsh.nn.validate import QUOTE_LINE, template_names
 
+    knob_values = state.get("knobs") or {}
     quoted: list[str] = []
     names: list[str] = []
-    for field in fields:
-        text, named = _as_received(anchor, field, state)
-        if text:
-            quoted.append(text)
-            names += named
+    for field in ("system_prompt_template", "prompt_template"):
+        knob = anchor.bound_knob(field)
+        text = getattr(anchor, field)
+        if knob:
+            entry = knob_values.get(knob)
+            text = (entry or {}).get("value") if isinstance(entry, Mapping) else entry
+        text = str(text or "")
+        if not text.strip():
+            continue
+        if knob:
+            quoted.append(f"{{{{{knob} | filled}}}}")
+            continue
+        slots = template_names(text)
+        for key in sorted(set(anchor.feedback_keys) & slots):
+            text = re.sub(r"\{\{\s*" + re.escape(key) + r"\s*\}\}",
+                          f"{{% if {key} %}}{{{{{key}}}}}{{% endif %}}", text)
+        quoted.append(text)
+        names += sorted(name for name in slots if name in knob_values)
     if not quoted:
         return "", []
     body = "\n\n".join(quoted)
@@ -334,10 +344,9 @@ def _beside(source: Node | None, state: Mapping[str, Any]) -> dict[str, Any]:
     """How an agent added beside the agent ``source`` runs, of how ``source`` does
     (`_inherited`): on its backend (role, route), with its timeout and retry, and with
     each route limit it binds to a knob (``route.<field>``: a turn cap, a command
-    timeout, an output cap) on the same knob, so the two are tuned as one. Its tools'
-    workspace and its other settings stay its own; its system prompt is ``source``'s as
-    ``source`` gets it (`_step_nodes`, `_as_received`). Nothing for a ``source`` that is
-    no agent."""
+    timeout, an output cap) on the same knob, so the two are tuned as one. Its system
+    prompt, its tools' workspace and its other settings stay its own. Nothing for a
+    ``source`` that is no agent."""
     if source is None or source.kind != "agent":
         return {}
     had = _inherited([source], state)
@@ -508,47 +517,24 @@ def _step_nodes(graph: Graph, state: Mapping[str, Any], spec: dict, node_id: str
             out.append(collect_node(gather, files, gather,
                                     notes=f"Hands {node_id} the files it sees."))
             facts = [*facts, gather]
-        # Its system prompt: the edit's, else that of the steps it is made from, else
-        # that of the agent it is beside (or copies), as that agent gets it (following
-        # its knob as it is tuned, `_as_received`). Beside it, the new step has what the
-        # slots of that text need; an agent further off (`_nearest_agent`) may be told of
-        # facts made after the new step runs, so its system prompt is not taken.
-        # A step told what it sees (`sees`), or to take no context, takes neither the
-        # quote nor that system prompt: it is sent what the edit names and no more.
-        system, system_knobs = spec.get("system") or had.get("system") or "", []
-        quotes = anchor is not None and spec.get("sees") is None
-        neighbours = (not system and not made_from and source is not None and source.kind == "agent"
-                      and (like is not None or (quotes and settings_from is not None
-                                                and source.id == settings_from.id)))
-        if neighbours:
-            system, system_knobs = _as_received(source, "system_prompt_template", state)
         context, anchor_knobs = "", []
-        if quotes:
-            # A step that has the anchor's system prompt for its own is quoted its task.
-            shared = neighbours and bool(system) and source.id == anchor.id
-            context, anchor_knobs = _anchor_instructions(
-                anchor, state, ("prompt_template",) if shared else
-                ("system_prompt_template", "prompt_template"))
-            anchor_knobs = [*system_knobs, *anchor_knobs]
-        else:
-            anchor_knobs = list(system_knobs)
-        # A fact the quote, or the system prompt it has of its neighbour, already shows
-        # gets no section of its own.
-        shown_by = f"{system}\n{context}" if neighbours else context
-        text = _with_sections(text, facts, shown=_quoted_names(shown_by, state),
+        if anchor is not None and spec.get("sees") is None:
+            context, anchor_knobs = _anchor_instructions(anchor, state)
+        # A fact the quote already shows gets no section of its own.
+        text = _with_sections(text, facts, shown=_quoted_names(context, state),
                               knobs=state.get("knobs") or {})
         written = [f"{node_id}.txt"] if verdict else list(
             writes or spec.get("writes") or [f"{node_id}.txt"])
         if len(written) > 1:  # only a step with tools has more than its reply (V15)
-            text = f"{text}\n\n" + WRITES_RULE.format(
-                files=", ".join(f"`{name}`" for name in written[1:]))
+            text = f"{text}\n\n{WRITES_MARK}"
         if context:
             text = f"{text}\n\n{context}"
         if verdict:
             text = f"{text}\n\n{verdict_rule(verdict)}"
         node: dict[str, Any] = {
             "id": node_id, "kind": "agent", "prompt_template": text,
-            "system_prompt_template": system or NEUTRAL_SYSTEM,
+            "system_prompt_template": (spec.get("system") or had.get("system")
+                                       or "You are one step of a pipeline."),
             "writes": written,
             "tool_policy": "none",
         }
@@ -667,7 +653,7 @@ def _keep_quoted(build: "_Steps", gone: Sequence[str]) -> None:
     """Before the knobs ``gone`` go with the steps that owned them: every prompt that
     quotes one (``{{knob | filled}}``) gets its text as it stood in the quote's place,
     so what the quote says the step received stays what it received, and says of a step
-    that is gone that it is (`QUOTE_INTRO_GONE`). The prompt's field, the knob it is
+    that is gone that it is, and which step writes its output now (`_says_gone`). The prompt's field, the knob it is
     bound to and that knob's default all get it: none is left quoting a knob that is no
     more. The text's own slots are filled where the prompt is rendered, as they were,
     each only when there is something to fill it (what the step that is gone was given
@@ -677,9 +663,12 @@ def _keep_quoted(build: "_Steps", gone: Sequence[str]) -> None:
     from refactory_dsh.nn.validate import ANY_SLOT, template_names
 
     gone = set(gone)
-    if not gone:
+    before = _edits()._graph(build.start)
+    if not gone and set(before.nodes) <= set(build.graph.nodes):
         return
     for node_id in sorted(build.graph.nodes):
+        if build.graph.nodes[node_id].kind != "agent":
+            continue
         values = _knob_values(build.state)
         entries = build.state.get("knobs") or {}
         node = build.graph.nodes[node_id]
@@ -707,8 +696,7 @@ def _keep_quoted(build: "_Steps", gone: Sequence[str]) -> None:
         def kept(old: Any) -> Any:
             if not isinstance(old, str):
                 return old
-            new = ANY_SLOT.sub(stood, old)
-            return old if new == old else _says_gone(new, build.graph.nodes)
+            return _says_gone(ANY_SLOT.sub(stood, old), before, build.graph)
 
         for field_name in ("system_prompt_template", "prompt_template"):
             knob = node.bound_knob(field_name)

@@ -234,7 +234,7 @@ def execute(spec: dict[str, Any], workdir: Path) -> dict[str, Any]:
     output, receipt = deliver(
         workdir, node, prompt=interruption.with_notice(delivered_prompt(workdir, node, render(prompt, context), feedback, previous_output(
             workdir, spec['writes'], node=node, sees_run_dir=not tool_policies.no_effect(tool_policy) and not spec.get('workspace'))
-            if feedback else '', earlier), workdir, node, writes=spec['writes']),
+            if feedback else '', earlier, writes=spec['writes']), workdir, node, writes=spec['writes']),
         writes=spec['writes'], reads=spec['reads'], client=client, ask=ask,
         capture_final=_capture_final, rule=spec.get('retry'),
         timeout_s=spec['model_context'].get('node_wall_s'), budget=getattr(client, '_budget', None),
