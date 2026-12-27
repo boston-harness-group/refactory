@@ -143,6 +143,18 @@ def visits_calls(visits: list[dict[str, Any]]) -> list[dict[str, Any]]:
              "calls": visit["tool_calls"]} for visit in visits if "tool_calls" in visit]
 
 
+def visits_turns(visits: list[dict[str, Any]]) -> dict[str, int | None]:
+    """Each step's turns over all its visits (`every_visit`): the sum of the counts its
+    sessions reported, ``None`` for a step none of whose visits reported one."""
+    turns: dict[str, int | None] = {}
+    for visit in visits:
+        count = visit.get("num_turns")
+        known = isinstance(count, int) and not isinstance(count, bool)
+        turns[visit["step"]] = ((turns.get(visit["step"]) or 0) + count if known
+                                else turns.get(visit["step"]))
+    return turns
+
+
 def session_facts(ctx: Any, path: str = swe_port.SESSION_PATH) -> dict[str, Any]:
     """What the adapter recorded of the session (``path``, `swe_port.SESSION_PATH` by default,
     collected from beside the sealed workspace), or ``{}`` when it left nothing: then `finalize` flags the

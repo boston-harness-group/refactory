@@ -830,3 +830,10 @@ def test_the_items_files_name_every_visit_under_the_step_that_made_it(
     visits = json.loads((pass_dir / "step_visits.json").read_text())
     assert [(v["step"], v["visit"]) for v in visits] == ran
     assert all("reply" not in v for v in visits)
+    # The item's turns are those of every visit of every step it ran: an added step's
+    # and a replaced visit's count too.
+    # The item's turns are listed for every step it ran, an added step among them (this
+    # model leaves no session log, so no count is known).
+    final = json.loads((pass_dir / "final.json").read_text())
+    assert set(final["step_turns"]) == {*STEPS, *(step for step, _visit in ran)}
+    assert final["n_turns"] is None

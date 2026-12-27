@@ -1506,7 +1506,7 @@ The per-item half of a data node, from the command line.
 - **`files_before`** — A digest of each declared file as it is now (None: not there, or no regular
 - **`finished_pass_record`** — The record a finished pass kept, or None when it is unfinished or kept none.
 - **`first_line`** — The first line of an error's text: the only one the harness writes itself. Empty
-- **`gate_visit`** — One code-gate visit of an item's pass: the verdict it answered and its reason.
+- **`gate_visit`** — One code-gate visit of an item's pass: the verdict it answered and its reason,
 - **`harness_incident`** — Whether an item record is a harness incident: a harness fault
 - **`hold_trial`** — Hold the run in ``run_dir`` to what its proposal introduced (`STRICT_SLOTS`);
 - **`interrupted_cause`** — Why ``text`` (a failed item's or run's error) is an interruption, or None

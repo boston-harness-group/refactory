@@ -894,7 +894,9 @@ def deliver(
         if verdict and writes:
             settled = settle_verdict(workdir, node, writes[0], verdict, client=client, ask=ask,
                                      budget=budget)
-            if settled in ("reasked", "unreadable"):
+            if settled in ("reasked", "unreadable", "failed"):
+                # On the receipt each time it was asked again, for the item's record
+                # of the visit (`items.agent_visits`).
                 receipt = _resettled(workdir, receipt, writes[0], settled)
         return output, receipt
 

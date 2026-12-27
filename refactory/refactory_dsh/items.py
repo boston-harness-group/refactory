@@ -344,7 +344,9 @@ def agent_visits(pass_dir: Path) -> list[dict[str, Any]]:
     and, where the step's backend keeps a session log (`workspace.is_session_log`,
     `workspace.own_session_log`), its ``tool_calls`` with ``num_turns`` and
     ``turn_limit_reached``. A visit that left a file of its previous visit as it was
-    says so (``unchanged_since``: the file, and the visit it has not changed since).
+    says so (``unchanged_since``: the file, and the visit it has not changed since), and
+    so does one whose answer named no verdict and was asked again for it
+    (``verdict_asked_again``: ``reasked``, ``unreadable`` or ``failed``).
     Steps an edit added and visits a later one replaced are there like any other."""
     from refactory_dsh.agent_delivery import finished_receipts
     from refactory_dsh.workspace import SEALED_SESSION, is_session_log, own_session_log
@@ -392,6 +394,10 @@ def agent_visits(pass_dir: Path) -> list[dict[str, Any]]:
                     visit[key] = session[key]
         if receipt.get("unchanged_since"):
             visit["unchanged_since"] = dict(receipt["unchanged_since"])
+        if receipt.get("verdict_settled"):
+            # Its answer named no verdict and it was asked again for the word
+            # (`node_retry.settle_verdict`): how that ended.
+            visit["verdict_asked_again"] = str(receipt["verdict_settled"])
         visits.append(visit)
     return visits
 
@@ -649,7 +655,8 @@ def op_visit(workdir: Path, node: str, produced: Any, writes: Iterable[str] = ()
     """One op visit of an item's pass, as its record's ``steps`` keep it: the facts it
     returned and the declared files it wrote, as a short preview, a digest of the whole
     (two visits gave the same output when their digests match) and whether all of it was
-    empty (``empty``: the op said nothing on this item). With ``before`` (`files_before`,
+    empty (``empty``: the op said nothing on this item; never for a visit that wrote or
+    changed a declared file, whatever the file holds). With ``before`` (`files_before`,
     taken ahead of the visit) it also says, for each declared file, whether the visit
     left other bytes than it found (``files``, `FILE_STATES`): a file that is no text
     shows in no preview, and a step that rewrites a file it was given may leave it as
@@ -680,14 +687,18 @@ def op_visit(workdir: Path, node: str, produced: Any, writes: Iterable[str] = ()
             name: ("missing" if after[name] is None else "new" if before.get(name) is None
                    else "unchanged" if after[name] == before[name] else "changed")
             for name in writes}
+        if any(state in ("new", "changed") for state in visit["files"].values()):
+            # It wrote a declared file, text or not: it did not say nothing.
+            visit["empty"] = False
     return visit
 
 
 def gate_visit(node: str, verdict: Any) -> dict[str, Any]:
-    """One code-gate visit of an item's pass: the verdict it answered and its reason."""
+    """One code-gate visit of an item's pass: the verdict it answered and its reason,
+    whole, on one line (what the gate handed the step it sent back is never shorter in
+    the item's record than in that step's prompt)."""
     reason = " ".join(str(getattr(verdict, "reason", "") or "").split())
-    return {"node": node, "kind": "gate", "verdict": str(verdict).strip(),
-            "reason": reason[:STEP_PREVIEW_CHARS]}
+    return {"node": node, "kind": "gate", "verdict": str(verdict).strip(), "reason": reason}
 
 
 def refused_at_cap(earlier: Sequence[Mapping[str, Any]], visit: Mapping[str, Any],

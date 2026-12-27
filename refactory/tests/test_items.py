@@ -1308,6 +1308,32 @@ def test_an_op_visit_says_what_it_gave_and_whether_it_was_empty(tmp_path):
     assert wrote["empty"] is False and "out.txt: found it" in wrote["output"], "a file it wrote"
 
 
+def test_an_op_that_changed_a_file_that_is_not_text_did_not_say_nothing(tmp_path):
+    """A code step that rewrites a workbook returns no fact and its file shows in no
+    preview: its visit is not empty, since the file it declares holds other bytes."""
+    (tmp_path / "book.bin").write_bytes(b"PK\x03\x04\xff\xfe one")
+    before = items.files_before(tmp_path, ["book.bin", "new.bin"])
+    same = items.op_visit(tmp_path, "op", {}, ["book.bin", "new.bin"], before=before)
+    assert same["empty"] is True and same["files"] == {"book.bin": "unchanged", "new.bin": "missing"}
+    (tmp_path / "book.bin").write_bytes(b"PK\x03\x04\xff\xfe two")
+    changed = items.op_visit(tmp_path, "op", {}, ["book.bin", "new.bin"], before=before)
+    assert changed["empty"] is False and changed["files"]["book.bin"] == "changed"
+    (tmp_path / "book.bin").write_bytes(b"PK\x03\x04\xff\xfe one")
+    (tmp_path / "new.bin").write_bytes(b"\xff\x00")
+    made = items.op_visit(tmp_path, "op", {}, ["book.bin", "new.bin"], before=before)
+    assert made["empty"] is False and made["files"] == {"book.bin": "unchanged", "new.bin": "new"}
+
+
+def test_a_gate_visit_keeps_the_gates_reason_whole():
+    from refactory_dsh import nn
+
+    reason = "\n".join(f"REGRESSION cell {n}: was 1, now 2" for n in range(60))
+    kept = items.gate_visit("check", nn.Verdict("reloop", reason=reason))
+    assert kept == {"node": "check", "kind": "gate", "verdict": "reloop",
+                    "reason": " ".join(reason.split())}
+    assert len(kept["reason"]) > 3 * items.STEP_PREVIEW_CHARS and kept["reason"].endswith("cell 59: was 1, now 2")
+
+
 def test_a_pass_that_begins_again_counts_its_time_from_then(tmp_path):
     """A resumed or retried item's pass begins again: its time starts over, so it never
     counts the time the run was stopped; the spine's end reuses the pass's stamp."""

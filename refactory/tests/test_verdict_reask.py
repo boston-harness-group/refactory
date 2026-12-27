@@ -158,6 +158,10 @@ def test_a_judge_that_answers_in_prose_is_asked_again_and_its_reloop_is_honoured
     [event] = _events(workdir)
     assert (event["node_id"], event["state"], event["verdict"], event["gate"]) == (
         "judge", "reasked", "reloop", "check")
+    from refactory_dsh import items
+
+    visit = [v for v in items.agent_visits(workdir) if v["step"] == "judge"][0]
+    assert visit["verdict_asked_again"] == "reasked"
 
 
 @pytest.mark.parametrize("runtime", RUNTIMES)
@@ -185,6 +189,12 @@ def test_still_unreadable_after_the_reask_takes_the_gates_way_on_and_says_so(
 
     receipt = receipts_in(workdir)["judge"]
     assert receipt["current"] and receipt["verdict_settled"] == "unreadable"
+    # The item's record of the judge's visit says it was asked again, and how it ended.
+    from refactory_dsh import items
+
+    [visit] = [v for v in items.agent_visits(workdir) if v["step"] == "judge"]
+    assert visit["verdict_asked_again"] == "unreadable"
+    assert all("verdict_asked_again" not in v for v in items.agent_visits(workdir) if v["step"] != "judge")
 
 
 @pytest.mark.parametrize("runtime", RUNTIMES)
@@ -206,6 +216,10 @@ def test_a_gate_that_declares_halt_still_fails_on_an_unreadable_verdict(
     [event] = _events(workdir)
     assert event["state"] == "failed"
     assert len(dsh.calls(REASK)) == 1
+    from refactory_dsh import items
+
+    [visit] = [v for v in items.agent_visits(workdir) if v["step"] == "judge"]
+    assert visit["verdict_asked_again"] == "failed"
 
 
 @pytest.mark.parametrize("runtime", RUNTIMES)

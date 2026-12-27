@@ -2638,12 +2638,15 @@ that declares no session log (one the search added) still leaves its tool calls 
 (`workspace.own_session_log`); a step on another backend has no such log. When the
 pass ends the platform writes `step_visits.json` there (`items.agent_visits`): every
 agent visit in run order, from its delivery receipt, with the step, the visit's number,
-how it ended, its tool calls where there is a log (its reply is in the item's record), and `unchanged_since` for
+how it ended, its tool calls where there is a log (its reply is in the item's record), `unchanged_since` for
 a visit that left a file of its previous visit as it was (the item's record lists those
-visits under `unchanged`). A package that writes files of its own about the steps can
+visits under `unchanged`), and `verdict_asked_again` for a visit whose answer named no
+verdict and was asked again for it (how that ended). In the item's record a code gate's
+reason is whole, and a code step that wrote or changed a declared file is never `empty`. A package that writes files of its own about the steps can
 build them from the same list: SpreadsheetBench V2's `conversation.json` and
 `tool_calls.json` name every visit under the step that made it once an item ran more
-than the mode's own steps once each, and are as before otherwise.
+than the mode's own steps once each, its turn totals then count every visit of every
+step, and they are as before otherwise.
 A code step's visit says, for each file it declares, whether the visit left other bytes
 than it found (`files`: `new`, `changed`, `unchanged` or `missing`; `items.op_visit`),
 so a step that wrote a file again as it was, or a file that is no text, does not read

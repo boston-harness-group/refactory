@@ -998,6 +998,10 @@ def test_every_visit_is_listed_with_its_reply_and_tool_calls_from_the_platforms_
         "step": "work", "visit": 1, "n_turns": 2, "turn_limit_reached": False,
         "calls": [{"tool": "A"}]}
     assert len(swe_ops.visits_calls(visits)) == 4
+    # A step's turns are those of all its visits; a step with no session log has none known.
+    turns = swe_ops.visits_turns(visits)
+    assert turns["work"] == sum(v["num_turns"] for v in visits if v["step"] == "work") > 2
+    assert turns["plain"] is None and set(turns) == {"work", "judge", "plain"}
     # The pipeline as built, each of its steps once in order: nothing to add.
     for name in ("r2", "r3", "r4", "r5"):
         (tmp_path / ROOT / name / "receipt.json").unlink()

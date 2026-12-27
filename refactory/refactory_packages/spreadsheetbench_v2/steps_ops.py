@@ -36,8 +36,9 @@ def prepare(ctx: Any) -> dict[str, Any]:
 def finalize(ctx: Any) -> dict[str, Any]:
     """The item's outcome before grading: the ``output.xlsx`` the steps left as the item's
     output, or ``output-not-found`` without one. Writes `tasks.FINAL` with each step's
-    turns (``step_turns``, ``None`` where unknown) and their total (``n_turns``, the sum of
-    the known counts), the steps stopped at their turn cap (``turn_limits``), the steps the
+    turns (``step_turns``, ``None`` where unknown; over every visit of every step the item
+    ran, when it ran more than these steps once each) and their total (``n_turns``, the
+    sum of the known counts), the steps stopped at their turn cap (``turn_limits``), the steps the
     adapter left no facts of (``session_facts_missing``), each step's hand-offs that were
     absent when it ran (``missing_inputs``, `workspace.absent_reads`: it ran without them)
     and the steps that left no reply (``steps_without_reply``: missing after their
@@ -84,6 +85,12 @@ def finalize(ctx: Any) -> dict[str, Any]:
         visits = swe_ops.every_visit(ctx, STEPS)
         if visits:
             recorded = swe_ops.visits_calls(visits)
+            # Its turns are those of every visit of every step it ran, an added step's
+            # and an earlier visit's too.
+            step_turns = {**dict.fromkeys(STEPS), **swe_ops.visits_turns(visits)}
+            known = [turns for turns in step_turns.values() if turns is not None]
+            n_turns = sum(known) if known else None
+            extra["step_turns"] = step_turns
         if recorded:
             ctx.write_json(TOOL_CALLS, {"n_turns": n_turns, "steps": recorded})
         last = replies[[step for step in STEPS if step in replies][-1]]
