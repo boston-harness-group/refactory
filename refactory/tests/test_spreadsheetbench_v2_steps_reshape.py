@@ -152,6 +152,30 @@ def test_two_steps_that_ran_differently_merge_to_the_looser_limit_or_are_refused
         assert str(refused.value) == (
             f"'inspect' and 'plan' run on different backends ({what}), and one step runs "
             "on one; merge steps that run alike")
+    # A setting each holds in a knob of its own that is no number: neither is the looser.
+    worded = nn_edits.apply({"op": "add_knob", "name": "plan_effort",
+                             "spec": {"kind": "str", "default": "high", "frozen": True}}, seed)
+    worded = nn_edits.apply({"op": "add_knob", "name": "inspect_effort",
+                             "spec": {"kind": "str", "default": "low", "frozen": True}}, worded)
+    for step in ("inspect", "plan"):
+        node = worded["graph"]["nodes"][step]
+        node["field_bindings"] = [*node["field_bindings"], ["route.effort", f"{step}_effort"]]
+        node["knobs"] = [*node["knobs"], f"{step}_effort"]
+    with pytest.raises(nn_edits.EditError) as refused:
+        nn_edits.apply(EDITS["merge"], worded)
+    assert "run on different backends (route.effort)" in str(refused.value)
+    # The resource role they share stays the made step's; one they do not share is not.
+    for roles, kept in ((("work", "work"), "work"), (("work", None), None)):
+        state = json.loads(json.dumps(seed))
+        for step, role in zip(("inspect", "plan"), roles):
+            if role:
+                state["graph"]["nodes"][step]["resource_role"] = role
+        assert nn_edits.apply(EDITS["merge"], state)["graph"]["nodes"]["both"].get(
+            "resource_role") == kept
+        if roles[1]:
+            split = nn_edits.apply(EDITS["split"], state)["graph"]["nodes"]
+            assert [split[n].get("resource_role") for n in MADE["split"]["plan"]] == [kept] * 2
+
 
 A, B, M, R = "PLAN-PART-A", "PLAN-PART-B", "BOTH-STEPS", "PLAN-AGAIN"
 MARKS = [A, B, M, R]

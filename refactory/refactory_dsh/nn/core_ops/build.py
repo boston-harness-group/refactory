@@ -8,7 +8,7 @@ from typing import Any, Collection, Iterator, Mapping, Sequence
 from refactory_dsh.nn.graph import TEXT_FIELDS, Graph, Node
 
 from ._common import NEUTRAL_STEP, STEP_KINDS, _IN_PROPOSAL, _PROPOSAL_PARENT, _PROPOSAL_SLOTS, _Refused, _default_wired, _edits, verdict_rule
-from .state import _forks_naming, _fresh, _kind_of, _sealed, _text_of, _uses_tools
+from .state import _forks_naming, _fresh, _kind_of, _knob_values, _sealed, _text_of, _uses_tools
 from .visibility import UNFILLED_FIX, _strip_unseen, _with_sections
 
 
@@ -202,7 +202,8 @@ def _inherited(sources: Sequence[Node], state: Mapping[str, Any]) -> dict[str, A
     field binding that is not its text, `TEXT_FIELDS`), bound to the same knob. Two give
     what they share; where they differ the looser limit is kept (the longer timeout, the
     retry with more tries, the binding whose knob holds the larger number), and steps
-    on different backends (role, route, a route setting that is no number) are refused:
+    on different backends (role, route, sealed tools of two backends, a setting that
+    differs and is no number) are refused:
     one step runs on one. ``system`` is the system prompt they have (two different ones
     joined), which the new step's own knob starts from."""
     agents = [n for n in sources if n.kind == "agent"]
@@ -216,10 +217,18 @@ def _inherited(sources: Sequence[Node], state: Mapping[str, Any]) -> dict[str, A
         return _Refused(f"{first.id!r} and {other.id!r} run on different backends ({what}), "
                         "and one step runs on one; merge steps that run alike")
 
+    from refactory_dsh.workspace import sealed_backend
+
     bound: dict[str, str] = {}
+    sealed = next((n for n in agents if _sealed(n)), first)
     for node in agents:
         if (node.role, node.route) != (first.role, first.route):
             raise differ("role" if node.role != first.role else "route", node)
+        if _sealed(node) and sealed_backend(node.tools) != sealed_backend(sealed.tools):
+            # One session runs one backend's tools (Claude Code's `Bash`, DSH's `bash`).
+            raise _Refused(f"{sealed.id!r} and {node.id!r} run on different backends "
+                           f"(their tools: {list(sealed.tools)} and {list(node.tools)}), and "
+                           "one step runs on one; merge steps that run alike")
         for field_name, knob in node.field_bindings:
             if field_name in TEXT_FIELDS:
                 continue
@@ -284,6 +293,24 @@ def _beside(source: Node | None, state: Mapping[str, Any]) -> dict[str, Any]:
     return out
 
 
+def _nearest_agent(graph: Graph, node: Node | None) -> Node | None:
+    """The agent a step added beside ``node`` runs as: ``node`` when it is one, else the
+    nearest agent before it (through the forks, joins, gates and plain steps between),
+    else the nearest after it. None where the pipeline has none on either side."""
+    if node is None or node.kind == "agent":
+        return node
+    for edges, end in ((graph.in_edges, "source"), (graph.out_edges, "target")):
+        seen, level = {node.id}, [node.id]
+        while level:
+            near = sorted({getattr(edge, end) for name in level for edge in edges(name)} - seen)
+            found = next((graph.nodes[n] for n in near if graph.nodes[n].kind == "agent"), None)
+            if found is not None:
+                return found
+            seen.update(near)
+            level = near
+    return None
+
+
 def _run_as(node: dict[str, Any], had: Mapping[str, Any],
             spec: Mapping[str, Any] | None = None) -> None:
     """Give the new agent ``node`` (a node state) how other steps ran (``had``:
@@ -310,25 +337,28 @@ def _handed(writes: Sequence[str]) -> list[str]:
     return [name for name in writes if not is_session_log(name)]
 
 
-def _neighbour_tools(tools: Sequence[str], source: Node | None, node_id: str) -> list[str]:
-    """``tools`` as the step ``source`` names them, when it runs its own sealed: a new
-    step runs the way the step it is attached to does, so a tool the change names (DSH's
-    ``bash``, Claude Code's ``Bash``) becomes that backend's tool of the same name,
-    whatever its case (`workspace.sealed_backend`), and the step gets every tool
-    ``source`` has. Refused, saying what is allowed, for one that backend does not have.
-    As given when ``source`` runs no sealed tools."""
-    if source is None or not _sealed(source):
+def _neighbour_tools(tools: Sequence[str], sources: Sequence[Node | None],
+                     node_id: str) -> list[str]:
+    """``tools`` as the steps ``sources`` name them, when they run their own sealed: a
+    new step runs the way the step it is beside, or the steps it is made from, do, so a
+    tool the change names (DSH's ``bash``, Claude Code's ``Bash``) becomes that backend's
+    tool of the same name, whatever its case (`workspace.sealed_backend`), and the step
+    gets every tool they have. Refused, saying what is allowed, for one that backend
+    does not have. As given when none of ``sources`` runs sealed tools."""
+    sealed = [n for n in sources if n is not None and _sealed(n)]
+    if not sealed:
         return list(tools)
-    theirs = {name.lower(): name for name in _backend_tools(source)}
+    theirs = {name.lower(): name for name in _backend_tools(sealed[0])}
     missing = [name for name in tools if str(name).lower() not in theirs]
     if missing:
         raise _Refused(
             f"'tools' {list(tools)!r} of the new step {node_id!r}: it runs the way the step "
-            f"{source.id!r} does, whose tools are {sorted(theirs.values())}, and "
+            f"{sealed[0].id!r} does, whose tools are {sorted(theirs.values())}, and "
             f"{missing!r} is not one of them; allowed: {sorted(theirs.values())}")
-    # Its neighbour's whole tool list (a step beside one that reads and runs commands
-    # does both), then any other tool of that backend the change names.
-    return list(dict.fromkeys([*source.tools, *(theirs[str(name).lower()] for name in tools)]))
+    # Their whole tool lists (a step beside one that reads and runs commands does both),
+    # then any other tool of that backend the change names.
+    return list(dict.fromkeys([*kept_tools(None, sealed),
+                               *(theirs[str(name).lower()] for name in tools)]))
 
 
 def _backend_tools(source: Node) -> tuple[str, ...]:
@@ -367,8 +397,8 @@ def _step_nodes(graph: Graph, state: Mapping[str, Any], spec: dict, node_id: str
 
     ``writes``/``produces`` are its outputs when it takes over another step's; by default
     one file ``<id>.txt`` and one fact ``<id>``, and no fact when it declares the files it
-    writes and no fact (`_default_facts`). ``settings_from`` is the agent a new agent is added beside and
-    runs as (`_beside`), unless the spec names a route of its own, and whose backend its
+    writes and no fact (`_default_facts`). ``settings_from`` is the step a new agent is added beside: it
+    runs as that agent, or the agent nearest it, does (`_nearest_agent`, `_beside`), unless the spec names a route of its own, and whose backend its
     tools are named for (`_neighbour_tools`); a copy (``spec["_like"]``) of an agent that uses tools
     keeps them, in a fresh workspace of its own. ``verdict`` makes it a judge: its answer
     starts with one of the labels, and it writes its reply only, for the gate to read.
@@ -388,7 +418,7 @@ def _step_nodes(graph: Graph, state: Mapping[str, Any], spec: dict, node_id: str
     files = [name for kind, name in seen if kind == "file"]
     kind = spec["kind"]
     like = graph.nodes.get(spec.get("_like") or "") if spec.get("_like") else None
-    source = like or settings_from
+    source = like or _nearest_agent(graph, settings_from)
     out: list[dict[str, Any]] = []
     if kind == "agent":
         # A step with no text of its own keeps the prompt it copies (or, a merge, the
@@ -411,15 +441,13 @@ def _step_nodes(graph: Graph, state: Mapping[str, Any], spec: dict, node_id: str
         had = _inherited(made_from, state) if made_from else _beside(source, state)
         tools = spec.get("tools")
         if tools:
-            # Named for the backend of the step it is beside, or made from.
-            tools = _neighbour_tools(tools, source or next(
-                (n for n in made_from if n.kind == "agent" and _sealed(n)), None), node_id)
+            # Named for the backend of the step it is beside, or of those it is made from
+            # (whose tools its spec holds already, `kept_tools`).
+            tools = _neighbour_tools(tools, [*made_from] if made_from else [source], node_id)
         elif like is not None and _sealed(like):
             # A copy of a sealed tool step is sealed as it is: its files in its own
             # workspace (as it reads them), never pasted in as text by a collect step.
             tools = list(like.tools)
-        else:
-            tools = kept_tools(None, [n for n in made_from if n.kind == "agent"])
         if files and not tools:
             gather = _fresh(graph, f"{node_id}_inputs", (node_id,))
             out.append(collect_node(gather, files, gather,
@@ -541,19 +569,68 @@ def _orphaned_knobs(before: Mapping[str, Any], after: Mapping[str, Any]) -> list
     """Knobs a step of ``before`` read that no step of ``after`` reads: the settings of the
     steps an operator removed or replaced, which go with them."""
     old, new = _edits()._graph(before), _edits()._graph(after)
-    read_before = old.knob_consumers()
-    read_after = new.knob_consumers()
+    read_before = old.knob_consumers(_knob_values(before))
+    # A step that only quotes a knob's text does not keep it (`_keep_quoted`).
+    read_after = new.knob_consumers(quotes=False)
     declared = set(after.get("knobs") or {})
     return sorted(k for k in read_before if k not in read_after and k in declared)
 
 
 def _drop_orphans(build: "_Steps") -> None:
-    build.add([{"op": "remove_knob", "name": k} for k in _orphaned_knobs(build.start, build.state)])
+    gone = _orphaned_knobs(build.start, build.state)
+    _keep_quoted(build, gone)
+    build.add([{"op": "remove_knob", "name": k} for k in gone])
+
+
+def _keep_quoted(build: "_Steps", gone: Sequence[str]) -> None:
+    """Before the knobs ``gone`` go with the steps that owned them: every prompt that
+    quotes one (``{{knob | filled}}``) gets its text as it stood in the quote's place,
+    so what the quote says the step received stays what it received. The text's own
+    slots are filled where the prompt is rendered, as they were, each only when there is
+    something to fill it (what the step that is gone was given may be gone too); a knob
+    the text names that is still declared is read by the quoting step from now on."""
+    from refactory_dsh.nn.validate import ANY_SLOT, template_names
+
+    gone = set(gone)
+    if not gone:
+        return
+    for node_id in sorted(build.graph.nodes):
+        values = _knob_values(build.state)
+        node = build.graph.nodes[node_id]
+        if not gone & set(node.quoted_knobs(values)):
+            continue
+        new_state, texts, named = node.to_state(), {}, set()
+
+        def stood(match: "re.Match[str]", depth: int = 0) -> str:
+            name = match.group(1)
+            if not match.group(2) or name not in gone or depth > len(gone):
+                return match.group(0)
+            text = str(values.get(name) or "")
+            for key in sorted(template_names(text) - set(values)):
+                text = re.sub(r"\{\{\s*" + re.escape(key) + r"\s*\}\}",
+                              f"{{% if {key} %}}{{{{{key}}}}}{{% endif %}}", text)
+            named.update(template_names(text) & (set(values) - gone))
+            return ANY_SLOT.sub(lambda inner: stood(inner, depth + 1), text)
+
+        for field_name in ("system_prompt_template", "prompt_template"):
+            old = str(node.bound(field_name, values) or "")
+            new = ANY_SLOT.sub(stood, old)
+            if new == old:
+                continue
+            if node.bound_knob(field_name):
+                texts[node.bound_knob(field_name)] = new
+            else:
+                new_state[field_name] = new
+        if set(named) - set(node.knobs) or new_state != node.to_state():
+            new_state["knobs"] = list(dict.fromkeys([*node.knobs, *sorted(named)]))
+            build.add(_respec(build.state, node_id, new_state, exact=True))
+        build.add([{"op": "set_knob", "name": knob, "value": text}
+                   for knob, text in texts.items()])
 
 
 def _frozen_settings(graph: Graph, state: Mapping[str, Any], gone: set[str]) -> list[str]:
     """Frozen knobs that only steps in ``gone`` read, which removing them would drop."""
-    readers = graph.knob_consumers()
+    readers = graph.knob_consumers(quotes=False)
     knobs = state.get("knobs") or {}
     return sorted(k for k, ids in readers.items() if set(ids) <= gone
                   and ((knobs.get(k) or {}).get("spec") or {}).get("frozen"))
@@ -602,16 +679,22 @@ def _respec(state: Mapping[str, Any], node_id: str, new_state: dict[str, Any],
         # which `add_node` would read as a new agent's default, no tools.
         new_state = {**new_state, "tool_policy": None}
     knobs = state.get("knobs") or {}
-    readers = graph.knob_consumers()
+    owners = graph.knob_consumers(quotes=False)
+    readers = graph.knob_consumers(_knob_values(state))
     steps: list[dict] = [{"op": "remove_node", "id": node_id}]
     restore: list[dict] = []
     for _field, knob in node.field_bindings:
-        if knob.startswith(f"{node_id}__") and set(readers.get(knob, ())) <= {node_id} \
+        if knob.startswith(f"{node_id}__") and set(owners.get(knob, ())) <= {node_id} \
                 and knob in knobs and knob in kept:
             entry = knobs[knob]
-            steps.append({"op": "add_knob", "name": knob, "spec": dict(entry.get("spec") or {})})
             value = (values or {}).get(knob, entry.get("value"))
-            if value != (entry.get("spec") or {}).get("default"):
+            if set(readers.get(knob, ())) <= {node_id}:
+                steps.append({"op": "add_knob", "name": knob,
+                              "spec": dict(entry.get("spec") or {})})
+                if value != (entry.get("spec") or {}).get("default"):
+                    restore.append({"op": "set_knob", "name": knob, "value": value})
+            elif value != entry.get("value"):
+                # Another step quotes it, so `remove_node` leaves it declared.
                 restore.append({"op": "set_knob", "name": knob, "value": value})
     position = {"start": True} if graph.start == node_id else {"detached": True}
     steps.append({"op": "add_node", "node": new_state, "position": position, "_respec": True,

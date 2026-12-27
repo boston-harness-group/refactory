@@ -546,7 +546,7 @@ def _expand_insert(edit: dict, state: dict) -> list[dict]:
                   else None)
     nodes = _step_nodes(graph, state, spec, node_id,
                         _seen(graph, state, there, view, spec.get("sees")),
-                        settings_from=anchor if anchor.kind == "agent" else None,
+                        settings_from=anchor,
                         anchor=ins_anchor,
                         **step_kw)
     if plan is not None and only is not None:

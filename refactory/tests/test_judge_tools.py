@@ -1079,3 +1079,220 @@ def test_a_route_the_edit_names_is_the_new_steps_not_its_neighbours():
 
     assert added() == {"effort": "low"}
     assert added(route={"model": "m-small"}) == {"model": "m-small"}
+
+
+# ── a step that quotes another reads its prompts, and keeps them when it goes ──
+
+
+def _then(parent, edits, mode=None):
+    mode, optimizer = mode or _steps(), Optimizer()
+    optimizer.sealed_tools = (True, "")
+    return optimizer.attempt(Proposal(edits=edits), parent, mode.invariants(), True, (),
+                             protected=mode.edit_protected(), record=False)
+
+
+def _sent(candidate, step: str) -> str:
+    """The prompt ``step`` is sent, every slot given a value."""
+    from types import SimpleNamespace
+
+    from refactory_dsh.nn.executor.context import render
+    from refactory_dsh.nn.graph import knob_values
+    from refactory_dsh.nn.validate import template_names
+
+    knobs = knob_values(candidate.state)
+    text = str(Graph.from_state(candidate.state["graph"]).nodes[step].bound("prompt_template", knobs))
+    names = template_names(text) | {n for v in knobs.values() if isinstance(v, str)
+                                    for n in template_names(v)}
+    return render(text, SimpleNamespace(knobs=knobs, facts={n: f"<{n}>" for n in names - set(knobs)}))
+
+
+_REVIEW = {"op": "insert", "after": "plan", "kind": "agent", "id": "review",
+           "text": "Review the plan.", "tools": ["bash"]}
+_GOES = {
+    "split": {"op": "split", "step": "plan", "into": [
+        {"kind": "agent", "text": "Draft the plan."}, {"kind": "agent", "text": "Finish it."}]},
+    "merge": {"op": "merge", "steps": ["inspect", "plan"], "text": "Look, then plan."},
+}
+
+
+@pytest.mark.parametrize("where", ["after", "before"])
+@pytest.mark.parametrize("goes", sorted(_GOES))
+def test_a_quote_keeps_the_text_of_a_step_that_is_split_or_merged_away(goes, where):
+    """The step that quotes ``plan`` is sent the same prompt before and after ``plan`` is
+    replaced: the quote holds the text as it stood, its slots filled, and no slot is
+    left for a knob that went with the step. A slot of that text the quoting step is not
+    given (before ``plan``: its own output, which ``plan`` reads) is filled only when
+    there is something to fill it, so the step needs no more than it did."""
+    from refactory_dsh.nn.graph import knob_values
+
+    one = _then(_seed_with(["Bash"]), [{**_REVIEW, "after": None, where: "plan"}])
+    before = _sent(one, "review")
+    assert "{{" not in before and "## What `plan` was asked to do" in before
+    plan_text = knob_values(one.state)["plan__task"]
+    assert plan_text.splitlines()[0] in before
+    edit = _GOES[goes]
+    if (goes, where) == ("merge", "before"):  # the step now before ``plan`` is the new one
+        edit = {**edit, "steps": ["plan", "implement"]}
+    two = _then(one, [edit])
+    assert isinstance(two, Candidate), two
+    assert "plan__task" not in two.state["knobs"]
+    assert _sent(two, "review") == before
+    values = knob_values(two.state)
+    review = Graph.from_state(two.state["graph"]).nodes["review"]
+    assert review.quoted_knobs(values) == []
+
+
+def test_a_quote_that_becomes_text_reads_the_knobs_that_text_names():
+    """The quoted prompt was tuned to name a knob its step reads; when the step is split
+    away the step that quoted it reads that knob, so the slot is still filled."""
+    import copy
+
+    from refactory_dsh.nn import edits as nn_edits
+
+    one = _then(_seed_with(["Bash"]), [_REVIEW])
+    state = copy.deepcopy(one.state)
+    state["knobs"]["plan__task"]["value"] += "\nSkill: {{skill}}"
+    state["graph"]["nodes"]["plan"]["knobs"].append("skill")
+    assert "skill" not in state["graph"]["nodes"]["review"]["knobs"]
+    split = nn_edits.apply(_GOES["split"], state)
+    review = split["graph"]["nodes"]["review"]
+    assert "skill" in review["knobs"]
+    assert "Skill: {{skill}}" in split["knobs"]["review__task"]["value"]
+
+
+def test_a_step_that_quotes_a_knob_reads_it_and_does_not_own_it():
+    """Tuning the quoted prompt changes the quoting step (it runs again); the knob stays
+    its owner's to change; and a quote of a knob that is not there is refused."""
+    from refactory_dsh.nn.graph import knob_values
+    from refactory_dsh.optim import step_run
+
+    one = _then(_seed_with(["Bash"]), [{**_REVIEW, "after": None, "before": "plan"}])
+    assert isinstance(one, Candidate), one
+    graph = Graph.from_state(one.state["graph"])
+    values = knob_values(one.state)
+    assert graph.nodes["review"].quoted_knobs(values) == ["plan__system_prompt", "plan__task"]
+    assert graph.knob_consumers(values)["plan__task"] == ["plan", "review"]
+    assert graph.knob_consumers(quotes=False)["plan__task"] == ["plan"]
+    tuned = _then(one, [{"op": "set_knob", "name": "plan__task",
+                         "value": values["plan__task"] + "\nBe brief."}])
+    assert isinstance(tuned, Candidate), tuned
+    body = graph.data_body("data")
+    steps, _names = step_run.changed(one.state, tuned.state,
+                                     Graph.from_state(tuned.state["graph"]), body)
+    assert {"review", "plan"} <= steps and "inspect" not in steps
+    # A step that quotes the quoting step reads what that one quotes.
+    judged = _then(one, [{"op": "loop", "step": "review", "judge": "agent", "text": "Check.",
+                          "tools": ["bash"]}])
+    judge = Graph.from_state(judged.state["graph"]).nodes["review_check_judge"]
+    assert {"review__task", "plan__task"} <= set(judge.quoted_knobs(knob_values(judged.state)))
+    # Taken out with the plain edit, the step leaves the knob its reader still quotes,
+    # which can still be set.
+    from refactory_dsh.nn import edits as nn_edits
+
+    left = nn_edits.apply({"op": "remove_node", "id": "plan"}, one.state)
+    assert "plan__task" in left["knobs"] and "plan" not in left["graph"]["nodes"]
+    assert nn_edits.apply({"op": "set_knob", "name": "plan__task", "value": "Plan."},
+                          left)["knobs"]["plan__task"]["value"] == "Plan."
+    # ... and no new step's text may be bound to it: it has a reader.
+    with pytest.raises(nn_edits.EditError, match="binds knob 'plan__task', which node 'review' reads"):
+        nn_edits.apply({"op": "add_node", "position": {"after": "inspect"}, "node": {
+            "id": "again", "kind": "agent", "prompt_template": "Plan.", "knobs": ["plan__task"],
+            "field_bindings": [["prompt_template", "plan__task"]], "writes": ["again.txt"]}}, left)
+    # The quoted step is still rewired: its prompt knob is its own.
+    rewired = _then(one, [{"op": "rewire", "step": "plan", "sees": ["task", "inspect", "prepare"],
+                           "text": "Plan it from the notes."}])
+    assert isinstance(rewired, Candidate), rewired
+    assert "Plan it from the notes." in knob_values(rewired.state)["plan__task"]
+    refused = _then(one, [{"op": "set_knob", "name": "review__task",
+                           "value": values["review__task"].replace("plan__task", "plan__tusk")}])
+    assert isinstance(refused, list) and any(
+        r.startswith("V7 [review]: its prompt quotes the text of knob 'plan__tusk'")
+        for r in refused), refused
+
+
+def test_a_sealed_step_has_the_files_the_prompt_it_quotes_names():
+    """A map's runs get the files the quoted step received; and a rewire that takes one
+    away from a step that quotes is refused, saying which."""
+    out = _then(_seed_with(["Bash"]), [{"op": "map", "after": "plan", "over": "plan.md",
+                                         "text": "Check this line.", "tools": ["bash"], "max": 2}])
+    nodes = _nodes(out)
+    plan = nodes["plan"]
+    for run in ("plan_map_1", "plan_map_2"):
+        assert set(plan["reads"]) <= set(nodes[run]["reads"]), run
+    bare = _nodes(_then(_seed_with(["Bash"]), [{
+        "op": "map", "after": "plan", "over": "plan.md", "text": "Check this line.",
+        "tools": ["bash"], "max": 2, "context": False}]))
+    assert not set(plan["reads"]) & set(bare["plan_map_1"]["reads"])
+    one = _then(_seed_with(["Bash"]), [_REVIEW])
+    refused = _then(one, [{"op": "rewire", "step": "review", "sees": ["task", "plan"]}])
+    assert isinstance(refused, list) and any(
+        r.startswith("V15 [review]: its prompt quotes what 'plan' was asked to do, which names "
+                     "file(s) 'inspect_notes.md' that 'plan' reads and this step does not")
+        for r in refused), refused
+
+
+def test_steps_on_different_backends_are_not_merged_and_a_merge_keeps_both_tool_lists():
+    import copy
+
+    def seed(**tools):
+        state = copy.deepcopy(seed_candidate(_steps()).state)
+        for name, named in tools.items():
+            state["graph"]["nodes"][name]["tools"] = list(named)
+        return Candidate.from_state(state)
+
+    merge = {"op": "merge", "steps": ["implement", "verify"], "id": "both"}
+    refused = _then(seed(implement=["Bash"], verify=["bash"]), [merge])
+    assert refused == ["E-precondition: 'implement' and 'verify' run on different backends "
+                       "(their tools: ['Bash'] and ['bash']), and one step runs on one; merge "
+                       "steps that run alike"]
+    for named in (None, ["bash"], ["Read"]):
+        out = _then(seed(implement=["Bash"], verify=["Bash", "Read"]),
+                    [{**merge, **({"tools": named} if named else {})}])
+        assert _nodes(out)["both"]["tools"] == ["Bash", "Read"], named
+
+
+def test_a_step_added_beside_a_fork_or_a_join_runs_as_the_agent_nearest_it():
+    """No agent to be beside: the nearest one before it, else after it."""
+    import copy
+
+    state = copy.deepcopy(_seed_with(["Bash"]).state)
+    state["graph"]["nodes"]["implement"]["timeout_s"] = 1111  # the agent after the join
+    forked = _then(Candidate.from_state(state), [_FORK])
+    plan = _nodes(forked)["plan"]
+    for edit, new in (({"op": "insert", "after": "plan_join", "kind": "agent", "id": "more",
+                        "text": "Look again.", "tools": ["bash"]}, "more"),
+                      ({"op": "insert", "before": "plan_fork", "kind": "agent", "id": "more",
+                        "text": "Look first.", "tools": ["bash"]}, "more")):
+        node = _nodes(_then(forked, [edit]))[new]
+        assert node["tools"] == ["Bash"]
+        assert (node["role"], node["timeout_s"], node["retry"]) == (
+            plan["role"], plan["timeout_s"], plan["retry"])
+        assert [list(p) for p in node["field_bindings"] if p[0].startswith("route.")] == _LIMITS
+
+
+@pytest.mark.parametrize("edit, why", [
+    ({"op": "remove", "step": "solve_draft"}, "E-precondition: 'solve_draft' alone reads the frozen knob(s)"),
+    ({"op": "split", "step": "solve_draft", "into": [
+        {"kind": "agent", "text": "Start."}, {"kind": "agent", "text": "Finish."}]},
+     "E-precondition: 'solve_draft' alone reads the frozen knob(s)"),
+    ({"op": "split", "target": "solve_draft", "into": [
+        {"id": "first", "kind": "agent", "prompt_template": "Start."},
+        {"id": "second", "kind": "agent", "prompt_template": "Finish."}]},
+     "'solve_draft' owns the frozen knob(s)"),
+])
+def test_a_quote_does_not_free_a_frozen_knob_of_its_step(edit, why):
+    """A step that quotes a frozen prompt does not own it: the step whose it is still is
+    not removed or split, which would drop the knob."""
+    from refactory_packages.livemath.mode import SolverVerify
+
+    mode = SolverVerify()
+    one = _then(seed_candidate(mode), [{"op": "insert", "after": "solve_draft", "kind": "agent",
+                                         "id": "review", "text": "Review the draft.",
+                                         "takes_over": "solve_draft"}], mode)
+    assert isinstance(one, Candidate), one
+    from refactory_dsh.nn.graph import knob_values
+
+    assert "solve_draft__system_prompt" in Graph.from_state(one.state["graph"]).nodes[
+        "review"].quoted_knobs(knob_values(one.state))
+    refused = _then(one, [edit], mode)
+    assert isinstance(refused, list) and any(why in r for r in refused), refused

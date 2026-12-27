@@ -10,7 +10,7 @@ from refactory_dsh.nn.operators import TASK_MEANING
 from refactory_dsh.seal import SEALED_TOOLS
 
 from ._common import CORE_OPS, LOOP_ITERATIONS, MAP_MAX, TASK, TOOLS_HINTS, _DEFAULT_WIRED, _Refused, _edits
-from .state import _available, _consumed, _data_ends, _downstream, _is_code, _knob_values, _outputs, _task_knob, _uses_tools
+from .state import _available, _consumed, _data_ends, _downstream, _is_code, _knob_owners, _knob_values, _outputs, _task_knob, _uses_tools
 from .visibility import _readable
 from .build import _Steps, _respec, _simulate
 from .placement import _filled_text_knobs, _readers_from, dead_text_knobs
@@ -170,7 +170,7 @@ def _settle_optional(start: Mapping[str, Any], steps: Sequence[dict]) -> list[di
     return build.steps[len(steps):]
 
 
-STEP_INHERITS = ("; a new agent step inherits its predecessors' instruction knobs "
+STEP_INHERITS = ("; a new agent step is shown the prompts of the step before it "
                  "('sees' or 'context' false overrides)")
 
 #: Where a new step's output goes (`_place`): one phrase for every operator that says it.
@@ -277,7 +277,7 @@ OPERATORS: dict[str, dict[str, Any]] = {
                 "there: 'kind' agent (text = its prompt; "
                 "'system' its system prompt), code (text = Python) or op (with 'call' and "
                 "'reads'); a new agent step sees what that step sees plus its outputs and "
-                "knows what that step was asked to do (its instruction knobs, unless 'sees' "
+                "is shown what that step was asked to do (its prompts, quoted, unless 'sees' "
                 "overrides or 'context' false); "
                 + REACHES.format(where="after it")
                 + INSERT_TOOLS
@@ -346,7 +346,7 @@ OPERATORS: dict[str, dict[str, Any]] = {
                 "(text = what to check; its answer starts with proceed or reloop, then why), "
                 "code (text = Python returning {'verdict': 'proceed' or 'reloop', 'reason': "
                 "why}) or a callable. The agent judge is handed what the step read and wrote "
-                "and what the step was asked to do (its instruction knobs), "
+                "and what the step was asked to do (its prompts, quoted), "
                 "unless 'sees' says otherwise, as text (a binary or very long file only "
                 "named); 'context' false turns the instructions off"
                 + JUDGE_TOOLS + SEALED_JUDGE_CODE + ". The reason reaches the "
@@ -366,8 +366,8 @@ OPERATORS: dict[str, dict[str, Any]] = {
         "fields": ("after", "judge", "text", "to", "sees", "tools", "id", "sealed", "context"),
         "line": "a judge after a step chooses one labelled next step ('to': label -> step id "
                 "or a new step, whose 'takes_over' rewrites an earlier step's outputs on that "
-                "way); the judge and new steps know what the anchor was asked to do (its "
-                "instruction knobs, unless 'sees' overrides or 'context' false); the branches "
+                "way); the judge and new steps are shown what the anchor was asked to do (its "
+                "prompts, quoted, unless 'sees' overrides or 'context' false); the branches "
                 "rejoin; with no 'to', proceed or redo the step in place"
                 + ROUTE_JUDGE_TOOLS,
         "example": {"op": "route", "after": "<step>", "judge": "agent",
@@ -405,8 +405,8 @@ OPERATORS: dict[str, dict[str, Any]] = {
                 "limit, or is still writing at the session time limit (backstop); never for "
                 "a timeout (the harness's, a declared wall or the step's own) or a harness "
                 "fault: it writes that step's outputs, so what reads them still "
-                "gets an answer; 'kind' as in insert; it sees what 'step' sees and knows what "
-                "it was asked to do (its instruction knobs, unless 'sees' overrides or "
+                "gets an answer; 'kind' as in insert; it sees what 'step' sees and is shown what "
+                "it was asked to do (its prompts, quoted, unless 'sees' overrides or "
                 "'context' false); when the step "
                 "writes more than one file, the fallback must be a code step"
                 + FALLBACK_TOOLS + " (a plain agent writes only its reply)"
@@ -708,7 +708,7 @@ def reader_knobs(state: Mapping[str, Any], node_id: str, *, steps: bool = False)
         node = graph.nodes[reader]
         if node.kind == "agent":
             knob = _task_knob(node)
-            found = [knob] if knob and len(graph.knob_consumers().get(knob, ())) == 1 else []
+            found = [knob] if knob and len(_knob_owners(graph, knob)) == 1 else []
             if steps and knob is None and reader not in names:
                 names.append(reader)
                 continue

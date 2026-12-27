@@ -60,9 +60,9 @@ def _expand_branch(edit: dict, state: dict) -> list[dict]:
             if graph.nodes[pred].kind == "agent":
                 br_anchor = graph.nodes[pred]
                 break
-    # It runs the way a branch beside it does, else the agent before the fork.
-    beside = next((graph.nodes[name] for name in [*fork.targets, *preds]
-                   if name in graph.nodes and graph.nodes[name].kind == "agent"), None)
+    # It runs the way a branch beside it does, else the nearest agent before the fork.
+    beside = next((graph.nodes[name] for name in fork.targets
+                   if name in graph.nodes and graph.nodes[name].kind == "agent"), fork)
     nodes = _step_nodes(graph, state, spec, node_id,
                         _seen(graph, state, there, view, spec.get("sees")),
                         settings_from=beside, anchor=br_anchor)

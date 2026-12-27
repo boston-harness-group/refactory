@@ -406,6 +406,12 @@ def _renames(node: "Node") -> dict[str, dict[str, str | None]] | None:
 MAX_PARALLELISM = 64
 
 
+def knob_values(state: Mapping[str, Any]) -> dict[str, Any]:
+    """Each knob's value in a state (``{"knobs": {name: {"value": ...}}}``)."""
+    return {name: (entry or {}).get("value") if isinstance(entry, Mapping) else entry
+            for name, entry in (state.get("knobs") or {}).items()}
+
+
 #: A node's fields a knob holds its text in: what a step does. Every other bound field
 #: is a setting of how it runs.
 TEXT_FIELDS = ("prompt_template", "system_prompt_template", "code")
@@ -924,6 +930,24 @@ class Node:
                 return knob_name
         return ""
 
+    def quoted_knobs(self, knob_values: Mapping[str, Any] | None = None) -> list[str]:
+        """The knobs whose text this agent's prompts quote (``{{knob | filled}}``, and
+        those such a text quotes in turn): the renderer fills each as its owner gets it,
+        so the step reads them, though it does not list them (`Graph.knob_consumers`)."""
+        if self.kind != "agent":
+            return []
+        from .validate import filled_names
+
+        values = knob_values or {}
+        names: list[str] = []
+        for field_name in ("system_prompt_template", "prompt_template"):
+            try:
+                text = self.bound(field_name, values)
+            except GraphError:  # a bad binding is V14's to report
+                text = getattr(self, field_name)
+            names += filled_names(str(text or ""), values)
+        return list(dict.fromkeys(names))
+
     def bound(self, field_name: str, knobs: Mapping[str, Any]) -> Any:
         """``field_name``'s value in a run with these knob values.
 
@@ -1273,11 +1297,16 @@ class Graph:
             return declared
         return "continue" if onward else "fail_item"
 
-    def knob_consumers(self) -> dict[str, list[str]]:
-        """Which nodes consume each knob, for the dead-knob check."""
+    def knob_consumers(self, knob_values: Mapping[str, Any] | None = None, *,
+                       quotes: bool = True) -> dict[str, list[str]]:
+        """Which nodes read each knob: those that list it (`Node.knobs`) and those whose
+        prompt quotes its text (`Node.quoted_knobs`, read with ``knob_values`` where a
+        prompt is a knob's). A quote reads a knob and does not own it: ``quotes`` False
+        leaves the quoting steps out, for whose knob it is to change or to take along."""
         consumers: dict[str, list[str]] = {}
         for node in self.nodes.values():
-            for name in node.knobs:
+            names = [*node.knobs, *(node.quoted_knobs(knob_values) if quotes else ())]
+            for name in dict.fromkeys(names):
                 consumers.setdefault(name, []).append(node.id)
         for ids in consumers.values():
             ids.sort()

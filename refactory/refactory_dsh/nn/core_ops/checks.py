@@ -5,7 +5,7 @@ from typing import Any, Mapping
 from refactory_dsh.nn.graph import Graph, Node
 
 from ._common import _IN_PROPOSAL, _Refused, _edits
-from .state import _consumed, _outputs, _require_step, _system_of, _task_knob
+from .state import _consumed, _knob_owners, _outputs, _require_step, _system_of, _task_knob
 from .visibility import _strip_unseen
 from .build import _respec
 from refactory_dsh.nn.operators import COLLECT_CALL
@@ -54,7 +54,7 @@ def _losses(graph: Graph, state: Mapping[str, Any], gone: set[str]
             needs = needs - optional
         hit = needs & lost
         knob = _task_knob(node)
-        own = (knob is not None and len(graph.knob_consumers().get(knob, ())) == 1)
+        own = (knob is not None and len(_knob_owners(graph, knob)) == 1)
         loose = {name for kind, name in hit if kind == "fact" and own
                  and name not in _slots_in_field(node) and name not in node.inputs
                  and name not in node.feedback_keys}

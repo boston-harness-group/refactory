@@ -71,6 +71,7 @@ from refactory_dsh.nn import edits as nn_edits
 from refactory_dsh.nn.executor import execute
 from refactory_dsh.nn.graph import Graph
 from refactory_dsh.nn.operators import FILE_TEXT_CALL
+from refactory_dsh.nn.validate import ANY_SLOT
 from refactory_dsh.optim import Candidate, Optimizer, Proposal
 from refactory_dsh.workspace import CLAUDE_CODE_TOOLS, SEALED_TOOLS
 from refactory_dsh.optim.base import (
@@ -892,7 +893,9 @@ def check_slots(state: dict[str, Any], model: "ScriptedModel") -> list[Violation
     needed and did not have)."""
     out = []
     for node, prompt, system in model.log:
-        unfilled = sorted(set(SLOT.findall(prompt)) | set(SLOT.findall(system)))
+        # Either slot: a quote of a knob's text (``{{name | filled}}``) left as it is too.
+        unfilled = sorted({m.group(1) + (" | filled" if m.group(2) else "")
+                           for text in (prompt, system) for m in ANY_SLOT.finditer(text)})
         if unfilled:
             out.append(Violation("slots", f"agent {node} was sent unfilled {unfilled}"))
     return out

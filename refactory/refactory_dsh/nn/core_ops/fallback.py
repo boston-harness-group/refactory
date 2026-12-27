@@ -64,7 +64,7 @@ def _expand_fallback(edit: dict, state: dict) -> list[dict]:
                  else None)
     nodes = _step_nodes(graph, state, spec, node_id, seen, writes=list(node.writes),
                         produces=list(node.produces),
-                        settings_from=node if node.kind == "agent" else None,
+                        settings_from=node,
                         anchor=fb_anchor)
     onward = _sole_out(graph, node.id)
     if onward is None:

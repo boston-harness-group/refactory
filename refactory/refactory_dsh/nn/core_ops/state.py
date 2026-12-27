@@ -3,16 +3,21 @@ from __future__ import annotations
 import re
 from typing import Any, Iterable, Mapping
 
-from refactory_dsh.nn.graph import Graph, Node
+from refactory_dsh.nn.graph import Graph, Node, knob_values
 from refactory_dsh.tool_policy import POLICIES as TOOL_POLICIES
 
 from ._common import _Refused, _edits
 
 
-def _knob_values(state: Mapping[str, Any]) -> dict[str, Any]:
-    return {name: (entry or {}).get("value") for name, entry in (state.get("knobs") or {}).items()}
+_knob_values = knob_values
 
 
+
+
+def _knob_owners(graph: Graph, knob: str) -> list[str]:
+    """The steps a knob is theirs to change: those that list it. A step whose prompt only
+    quotes its text reads it (`Graph.knob_consumers`) and is not one."""
+    return list(graph.knob_consumers(quotes=False).get(knob, ()))
 
 
 def _outputs(node: Node) -> set[tuple[str, str]]:

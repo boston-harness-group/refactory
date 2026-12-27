@@ -31,7 +31,7 @@ import re
 from dataclasses import dataclass, replace
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
-from .graph import TEXT_FIELDS, Edge, Graph, GraphError, Node
+from .graph import TEXT_FIELDS, Edge, Graph, GraphError, Node, knob_values
 from .loops import LOOP_END_CALL
 
 State = dict[str, Any]
@@ -260,7 +260,7 @@ def _own_bindings(node: Node, graph: Graph, state: Mapping[str, Any], *,
     if not respec:
         owners = {knob: owner.id for owner in graph.nodes.values()
                   for _field, knob in owner.field_bindings}
-        readers = graph.knob_consumers()
+        readers = graph.knob_consumers(knob_values(state))
         for field_name, knob in node.field_bindings:
             if field_name not in TEXT_FIELDS:
                 continue
@@ -417,7 +417,9 @@ def _remove_node(state: State, edit: dict) -> State:
         # Left empty on purpose: the validator reports the missing start rather
         # than this operator choosing a successor to promote.
         graph.start = ""
-    readers = graph.knob_consumers()
+    # A knob of its own goes with it, unless another step still reads it: one that
+    # quotes its text counts (an operator gives that step the text first, `_drop_orphans`).
+    readers = graph.knob_consumers(knob_values(state))
     out = _finish(state, graph)
     for _field, knob in target.field_bindings:
         if knob.startswith(f"{target.id}__") and knob not in readers:
@@ -502,7 +504,7 @@ def _set_knob_checked(state: State, edit: dict) -> State:
     if knob.frozen:
         raise EditError(f"knob {name!r} is frozen and cannot be moved", code="E-knob")
     graph_state = state.get("graph") or {}
-    if graph_state.get("nodes") and name not in _graph(state).knob_consumers():
+    if graph_state.get("nodes") and name not in _graph(state).knob_consumers(knob_values(state)):
         # Moving it would spend an evaluation on a run nothing in it can see.
         raise EditError(f"knob {name!r} is read by no node of this graph (its node was "
                         "removed), so setting it cannot change the run", code="E-knob")
@@ -1304,7 +1306,7 @@ def _pre_split(edit: dict, state: State) -> str | None:
     knobs = state.get("knobs") or {}
     frozen = sorted({name for name in (*target.knobs, *(k for _f, k in target.field_bindings))
                     if name.startswith(f"{target.id}__")
-                    and set(graph.knob_consumers().get(name, ())) <= {target.id}
+                    and set(graph.knob_consumers(quotes=False).get(name, ())) <= {target.id}
                     and ((knobs.get(name) or {}).get("spec") or {}).get("frozen")})
     if frozen:
         return (f"{target.id!r} owns the frozen knob(s) {frozen}, which a split would remove "

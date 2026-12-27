@@ -3012,14 +3012,22 @@ prompt bound to a knob is referenced as `{{<knob> | filled}}`, never copied: the
 renderer fills that knob's text first, in a pass of its own, as its owner gets it
 (conditions, slots, and a `| filled` slot inside it), then pastes it, so the quote
 follows the knob as it is tuned. Only a knob's text is filled this way, never a fact.
-The new step does not read the quoted knob (it is not among its `knobs`), so the knob
-stays its owner's alone; the facts its slots name count as taken in by the new step and
-are not required of it. A prompt that is no knob is the step's own template, which the
+A quote reads the knob and does not own it: the new step does not list it among its
+`knobs`, so the knob stays its owner's alone to change, and everything that asks who
+reads a knob counts the quoting step (`Graph.knob_consumers`, `Node.quoted_knobs`: a
+knob still quoted is not unread, and a step is run again when a prompt it quotes is
+tuned). The facts its slots name count as taken in by the new step and are not required
+of it. When the quoted step goes (a split, a merge, a removal), the quote becomes that
+text as it stood, in the quoting step's own prompt, its slots filled as before
+(`core_ops.build._keep_quoted`). A prompt that quotes a knob the run does not declare
+as text is refused (V7): no prompt is sent with a `| filled` slot left in it. A prompt that is no knob is the step's own template, which the
 renderer fills the same way in the new step's prompt. The quoted step's own feedback
 is filled only when it is there. A step made from others (`split`, `merge`) quotes
 nothing: it starts with their system prompt and has a task of its own. A fact the quote shows gets no section of its own in the new step's prompt, a
 setting gets its section only while it holds something, and a file the quote names is
-the quoted step's: the new step is not refused for not reading it (V15).
+the quoted step's: the new step is not refused for not reading one that step writes
+(V15). One the quoted step reads, a step with sealed tools has in its workspace too (a
+map's runs get them with the quote), and an edit that takes it away is refused (V15).
 `"context": false` or an explicit `sees` leaves the quote out, as before.
 
 **Running the way the neighbour does.** A new agent step takes, from the agent it is
@@ -3037,7 +3045,11 @@ have is refused, naming the tools that are allowed. Beside a step that runs no s
 tools a tool list is taken as written. A new tool step is given the item's input files
 by default, except one it already reads a file of the same name of (the pipeline's
 working copy). A code step takes no timeout from its neighbour. A new branch of a
-fork runs the way a branch beside it does, else the agent before the fork.
+fork runs the way a branch beside it does, else the agent before the fork. A step added
+beside a step that is no agent (a fork, a join, a gate, a plain step) runs as the
+nearest agent before it does, else the nearest after it (`_nearest_agent`). Steps on
+different backends (role, route, or sealed tools of two backends) are not merged, and a
+merged step has the tools of both.
 
 **Wiring.** Facts reach a model step as `{{slots}}` in its own prompt knob, files through
 a `collect` step in front of it (so a missing or binary file is said, not a crash); a

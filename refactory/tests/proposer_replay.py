@@ -165,6 +165,8 @@ def render_sections(
 
     comp = composition_section(catalogue, node_states, edges,
                                protected=list(protected),
+                               # As the request passes them (`optim.request.context`).
+                               frozen=[k["name"] for k in knobs_list if k.get("frozen")],
                                knob_values={k.get("name"): k.get("value")
                                             for k in knobs_list})
     sections["composition"] = "\n".join(comp)

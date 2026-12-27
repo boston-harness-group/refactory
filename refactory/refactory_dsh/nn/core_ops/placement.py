@@ -6,7 +6,7 @@ from typing import Any, Mapping, Sequence
 from refactory_dsh.nn.graph import Graph, Node
 
 from ._common import _IN_PROPOSAL, _Refused, _edits
-from .state import _available, _consumed, _downstream, _fresh, _task_knob
+from .state import _available, _consumed, _downstream, _fresh, _knob_owners, _task_knob
 from .visibility import _heading
 from .build import _Steps, _respec
 
@@ -170,7 +170,7 @@ def _place(state: Mapping[str, Any], fact: str, *, readers: Sequence[str],
         knob: str | None = None
         if node is not None and node.kind == "agent":
             knob = _task_knob(node)
-            if knob is not None and len(graph.knob_consumers().get(knob, ())) > 1:
+            if knob is not None and len(_knob_owners(graph, knob)) > 1:
                 knob = None
         elif node is not None:
             filled = _filled_text_knobs(node, state, graph)
@@ -382,7 +382,7 @@ def _file_line(state: Mapping[str, Any], reader: str, name: str,
     knob: str | None = None
     if node.kind == "agent":
         knob = _task_knob(node)
-        if knob is not None and len(graph.knob_consumers().get(knob, ())) > 1:
+        if knob is not None and len(_knob_owners(graph, knob)) > 1:
             knob = None
     else:
         filled = _filled_text_knobs(node, state, graph)

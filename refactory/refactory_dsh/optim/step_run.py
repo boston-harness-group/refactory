@@ -199,14 +199,16 @@ def changed(parent_state: Mapping[str, Any], state: Mapping[str, Any], graph: An
                     stack.append(source)
         return found
 
+    knobs = {name: value(state, name) for name in (state.get("knobs") or {})}
     bad = set()
     for n in body:
         node = graph.nodes[n]
+        # A step whose prompt quotes a knob's text reads that knob too.
         if (n not in old_nodes or old_nodes[n] != new_nodes.get(n)
-                or any(value(parent_state, k) != value(state, k) for k in node.knobs)
+                or any(value(parent_state, k) != value(state, k)
+                       for k in (*node.knobs, *node.quoted_knobs(knobs)))
                 or handed_by(n) != set(_sources(old_graph, n, old_body))):
             bad.add(n)
-    knobs = {name: value(state, name) for name in (state.get("knobs") or {})}
     needs = {n: _needs(graph.nodes[n], knobs) for n in body}
     # What a removed step made is not what the steps that came after it get now.
     for removed in set(old_nodes) - set(new_nodes):

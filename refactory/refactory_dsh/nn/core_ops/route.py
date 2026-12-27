@@ -152,7 +152,7 @@ def _expand_route(edit: dict, state: dict) -> list[dict]:
         anchor_node = anchor if anchor.kind == "agent" and edit.get("context") is not False else None
         nodes = _step_nodes(graph, state, _judge_spec(edit, NEUTRAL_ROUTE),
                             judge_id, seen, verdict=list(routes),
-                            settings_from=anchor if anchor.kind == "agent" else None,
+                            settings_from=anchor,
                             anchor=anchor_node)
         taken += [str(n["id"]) for n in nodes]
         build.add(_at_rejoin(build.graph, anchor.id, nodes) if rejoin
@@ -195,7 +195,7 @@ def _expand_route(edit: dict, state: dict) -> list[dict]:
         way_anchor = (anchor if anchor.kind == "agent" and edit.get("context") is not False
                       and spec.get("context") is not False else None)
         nodes = _step_nodes(graph, state, spec, node_id, way_seen,
-                            settings_from=anchor if anchor.kind == "agent" else None,
+                            settings_from=anchor,
                             anchor=way_anchor,
                             **({"writes": list(over.writes), "produces": list(over.produces)}
                                if over is not None else {}))

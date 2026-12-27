@@ -273,7 +273,7 @@ def _expand_loop_line(edit: dict, state: dict) -> list[dict]:
         anchor = node if node.kind == "agent" and edit.get("context") is not False else None
         nodes = _step_nodes(graph, state, _judge_spec(edit, NEUTRAL_CHECK),
                             judge_id, seen, verdict=("proceed", "reloop"),
-                            settings_from=node if node.kind == "agent" else None,
+                            settings_from=node,
                             anchor=anchor)
         gate = _gate_state(gate_id, judge, "", seen, label="proceed",
                            reads=[f"{judge_id}.txt"], iterations=True, cap=cap)

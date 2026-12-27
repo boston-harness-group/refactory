@@ -169,7 +169,7 @@ def _expand_parallelize(edit: dict, state: dict) -> list[dict]:
                          and spec.get("context") is not False else None)
             nodes = _step_nodes(graph, state, spec, node_id,
                                 _seen(graph, state, there, view, spec.get("sees")),
-                                settings_from=anchor if anchor.kind == "agent" else None,
+                                settings_from=anchor,
                                 anchor=par_anchor)
             taken += [str(n["id"]) for n in nodes]
             branches.append(nodes)

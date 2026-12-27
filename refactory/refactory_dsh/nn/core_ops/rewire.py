@@ -6,7 +6,7 @@ from typing import Any, Mapping, Sequence
 from refactory_dsh.nn.graph import Graph, Node
 
 from ._common import TASK, _IN_PROPOSAL, _PROPOSAL_PARENT, _Refused, _edits
-from .state import _available, _consumed, _kind_of, _knob_values, _system_of, _task_knob
+from .state import _available, _consumed, _kind_of, _knob_owners, _knob_values, _system_of, _task_knob
 from .visibility import _readable, _seen, _strip_unseen, _with_sections
 from .build import _Steps, _renamed, _respec
 from .checks import _owned, _plain_step
@@ -142,7 +142,7 @@ def _pre_rewire(edit: dict, state: dict) -> str | None:
                        "would change nothing")
     if kind == "agent":
         knob = _task_knob(node)
-        if knob is not None and len(graph.knob_consumers().get(knob, ())) > 1:
+        if knob is not None and len(_knob_owners(graph, knob)) > 1:
             raise _Refused(f"{node.id!r}'s prompt knob {knob!r} is shared with other steps")
         if own is not None:
             _own_text_slots(graph, state, node, own, seen, gather)

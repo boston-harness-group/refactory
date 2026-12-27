@@ -444,9 +444,12 @@ def test_what_a_new_step_quotes_follows_the_knob_and_leaves_it_its_owners():
     state = _applied(edits, KnobPolished)
     graph = nn.Graph.from_state(state["graph"])
     judge = graph.nodes["solve_check_judge"]
-    # Quoted, not read: the task knob is still ``solve``'s alone, so an edit that puts
-    # an input into ``solve``'s prompt finds it.
-    assert graph.knob_consumers()["solve_task"] == ["solve"]
+    # Quoted, so read (tuning it reaches the judge), and not owned: the task knob is
+    # still ``solve``'s alone, so an edit that puts an input into ``solve``'s prompt
+    # finds it.
+    values = {name: entry["value"] for name, entry in state["knobs"].items()}
+    assert graph.knob_consumers(values)["solve_task"] == ["solve", "solve_check_judge"]
+    assert graph.knob_consumers(quotes=False)["solve_task"] == ["solve"]
     assert "solve_task" not in judge.knobs
     tuned = nn_edits.apply({"op": "set_knob", "name": "solve_task",
                             "value": "Answer {{question}} briefly."}, state)

@@ -428,11 +428,18 @@ def test_a_request_lists_only_the_operators_the_step_takes(reshaped, tmp_path):
     assert off.strategy_state_dict()["kept"] == []
 
 
+#: The operator lines a request words differently from the base's.
+QUOTING = ("`insert`", "`parallelize`", "`branch`", "`loop`", "`route`", "`split`", "`merge`",
+           "`fallback`", "`map`")
+
+
 def test_without_the_option_the_requests_are_the_base_s(tmp_path):
     """Off, the request of an addition and of a removal are what the base commit
     fcf4f1e645 wrote for this run (``tests/fixtures/structure_step_requests``, its own
-    output), byte for byte but for two lines: what `split` and `merge` do, which changed
-    for every run (a step made from another runs as it did; neither takes 'context')."""
+    output), byte for byte but for the operators' own lines: what `split` and `merge` do,
+    which changed for every run (a step made from another runs as it did; neither takes
+    'context'), and the lines of the operators whose new step is shown its neighbour's
+    prompts, which now say they are quoted."""
     asked = _Answering()
     _chain_loop(tmp_path / "off", asked, variants=2, removals=1)
     fixtures = Path(__file__).parent / "fixtures" / "structure_step_requests"
@@ -441,8 +448,9 @@ def test_without_the_option_the_requests_are_the_base_s(tmp_path):
         now, was = request.split("\n"), (fixtures / f"{name}.txt").read_text().split("\n")
         assert len(now) == len(was)
         differing = [(old, new) for old, new in zip(was, now) if old != new]
-        assert [(old[:10], new[:10]) for old, new in differing] == [
-            ("- `split` ", "- `split` "), ("- `merge` ", "- `merge` ")], name
+        changed = [old.split(" ")[1] for old, _new in differing]
+        assert changed == [new.split(" ")[1] for _old, new in differing]
+        assert changed == list(QUOTING), name
 
 
 def test_the_option_is_a_switch_that_needs_the_neutral_rules(tmp_path):

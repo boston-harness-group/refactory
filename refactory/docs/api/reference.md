@@ -114,6 +114,7 @@ The structure of a mode: nodes, edges, and their canonical serialization.
 | class | `Graph` | `(*, auto_start: 'bool' = True) -> 'None'` |
 | class | `GraphError` | `` |
 | class | `Node` | `(id: 'str', kind: 'str', call: 'str' = '', evaluator: 'str' = '', gate_kind: 'str' = 'fn', knobs: 'tuple[str, ...]' = (), reads: 'tuple[str, ...]' = (), required_reads: 'tuple[str, ...]' = (), writes: 'tuple[str, ...]' = (), produces: 'tuple[str, ...]' = (), prompt_template: 'str' = '', system_prompt_template: 'str' = '', role: 'str' = 'ceo', tools: 'tuple[str, ...]' = (), max_iterations: 'int' = 1, on_exhausted: 'str' = '', notes: 'str' = '', gate_ask: 'str' = '', blocking: 'bool' = True, score_effect: 'str' = 'affects', targets: 'tuple[str, ...]' = (), optional_targets: 'tuple[str, ...]' = (), sources: 'tuple[str, ...]' = (), subgraph_entry: 'str' = '', subgraph_exit: 'str' = '', task_ref: 'str' = '', source_path: 'str' = '', source_format: 'str' = '', inline_items: 'tuple[dict[str, Any], ...]' = (), limit: 'int' = 0, parallelism: 'int' = 1, parallelism_knob: 'str' = '', resource_role: 'str \| None' = None, feedback_keys: 'tuple[str, ...]' = (), timeout_s: 'int \| None' = None, retry: 'dict[str, Any] \| None' = None, outputs_only: 'bool' = False, workspace: 'dict[str, str] \| None' = None, route: 'dict[str, str] \| None' = None, tool_policy: 'str \| None' = None, keeps_tool_markup: 'bool' = False, field_bindings: 'tuple[tuple[str, str], ...]' = (), code: 'str' = '', inputs: 'tuple[str, ...]' = (), knob_outputs: 'dict[str, tuple[str, ...]] \| None' = None, sealed_script: 'bool' = False, renames: 'dict[str, dict[str, str \| None]] \| None' = None, provenance: 'dict[str, str] \| None' = None) -> None` |
+| function | `knob_values` | `(state: 'Mapping[str, Any]') -> 'dict[str, Any]'` |
 | function | `op_io` | `(node: 'Node') -> 'tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]]'` |
 | function | `retry_declaration` | `(value: 'Any') -> 'dict[str, Any] \| None'` |
 | function | `retry_safe` | `(node: "'Node'") -> 'bool'` |
@@ -124,6 +125,7 @@ The structure of a mode: nodes, edges, and their canonical serialization.
 - **`Graph`** — A mutable graph. Edits mutate it; serialization canonicalizes it.
 - **`GraphError`** — A graph could not be built or read from its serialized form.
 - **`Node`** — One step of a mode.
+- **`knob_values`** — Each knob's value in a state (``{"knobs": {name: {"value": ...}}}``).
 - **`op_io`** — A node's writes, reads and facts in the order both runtimes hand them to its op
 - **`retry_declaration`** — A retry declaration in its one canonical form, or None for no retry.
 - **`retry_safe`** — Whether running ``node`` again in a fresh session cannot start from what a failed
@@ -257,6 +259,7 @@ The validator: what makes architecture-in-the-state safe.
 | function | `fallback_gate_issues` | `(graph: 'Graph') -> 'list[Issue]'` |
 | function | `feedback_channel_issues` | `(graph: 'Graph', *, grader_side: 'Iterable[str]' = ()) -> 'list[Issue]'` |
 | function | `filled_knobs` | `(node: 'Node', *, resolve_calls: 'bool' = True) -> 'tuple[str, ...]'` |
+| function | `filled_names` | `(template: 'str', knob_values: 'Mapping[str, Any]') -> 'list[str]'` |
 | function | `filled_texts` | `(template: 'str', knob_values: 'Mapping[str, Any]') -> 'dict[str, str]'` |
 | function | `fills_facts` | `(node: 'Node', *, resolve_calls: 'bool' = True) -> 'bool \| None'` |
 | function | `fork_branch_conflicts` | `(graph: 'Graph', knob_values: 'Mapping[str, Any]') -> 'list[tuple[str, str]]'` |
@@ -271,6 +274,7 @@ The validator: what makes architecture-in-the-state safe.
 | function | `on_path_nodes` | `(graph: 'Graph') -> 'set[str]'` |
 | function | `overwritten_write_issues` | `(graph: 'Graph') -> 'list[Issue]'` |
 | function | `produced_on_path` | `(graph: 'Graph') -> 'set[str]'` |
+| function | `quote_issues` | `(graph: 'Graph', knob_values: 'Mapping[str, Any]') -> 'list[Issue]'` |
 | function | `read_issues` | `(graph: 'Graph') -> 'list[Issue]'` |
 | function | `required_read_issues` | `(graph: 'Graph', knobs: 'Mapping[str, Any] \| None' = None) -> 'list[Issue]'` |
 | function | `required_slots` | `(template: 'str') -> 'set[str]'` |
@@ -299,7 +303,8 @@ The validator: what makes architecture-in-the-state safe.
 - **`fallback_gate_issues`** — V5 for a fallback gate (`graph.FALLBACK_GATE_CALL`): it reads whether the one step
 - **`feedback_channel_issues`** — V17's one exception, held to its shape: a train-feedback node
 - **`filled_knobs`** — The knobs whose slots an op or gate fills: every knob it reads that is not bound
-- **`filled_texts`** — The knob texts the renderer fills on the way into ``template``, by knob: each
+- **`filled_names`** — Every knob the renderer is asked to fill on the way into ``template``: each one it
+- **`filled_texts`** — The knob texts the renderer fills on the way into ``template``, by knob
 - **`fills_facts`** — Whether an op or a gate's callable fills the ``{{name}}`` slots in the knobs it
 - **`fork_branch_conflicts`** — ``(fork, reason)`` for each fork whose branches cannot run side by side.
 - **`fork_branches`** — Each branch's members, walked as both runtimes walk it: edges and nested forks'
@@ -313,6 +318,7 @@ The validator: what makes architecture-in-the-state safe.
 - **`on_path_nodes`** — Nodes that lie on some ``start -> terminal`` path.
 - **`overwritten_write_issues`** — V19: a step whose every write is overwritten before anything reads it.
 - **`produced_on_path`** — Every write and fact produced by a node on a ``start -> terminal`` path.
+- **`quote_issues`** — What a prompt that quotes a knob's text (``{{knob | filled}}``) needs to be sent
 - **`read_issues`** — V6: every read is produced by a node on a path the run can take.
 - **`required_read_issues`** — V15 for ops and gates: each of a node's ``required_reads`` is written upstream on
 - **`required_slots`** — The ``{{name}}`` slots a template needs filled: all of them, except a slot inside

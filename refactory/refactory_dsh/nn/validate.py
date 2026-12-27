@@ -15,6 +15,7 @@ proposed.
 from __future__ import annotations
 
 import re
+from pathlib import PurePosixPath
 from dataclasses import dataclass
 from typing import Any, Callable, Iterable, Mapping
 
@@ -573,7 +574,8 @@ def validate(
     issues.extend(feedback_channel_issues(graph, grader_side=grader_side))
 
     # V7 knobs: consumed ones exist, and declared ones are consumed.
-    consumers = graph.knob_consumers()
+    consumers = graph.knob_consumers(knob_values)
+    issues.extend(quote_issues(graph, knob_values))
     for node_id in sorted(graph.nodes):
         for name in graph.nodes[node_id].knobs:
             if name not in declared_knobs:
@@ -710,21 +712,64 @@ def _resolve_fact_renames(names: set[str], node: Node) -> set[str]:
     return {mapping.get(n, n) for n in names}
 
 
-def filled_texts(template: str, knob_values: Mapping[str, Any]) -> dict[str, str]:
-    """The knob texts the renderer fills on the way into ``template``, by knob: each
-    text knob it names as ``{{name | filled}}``, and those such a text names in turn.
-    Their slots are filled where ``template`` is rendered, from what the run holds by
-    then: the reader takes them in (`consumed`) but does not require them (a quoted
-    prompt may name what a later step makes, which stays as written)."""
-    found: dict[str, str] = {}
+def filled_names(template: str, knob_values: Mapping[str, Any]) -> list[str]:
+    """Every knob the renderer is asked to fill on the way into ``template``: each one it
+    names as ``{{name | filled}}``, and those such a knob's text names in turn; declared
+    or not (`quote_issues` reports one that is not)."""
+    found: list[str] = []
     pending = [template]
     while pending:
         for name in _FILLED.findall(pending.pop()):
-            value = knob_values.get(name)
-            if isinstance(value, str) and name not in found:
-                found[name] = value
-                pending.append(value)
+            if name not in found:
+                found.append(name)
+                if isinstance(knob_values.get(name), str):
+                    pending.append(knob_values[name])
     return found
+
+
+def filled_texts(template: str, knob_values: Mapping[str, Any]) -> dict[str, str]:
+    """The knob texts the renderer fills on the way into ``template``, by knob
+    (`filled_names`). Their slots are filled where ``template`` is rendered, from what the
+    run holds by then: the reader takes them in (`consumed`) but does not require them (a
+    quoted prompt may name what a later step makes, which stays as written)."""
+    return {name: knob_values[name] for name in filled_names(template, knob_values)
+            if isinstance(knob_values.get(name), str)}
+
+
+def quote_issues(graph: Graph, knob_values: Mapping[str, Any]) -> list[Issue]:
+    """What a prompt that quotes a knob's text (``{{knob | filled}}``) needs to be sent
+    as it says. V7: the knob is a text knob the run declares; one that is not would reach
+    the model as the slot itself. V15: a step whose tools work in a sealed workspace has
+    there each file the quoted prompt names that the quoted step reads; the quote says
+    what that step received, and the step reading it would look for the file."""
+    from refactory_dsh.workspace import is_sealed
+
+    issues = []
+    owners = graph.knob_consumers(quotes=False)
+    for node_id in sorted(graph.nodes):
+        node = graph.nodes[node_id]
+        for name in node.quoted_knobs(knob_values):
+            text = knob_values.get(name)
+            if not isinstance(text, str):
+                issues.append(Issue(
+                    "V7", f"its prompt quotes the text of knob {name!r} "
+                    f"('{{{{{name} | filled}}}}'), which is no text knob of this run, so the "
+                    "slot would reach the model unfilled; write the text itself", node=node_id,
+                    knob=name))
+                continue
+            if not is_sealed(node):
+                continue
+            has = {PurePosixPath(path).name for path in (*node.reads, *node.writes)}
+            named = set(re.findall(r"[\w-]+\.\w{1,5}\b", text))
+            for owner in owners.get(name, ()):
+                lacks = sorted(path for path in graph.nodes[owner].reads
+                               if PurePosixPath(path).name in named - has)
+                if owner != node_id and lacks:
+                    issues.append(Issue(
+                        "V15", f"its prompt quotes what {owner!r} was asked to do, which names "
+                        f"file(s) {', '.join(repr(f) for f in lacks)} that {owner!r} reads and "
+                        "this step does not; add them to its 'sees'", node=node_id))
+    return issues
 
 
 def template_facts(node: Node, knob_values: Mapping[str, Any]) -> set[str]:

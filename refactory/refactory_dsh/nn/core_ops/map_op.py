@@ -8,7 +8,7 @@ from refactory_dsh.nn.graph import Graph, Node
 from ._common import MAP_ELEMENT_PROMPT, MAP_ELEMENT_TOOLS_PROMPT, MAP_MAX, NEUTRAL_COMBINE, NEUTRAL_ELEMENT, _IN_PROPOSAL, _Refused, _default_wired, _edits
 from .state import _available, _consumed, _fresh, _outputs, _sole_out
 from .visibility import _heading, _readable, _seen, _strip_unseen, _with_sections
-from .build import _Steps, _add_chain, _add_detached, _anchor_instructions, _beside, _drop_orphans, _neighbour_tools, _run_as, _respec, _simulate, _spec, _step_nodes
+from .build import _Steps, _add_chain, _add_detached, _anchor_instructions, _beside, _drop_orphans, _nearest_agent, _neighbour_tools, _run_as, _respec, _simulate, _spec, _step_nodes
 from .placement import _file_writer, _new_facts, _new_files, _place_all
 from .checks import _losses, _owned, _plain_step, _prompt_back, _strip_steps
 from .insert import _neighbour_view
@@ -117,11 +117,12 @@ def _expand_map(edit: dict, state: dict) -> list[dict]:
     # Each run runs as the step the map is attached to does (`_beside`), unless the edit
     # names a route of its own.
     own_route = _spec({"kind": "agent", "route": edit.get("route")}).get("route")
-    ran = _beside(anchor, state)
+    beside = _nearest_agent(graph, anchor)
+    ran = _beside(beside, state)
     tools = edit.get("tools") or None
     if tools:
         # Named for the backend the step it is attached to runs on (`_neighbour_tools`).
-        tools = _neighbour_tools(tools, anchor if anchor.kind == "agent" else None, base)
+        tools = _neighbour_tools(tools, [beside], base)
     # Every run's system prompt: the edit's 'system', as insert's, else the default.
     run_system = edit.get("system") or "You are one step of a pipeline."
     map_context = ""
@@ -154,8 +155,11 @@ def _expand_map(edit: dict, state: dict) -> list[dict]:
             tools_prompt = MAP_ELEMENT_TOOLS_PROMPT.format(file=element)
             if map_context:
                 tools_prompt = f"{tools_prompt}\n\n{map_context}"
+            # With the quote, its workspace holds the files the quoted step was given too:
+            # the quote names them.
             node.update({"tool_policy": None, "tools": list(tools),
                          "workspace": {"kind": "scratch"},
+                         "reads": [element, *(files if map_context else ())],
                          "prompt_template": tools_prompt})
             if edit.get("sees") is None:
                 _default_wired(copy)
@@ -180,12 +184,12 @@ def _expand_map(edit: dict, state: dict) -> list[dict]:
                                  notes=f"Hands {combine_id} the map's results."),
                     *_step_nodes(graph, state, combine, combine_id,
                                  [("fact", base), ("fact", gather), *seen],
-                                 settings_from=anchor if anchor.kind == "agent" else None,
+                                 settings_from=anchor,
                                  anchor=map_anchor)]
     else:
         combined = _step_nodes(graph, state, combine, combine_id,
                                [("fact", base), *seen, *(("file", f) for f in results)],
-                               settings_from=anchor if anchor.kind == "agent" else None,
+                               settings_from=anchor,
                                anchor=map_anchor)
     build.add(systems)
     build.add([{"op": "add_knob", "name": task,
