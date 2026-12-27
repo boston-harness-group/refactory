@@ -8,7 +8,7 @@ from refactory_dsh.nn.graph import Graph, Node
 from ._common import MAP_ELEMENT_PROMPT, MAP_ELEMENT_TOOLS_PROMPT, MAP_MAX, NEUTRAL_COMBINE, NEUTRAL_ELEMENT, _IN_PROPOSAL, _Refused, _default_wired, _edits
 from .state import _available, _consumed, _fresh, _outputs, _sole_out
 from .visibility import _heading, _readable, _seen, _strip_unseen, _with_sections
-from .build import _Steps, _add_chain, _add_detached, _anchor_instructions, _drop_orphans, _respec, _simulate, _spec, _step_nodes
+from .build import _Steps, _add_chain, _add_detached, _anchor_instructions, _beside, _drop_orphans, _neighbour_tools, _run_as, _respec, _simulate, _spec, _step_nodes
 from .placement import _file_writer, _new_facts, _new_files, _place_all
 from .checks import _losses, _owned, _plain_step, _prompt_back, _strip_steps
 from .insert import _neighbour_view
@@ -114,9 +114,14 @@ def _expand_map(edit: dict, state: dict) -> list[dict]:
                   # Every element's prompt carries the one text; the count none.
                   "knob_outputs": {**{f"{c}_element.txt": [task] for c in copies}, base: []},
                   "notes": f"Splits {over!r} into one prompt per element for {base}'s runs."})
-    route = _spec({"kind": "agent", "route": edit.get("route")}).get("route") or (
-        anchor.route if anchor.kind == "agent" else None)
+    # Each run runs as the step the map is attached to does (`_beside`), unless the edit
+    # names a route of its own.
+    own_route = _spec({"kind": "agent", "route": edit.get("route")}).get("route")
+    ran = _beside(anchor, state)
     tools = edit.get("tools") or None
+    if tools:
+        # Named for the backend the step it is attached to runs on (`_neighbour_tools`).
+        tools = _neighbour_tools(tools, anchor if anchor.kind == "agent" else None, base)
     # Every run's system prompt: the edit's 'system', as insert's, else the default.
     run_system = edit.get("system") or "You are one step of a pipeline."
     map_context = ""
@@ -154,13 +159,9 @@ def _expand_map(edit: dict, state: dict) -> list[dict]:
                          "prompt_template": tools_prompt})
             if edit.get("sees") is None:
                 _default_wired(copy)
-        if anchor.kind == "agent" and anchor.role:
-            node["role"] = anchor.role
-        if anchor.kind == "agent" and anchor.timeout_s:
-            # Its timeout too, as any new agent takes its neighbour's (`_step_nodes`).
-            node["timeout_s"] = anchor.timeout_s
-        if route:
-            node["route"] = dict(route)
+        if own_route:
+            node["route"] = dict(own_route)
+        _run_as(node, ran, {"route": own_route})
         branch.append(node)
     combine = _combine_spec(edit)
     combine_id = combine.get("id") or _fresh(graph, f"{base}_combine", taken)

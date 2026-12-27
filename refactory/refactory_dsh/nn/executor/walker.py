@@ -11,7 +11,7 @@ import time
 import warnings
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Mapping
 
 from ..graph import PROCEED, Graph, Node, op_io
 from ..loops import loop_edges
@@ -1406,6 +1406,12 @@ class Executor:
         verdict_field = {}
         if node.kind == "gate" and result[1] is not None:
             verdict_field["verdict"] = str(result[1]).strip()
+            if getattr(result[1], "exhausted", False) and hasattr(result[1], "answered"):
+                # A reloop its cap refused: the verdict is what the gate answered, with
+                # what the run took instead, as the item's record says it
+                # (`items.mark_refused`).
+                verdict_field = {"verdict": result[1].answered, "exhausted": True,
+                                 "cap": int(result[1].cap), "took": verdict_field["verdict"]}
         emit(self.ctx.workdir, "node_completed", node_id=node.id, state="completed", summary=render(node.notes, self.ctx),
              **verdict_field)
         if self.ctx.budget is not None:
@@ -1417,11 +1423,13 @@ class Executor:
         is a user gate's, read before its visit started."""
         if node.kind == "op":
             timeout = self._effective_timeout(node)
+            from refactory_dsh.items import files_before
+            before = files_before(self.ctx.workdir, node.writes)
             produced = self._run_op_timed(node.call, node, timeout)
             if isinstance(produced, dict):
                 for key, value in produced.items():
                     self.ctx.set_fact(key, value)
-            self._keep_visit(node, produced)
+            self._keep_visit(node, produced, before)
         elif node.kind == "agent":
             self._visit_agent(node)
         else:
@@ -1429,7 +1437,8 @@ class Executor:
         out = self.graph.out_edges(node.id)
         return (out[0].target if out else None), None
 
-    def _keep_visit(self, node: Node, produced: Any) -> None:
+    def _keep_visit(self, node: Node, produced: Any,
+                    before: Mapping[str, str | None] | None = None) -> None:
         """Inside a data-node pass, keep what this op produced, or the verdict this code
         gate answered, beside the item's model calls (`items.op_visit`, `items.
         gate_visit`), as the spine's runner does (`run.record_visit`)."""
@@ -1440,7 +1449,7 @@ class Executor:
         try:
             self._item_exchanges.append(
                 items.gate_visit(node.id, produced) if node.kind == "gate"
-                else items.op_visit(self.ctx.workdir, node.id, produced, node.writes))
+                else items.op_visit(self.ctx.workdir, node.id, produced, node.writes, before))
         except Exception as exc:  # noqa: BLE001 - the item's evidence, never its outcome
             warnings.warn(f"could not record the visit of {node.id}: "
                           f"{type(exc).__name__}: {exc}", RuntimeWarning, stacklevel=2)
@@ -1458,7 +1467,8 @@ class Executor:
                 f"Claude Code's {', '.join(CLAUDE_CODE_TOOLS)}), in a 'scratch' workspace, "
                 "with no tool_policy"
             )
-        from refactory_dsh.agent_delivery import _path, fill_feedback, previous_output, with_feedback
+        from refactory_dsh.agent_delivery import (_path, earlier_outputs, fill_feedback,
+                                                  previous_output, with_feedback)
 
         # ASK-4a / gap 15: Refuse a node whose declared reads are missing,
         # matching the spine's worker_node.py:82-84; a sealed Claude Code step runs
@@ -1539,6 +1549,13 @@ class Executor:
         from refactory_dsh.lowering import judge_verdict
         from refactory_dsh.node_retry import deliver
 
+        feedback = self.record.feedback.get(node.id, "")
+        # The files of its previous visit a sealed step a gate sent back is given again
+        # (`agent_delivery.earlier_outputs`): found once, for its workspace, its prompt
+        # and its receipt.
+        _earlier = earlier_outputs(self.ctx.workdir, node.id, node.writes, node.reads,
+                                   feedback) if is_sealed(node) else []
+
         def dispatch_workspace(retrying: bool, keep: bool = False, session: int | None = None):
             from refactory_dsh.attempt_processes import keeps_workspace
             kept = keeps_workspace(self.ctx.workdir, node.id, retrying=retrying, keep=keep,
@@ -1548,18 +1565,19 @@ class Executor:
                 route=route, budget=self.ctx.budget, fresh=retrying and not kept,
                 tools=node.tools if is_sealed(node) else (),
                 reads=present_reads(self.ctx.workdir, node.reads, _optional_reads, node.id),
+                # A sealed step a gate sent back gets the files of its previous visit too.
+                earlier=_earlier,
                 runtime_root=Path(model_context["runtime_root"]) if (model_context or {}).get("runtime_root")
                 else None)
 
         # Bound template fields carry their knob's value, as lowering gives the spine.
         _spt = node.bound("system_prompt_template", self.ctx.knobs)
         _pt = node.bound("prompt_template", self.ctx.knobs)
-        feedback = self.record.feedback.get(node.id, "")
         # The step's own output from its previous visit, with the feedback, as
         # the spine's worker reads it (`agent_delivery.previous_output`).
         previous = previous_output(self.ctx.workdir, node.writes, node=node.id, sees_run_dir=(
             not tool_policies.no_effect(node.tool_policy) and not node.workspace)) if feedback else ""
-        prompt = with_feedback(render(_pt, self.ctx), feedback, previous)
+        prompt = with_feedback(render(_pt, self.ctx), feedback, previous, _earlier)
         # A step the person's pause stopped mid-work is told so, with what it had changed
         # (`interruption`), as the spine's worker tells it.
         from refactory_dsh import interruption
@@ -1647,7 +1665,8 @@ class Executor:
                 timeout_s=node.timeout_s, budget=self.ctx.budget, workspace=dispatch_workspace,
                 tool_policy=tool_policy, keeps_tool_markup=node.keeps_tool_markup,
                 verdict=judge_verdict(self.graph, node.id),
-                write_renames=dict((node.renames or {}).get("files") or {}) or None)
+                write_renames=dict((node.renames or {}).get("files") or {}) or None,
+                earlier=_earlier)
         finally:
             # SWEEP-6: clean up temporarily injected refilled keys, even on error.
             for k, prev in _refilled_snap.items():
@@ -1787,7 +1806,7 @@ class Executor:
             if kept is not None:
                 from refactory_dsh import items
 
-                items.mark_refused(kept, _eff_mi)
+                items.mark_refused(kept, _eff_mi, self.graph.on_exhausted(node.id))
             exhausted = self.graph.on_exhausted(node.id)
             if exhausted == "continue":
                 # The item goes on with the last attempt: the gate's proceed edge.
@@ -1796,6 +1815,9 @@ class Executor:
                                  exhausted=True)
                 verdict_out = Verdict(PROCEED, reason=why)
                 verdict_out.exhausted = True
+                # What the gate answered and its cap, for the event log (`_visit`).
+                verdict_out.answered = str(verdict).strip()
+                verdict_out.cap = _eff_mi
                 return onward, verdict_out
             self.record.gate(self.graph, node.id, "halt", target=None, retry=False)
             if exhausted == "fail_item":

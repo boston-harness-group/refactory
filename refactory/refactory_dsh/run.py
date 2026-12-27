@@ -521,6 +521,11 @@ def run_node(
                     if is_retryable and declarations(directory, node_id).get("falls_back")
                     else {})
 
+    # Its declared files before the visit, so its record says what it changed.
+    from refactory_dsh.items import files_before
+    files_then = (files_before(directory, declarations(directory, node_id).get("writes") or ())
+                  if is_retryable else None)
+
     def _write_facts() -> None:
         _write_changes(directory, started, ctx.facts)
 
@@ -612,7 +617,7 @@ def run_node(
         # A step that answered is not missing, whatever an earlier visit left: a fallback
         # gate reads only this visit (the walker clears it in `Executor._visit`).
         clear_spent(directory, node_id)
-    record_visit(directory, node_id, produced, gate=not is_retryable)
+    record_visit(directory, node_id, produced, gate=not is_retryable, before=files_then)
     if not is_retryable:
         # A reloop to a step that cannot see what the gate read hands it those files.
         produced = with_unseen_reads(produced, node_id,
@@ -621,7 +626,8 @@ def run_node(
     return produced
 
 
-def record_visit(directory: Path, node_id: str, produced: Any, *, gate: bool) -> None:
+def record_visit(directory: Path, node_id: str, produced: Any, *, gate: bool,
+                 before: Any = None) -> None:
     """Inside a data-node pass (its ``items.PASS_MARKER`` is there), keep what this op
     produced, or the verdict this code gate answered, for the item's record (`items.
     op_visit`, `items.gate_visit`); the walker keeps the same in memory. A visit that
@@ -633,7 +639,8 @@ def record_visit(directory: Path, node_id: str, produced: Any, *, gate: bool) ->
     try:
         declared = declarations(directory, node_id)
         visit = (items.gate_visit(node_id, produced) if gate else
-                 items.op_visit(directory, node_id, produced, declared.get("writes") or ()))
+                 items.op_visit(directory, node_id, produced, declared.get("writes") or (),
+                                before))
         # A gate's reloop verdicts and cap (`lowering.write_declarations`): a reloop the
         # cap refuses is recorded so, as the walker records it.
         items.record_visit(directory, visit, declared.get("reloop") if gate else None)

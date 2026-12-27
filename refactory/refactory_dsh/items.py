@@ -42,6 +42,7 @@ import re
 import shutil
 import sys
 import time
+import warnings
 from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
 from datetime import datetime
@@ -329,12 +330,101 @@ def detach_read_through(workdir: Path, name: str) -> None:
             return
 
 
+#: Every agent visit of an item's pass, in run order, beside the item's files
+#: (`agent_visits`), less their replies, which the item's record holds (``exchanges``):
+#: what a reader of the pass folder is given of each step's visits and tool calls,
+#: whichever steps the pipeline has and however often each ran.
+AGENT_VISITS = "step_visits.json"
+
+
+def agent_visits(pass_dir: Path) -> list[dict[str, Any]]:
+    """Every finished agent visit of an item's pass, oldest first, from the platform's
+    own record of each (its delivery receipt, `agent_delivery`): the ``step``, which
+    ``visit`` of that step it was (from 1), how it ended (``status``), its ``reply``,
+    and, where the step's backend keeps a session log (`workspace.is_session_log`,
+    `workspace.own_session_log`), its ``tool_calls`` with ``num_turns`` and
+    ``turn_limit_reached``. A visit that left a file of its previous visit as it was
+    says so (``unchanged_since``: the file, and the visit it has not changed since).
+    Steps an edit added and visits a later one replaced are there like any other."""
+    from refactory_dsh.agent_delivery import finished_receipts
+    from refactory_dsh.workspace import SEALED_SESSION, is_session_log, own_session_log
+
+    pass_dir = Path(pass_dir)
+    receipts = finished_receipts(pass_dir)
+
+    def text(path: Path) -> str | None:
+        try:
+            return path.read_text() if path.is_file() and not path.is_symlink() else None
+        except (OSError, UnicodeDecodeError):
+            return None
+
+    # The log in the run directory is of each step's last dispatch; an earlier one's is
+    # where its visit's files were kept (``kept_at``), or gone.
+    last = {str(receipt["node"]): folder for receipt, folder in receipts}
+    seen: dict[str, int] = {}
+    visits: list[dict[str, Any]] = []
+    for receipt, folder in receipts:
+        node = str(receipt["node"])
+        # Attempts of one visit share its number: it goes up once the step delivered.
+        number = seen.get(node, 0) + 1
+        if receipt["status"] == "delivered":
+            seen[node] = number
+        writes = [str(name) for name in receipt.get("writes") or ()]
+        kept = pass_dir / str(receipt["kept_at"]) if receipt.get("kept_at") else None
+        reply = text(folder / "final-response.txt")
+        if reply is None and writes:
+            reply = text(kept / Path(writes[0]).name if kept else pass_dir / writes[0])
+        declared = next((name for name in writes if is_session_log(name)), None)
+        log = text(kept / SEALED_SESSION) if kept else text(
+            pass_dir / (declared or own_session_log(node, writes) or SEALED_SESSION)
+        ) if last[node] == folder else None
+        try:
+            session = json.loads(log) if log else None
+        except ValueError:
+            session = None
+        visit: dict[str, Any] = {"step": node, "visit": number,
+                                 "status": receipt["status"], "reply": reply or ""}
+        if isinstance(session, dict):
+            visit["tool_calls"] = [call for call in session.get("tool_calls") or ()
+                                   if isinstance(call, dict)]
+            for key in ("num_turns", "turn_limit_reached"):
+                if key in session:
+                    visit[key] = session[key]
+        if receipt.get("unchanged_since"):
+            visit["unchanged_since"] = dict(receipt["unchanged_since"])
+        visits.append(visit)
+    return visits
+
+
+def unchanged_outputs(pass_dir: Path | None) -> list[dict[str, Any]]:
+    """The visits of an item's pass that left a file of the step's previous visit as it
+    was (`agent_visits`), for the item's record: the step, the visit, and each such file
+    with the visit it is unchanged since."""
+    if pass_dir is None:
+        return []
+    try:
+        return [{"step": visit["step"], "visit": visit["visit"], "files": visit["unchanged_since"]}
+                for visit in agent_visits(pass_dir) if visit.get("unchanged_since")]
+    except OSError:
+        return []
+
+
 def mark_pass_complete(pass_dir: Path, record: dict[str, Any] | None = None) -> None:
-    """Finish a pass: keep its item record (when there is one), then the ``.done`` marker.
+    """Finish a pass: keep every agent visit beside the item's files (`AGENT_VISITS`), its
+    item record (when there is one), then the ``.done`` marker.
 
     The record is written first, so a ``.done`` pass always has the score a
     resume needs (an interrupted write leaves an unfinished pass, rerun).
     """
+    try:
+        visits = agent_visits(pass_dir)
+        if visits:
+            # Without the replies: the item's record holds each one (``exchanges``).
+            (pass_dir / AGENT_VISITS).write_text(json.dumps(
+                [{key: value for key, value in visit.items() if key != "reply"}
+                 for visit in visits], indent=2, default=str))
+    except OSError as exc:  # the item's evidence, never its outcome
+        warnings.warn(f"could not write {AGENT_VISITS}: {exc}", RuntimeWarning, stacklevel=2)
     if record is not None:
         pending = pass_dir / f"{PASS_RECORD}.tmp"
         pending.write_text(json.dumps(record, indent=2, default=str))
@@ -514,12 +604,41 @@ def _blank(value: Any) -> bool:
     return False
 
 
-def op_visit(workdir: Path, node: str, produced: Any, writes: Iterable[str] = ()) -> dict[str, Any]:
+#: What an op visit says of each declared file (``files``), against the bytes it held
+#: before the visit: written for the first time, written with other bytes, left with
+#: the same bytes, or not there after the visit.
+FILE_STATES = ("new", "changed", "unchanged", "missing")
+
+
+def files_before(workdir: Path, writes: Iterable[str] = ()) -> dict[str, str | None]:
+    """A digest of each declared file as it is now (None: not there, or no regular
+    file), taken before an op runs so its visit can say what it changed (`op_visit`)."""
+    import hashlib
+
+    state: dict[str, str | None] = {}
+    for name in writes:
+        path = Path(workdir) / str(name)
+        try:
+            state[str(name)] = (hashlib.sha256(path.read_bytes()).hexdigest()
+                                if path.is_file() and not path.is_symlink() else None)
+        except OSError:
+            state[str(name)] = None
+    return state
+
+
+def op_visit(workdir: Path, node: str, produced: Any, writes: Iterable[str] = (),
+             before: Mapping[str, str | None] | None = None) -> dict[str, Any]:
     """One op visit of an item's pass, as its record's ``steps`` keep it: the facts it
     returned and the declared files it wrote, as a short preview, a digest of the whole
     (two visits gave the same output when their digests match) and whether all of it was
-    empty (``empty``: the op said nothing on this item)."""
+    empty (``empty``: the op said nothing on this item). With ``before`` (`files_before`,
+    taken ahead of the visit) it also says, for each declared file, whether the visit
+    left other bytes than it found (``files``, `FILE_STATES`): a file that is no text
+    shows in no preview, and a step that rewrites a file it was given may leave it as
+    it was."""
     import hashlib
+
+    writes = [str(name) for name in writes]
 
     facts = dict(produced) if isinstance(produced, dict) else {}
     files: dict[str, str] = {}
@@ -534,9 +653,16 @@ def op_visit(workdir: Path, node: str, produced: Any, writes: Iterable[str] = ()
     shown = " ".join(shown.split())
     if len(shown) > STEP_PREVIEW_CHARS:
         shown = shown[:STEP_PREVIEW_CHARS] + f"… [cut: {len(shown) - STEP_PREVIEW_CHARS} chars]"
-    return {"node": node, "kind": "op", "output": shown,
-            "digest": hashlib.sha256(whole.encode()).hexdigest()[:16],
-            "empty": _blank(facts) and _blank(files)}
+    visit = {"node": node, "kind": "op", "output": shown,
+             "digest": hashlib.sha256(whole.encode()).hexdigest()[:16],
+             "empty": _blank(facts) and _blank(files)}
+    if before is not None and writes:
+        after = files_before(workdir, writes)
+        visit["files"] = {
+            name: ("missing" if after[name] is None else "new" if before.get(name) is None
+                   else "unchanged" if after[name] == before[name] else "changed")
+            for name in writes}
+    return visit
 
 
 def gate_visit(node: str, verdict: Any) -> dict[str, Any]:
@@ -567,10 +693,20 @@ def refused_at_cap(earlier: Sequence[Mapping[str, Any]], visit: Mapping[str, Any
     return taken + 1 > int(reloop.get("max_iterations") or 0)
 
 
-def mark_refused(visit: dict[str, Any], cap: Any) -> dict[str, Any]:
-    """``visit`` marked as a reloop its cap of ``cap`` refused (`refused_at_cap`)."""
+#: What a gate out of reloops does, as a step visit and the event log name it (``took``),
+#: by the graph's `Graph.on_exhausted`.
+TOOK = {"continue": "proceed", "fail_item": "fail_item", "halt": "halt"}
+
+
+def mark_refused(visit: dict[str, Any], cap: Any, on_exhausted: Any = None) -> dict[str, Any]:
+    """``visit`` marked as a reloop its cap of ``cap`` refused (`refused_at_cap`): its
+    ``verdict`` stays what the gate answered, and ``took`` says what the run did instead
+    (``on_exhausted``, `TOOK`), the same four fields the walker's event log gives the
+    visit. No ``took`` when ``on_exhausted`` is not known."""
     visit["exhausted"] = True
     visit["cap"] = int(cap)
+    if on_exhausted in TOOK:
+        visit["took"] = TOOK[on_exhausted]
     return visit
 
 
@@ -585,7 +721,8 @@ def record_visit(workdir: Path, visit: dict[str, Any],
 
     def append(existing: list[Any]) -> None:
         if refused_at_cap(existing, visit, reloop):
-            mark_refused(visit, (reloop or {}).get("max_iterations"))
+            mark_refused(visit, (reloop or {}).get("max_iterations"),
+                         (reloop or {}).get("on_exhausted"))
         existing.append(visit)
 
     update_record_file(workdir / EXCHANGES_SIDECAR, append, list)
@@ -824,6 +961,8 @@ def make_item_record(
         "metadata": dict(metadata or {}),
         **({"duration_s": duration} if (duration := item_duration(pass_dir)) is not None
            else {}),
+        # A visit that left a file of its previous visit as it was (`unchanged_outputs`).
+        **({"unchanged": same} if (same := unchanged_outputs(pass_dir)) else {}),
     }
     if error is not None and pass_dir is not None and outputs_of is not None:
         unanswered = no_answer(pass_dir, str(error), outputs_of)

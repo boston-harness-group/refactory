@@ -163,9 +163,18 @@ def execute(spec: dict[str, Any], workdir: Path) -> dict[str, Any]:
     # delivery bracket opens, so the contract can name it, and collected into the node's
     # outputs before the bracket closes, so delivery checks what the workspace produced.
     from refactory_dsh import workspace as workspaces
-    from refactory_dsh.agent_delivery import previous_output, with_feedback
+    from refactory_dsh.agent_delivery import earlier_outputs, previous_output, with_feedback
     from refactory_dsh.node_retry import deliver
     runtime_root = (client.context() or {}).get('runtime_root') if spec.get('workspace') else None
+
+    _sealed = workspaces.is_sealed({
+        'kind': 'agent', 'tools': spec.get('tools') or (), 'tool_policy': spec.get('tool_policy'),
+        'workspace': spec.get('workspace')})
+    # The files of its previous visit a sealed step a gate sent back is given again, as
+    # on the walker (`agent_delivery.earlier_outputs`): found once, for its workspace,
+    # its prompt and its receipt.
+    earlier = earlier_outputs(workdir, node, spec['writes'], spec.get('reads') or (),
+                              feedback) if _sealed else []
 
     def dispatch_workspace(retrying: bool, keep: bool = False, session: int | None = None):
         from refactory_dsh.attempt_processes import keeps_workspace
@@ -176,7 +185,8 @@ def execute(spec: dict[str, Any], workdir: Path) -> dict[str, Any]:
             runtime_root=Path(runtime_root) if runtime_root else None,
             tools=spec.get('tools') or (),
             reads=workspaces.present_reads(workdir, spec.get('reads') or (),
-                                           spec.get('optional_reads'), node))
+                                           spec.get('optional_reads'), node),
+            earlier=earlier)
 
     system = render(spec.get('system_prompt', ''), context)
     # Pre-flight: refuse a non-empty system prompt on a route that cannot carry it.
@@ -210,10 +220,7 @@ def execute(spec: dict[str, Any], workdir: Path) -> dict[str, Any]:
         return workspaces.ask(place, attempt, sent, workdir=workdir, system=system)
 
     _capture_final = client.route()["worker_backend"] == "dsh"
-    from refactory_dsh.workspace import is_sealed
-    if tool_policies.no_effect(tool_policy) or is_sealed({
-            'kind': 'agent', 'tools': spec.get('tools') or (), 'tool_policy': spec.get('tool_policy'),
-            'workspace': spec.get('workspace')}):
+    if tool_policies.no_effect(tool_policy) or _sealed:
         # A sealed step answers in its reply too, as on the walker (`nn.executor`).
         _capture_final = True
     # A step the person's pause stopped mid-work is told so, with what it had changed
@@ -222,7 +229,7 @@ def execute(spec: dict[str, Any], workdir: Path) -> dict[str, Any]:
     output, receipt = deliver(
         workdir, node, prompt=interruption.with_notice(with_feedback(render(prompt, context), feedback, previous_output(
             workdir, spec['writes'], node=node, sees_run_dir=not tool_policies.no_effect(tool_policy) and not spec.get('workspace'))
-            if feedback else ''), workdir, node, writes=spec['writes']),
+            if feedback else '', earlier), workdir, node, writes=spec['writes']),
         writes=spec['writes'], reads=spec['reads'], client=client, ask=ask,
         capture_final=_capture_final, rule=spec.get('retry'),
         timeout_s=spec['model_context'].get('node_wall_s'), budget=getattr(client, '_budget', None),
@@ -231,7 +238,8 @@ def execute(spec: dict[str, Any], workdir: Path) -> dict[str, Any]:
         # The verdict gate that reads this answer, as the lowering declared it
         # (`lowering.judge_verdict`), as the walker takes it from the graph.
         verdict=_declared(workdir, node).get('verdict'),
-        write_renames=dict(spec['write_renames']) if spec.get('write_renames') else None)
+        write_renames=dict(spec['write_renames']) if spec.get('write_renames') else None,
+        earlier=earlier)
     for check in spec.get('post_checks', []):
         artifact = _path(workdir, check['path'])
         if check.get('must_exist', True) and not artifact.exists():

@@ -191,7 +191,9 @@ def node_declarations(state: dict[str, Any]) -> dict[str, dict[str, Any]]:
             # Its reloop verdicts and cap: the runner marks a reloop the cap refuses on the
             # item's record (`items.refused_at_cap`), as the walker does.
             entry["reloop"] = {"verdicts": verdicts,
-                               "max_iterations": node.bound("max_iterations", knob_values)}
+                               "max_iterations": node.bound("max_iterations", knob_values),
+                               # What the run does instead, for the record's ``took``.
+                               "on_exhausted": graph.on_exhausted(node_id)}
         if needs_snippet_spec(node):
             # What a code or verdict node's callable needs beyond the context (its code,
             # inputs, labels): the runner hands it over as the walker's child does.

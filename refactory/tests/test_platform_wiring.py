@@ -10,6 +10,7 @@ over), and ``rewire`` takes ``sees`` (what a step is given is all it changes).""
 from __future__ import annotations
 
 import dataclasses
+import types
 
 import pytest
 
@@ -17,6 +18,7 @@ import structure_fuzz as sf
 from refactory_dsh import nn
 from test_crashed_step_retry import WORKER_CRASH, needs_spine
 from test_strict_wiring import _run
+from combo_mode import SEED_PROMPT
 from trial_audit_mode import Polished
 
 DATA_FIELDS = {"produces", "writes", "reads", "context", "to", "takes_over", "sealed"}
@@ -212,7 +214,9 @@ def test_an_operator_given_no_data_field_is_wired_by_the_platform(tmp_path, runt
                                                                  name):
     edits, plan, expected = CASES[name]
     state = _applied(edits, MODES[mode])
-    dsh, item, error = _run(runtime, state, tmp_path, {**BASE, **plan})
+    # A new step's own text is matched before the seed's: its prompt may quote what the
+    # step beside it was told, which holds the seed's text too.
+    dsh, item, error = _run(runtime, state, tmp_path, {**plan, **{k: v for k, v in BASE.items() if k not in plan}})
     assert error is None, error
     for key, pieces in expected.items():
         sent = [_flat(prompt) for prompt in dsh.prompts(key)]
@@ -401,3 +405,91 @@ def test_removing_a_map_gives_a_knobless_step_its_declared_prompt_back():
     back = applier.attempt(mapped, {"op": "remove", "step": op}, set())
     assert not isinstance(back, list), back
     assert back.state == _seed()
+
+
+# ── a new step is shown what the step beside it is told, whole ────────────
+
+
+_QUOTE = "----------"
+
+
+def _quoted(prompt: str) -> str:
+    """What a prompt quotes between its two lines of dashes."""
+    return prompt.split(_QUOTE)[1].strip()
+
+
+@pytest.mark.parametrize("runtime", RUNTIMES)
+def test_a_new_step_is_shown_what_its_neighbour_is_told_with_the_slots_filled(tmp_path, runtime):
+    """``solve``'s task is a knob that holds a slot: the judge an edit adds is sent it as
+    ``solve`` gets it, the slot filled, under a heading that says whose it is."""
+    edits, plan, _expected = CASES["loop-agent"]
+    state = _applied(edits, KnobPolished)
+    assert "{{solve_task | filled}}" in state["knobs"]["solve_check_judge__task"]["value"]
+    dsh, _item, error = _run(runtime, state, tmp_path, {**plan, **BASE})
+    assert error is None, error
+    sent = dsh.prompts("Is it right")
+    assert sent and all("## What `solve` was asked to do" in prompt for prompt in sent)
+    assert all(SEED_PROMPT in _quoted(prompt) and "Item t1" in _quoted(prompt)
+               for prompt in sent), sent
+    assert not any("{{" in prompt for prompt in sent), sent
+    # What ``solve`` itself is sent is as it was.
+    assert _flat(dsh.prompts("Item ")[0]).startswith("Item t1")
+
+
+def test_what_a_new_step_quotes_follows_the_knob_and_leaves_it_its_owners():
+    from refactory_dsh.nn import edits as nn_edits
+    from refactory_dsh.nn.executor import render
+
+    edits, _plan, _expected = CASES["loop-agent"]
+    state = _applied(edits, KnobPolished)
+    graph = nn.Graph.from_state(state["graph"])
+    judge = graph.nodes["solve_check_judge"]
+    # Quoted, not read: the task knob is still ``solve``'s alone, so an edit that puts
+    # an input into ``solve``'s prompt finds it.
+    assert graph.knob_consumers()["solve_task"] == ["solve"]
+    assert "solve_task" not in judge.knobs
+    tuned = nn_edits.apply({"op": "set_knob", "name": "solve_task",
+                            "value": "Answer {{question}} briefly."}, state)
+    values = {name: entry["value"] for name, entry in tuned["knobs"].items()}
+    ctx = types.SimpleNamespace(knobs=values, facts={"question": "q7"})
+    shown = render(str(judge.bound("prompt_template", values)), ctx)
+    assert "Answer q7 briefly." in _quoted(shown) and "Item" not in _quoted(shown)
+
+
+def test_only_a_knobs_text_is_filled_again_never_a_fact():
+    from refactory_dsh.nn.executor import render
+
+    ctx = types.SimpleNamespace(
+        knobs={"task": "Do {{thing}} {% if extra %}and {{extra}}{% endif %}{{inner | filled}}",
+               "inner": "[{{thing}}]", "plain": "kept {{thing}}"},
+        facts={"thing": "T {{plain}}", "said": "{{task | filled}}"})
+    # A plain slot pastes its value as written, as before.
+    assert render("{{plain}} / {{thing}}", ctx) == "kept {{thing}} / T {{plain}}"
+    # Filled: the knob's own conditions and slots, and a filled slot inside it; what a
+    # fact holds is pasted as written.
+    assert render("{{task | filled}}", ctx) == "Do T {{plain}} [T {{plain}}]"
+    assert render("{{ task|filled }}", ctx) == "Do T {{plain}} [T {{plain}}]"
+    # A fact is never filled again, nor a name that is no knob.
+    assert render("{{said | filled}} {{thing | filled}} {{nothing | filled}}", ctx) == (
+        "{{said | filled}} {{thing | filled}} {{nothing | filled}}")
+    # A knob that names itself ends.
+    loop = types.SimpleNamespace(knobs={"a": "x{{a | filled}}"}, facts={})
+    assert render("{{a | filled}}", loop).startswith("xxx")
+
+
+def test_a_quoted_prompts_slots_count_as_taken_in_but_are_not_required():
+    from refactory_dsh.nn.validate import consumed, template_facts
+
+    edits, _plan, _expected = CASES["loop-agent"]
+    state = _applied(edits, KnobPolished)
+    judge = nn.Graph.from_state(state["graph"]).nodes["solve_check_judge"]
+    values = {name: entry["value"] for name, entry in state["knobs"].items()}
+    values["solve_task"] = "Item {{question}} {{later}}"
+    assert ("fact", "later") in consumed(judge, values)
+    assert "later" not in template_facts(judge, values)
+
+
+def test_a_step_that_takes_its_neighbours_place_does_not_keep_its_prompt_knob():
+    state = _applied(CASES["split-agent"][0], KnobPolished)
+    assert "solve_task" not in state["knobs"]
+    assert not any("| filled" in str(entry.get("value")) for entry in state["knobs"].values())

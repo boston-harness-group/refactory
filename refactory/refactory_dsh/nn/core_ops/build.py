@@ -2,9 +2,10 @@ from __future__ import annotations
 
 import contextlib
 import contextvars
+import re
 from typing import Any, Collection, Iterator, Mapping, Sequence
 
-from refactory_dsh.nn.graph import Graph, Node
+from refactory_dsh.nn.graph import TEXT_FIELDS, Graph, Node
 
 from ._common import NEUTRAL_STEP, STEP_KINDS, _IN_PROPOSAL, _PROPOSAL_PARENT, _PROPOSAL_SLOTS, _Refused, _default_wired, _edits, verdict_rule
 from .state import _forks_naming, _fresh, _kind_of, _sealed, _text_of, _uses_tools
@@ -120,52 +121,66 @@ def _output_renames(source: Node, facts: Sequence[str], files: Sequence[str]
     return out or None
 
 
-def _anchor_instructions(anchor: Node, state: Mapping[str, Any]
-                         ) -> tuple[str, list[str]]:
-    """Live references to every leaf knob that reaches ``anchor``.
+#: The sentence under the heading of a quote: whose text it is, and whom it addressed.
+QUOTE_INTRO = ("Between the two lines of dashes is what the step `{step}` received, quoted "
+               "whole. It was addressed to `{step}`.")
 
-    Returns ``(section, knob_names)`` where *section* uses ``{{name}}``
-    placeholders so the rendered prompt tracks the current knob value, and
-    *knob_names* lists the knobs to add to the new node's ``knobs``.
 
-    A knob whose value is itself a template (contains ``{{name}}`` slots)
-    is skipped: ``render`` does one pass, so an inner slot would stay
-    literal.  The leaf knobs those templates reference are included
-    instead.
+def _anchor_instructions(anchor: Node, state: Mapping[str, Any]) -> tuple[str, list[str]]:
+    """What ``anchor`` is told, for a new step attached to it: ``(section, knob_names)``.
+
+    *section* quotes the anchor's two prompts (system, then task) as the anchor gets
+    them, under a heading that says whose they are. A prompt bound to a knob is
+    referenced as ``{{knob | filled}}``, never copied: the renderer fills its slots as the
+    anchor gets them, then pastes it (`executor.render`), so the quote follows the knob
+    as it is tuned and the knob stays its owner's alone (`Graph.knob_consumers`). A
+    prompt with no knob to follow is the anchor's text itself, which the renderer fills
+    the same way in the new step's prompt. *knob_names* are the knobs that text names,
+    which the new node reads. A new step beside the anchor has what the slots need; the
+    anchor's own feedback (``feedback_keys``) it has not, so those slots are filled only
+    when there is something to fill them.
     """
-    from refactory_dsh.nn.validate import template_names
+    from refactory_dsh.nn.validate import QUOTE_LINE, template_names
+
+    knob_values = state.get("knobs") or {}
+    quoted: list[str] = []
+    names: list[str] = []
+    for field in ("system_prompt_template", "prompt_template"):
+        knob = anchor.bound_knob(field)
+        text = getattr(anchor, field)
+        if knob:
+            entry = knob_values.get(knob)
+            text = (entry or {}).get("value") if isinstance(entry, Mapping) else entry
+        text = str(text or "")
+        if not text.strip():
+            continue
+        if knob:
+            quoted.append(f"{{{{{knob} | filled}}}}")
+            continue
+        slots = template_names(text)
+        for key in sorted(set(anchor.feedback_keys) & slots):
+            text = re.sub(r"\{\{\s*" + re.escape(key) + r"\s*\}\}",
+                          f"{{% if {key} %}}{{{{{key}}}}}{{% endif %}}", text)
+        quoted.append(text)
+        names += sorted(name for name in slots if name in knob_values)
+    if not quoted:
+        return "", []
+    body = "\n\n".join(quoted)
+    return (f"## What `{anchor.id}` was asked to do\n{QUOTE_INTRO.format(step=anchor.id)}\n"
+            f"{QUOTE_LINE}\n{body}\n{QUOTE_LINE}"), list(dict.fromkeys(names))
+
+
+def _quoted_names(section: str, state: Mapping[str, Any]) -> set[str]:
+    """Every name a quote (`_anchor_instructions`) fills where it is rendered: its own
+    slots and those of the knob texts it quotes filled."""
+    from refactory_dsh.nn.validate import filled_texts, template_names
 
     values = {name: (entry or {}).get("value") if isinstance(entry, Mapping) else entry
               for name, entry in (state.get("knobs") or {}).items()}
-    seen_knobs: list[str] = []
-    for field in ("system_prompt_template", "prompt_template"):
-        knob = anchor.bound_knob(field)
-        if knob:
-            seen_knobs.append(knob)
-    bound_set = {knob for _f, knob in anchor.field_bindings}
-    for field in ("prompt_template", "system_prompt_template"):
-        text = str(anchor.bound(field, values) or "")
-        for slot in sorted(template_names(text)):
-            if slot in anchor.knobs and slot not in bound_set \
-                    and isinstance(values.get(slot), str) and slot not in seen_knobs:
-                seen_knobs.append(slot)
-    live: list[str] = []
-    for k in dict.fromkeys(seen_knobs):
-        val = str(values.get(k) or "")
-        if not val.strip():
-            continue
-        if template_names(val):
-            continue
-        live.append(k)
-    if not live:
-        return "", []
-    refs = "\n\n".join(f"{{{{{k}}}}}" for k in live)
-    return f"## What `{anchor.id}` was asked to do\n{refs}", list(live)
-
-
-#: A node's fields a knob holds its text in: what a step does. Every other bound field
-#: is a setting of how it runs.
-TEXT_FIELDS = ("prompt_template", "system_prompt_template", "code")
+    names = set(template_names(section))
+    for text in filled_texts(section, values).values():
+        names |= template_names(text)
+    return names
 
 
 def kept_tools(given: Any, sources: Sequence[Node]) -> list[str]:
@@ -252,6 +267,39 @@ def setting_knobs(sources: Sequence[Node], state: Mapping[str, Any]) -> list[str
     return [knob for _f, knob in _inherited(sources, state).get("field_bindings") or ()]
 
 
+def _beside(source: Node | None, state: Mapping[str, Any]) -> dict[str, Any]:
+    """How an agent added beside the agent ``source`` runs, of how ``source`` does
+    (`_inherited`): on its backend (role, route), with its timeout and retry, and with
+    each route limit it binds to a knob (``route.<field>``: a turn cap, a command
+    timeout, an output cap) on the same knob, so the two are tuned as one. Its system
+    prompt, its tools' workspace and its other settings stay its own. Nothing for a
+    ``source`` that is no agent."""
+    if source is None or source.kind != "agent":
+        return {}
+    had = _inherited([source], state)
+    out = {key: had[key] for key in ("role", "route", "timeout_s", "retry") if key in had}
+    limits = [pair for pair in had.get("field_bindings") or () if pair[0].startswith("route.")]
+    if limits:
+        out["field_bindings"] = limits
+    return out
+
+
+def _run_as(node: dict[str, Any], had: Mapping[str, Any],
+            spec: Mapping[str, Any] | None = None) -> None:
+    """Give the new agent ``node`` (a node state) how other steps ran (``had``:
+    `_inherited`, `_beside`), its bound settings on the same knobs, which it reads. A
+    route or tools the edit names (``spec``) are its own; ``system`` is no setting."""
+    spec = spec or {}
+    for key, value in had.items():
+        if key == "system" or (key == "route" and spec.get("route")) or (
+                key in ("tool_policy", "tools", "workspace") and "tools" in spec):
+            continue
+        node[key] = [*node.get(key, ()), *value] if key == "field_bindings" else value
+    knobs = [knob for _f, knob in had.get("field_bindings") or ()]
+    if knobs:
+        node["knobs"] = list(dict.fromkeys([*node.get("knobs", ()), *knobs]))
+
+
 def _handed(writes: Sequence[str]) -> list[str]:
     """The files of a step that another step may be given to write in its place: all but
     its session log (`workspace.is_session_log`). That is the platform's record of one
@@ -260,6 +308,35 @@ def _handed(writes: Sequence[str]) -> list[str]:
     from refactory_dsh.workspace import is_session_log
 
     return [name for name in writes if not is_session_log(name)]
+
+
+def _neighbour_tools(tools: Sequence[str], source: Node | None, node_id: str) -> list[str]:
+    """``tools`` as the step ``source`` names them, when it runs its own sealed: a new
+    step runs the way the step it is attached to does, so a tool the change names (DSH's
+    ``bash``, Claude Code's ``Bash``) becomes that backend's tool of the same name,
+    whatever its case (`workspace.sealed_backend`), and the step gets every tool
+    ``source`` has. Refused, saying what is allowed, for one that backend does not have.
+    As given when ``source`` runs no sealed tools."""
+    if source is None or not _sealed(source):
+        return list(tools)
+    theirs = {name.lower(): name for name in _backend_tools(source)}
+    missing = [name for name in tools if str(name).lower() not in theirs]
+    if missing:
+        raise _Refused(
+            f"'tools' {list(tools)!r} of the new step {node_id!r}: it runs the way the step "
+            f"{source.id!r} does, whose tools are {sorted(theirs.values())}, and "
+            f"{missing!r} is not one of them; allowed: {sorted(theirs.values())}")
+    # Its neighbour's whole tool list (a step beside one that reads and runs commands
+    # does both), then any other tool of that backend the change names.
+    return list(dict.fromkeys([*source.tools, *(theirs[str(name).lower()] for name in tools)]))
+
+
+def _backend_tools(source: Node) -> tuple[str, ...]:
+    """Every tool of the backend a sealed step runs on (`workspace.sealed_backend`)."""
+    from refactory_dsh.seal import CLAUDE_CODE_TOOLS, SEALED_TOOLS
+    from refactory_dsh.workspace import sealed_backend
+
+    return CLAUDE_CODE_TOOLS if sealed_backend(source.tools) == "claude_code" else SEALED_TOOLS
 
 
 def _default_facts(spec: Mapping[str, Any], node_id: str, writes: Sequence[str] | None,
@@ -290,16 +367,17 @@ def _step_nodes(graph: Graph, state: Mapping[str, Any], spec: dict, node_id: str
 
     ``writes``/``produces`` are its outputs when it takes over another step's; by default
     one file ``<id>.txt`` and one fact ``<id>``, and no fact when it declares the files it
-    writes and no fact (`_default_facts`). ``settings_from`` is the agent whose role,
-    timeout and route a new agent takes, unless the spec names a route of its own; a copy (``spec["_like"]``) of an agent that uses tools
+    writes and no fact (`_default_facts`). ``settings_from`` is the agent a new agent is added beside and
+    runs as (`_beside`), unless the spec names a route of its own, and whose backend its
+    tools are named for (`_neighbour_tools`); a copy (``spec["_like"]``) of an agent that uses tools
     keeps them, in a fresh workspace of its own. ``verdict`` makes it a judge: its answer
     starts with one of the labels, and it writes its reply only, for the gate to read.
-    ``anchor`` is the step the new one is anchored to: its instruction knobs are added
-    to the new agent's prompt so it knows what the anchor was asked to do.
+    ``anchor`` is the step the new one is added beside: what it is told is quoted in the
+    new agent's prompt, its slots filled (`_anchor_instructions`).
     ``made_from`` are the steps the new one replaces (a split's step, a merge's two): it
     is their work, so it runs as they did (`_inherited`) and its system prompt starts as
     theirs, each step with a task of its own (the edit's text, or the prompts it keeps):
-    no knob of a step that is gone is read on."""
+    no knob of a step that is gone is read on, and nothing of them is quoted."""
     from refactory_dsh import snippet
 
     from refactory_dsh.nn.operators import COLLECT_CALL, collect_node
@@ -329,25 +407,32 @@ def _step_nodes(graph: Graph, state: Mapping[str, Any], spec: dict, node_id: str
                              proposal=_IN_PROPOSAL.get(), step_id=node_id, inherited=kept,
                              own=own, system=str(spec.get("system") or ""),
                              fix=COPY_FIX if kept else UNFILLED_FIX)
-        had = _inherited(made_from, state)
+        # How it runs: as the steps it is made from, else as the step it is beside.
+        had = _inherited(made_from, state) if made_from else _beside(source, state)
         tools = spec.get("tools")
-        if not tools and like is not None and _sealed(like):
+        if tools:
+            # Named for the backend of the step it is beside, or made from.
+            tools = _neighbour_tools(tools, source or next(
+                (n for n in made_from if n.kind == "agent" and _sealed(n)), None), node_id)
+        elif like is not None and _sealed(like):
             # A copy of a sealed tool step is sealed as it is: its files in its own
             # workspace (as it reads them), never pasted in as text by a collect step.
             tools = list(like.tools)
-        if not tools:
+        else:
             tools = kept_tools(None, [n for n in made_from if n.kind == "agent"])
         if files and not tools:
             gather = _fresh(graph, f"{node_id}_inputs", (node_id,))
             out.append(collect_node(gather, files, gather,
                                     notes=f"Hands {node_id} the files it sees."))
             facts = [*facts, gather]
-        text = _with_sections(text, facts)
-        anchor_knobs: list[str] = []
+        context, anchor_knobs = "", []
         if anchor is not None and spec.get("sees") is None:
             context, anchor_knobs = _anchor_instructions(anchor, state)
-            if context:
-                text = f"{text}\n\n{context}"
+        # A fact the quote already shows gets no section of its own.
+        text = _with_sections(text, facts, shown=_quoted_names(context, state),
+                              knobs=state.get("knobs") or {})
+        if context:
+            text = f"{text}\n\n{context}"
         if verdict:
             text = f"{text}\n\n{verdict_rule(verdict)}"
         node: dict[str, Any] = {
@@ -360,15 +445,8 @@ def _step_nodes(graph: Graph, state: Mapping[str, Any], spec: dict, node_id: str
         }
         if not verdict:
             node["produces"] = _default_facts(spec, node_id, writes, produces)
-        if source is not None and source.kind == "agent":
-            if source.role:
-                node["role"] = source.role
-            if source.timeout_s:
-                node["timeout_s"] = source.timeout_s
-        route = spec.get("route") or (source.route if source is not None
-                                      and source.kind == "agent" else None)
-        if route:
-            node["route"] = dict(route)
+        if spec.get("route"):
+            node["route"] = dict(spec["route"])
         if like is not None and like.kind == "agent" and like.keeps_tool_markup:
             # A copy takes a reply that writes out tool calls as the step it copies does
             # (`graph.Node.keeps_tool_markup`); a new step takes the platform's refusal.
@@ -388,20 +466,15 @@ def _step_nodes(graph: Graph, state: Mapping[str, Any], spec: dict, node_id: str
             node["workspace"] = {"kind": "scratch"}
             if files:
                 node["reads"] = files
-        # How the steps it replaces ran; a route or tools the edit names are its own.
-        for key, value in had.items():
-            if key != "system" and not (key == "route" and spec.get("route")) and not (
-                    key in ("tool_policy", "tools", "workspace") and "tools" in spec):
-                node[key] = value
         if (tools or (like is not None and _uses_tools(like))) and spec.get("sees") is None \
                 and not spec.get("reads"):
             # Wired by default, so given the item's input files by default too.
             _default_wired(node_id)
         carried = _carried_knobs("agent", text, node["system_prompt_template"], knobs)
-        all_knobs = list(dict.fromkeys(
-            carried + anchor_knobs + [knob for _f, knob in had.get("field_bindings") or ()]))
+        all_knobs = list(dict.fromkeys(carried + anchor_knobs))
         if all_knobs:
             node["knobs"] = all_knobs
+        _run_as(node, had, spec)
         out.append(node)
         return out
     if kind == "code":

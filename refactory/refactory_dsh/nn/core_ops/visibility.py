@@ -328,18 +328,24 @@ def _heading(name: str) -> str:
 
 
 def _with_sections(text: str, facts: Sequence[str], *,
-                   avail_at: set[tuple[str, str]] | None = None) -> str:
-    """``text`` with a ``## heading`` and ``{{fact}}`` for each fact it does not fill.
-    When ``avail_at`` is given, facts not guaranteed there are wrapped in ``{% if %}``."""
-    from refactory_dsh.nn.validate import template_names
+                   avail_at: set[tuple[str, str]] | None = None,
+                   shown: Collection[str] = (), knobs: Collection[str] = ()) -> str:
+    """``text`` with a ``## heading`` and ``{{fact}}`` for each fact it does not fill
+    itself (outside any quote of another step's prompt, `validate.QUOTED`).
+    When ``avail_at`` is given, facts not guaranteed there are wrapped in ``{% if %}``.
+    A name in ``shown`` (what a quote appended after ``text`` already fills) gets no
+    section, and one in ``knobs`` (a setting, which may be tuned to nothing) gets its
+    section only while it holds something."""
+    from refactory_dsh.nn.validate import QUOTED, template_names
 
-    have = template_names(text)
+    # What a quote inside ``text`` fills is the quoted step's, not a slot of this text.
+    have = template_names(QUOTED.sub("", text)) | set(shown)
     sections: list[str] = []
     for fact in facts:
         if fact in have:
             continue
         section = f"## {_heading(fact)}\n{{{{{fact}}}}}"
-        if avail_at is not None and ("fact", fact) not in avail_at:
+        if fact in knobs or (avail_at is not None and ("fact", fact) not in avail_at):
             section = f"{{% if {fact} %}}{section}{{% endif %}}"
         sections.append(section)
     return "\n\n".join([text.rstrip(), *sections]).strip() if sections else text

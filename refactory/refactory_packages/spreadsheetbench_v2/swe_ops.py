@@ -93,12 +93,15 @@ def finalize(ctx: Any) -> dict[str, Any]:
         n_turns = session.get("num_turns")
         if session.get("turn_limit_reached"):
             capped = {"turn_limit": session.get("max_turns")}
+        visits = every_visit(ctx, ("solve",))
         if session:
             ctx.write_json(TOOL_CALLS, {"n_turns": n_turns,
                                         "turn_limit_reached": session["turn_limit_reached"],
-                                        "calls": session["tool_calls"]})
+                                        "calls": session["tool_calls"],
+                                        **({"steps": visits_calls(visits)} if visits else {})})
         ctx.write_text(ops.RAW, reply)
-        ctx.write_json(ops.CONVERSATION, [{"role": "assistant", "content": reply}])
+        ctx.write_json(ops.CONVERSATION, visits_conversation(visits) if visits
+                       else [{"role": "assistant", "content": reply}])
         if ctx.exists(swe_port.OUTPUT_PATH):
             ctx._note_write(PRED)  # noqa: SLF001 - a declared write, copied in place
             shutil.copyfile(ctx.path(swe_port.OUTPUT_PATH), ctx._writable(PRED))  # noqa: SLF001
@@ -110,6 +113,34 @@ def finalize(ctx: Any) -> dict[str, Any]:
                            "elapsed_s": round(elapsed, 3), "backstop": elapsed > limit,
                            "limit_s": limit})
     return {"finished": True}
+
+
+def every_visit(ctx: Any, own: tuple[str, ...]) -> list[dict[str, Any]] | None:
+    """Every delivered agent visit of the item, in run order, from the platform's record
+    of each (`items.agent_visits`), when the item ran anything but the mode's ``own``
+    steps once each in their order: a step an edit added, or a step sent back. ``None``
+    for the pipeline as built, whose files `finalize` writes as before."""
+    from refactory_dsh import items
+
+    visits = [visit for visit in items.agent_visits(ctx.workdir) if visit["status"] == "delivered"]
+    ran = [visit["step"] for visit in visits]
+    if ran == [step for step in own if step in ran]:
+        return None
+    return visits
+
+
+def visits_conversation(visits: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """`ops.CONVERSATION` of an item that ran more than the mode's own steps: each
+    visit's reply under the step that gave it."""
+    return [{"role": "assistant", "step": visit["step"], "visit": visit["visit"],
+             "content": visit["reply"]} for visit in visits if visit["reply"].strip()]
+
+
+def visits_calls(visits: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """`TOOL_CALLS`' steps of such an item: each visit that left a session log."""
+    return [{"step": visit["step"], "visit": visit["visit"], "n_turns": visit.get("num_turns"),
+             "turn_limit_reached": bool(visit.get("turn_limit_reached")),
+             "calls": visit["tool_calls"]} for visit in visits if "tool_calls" in visit]
 
 
 def session_facts(ctx: Any, path: str = swe_port.SESSION_PATH) -> dict[str, Any]:

@@ -202,3 +202,880 @@ def test_a_default_view_never_hands_on_a_sealed_session_log():
         seed = Swe().state_dict()["graph"]["nodes"]
         reads = [r for k, n in nodes.items() if k not in seed for r in (n.get("reads") or ())]
         assert "output.xlsx" in reads and SEALED_SESSION not in reads, (edit, reads)
+
+
+# ── a new step runs the way the step it is attached to does ───────────────
+
+
+def _steps():
+    from refactory_packages.spreadsheetbench_v2 import steps_mode
+
+    return steps_mode.Steps()
+
+
+#: The limits a step of the SpreadsheetBench V2 steps mode binds to the mode's knobs.
+_LIMITS = [["route.max_turns", "max_turns"], ["route.bash_timeout_ms", "bash_timeout_ms"],
+           ["route.bash_output_chars", "bash_output_chars"]]
+
+
+@pytest.mark.parametrize("named", [["bash"], ["Bash"]])
+@pytest.mark.parametrize("edit, added, neighbour", [
+    ({"op": "loop", "step": "implement", "judge": "agent", "text": "Check it."},
+     "implement_check_judge", "implement"),
+    ({"op": "route", "after": "verify", "judge": "agent", "text": "Choose."},
+     "verify_route_judge", "verify"),
+    ({"op": "insert", "after": "plan", "kind": "agent", "text": "Review the plan.",
+      "id": "review"}, "review", "plan"),
+    ({"op": "fallback", "step": "implement", "kind": "agent", "text": "Do it simply."},
+     "implement_fallback", "implement"),
+])
+def test_a_new_step_with_tools_runs_as_the_step_it_is_attached_to(edit, added, neighbour, named):
+    """Beside a step that runs Claude Code's tools sealed, a new step's tool is that
+    backend's, however the change spelled it, with the neighbour's timeout, retry and
+    route limits, bound to the same knobs: one value for both, as they are tuned."""
+    from refactory_dsh.workspace import sealed_backend
+
+    out = _attempt([{**edit, "tools": named}], mode=_steps())
+    nodes = _nodes(out)
+    new, old = nodes[added], nodes[neighbour]
+    assert new["tools"] == old["tools"] == ["Bash"]
+    assert sealed_backend(new["tools"]) == sealed_backend(old["tools"]) == "claude_code"
+    assert is_sealed(new)
+    assert new["timeout_s"] == old["timeout_s"] and new["retry"] == old["retry"]
+    assert new["role"] == old["role"]
+    bound = [list(pair) for pair in new["field_bindings"]]
+    assert all(pair in bound for pair in _LIMITS) and set(k for _f, k in _LIMITS) <= set(new["knobs"])
+    graph = Graph.from_state(out.state["graph"])
+    values = {"max_turns": 7, "bash_timeout_ms": 1234, "bash_output_chars": 99}
+    assert graph.nodes[added].bound_route(values) == graph.nodes[neighbour].bound_route(values) \
+        == {"max_turns": "7", "bash_timeout_ms": "1234", "bash_output_chars": "99"}
+
+
+def test_a_new_step_without_tools_takes_the_limits_too_and_stays_without_tools():
+    nodes = _nodes(_attempt([{"op": "loop", "step": "implement", "judge": "agent",
+                              "text": "Check it."}], mode=_steps()))
+    judge = nodes["implement_check_judge"]
+    assert judge["tool_policy"] == "none" and not judge.get("tools")
+    assert judge["retry"] == nodes["implement"]["retry"]
+    assert all(pair in [list(p) for p in judge["field_bindings"]] for pair in _LIMITS)
+
+
+def test_beside_a_step_on_the_shell_backend_a_new_steps_tool_is_the_shells():
+    """The neighbour runs DSH's shell sealed: ``Bash`` becomes ``bash``, and a tool that
+    backend does not have is refused, saying what is allowed."""
+    first = _attempt([POLISH, {"op": "insert", "after": "solve", "kind": "agent", "id": "pre",
+                               "text": "Prepare.", "tools": ["bash"]}])
+    assert _nodes(first)["pre"]["tools"] == ["bash"]
+    beside = {"op": "loop", "step": "pre", "judge": "agent", "text": "Check it."}
+    assert _nodes(_attempt([*first.edits, {**beside, "tools": ["Bash"]}])
+                  )["pre_check_judge"]["tools"] == ["bash"]
+    refused = _attempt([*first.edits, {**beside, "tools": ["Read"]}])
+    assert isinstance(refused, list)
+    said = " ".join(refused)
+    assert "'pre'" in said and "allowed: ['bash']" in said and "['Read']" in said
+
+
+def test_beside_a_step_without_sealed_tools_a_tool_list_is_as_before():
+    nodes = _nodes(_attempt([LOOP]))
+    assert nodes["solve_check_judge"]["tools"] == ["bash"]
+    assert "retry" not in nodes["solve_check_judge"]
+
+
+def test_the_steps_the_change_did_not_add_are_as_they_were():
+    mode = _steps()
+    seed = seed_candidate(mode)
+    out = _attempt([{"op": "loop", "step": "implement", "judge": "agent", "text": "Check it.",
+                     "tools": ["bash"]}], mode=mode)
+    for step, before in seed.state["graph"]["nodes"].items():
+        assert _nodes(out)[step] == before, step
+    for name, before in seed.state["knobs"].items():
+        assert out.state["knobs"][name] == before, name
+
+
+def test_a_maps_runs_take_their_neighbours_way_of_running_too():
+    out = _attempt([{"op": "map", "after": "plan", "over": "plan.md", "text": "Check this line.",
+                     "tools": ["bash"], "max": 2,
+                     "combine": {"kind": "agent", "text": "Combine.", "tools": ["bash"]}}],
+                   mode=_steps())
+    nodes = _nodes(out)
+    plan = nodes["plan"]
+    runs = [node for name, node in nodes.items()
+            if name not in seed_candidate(_steps()).state["graph"]["nodes"]
+            and node["kind"] == "agent"]
+    assert len(runs) == 3
+    for node in runs:
+        assert node["tools"] == ["Bash"] and node["retry"] == plan["retry"], node["id"]
+        assert all(pair in [list(p) for p in node["field_bindings"]] for pair in _LIMITS)
+
+
+# ── a sealed step a gate sends back finds the files it wrote before ───────
+
+
+#: A stand-in DSH CLI. The sealed step (its patch names the sandbox) says what its
+#: workspace holds of ``notes.md`` and whether its prompt names the file, then adds a
+#: line to it; any other step answers.
+REDO_AGENT = """\
+import json, pathlib, subprocess, sys
+prompt = sys.stdin.read()
+patch = []
+if '--patch' in sys.argv:
+    last = max(i for i, arg in enumerate(sys.argv) if arg == '--patch')
+    patch = json.loads(pathlib.Path(sys.argv[last + 1]).read_text())
+runner = next((row['config']['runnerCommand'] for row in patch if row.get('id') == 'sandbox'),
+              None)
+if runner is None:
+    print('my answer')
+    raise SystemExit(0)
+def bash(script):
+    done = subprocess.run([*runner, '--ro-bind', '/', '/', '--', 'bash', '-c', script],
+                          cwd=pathlib.Path.cwd(), capture_output=True, text=True, timeout=120)
+    return done.stdout.strip() or 'DENIED: ' + done.stderr.strip()[-300:]
+found = bash('cat notes.md 2>/dev/null || echo NOTHING')
+visit = 1 if found == 'NOTHING' else 2
+bash('echo "line of visit %d" >> notes.md' % visit)
+print('visit %d found=[%s] told=%s' % (
+    visit, found.replace(chr(10), ' / '),
+    'only these files are in your working directory again: `notes.md`. Nothing else '
+    'from that visit is there.' in prompt))
+"""
+#: Sends the step back once: until its reply says it is on its second visit.
+_ONCE = ("def main(inp):\n"
+         "    seen = ' '.join(str(v) for v in {**inp['facts'], **inp['files']}.values())\n"
+         "    return {'verdict': 'proceed' if 'visit 2' in seen else 'reloop',\n"
+         "            'reason': 'MARK-REASON'}\n")
+REDO = [POLISH,
+        {"op": "insert", "after": "solve", "kind": "agent", "id": "work", "text": "Work.",
+         "tools": ["bash"], "writes": ["work.txt", "notes.md"]},
+        {"op": "loop", "step": "work", "judge": "code", "text": _ONCE}]
+
+
+@pytest.mark.parametrize("runtime", RUNTIMES)
+def test_a_sealed_step_sent_back_finds_the_files_it_wrote_before_and_is_told(tmp_path, runtime):
+    """[walker; spine, through `worker_node`] The first visit starts with no file of its
+    own and is told nothing; the visit a gate sends it back to finds ``notes.md`` as it
+    left it, in a fresh workspace, and its prompt says so in one line."""
+    from test_sealed_tools import _sealable
+
+    from refactory_dsh.model import DshModelClient
+
+    _sealable()
+    seed_mode = ifo.AgentPass()
+    out = _attempt(REDO, mode=seed_mode)
+    assert isinstance(out, Candidate), out
+    mode = _code_mode(out, seed_mode)
+    script = tmp_path / "agent-cli"
+    script.write_text(f"#!{sys.executable}\n" + REDO_AGENT)
+    script.chmod(0o755)
+    client = DshModelClient(worker_backend="dsh", dsh_cli=str(script), attempts=1)
+    if runtime == "walker":
+        result = mode.run(tmp_path / "walker", model=client)
+        assert result.exit_ok, result.error
+    else:
+        state = mode.state_dict()
+        rc = _spine(Graph.from_state(state["graph"]), tmp_path / "spine", tmp_path,
+                    mode_state=state, agent_responses={},
+                    transform=lambda wf: workers.lower_workflow(
+                        wf, tmp_path / "specs", client.context(),
+                        lowering.node_declarations(state)))
+        assert rc == 0
+    items = sorted(tmp_path.glob(f"{runtime}/passes/*/*/"))
+    assert len(items) == 2, items
+    for item in items:
+        # The second visit's reply: what it found, and that it was told.
+        assert (item / "work.txt").read_text().strip() == (
+            "visit 2 found=[line of visit 1] told=True"), (item / "work.txt").read_text()
+        # What it left: its earlier line, then this visit's.
+        assert (item / "notes.md").read_text() == "line of visit 1\nline of visit 2\n"
+        # The first visit's reply was set aside, not lost: it found nothing, told nothing.
+        [first] = item.glob(".refactory/agent-delivery/*/previous/*/work.txt")
+        assert first.read_text().strip() == "visit 1 found=[NOTHING] told=False"
+
+
+def _receipt(run, name: str, node: str, started: str) -> None:
+    from refactory_dsh.agent_delivery import ROOT
+
+    folder = run / ROOT / name
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "receipt.json").write_text(
+        '{"id": "%s", "node": "%s", "status": "delivered", "started": "%s"}' % (name, node, started))
+
+
+def test_the_files_of_a_previous_visit_are_the_steps_own_and_only_on_a_redo(tmp_path):
+    from refactory_dsh.agent_delivery import ROOT, earlier_file, earlier_outputs
+
+    writes = ["reply.txt", "notes.md", "out.bin", "work/.refactory-session.json", "never.md"]
+    for name in ("reply.txt", "notes.md", "out.bin", "work/.refactory-session.json"):
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text(name)
+    # No visit of its own before: a file under its write's name is another step's.
+    assert earlier_outputs(tmp_path, "work", writes, [], "redo this") == []
+    _receipt(tmp_path, "a1", "other", "2026-01-01")
+    assert earlier_outputs(tmp_path, "work", writes, [], "redo this") == []
+    _receipt(tmp_path, "b1", "work", "2026-01-02")
+    # Sent back by no gate: nothing.
+    assert earlier_outputs(tmp_path, "work", writes, [], "  ") == []
+    # Not its reply (the prompt quotes it), not what it reads anyway, not its session log,
+    # not a file it never wrote.
+    assert earlier_outputs(tmp_path, "work", writes, ["out.bin"], "redo this") == ["notes.md"]
+    assert earlier_file(tmp_path, "work", "notes.md") == tmp_path / "notes.md"
+    # Set aside when this visit's bracket opened: found beside its latest receipt.
+    _receipt(tmp_path, "b2", "work", "2026-01-03")
+    for folder, index, text in (("b1", "0", "older"), ("b2", "0", "old"), ("b2", "1", "newest"),
+                                ("a1", "5", "another step's")):
+        kept = tmp_path / ROOT / folder / "previous" / index / "notes.md"
+        kept.parent.mkdir(parents=True)
+        kept.write_text(text)
+    (tmp_path / "notes.md").unlink()
+    assert earlier_outputs(tmp_path, "work", writes, ["out.bin"], "redo this") == ["notes.md"]
+    found = earlier_file(tmp_path, "work", "notes.md")
+    assert found == tmp_path / ROOT / "b2" / "previous" / "1" / "notes.md"
+    assert found.read_text() == "newest"
+    # A name that leaves the run directory is no file of the step's.
+    assert earlier_file(tmp_path, "work", "../notes.md") is None
+
+
+def test_the_line_about_earlier_files_is_said_once_and_only_with_them():
+    from refactory_dsh.agent_delivery import EARLIER_FILES, FEEDBACK_HEADING, with_feedback
+
+    line = EARLIER_FILES.format(names="`notes.md`, `out.bin`")
+    # It names the files that are back, and says nothing else of that visit is.
+    assert line == ("Of what you made on your previous visit, only these files are in your "
+                    "working directory again: `notes.md`, `out.bin`. Nothing else from that "
+                    "visit is there.")
+    assert with_feedback("Do it.", "", "", ["notes.md"]) == "Do it."
+    assert with_feedback("Do it.", "why", "before") == with_feedback("Do it.", "why", "before", [])
+    said = with_feedback("Do it.", "why", "before", ["notes.md", "out.bin"])
+    assert said.count(line) == 1 and said.startswith(FEEDBACK_HEADING) and said.endswith("\n\nDo it.")
+    assert said.index("before") < said.index(line)
+    # A prompt that already says the feedback gets the line alone, ahead of it.
+    assert with_feedback("Do it.\nwhy\n", "why", "", ["notes.md", "out.bin"]) == f"{line}\n\nDo it.\nwhy\n"
+
+
+def test_an_earlier_file_never_replaces_a_read_and_one_that_is_gone_is_left_out(tmp_path):
+    from refactory_dsh import workspace as workspaces
+    from refactory_dsh.agent_delivery import ROOT
+    from test_sealed_tools import _sealable
+
+    _sealable()
+    (tmp_path / "in.txt").write_text("read")
+    _receipt(tmp_path, "w1", "work", "2026-01-02")
+    for name, text in (("notes.md", "earlier"), ("in.txt", "an older copy")):
+        kept = tmp_path / ROOT / "w1" / "previous" / "0" / name
+        kept.parent.mkdir(parents=True, exist_ok=True)
+        kept.write_text(text)
+    with workspaces.dispatched(tmp_path, "work", {"kind": "scratch"}, tools=("bash",),
+                               reads=["in.txt"],
+                               earlier=["in.txt", "notes.md", "gone.md", "../outside.txt"]) as place:
+        assert (place.path / "in.txt").read_text() == "read"
+        assert (place.path / "notes.md").read_text() == "earlier"
+        assert sorted(p.name for p in place.path.iterdir() if not p.name.startswith(".")) == [
+            "in.txt", "notes.md"]
+        assert not (place.path.parent / "outside.txt").exists()
+    # Another step's set-aside file of that name is not this step's.
+    with workspaces.dispatched(tmp_path, "other", {"kind": "scratch"}, tools=("bash",),
+                               earlier=["notes.md"]) as place:
+        assert not (place.path / "notes.md").exists()
+
+
+# ── what every step said, on every visit, is beside the item's files ──────
+
+
+@pytest.mark.parametrize("runtime", RUNTIMES)
+def test_the_reply_of_a_visit_a_later_one_replaces_is_kept_beside_the_item(tmp_path, runtime):
+    """[walker; spine] The step is sent back once: its second visit's reply is where its
+    reply always is, and its first visit's is in ``work/visit-1/``, in the pass folder a
+    proposer session is shown, not only under ``.refactory``."""
+    from test_sealed_tools import _sealable
+
+    from refactory_dsh.model import DshModelClient
+
+    _sealable()
+    seed_mode = ifo.AgentPass()
+    mode = _code_mode(_attempt(REDO, mode=seed_mode), seed_mode)
+    script = tmp_path / "agent-cli"
+    script.write_text(f"#!{sys.executable}\n" + REDO_AGENT)
+    script.chmod(0o755)
+    client = DshModelClient(worker_backend="dsh", dsh_cli=str(script), attempts=1)
+    if runtime == "walker":
+        assert mode.run(tmp_path / "walker", model=client).exit_ok
+    else:
+        state = mode.state_dict()
+        assert _spine(Graph.from_state(state["graph"]), tmp_path / "spine", tmp_path,
+                      mode_state=state, agent_responses={},
+                      transform=lambda wf: workers.lower_workflow(
+                          wf, tmp_path / "specs", client.context(),
+                          lowering.node_declarations(state))) == 0
+    items = sorted(tmp_path.glob(f"{runtime}/passes/*/*/"))
+    assert len(items) == 2
+    for item in items:
+        assert (item / "work.txt").read_text().startswith("visit 2 ")
+        assert sorted(p.name for p in (item / "work").iterdir()) == ["visit-1"]
+        assert (item / "work" / "visit-1" / "work.txt").read_text().startswith("visit 1 ")
+        # A step that ran once has no earlier visit to keep.
+        assert not (item / "solve").exists() and not (item / "polish").exists()
+
+
+def test_an_earlier_visits_reply_and_session_log_are_kept_by_visit(tmp_path):
+    from refactory_dsh.agent_delivery import ROOT, _keep_earlier_visit
+    from refactory_dsh.items import PASS_MARKER
+    from refactory_dsh.workspace import own_session_log
+
+    def aside(name: str, text: str) -> str:
+        path = tmp_path / ROOT / "r1" / "previous" / "0" / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+        return str(path)
+
+    declared = ["reply.txt", "out.bin", "judge/.refactory-session.json"]
+    moved = {name: aside(name, f"was {name}") for name in declared}
+    # Outside a data pass nothing is kept.
+    assert _keep_earlier_visit(tmp_path, "judge", declared, moved) is None
+    (tmp_path / PASS_MARKER).parent.mkdir(parents=True, exist_ok=True)
+    (tmp_path / PASS_MARKER).write_text("{}")
+    assert _keep_earlier_visit(tmp_path, "judge", declared, moved) == "judge/visit-1"
+    kept = tmp_path / "judge" / "visit-1"
+    # Its reply and its session log; never its other outputs.
+    assert sorted(p.name for p in kept.iterdir()) == [".refactory-session.json", "reply.txt"]
+    assert (kept / "reply.txt").read_text() == "was reply.txt"
+    assert _keep_earlier_visit(tmp_path, "judge", declared, moved) == "judge/visit-2"
+    # A step that declares no session log: the one the platform kept for it is moved.
+    assert own_session_log("judge", declared) is None
+    assert own_session_log("added", ["added.txt"]) == "added/.refactory-session.json"
+    assert own_session_log("../x", ["x.txt"]) is None
+    own = tmp_path / "added" / ".refactory-session.json"
+    own.parent.mkdir()
+    own.write_text('{"tool_calls": []}')
+    assert _keep_earlier_visit(tmp_path, "added", ["added.txt"], None) == "added/visit-1"
+    assert not own.exists()
+    assert (tmp_path / "added" / "visit-1" / ".refactory-session.json").read_text() == '{"tool_calls": []}'
+    # Nothing to keep: no folder.
+    assert _keep_earlier_visit(tmp_path, "other", ["other.txt"], None) is None
+    assert not (tmp_path / "other").exists()
+
+
+def test_a_sealed_claude_code_step_that_declares_no_session_log_leaves_one_in_its_pass(tmp_path):
+    from types import SimpleNamespace
+
+    from refactory_dsh import workspace as workspaces
+    from refactory_dsh.items import PASS_MARKER
+
+    place = tmp_path / "ws" / "scratch-1"
+    place.mkdir(parents=True)
+    workspaces.session_path(place).write_text('{"tool_calls": [{"tool": "Bash"}]}')
+    run = tmp_path / "run"
+    run.mkdir()
+
+    def step(node="judge", backend="claude_code", runner=("r",)):
+        return SimpleNamespace(node=node, path=place, runner=runner, backend=backend)
+
+    log = run / "judge" / ".refactory-session.json"
+    # Outside a data pass: nothing.
+    workspaces._keep_own_session(step(), run, ["judge.txt"])
+    assert not log.exists()
+    (run / PASS_MARKER).parent.mkdir(parents=True)
+    (run / PASS_MARKER).write_text("{}")
+    # Another backend, or a step that declares its log: nothing of the platform's.
+    workspaces._keep_own_session(step(backend="dsh"), run, ["judge.txt"])
+    workspaces._keep_own_session(step(), run, ["judge.txt", "j/.refactory-session.json"])
+    assert not log.exists()
+    workspaces._keep_own_session(step(), run, ["judge.txt"])
+    assert log.read_text() == '{"tool_calls": [{"tool": "Bash"}]}'
+    # A failed dispatch keeps it too.
+    log.unlink()
+    workspaces.salvage_session(step(), run, ["judge.txt"])
+    assert log.exists()
+
+
+def test_a_reloop_the_cap_refuses_reads_the_same_in_the_record_and_the_event_log(tmp_path):
+    """The gate answers ``reloop`` once more than its cap: the item's record and the
+    event log both say the verdict it answered, that the cap refused it, and what the
+    run took instead."""
+    import json
+
+    from refactory_dsh import items
+    from test_strict_wiring import _run
+    from test_platform_wiring import BASE, KnobPolished, _applied
+
+    always = ("def main(inp):\n    return {'verdict': 'reloop', 'reason': 'MARK-REASON'}\n")
+    state = _applied([{"op": "loop", "step": "solve", "judge": "code", "text": always}],
+                     KnobPolished)
+    _dsh, item, error = _run("walker", state, tmp_path, BASE)
+    assert error is None, error
+    events = [json.loads(line) for line in (item / ".refactory/events.jsonl").read_text().splitlines()]
+    said = [{k: e[k] for k in ("verdict", "exhausted", "cap", "took") if k in e}
+            for e in events if e.get("kind") == "node_completed" and e.get("node_id") == "solve_check"]
+    cap = said[-1]["cap"]
+    assert said == [*([{"verdict": "reloop"}] * cap),
+                    {"verdict": "reloop", "exhausted": True, "cap": cap, "took": "proceed"}]
+    record = json.loads((item / ".item_record.json").read_text())
+    kept = [{k: s[k] for k in ("verdict", "exhausted", "cap", "took") if k in s}
+            for s in record["steps"] if s.get("node") == "solve_check"]
+    assert kept == said
+    # The spine's runner marks its record the same way, from the gate's declaration.
+    visit = items.mark_refused(items.gate_visit("g", "reloop"), 2, "fail_item")
+    assert (visit["verdict"], visit["exhausted"], visit["cap"], visit["took"]) == (
+        "reloop", True, 2, "fail_item")
+    assert "took" not in items.mark_refused(items.gate_visit("g", "reloop"), 2)
+    from refactory_dsh import lowering as lower
+    declared = lower.node_declarations(state)["solve_check"]["reloop"]
+    assert declared["on_exhausted"] == "continue" and items.TOOK["continue"] == "proceed"
+    # ... and its record of a visit carries what the declaration says the run takes.
+    (tmp_path / "pass" / ".refactory").mkdir(parents=True)
+    items.record_visit(tmp_path / "pass", items.gate_visit("g", "reloop"),
+                       {"verdicts": ["reloop"], "max_iterations": 0, **{"on_exhausted": "continue"}})
+    [visit] = json.loads((tmp_path / "pass" / items.EXCHANGES_SIDECAR).read_text())
+    assert (visit["verdict"], visit["exhausted"], visit["cap"], visit["took"]) == (
+        "reloop", True, 0, "proceed")
+
+
+def test_collecting_a_sealed_claude_code_step_keeps_the_session_log_it_did_not_declare(tmp_path):
+    from refactory_dsh import workspace as workspaces
+    from refactory_dsh.items import PASS_MARKER
+    from test_sealed_tools import _sealable
+
+    _sealable()
+    (tmp_path / PASS_MARKER).parent.mkdir(parents=True)
+    (tmp_path / PASS_MARKER).write_text("{}")
+    with workspaces.dispatched(tmp_path, "judge", {"kind": "scratch"}, tools=("Bash",)) as place:
+        assert place.backend == "claude_code"
+        workspaces.session_path(place.path).write_text('{"tool_calls": [{"tool": "Bash"}]}')
+        workspaces.collect(place, tmp_path, ["judge.txt"], final_response="ok")
+    assert (tmp_path / "judge" / ".refactory-session.json").read_text() == (
+        '{"tool_calls": [{"tool": "Bash"}]}')
+
+
+# ── a code step's record says whether it changed its files ────────────────
+
+
+def test_an_op_visit_says_what_it_did_to_each_declared_file(tmp_path):
+    from refactory_dsh import items
+
+    (tmp_path / "same.bin").write_bytes(b"\xff\x00one")
+    (tmp_path / "other.bin").write_bytes(b"\xff\x00one")
+    (tmp_path / "gone.txt").write_text("x")
+    names = ["same.bin", "other.bin", "fresh.txt", "gone.txt", "never.txt"]
+    before = items.files_before(tmp_path, names)
+    assert before["fresh.txt"] is None and before["same.bin"] == before["other.bin"]
+    (tmp_path / "same.bin").write_bytes(b"\xff\x00one")       # rewritten with the same bytes
+    (tmp_path / "other.bin").write_bytes(b"\xff\x00two")
+    (tmp_path / "fresh.txt").write_text("new")
+    (tmp_path / "gone.txt").unlink()
+    visit = items.op_visit(tmp_path, "fix", {}, names, before)
+    assert visit["files"] == {"same.bin": "unchanged", "other.bin": "changed",
+                              "fresh.txt": "new", "gone.txt": "missing", "never.txt": "missing"}
+    assert set(visit["files"].values()) <= set(items.FILE_STATES)
+    # Without the state before the visit, or with no declared file, the visit is as it was.
+    assert "files" not in items.op_visit(tmp_path, "fix", {}, names)
+    assert "files" not in items.op_visit(tmp_path, "fix", {"a": 1}, [], {})
+
+
+#: A code step that writes again the file it is given: as it was, or with more.
+_REWRITE = ("def main(inp):\n"
+            "    return {'files': {'answer.txt': inp['files']['answer.txt'] + '%s'}}\n")
+
+
+@pytest.mark.parametrize("runtime", RUNTIMES)
+def test_a_code_step_that_rewrites_a_file_is_recorded_as_having_changed_it_or_not(tmp_path, runtime):
+    """[walker; spine] The step writes again a file it was given. Its visit says
+    ``changed`` or ``unchanged`` by the file's bytes."""
+    import json
+
+    from refactory_dsh.model import DshModelClient
+
+    script = tmp_path / "agent-cli"
+    script.write_text(f"#!{sys.executable}\n" + REDO_AGENT)
+    script.chmod(0o755)
+    client = DshModelClient(worker_backend="dsh", dsh_cli=str(script), attempts=1)
+    for keep, said in ((False, "changed"), (True, "unchanged")):
+        seed_mode = ifo.AgentPass()
+        out = _attempt([{"op": "insert", "after": "solve", "kind": "code", "id": "fix",
+                         "text": _REWRITE.replace("answer.txt", ifo.ANSWER)
+                         % ("" if keep else " (fixed)"),
+                         "writes": [ifo.ANSWER], "produces": []}], mode=seed_mode)
+        assert isinstance(out, Candidate), out
+        mode = _code_mode(out, seed_mode)
+        if runtime == "walker":
+            assert mode.run(tmp_path / said / "walker", model=client).exit_ok
+        else:
+            state = mode.state_dict()
+            assert _spine(Graph.from_state(state["graph"]), tmp_path / said / "spine",
+                          tmp_path / said, mode_state=state, agent_responses={},
+                          transform=lambda wf: workers.lower_workflow(
+                              wf, tmp_path / said / "specs", client.context(),
+                              lowering.node_declarations(state))) == 0
+        items = sorted((tmp_path / said).glob(f"{runtime}/passes/*/*/"))
+        assert len(items) == 2
+        for item in items:
+            record = json.loads((item / ".item_record.json").read_text())
+            [visit] = [s for s in record["steps"] if s.get("node") == "fix"]
+            assert visit["files"] == {ifo.ANSWER: said}, visit
+
+
+# ── every operator's added agent step runs the way its source does ────────
+
+
+def _seed_with(tools: list[str]):
+    """The steps mode's seed, its ``plan``, ``implement`` and ``verify`` given ``tools``."""
+    import copy
+
+    state = copy.deepcopy(seed_candidate(_steps()).state)
+    for name in ("plan", "implement", "verify"):
+        state["graph"]["nodes"][name]["tools"] = list(tools)
+    return Candidate.from_state(state)
+
+
+_FORK = {"op": "parallelize", "after": "plan", "new": [
+    {"kind": "agent", "text": "One way.", "tools": ["bash"]},
+    {"kind": "agent", "text": "Another.", "tools": ["bash"]}]}
+
+#: Every core operator: the edit, the step its new steps take their way of running
+#: from, and the steps it adds that run tools.
+_ADDING = {
+    "loop": ({"op": "loop", "step": "implement", "judge": "agent", "text": "Check it.",
+              "tools": ["bash"]},
+             "implement", ["implement_check_judge"]),
+    "route": ({"op": "route", "after": "verify", "judge": "agent", "text": "Choose.",
+               "tools": ["bash"]},
+              "verify", ["verify_revise", "verify_route_judge"]),
+    "insert": ({"op": "insert", "after": "plan", "kind": "agent", "text": "Review.",
+                "id": "review", "tools": ["bash"]}, "plan", ["review"]),
+    "fallback": ({"op": "fallback", "step": "implement", "kind": "agent", "text": "Simply.",
+                  "tools": ["bash"]},
+                 "implement", ["implement_fallback"]),
+    "parallelize": ({"op": "parallelize", "after": "plan", "new": [
+        {"kind": "agent", "text": "One way.", "tools": ["bash"]},
+        {"kind": "agent", "text": "Another.", "tools": ["bash"]}]},
+        "plan", ["plan_branch1", "plan_branch2"]),
+    "split": ({"op": "split", "step": "implement", "into": [
+        {"kind": "agent", "text": "First half.", "tools": ["bash"]},
+        {"kind": "agent", "text": "Second half.", "tools": ["bash"]}]},
+        "implement", ["implement_a", "implement_b"]),
+    # A branch beside two others: a copy of one, and one with its own text.
+    "branch copy": ([_FORK, {"op": "branch", "fork": "plan_fork"}],
+                    "plan", ["plan_branch1", "plan_branch2", "plan_fork_branch"]),
+    "branch own text": ([_FORK, {"op": "branch", "fork": "plan_fork", "kind": "agent",
+                                 "text": "A third way.", "tools": ["bash"]}],
+                        "plan", ["plan_branch1", "plan_branch2", "plan_fork_branch"]),
+    # A step made from two: with the tools they share, and with tools the edit names.
+    "merge": ({"op": "merge", "steps": ["implement", "verify"]},
+              "implement", ["implement_verify"]),
+    "merge own tools": ({"op": "merge", "steps": ["implement", "verify"], "text": "Both.",
+                         "tools": ["bash"]}, "implement", ["implement_verify"]),
+    # The operators that add no step: what is there afterwards still runs as it did.
+    "remove": ([_FORK, {"op": "remove", "step": "plan_branch2"}], "plan", ["plan_branch1"]),
+    "rewire": ({"op": "rewire", "step": "verify", "sees": ["task", "prepare", "inspect", "plan"]},
+               "plan", []),
+    "serialize": ([_FORK, {"op": "serialize", "fork": "plan_fork"}],
+                  "plan", ["plan_branch1", "plan_branch2"]),
+    "map": ({"op": "map", "after": "plan", "over": "plan.md", "text": "Check this line.",
+             "tools": ["bash"], "max": 2, "combine": {"kind": "agent", "text": "Combine.", "tools": ["bash"]}},
+            "plan", ["plan_map_1", "plan_map_2", "plan_map_combine"]),
+}
+
+
+def test_the_table_names_every_core_operator():
+    from refactory_dsh.nn.core_ops import CORE_OPS
+
+    assert {name.split()[0] for name in _ADDING} == set(CORE_OPS)
+
+
+@pytest.mark.parametrize("theirs", [["Bash"], ["Read", "Bash"]])
+@pytest.mark.parametrize("operator", sorted(_ADDING))
+def test_every_operators_added_agent_step_runs_as_its_source_does(operator, theirs):
+    """Whatever operator adds it, and whether it is new or a copy: the source's backend
+    and whole tool list, its timeout, its retry, and its limits on the same knobs."""
+    from refactory_dsh.workspace import sealed_backend
+
+    edit, source, expected = _ADDING[operator]
+    mode, seed_cand = _steps(), _seed_with(theirs)
+    optimizer = Optimizer()
+    optimizer.sealed_tools = (True, "")
+    out = optimizer.attempt(Proposal(edits=edit if isinstance(edit, list) else [edit]), seed_cand, mode.invariants(), True, (),
+                            protected=mode.edit_protected(), record=False)
+    nodes = _nodes(out)
+    seed = seed_cand.state["graph"]["nodes"]
+    old = nodes.get(source) or seed[source]
+    added = sorted(name for name, node in nodes.items()
+                   if name not in seed and node["kind"] == "agent" and node.get("tools"))
+    assert added == sorted(expected)
+    for name in added:
+        new = nodes[name]
+        assert new["tools"] == old["tools"] == theirs, name
+        assert sealed_backend(new["tools"]) == sealed_backend(old["tools"]), name
+        assert new["timeout_s"] == old["timeout_s"] and new["retry"] == old["retry"], name
+        bound = [list(pair) for pair in new["field_bindings"]]
+        assert [pair for pair in bound if pair[0].startswith("route.")] == _LIMITS, name
+        assert {knob for _field, knob in _LIMITS} <= set(new["knobs"]), name
+
+
+def test_a_new_branch_runs_as_a_branch_beside_it_rather_than_the_step_before_the_fork():
+    import copy
+
+    mode, optimizer = _steps(), Optimizer()
+    optimizer.sealed_tools = (True, "")
+
+    def attempt(edits, parent):
+        return optimizer.attempt(Proposal(edits=edits), parent, mode.invariants(), True, (),
+                                 protected=mode.edit_protected(), record=False)
+
+    state = copy.deepcopy(attempt([_FORK], _seed_with(["Bash"])).state)
+    state["graph"]["nodes"]["plan_branch1"]["timeout_s"] = 77
+    out = attempt([{"op": "branch", "fork": "plan_fork", "kind": "agent",
+                    "text": "A third way.", "tools": ["bash"]}], Candidate.from_state(state))
+    assert _nodes(out)["plan_fork_branch"]["timeout_s"] == 77
+
+
+
+def test_an_item_file_the_step_already_reads_a_copy_of_is_not_given_twice():
+    """The steps mode's steps read ``input.xlsx``, the working copy of the item's
+    ``item/input.xlsx``. A new tool step beside them reads what they read, so the item
+    file of the same name is not added; one it reads no file named like is."""
+    nodes = _nodes(_attempt([{"op": "loop", "step": "implement", "judge": "agent",
+                              "text": "Check it.", "tools": ["bash"]}], mode=_steps()))
+    reads = nodes["implement_check_judge"]["reads"]
+    assert "input.xlsx" in reads and "item/input.xlsx" not in reads
+    assert len(reads) == len(set(reads))
+    # A step that reads no file of that name still gets the item's.
+    added = _nodes(_attempt([POLISH, {"op": "insert", "after": "solve", "kind": "agent",
+                                      "id": "pre", "text": "Prepare.", "tools": ["bash"]}]))
+    assert ifo.INPUT in added["pre"]["reads"]
+
+
+# ── a redo that leaves its earlier file as it was is recorded as that ─────
+
+
+#: `REDO_AGENT`, but its second visit writes nothing: the file it was given again stays.
+REDO_NOTHING = REDO_AGENT.replace(
+    """bash('echo "line of visit %d" >> notes.md' % visit)""",
+    """if visit == 1:
+    bash('echo "line of visit 1" >> notes.md')""")
+
+
+@pytest.mark.parametrize("runtime", RUNTIMES)
+@pytest.mark.parametrize("writes_again", [False, True])
+def test_a_redo_that_leaves_its_earlier_file_is_delivered_and_said_to_be_unchanged(
+        tmp_path, runtime, writes_again):
+    """[walker; spine] The step is sent back and writes nothing. Its file is the one it
+    was given again: the visit is delivered and the item goes on, and its receipt, the
+    item's record and the visits beside the item's files say the file is unchanged since
+    visit 1. A redo that does write it says nothing of the kind."""
+    import json
+
+    from test_sealed_tools import _sealable
+
+    from refactory_dsh import items
+    from refactory_dsh.agent_delivery import ROOT
+    from refactory_dsh.model import DshModelClient
+
+    assert REDO_NOTHING != REDO_AGENT
+    _sealable()
+    seed_mode = ifo.AgentPass()
+    mode = _code_mode(_attempt(REDO, mode=seed_mode), seed_mode)
+    script = tmp_path / "agent-cli"
+    script.write_text(f"#!{sys.executable}\n" + (REDO_AGENT if writes_again else REDO_NOTHING))
+    script.chmod(0o755)
+    client = DshModelClient(worker_backend="dsh", dsh_cli=str(script), attempts=1)
+    if runtime == "walker":
+        assert mode.run(tmp_path / "walker", model=client).exit_ok
+    else:
+        state = mode.state_dict()
+        assert _spine(Graph.from_state(state["graph"]), tmp_path / "spine", tmp_path,
+                      mode_state=state, agent_responses={},
+                      transform=lambda wf: workers.lower_workflow(
+                          wf, tmp_path / "specs", client.context(),
+                          lowering.node_declarations(state))) == 0
+    passes = sorted(tmp_path.glob(f"{runtime}/passes/*/*/"))
+    assert len(passes) == 2
+    same = {} if writes_again else {"notes.md": 1}
+    for item in passes:
+        assert (item / "notes.md").read_text() == (
+            "line of visit 1\nline of visit 2\n" if writes_again else "line of visit 1\n")
+        receipts = sorted((json.loads(path.read_text())
+                           for path in (item / ROOT).glob("*/receipt.json")),
+                          key=lambda receipt: receipt["started"])
+        work = [receipt for receipt in receipts if receipt["node"] == "work"]
+        assert [receipt["status"] for receipt in work] == ["delivered", "delivered"]
+        assert [receipt["missing_or_unchanged"] for receipt in work] == [[], []]
+        assert [receipt.get("unchanged_since", {}) for receipt in work] == [{}, same]
+        # Where the first visit's reply was kept is said on its receipt.
+        assert [receipt.get("kept_at") for receipt in work] == ["work/visit-1", None]
+        assert (item / "work/visit-1/work.txt").read_text().startswith("visit 1 ")
+        # The item's record, and what a reader of the item's files is given.
+        record = json.loads((item / items.PASS_RECORD).read_text())
+        assert record.get("unchanged", []) == (
+            [] if writes_again else [{"step": "work", "visit": 2, "files": same}])
+        listed = json.loads((item / "step_visits.json").read_text())
+        visits = items.agent_visits(item)
+        # The file holds every visit, less the replies the record's exchanges hold.
+        assert listed == [{k: v for k, v in visit.items() if k != "reply"} for visit in visits]
+        assert [e["response"] for e in record["exchanges"]] == [v["reply"] for v in visits]
+        assert [(visit["step"], visit["visit"]) for visit in visits] == [
+            ("solve", 1), ("work", 1), ("work", 2), ("polish", 1)]
+        assert [visit["reply"].split(" found")[0] for visit in visits if visit["step"] == "work"] == [
+            "visit 1", "visit 2"]
+        assert [visit.get("unchanged_since", {}) for visit in visits] == [{}, {}, same, {}]
+
+
+def test_every_visit_is_listed_with_its_reply_and_tool_calls_from_the_platforms_records(tmp_path):
+    """Receipts and session logs alone: a step the pipeline had and one an edit added,
+    a visit a later one replaced (its files kept in ``<step>/visit-<n>/``), a failed
+    attempt (the same visit as the one that then delivered) and a step with no log."""
+    import json
+
+    from refactory_dsh import items
+    from refactory_dsh.agent_delivery import ROOT
+
+    def receipt(name, node, started, status="delivered", writes=(), reply=None, **more):
+        folder = tmp_path / ROOT / name
+        folder.mkdir(parents=True)
+        (folder / "receipt.json").write_text(json.dumps({
+            "id": name, "node": node, "status": status, "started": started,
+            "writes": list(writes), **more}))
+        if reply is not None:
+            (folder / "final-response.txt").write_text(reply)
+
+    def log(path, tool, turns):
+        (tmp_path / path).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / path).write_text(json.dumps(
+            {"tool_calls": [{"tool": tool}, "not a call"], "num_turns": turns,
+             "turn_limit_reached": turns > 5, "max_turns": 50}))
+
+    own = ["work_reply.txt", "out.bin", "work/.refactory-session.json"]
+    receipt("r1", "work", "01", writes=own, reply="first", kept_at="work/visit-1")
+    log("work/visit-1/.refactory-session.json", "A", 2)
+    receipt("r2", "judge", "02", writes=["judge.txt"], reply="reloop", kept_at="judge/visit-1")
+    log("judge/visit-1/.refactory-session.json", "B", 1)
+    receipt("r3", "work", "03", status="failed", writes=own)
+    receipt("r4", "work", "04", writes=own, reply="second", unchanged_since={"out.bin": 1})
+    log("work/.refactory-session.json", "C", 9)
+    receipt("r5", "judge", "05", writes=["judge.txt"])
+    (tmp_path / "judge.txt").write_text("proceed")
+    log("judge/.refactory-session.json", "D", 1)
+    receipt("r6", "plain", "06", writes=["plain.txt"], reply="no tools")
+    receipt("r7", "plain", "07", status="pending", writes=["plain.txt"])
+    assert items.agent_visits(tmp_path) == [
+        {"step": "work", "visit": 1, "status": "delivered", "reply": "first",
+         "tool_calls": [{"tool": "A"}], "num_turns": 2, "turn_limit_reached": False},
+        {"step": "judge", "visit": 1, "status": "delivered", "reply": "reloop",
+         "tool_calls": [{"tool": "B"}], "num_turns": 1, "turn_limit_reached": False},
+        {"step": "work", "visit": 2, "status": "failed", "reply": ""},
+        {"step": "work", "visit": 2, "status": "delivered", "reply": "second",
+         "tool_calls": [{"tool": "C"}], "num_turns": 9, "turn_limit_reached": True,
+         "unchanged_since": {"out.bin": 1}},
+        {"step": "judge", "visit": 2, "status": "delivered", "reply": "proceed",
+         "tool_calls": [{"tool": "D"}], "num_turns": 1, "turn_limit_reached": False},
+        {"step": "plain", "visit": 1, "status": "delivered", "reply": "no tools"},
+    ]
+    assert items.unchanged_outputs(tmp_path) == [
+        {"step": "work", "visit": 2, "files": {"out.bin": 1}}]
+    assert items.unchanged_outputs(None) == [] and items.agent_visits(tmp_path / "none") == []
+    # Finishing the pass leaves them beside the item's files; a pass with none, no file.
+    items.mark_pass_complete(tmp_path)
+    assert json.loads((tmp_path / "step_visits.json").read_text()) == [
+        {k: v for k, v in visit.items() if k != "reply"} for visit in items.agent_visits(tmp_path)]
+    (tmp_path / "none").mkdir()
+    items.mark_pass_complete(tmp_path / "none")
+    assert not (tmp_path / "none" / "step_visits.json").exists()
+    # Its name is its own: a step snapshot's visit counter keeps the name it had.
+    assert (items.AGENT_VISITS, items.STEP_VISITS) == ("step_visits.json", "visits")
+    from refactory_dsh.optim import step_run
+
+    (tmp_path / "snapshot").mkdir()
+    (tmp_path / "snapshot" / "visits").write_text("2")
+    assert step_run._visits(tmp_path / "snapshot") == " (visit 2 of 2)"
+
+    # What a package writes of them for an item that ran more than its own steps.
+    from refactory_packages.spreadsheetbench_v2 import swe_ops
+    from types import SimpleNamespace
+
+    ctx = SimpleNamespace(workdir=tmp_path)
+    visits = swe_ops.every_visit(ctx, ("work", "plain"))
+    assert [(v["step"], v["visit"]) for v in visits] == [
+        ("work", 1), ("judge", 1), ("work", 2), ("judge", 2), ("plain", 1)]
+    assert swe_ops.visits_conversation(visits)[2] == {
+        "role": "assistant", "step": "work", "visit": 2, "content": "second"}
+    assert swe_ops.visits_calls(visits)[0] == {
+        "step": "work", "visit": 1, "n_turns": 2, "turn_limit_reached": False,
+        "calls": [{"tool": "A"}]}
+    assert len(swe_ops.visits_calls(visits)) == 4
+    # The pipeline as built, each of its steps once in order: nothing to add.
+    for name in ("r2", "r3", "r4", "r5"):
+        (tmp_path / ROOT / name / "receipt.json").unlink()
+    assert swe_ops.every_visit(ctx, ("work", "plain")) is None
+    assert swe_ops.every_visit(ctx, ("plain", "work")) is not None
+
+
+def test_a_file_left_alone_over_several_visits_is_unchanged_since_the_first_of_them(tmp_path):
+    import json
+
+    from refactory_dsh.agent_delivery import ROOT, _restored
+
+    (tmp_path / "notes.md").write_text("kept")
+    for name, more in (("v1", {}), ("v2", {}), ("v3", {"unchanged_since": {"notes.md": 2}})):
+        folder = tmp_path / ROOT / name
+        folder.mkdir(parents=True)
+        (folder / "receipt.json").write_text(json.dumps(
+            {"id": name, "node": "work", "status": "delivered", "started": name, **more}))
+    held = _restored(tmp_path, "work", ["notes.md", "gone.md"])
+    assert list(held) == ["notes.md"] and held["notes.md"]["since"] == 2
+    # Changed on the visit before this one: unchanged since that visit at most.
+    (tmp_path / ROOT / "v3" / "receipt.json").write_text(json.dumps(
+        {"id": "v3", "node": "work", "status": "delivered", "started": "v3"}))
+    assert _restored(tmp_path, "work", ["notes.md"])["notes.md"]["since"] == 3
+
+
+def test_a_step_beside_another_shares_its_route_limits_and_nothing_else_of_its_own():
+    """Its neighbour's other bound settings and its system prompt stay the neighbour's."""
+    import copy
+
+    mode, optimizer = _steps(), Optimizer()
+    optimizer.sealed_tools = (True, "")
+    state = copy.deepcopy(_seed_with(["Bash"]).state)
+    plan = state["graph"]["nodes"]["plan"]
+    plan["field_bindings"] = [*plan["field_bindings"], ["max_iterations", "max_turns"]]
+    out = optimizer.attempt(
+        Proposal(edits=[{"op": "insert", "after": "plan", "kind": "agent", "id": "review",
+                         "text": "Review.", "tools": ["bash"]}]),
+        Candidate.from_state(state), mode.invariants(), True, (),
+        protected=mode.edit_protected(), record=False)
+    new = _nodes(out)["review"]
+    assert [list(pair) for pair in new["field_bindings"] if pair[0] == "max_iterations"] == []
+    assert [list(p) for p in new["field_bindings"] if p[0].startswith("route.")] == _LIMITS
+    knobs = out.state["knobs"]
+    assert knobs["review__system_prompt"]["value"] == "You are one step of a pipeline."
+    assert knobs["plan__system_prompt"]["value"] != knobs["review__system_prompt"]["value"]
+    # A step made from it keeps that setting on the same knob, as it keeps the limits.
+    out = optimizer.attempt(
+        Proposal(edits=[{"op": "split", "step": "plan", "into": [
+            {"kind": "agent", "text": "First half.", "tools": ["bash"]},
+            {"kind": "agent", "text": "Second half.", "tools": ["bash"]}]}]),
+        Candidate.from_state(state), mode.invariants(), True, (),
+        protected=mode.edit_protected(), record=False)
+    for name in ("plan_a", "plan_b"):
+        bound = [list(pair) for pair in _nodes(out)[name]["field_bindings"]]
+        assert ["max_iterations", "max_turns"] in bound, name
+        assert [pair for pair in bound if pair[0].startswith("route.")] == _LIMITS, name
+
+
+def test_a_route_the_edit_names_is_the_new_steps_not_its_neighbours():
+    import copy
+
+    import structure_fuzz as sf
+    from refactory_dsh.workers import StepRoutes
+
+    mode, optimizer = _steps(), Optimizer()
+    optimizer.sealed_tools = (True, "")
+    optimizer.step_routes = StepRoutes(sf.ROUTE_BASE, node_routes=sf.ROUTE_MAPS)
+    state = copy.deepcopy(_seed_with(["Bash"]).state)
+    state["graph"]["nodes"]["plan"]["route"] = {"effort": "low"}
+
+    def added(**own):
+        out = optimizer.attempt(
+            Proposal(edits=[{"op": "insert", "after": "plan", "kind": "agent", "id": "review",
+                             "text": "Review.", "tools": ["bash"], **own}]),
+            Candidate.from_state(state), mode.invariants(), True, (),
+            protected=mode.edit_protected(), record=False)
+        return _nodes(out)["review"]["route"]
+
+    assert added() == {"effort": "low"}
+    assert added(route={"model": "m-small"}) == {"model": "m-small"}

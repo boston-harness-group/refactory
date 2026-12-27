@@ -345,13 +345,17 @@ def _slug(node: str) -> str:
 def dispatched(workdir: Path, node: str, declaration: Any, *, knobs: dict[str, Any] | None = None,
                facts: dict[str, Any] | None = None, route: dict[str, Any] | None = None,
                runtime_root: Path | None = None, budget: Any = None,
-               fresh: bool = False, tools: Any = (), reads: Any = ()) -> Iterator[Workspace | None]:
+               fresh: bool = False, tools: Any = (), reads: Any = (),
+               earlier: Sequence[str] = ()) -> Iterator[Workspace | None]:
     """Prepare ``node``'s workspace for one dispatch and hold it until the block ends.
 
     Yields None when the node declares none, and the caller dispatches as before. The
     node's workspace is locked for the block: one dispatch at a time works in it.
     ``fresh`` discards only this node's previous workspace under that same lock, for
     a retry after a settled timeout. Ordinary dispatches retain their clone reuse.
+    ``earlier`` names the files a sealed step sent back by a gate wrote on its previous
+    visit (`agent_delivery.earlier_outputs`): copied in beside its reads, from where
+    each is now.
     """
     declared = workspace_declaration(declaration)
     if declared is None:
@@ -377,7 +381,8 @@ def dispatched(workdir: Path, node: str, declaration: Any, *, knobs: dict[str, A
                     else:
                         entry.unlink()
             place = prepare(workdir, node, declared, knobs=knobs, facts=facts, route=route,
-                            runtime_root=runtime_root, budget=budget, tools=tools, reads=reads)
+                            runtime_root=runtime_root, budget=budget, tools=tools, reads=reads,
+                            earlier=earlier)
             if place is not None and place.kind == "clone":
                 _clear_stale_git_locks(place.path)
             try:
@@ -405,7 +410,7 @@ def dispatched(workdir: Path, node: str, declaration: Any, *, knobs: dict[str, A
 def prepare(workdir: Path, node: str, declaration: Any, *, knobs: dict[str, Any] | None = None,
             facts: dict[str, Any] | None = None, route: dict[str, Any] | None = None,
             runtime_root: Path | None = None, budget: Any = None, tools: Any = (),
-            reads: Any = ()) -> Workspace | None:
+            reads: Any = (), earlier: Sequence[str] = ()) -> Workspace | None:
     """``node``'s workspace, made ready for a dispatch; None when it declares none.
 
     A scratch folder is made afresh. With ``tools`` the node runs sealed (`is_sealed`):
@@ -463,7 +468,7 @@ def prepare(workdir: Path, node: str, declaration: Any, *, knobs: dict[str, Any]
             _warn(f"preparing agent node {node!r}'s workspace reported: " + "; ".join(workspace.problems))
     workspace.confine, workspace.unconfined = confine, unconfined
     if tools:
-        _seal(workspace, workdir, tools, reads)
+        _seal(workspace, workdir, tools, reads, earlier)
     workspace.env["BASH_ENV"] = str(_tool_env(root))
     previous = _json(root / "collected.json")
     workspace.normalised = tuple(previous.get("normalised") or ())
@@ -568,17 +573,24 @@ def _check_sealed(node: str, declared: dict[str, str], tools: tuple[str, ...],
                              f"here: {why}")
 
 
-def _seal(workspace: Workspace, workdir: Path, tools: tuple[str, ...], reads: Any) -> None:
+def _seal(workspace: Workspace, workdir: Path, tools: tuple[str, ...], reads: Any,
+          earlier: Sequence[str] = ()) -> None:
     """Make ``workspace`` sealed: copy in the files the node reads (by their names, inside
     the run directory only; a folder, the run directory itself, or a file the run
-    directory lacks is refused), keep its temporary files inside it, and set its runner."""
+    directory lacks is refused), keep its temporary files inside it, and set its runner.
+
+    ``earlier`` (`agent_delivery.earlier_outputs`) names the node's own files from its
+    previous visit: each copied in under its name from where it is in the run directory
+    now (`agent_delivery.earlier_file`), held to the same rules; one that is gone, or
+    that a read already put there, is left out."""
     from refactory_dsh import seal
 
     workdir = Path(workdir).resolve()
-    for name in reads or ():
-        source = (workdir / name).resolve()
+    ws_root = workspace.path.resolve()
+
+    def copy_in(name: str, where: str, *, required: bool) -> None:
+        source = (workdir / where).resolve()
         target = (workspace.path / name).resolve()
-        ws_root = workspace.path.resolve()
         if (not str(name).strip() or source == workdir or not source.is_relative_to(workdir)
                 or ws_root.is_relative_to(source) or target == ws_root
                 or not target.is_relative_to(ws_root)):
@@ -589,6 +601,8 @@ def _seal(workspace: Workspace, workdir: Path, tools: tuple[str, ...], reads: An
             # refused rather than copied from wherever it points.
             fd = os.open(source, _NOFOLLOW)
         except FileNotFoundError:
+            if not required:
+                return
             raise WorkspaceError(f"agent node {workspace.node!r} reads {name!r}, which the run "
                                  "directory does not have; a sealed step sees only the files "
                                  "it reads, so it does not run without one") from None
@@ -601,12 +615,27 @@ def _seal(workspace: Workspace, workdir: Path, tools: tuple[str, ...], reads: An
                                      "a file; a sealed step reads files an upstream step writes, "
                                      "one by one, never a folder")
             target.parent.mkdir(parents=True, exist_ok=True)
-            made = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
+            try:
+                made = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
+            except FileExistsError:
+                if required:
+                    raise
+                return
             with os.fdopen(made, "wb") as copy:
                 while chunk := os.read(fd, 1 << 20):
                     copy.write(chunk)
         finally:
             os.close(fd)
+
+    for name in reads or ():
+        copy_in(name, name, required=True)
+    if earlier:
+        from refactory_dsh.agent_delivery import earlier_file
+
+        for name in earlier:
+            where = earlier_file(workdir, workspace.node, name)
+            if where is not None:
+                copy_in(name, str(where.relative_to(workdir)), required=False)
     workspace.tools = tools
     workspace.backend = sealed_backend(tools)
     tool_path = _tool_path(workspace, workdir)
@@ -644,6 +673,32 @@ def is_session_log(name: str) -> bool:
     itself, or that name in a folder of the pass (``inspect/.refactory-session.json``), so
     several sealed steps of one pass each keep their own."""
     return PurePosixPath(str(name)).name == SEALED_SESSION
+
+
+def own_session_log(node: str, writes: Sequence[str]) -> str | None:
+    """Where the session facts of a sealed step that declares no session log are kept:
+    ``<node>/.refactory-session.json``, where a mode's own steps declare theirs, so a
+    step an edit added leaves its tool calls beside them. None when it declares one, or
+    when its id is no plain name."""
+    if any(is_session_log(name) for name in writes) or not re.fullmatch(r"[A-Za-z0-9_.-]+", node) \
+            or node.strip(".") == "":
+        return None
+    return f"{node}/{SEALED_SESSION}"
+
+
+def _keep_own_session(workspace: "Workspace", workdir: Path, writes: Sequence[str],
+                      source: Path | None = None) -> None:
+    """Keep a sealed Claude Code step's session facts in its item's pass folder when it
+    declares no session log (`own_session_log`): on every dispatch, answered or not.
+    Nothing outside a data pass, where no item record reads them."""
+    from refactory_dsh.items import PASS_MARKER
+
+    if not workspace.runner or workspace.backend != "claude_code":
+        return
+    name = own_session_log(workspace.node, writes)
+    if name is not None and (Path(workdir) / PASS_MARKER).exists():
+        # ``source``: where the adapter wrote them, when the workspace has moved since.
+        _collect_session(source or session_path(workspace.path), Path(workdir) / name)
 
 
 def asked_writes(workspace: Any, writes: Sequence[str]) -> list[str]:
@@ -1554,6 +1609,7 @@ def collect(workspace: Workspace, workdir: Path, writes: list[str], *,
         copied = []
         left = optional_writes(workspace.describe(), writes)
         replies = workspace.runner and workspace.backend == "claude_code"
+        _keep_own_session(workspace, workdir, writes, session)
         # Reverse map: declared name -> built name the agent actually wrote.
         _built_as: dict[str, str] = {}
         if write_renames:
@@ -1646,6 +1702,7 @@ def salvage_session(workspace: Workspace, workdir: Path, writes: list[str]) -> N
     for name in writes[1:]:
         if is_session_log(name):
             _collect_session(source, _path(workdir, name))
+    _keep_own_session(workspace, workdir, writes)
 
 
 def optional_writes(workspace: Mapping[str, Any] | None, writes: list[str]) -> tuple[str, ...]:

@@ -406,6 +406,11 @@ def _renames(node: "Node") -> dict[str, dict[str, str | None]] | None:
 MAX_PARALLELISM = 64
 
 
+#: A node's fields a knob holds its text in: what a step does. Every other bound field
+#: is a setting of how it runs.
+TEXT_FIELDS = ("prompt_template", "system_prompt_template", "code")
+
+
 @dataclass
 class Node:
     """One step of a mode.

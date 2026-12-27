@@ -1418,10 +1418,11 @@ establish what they saw (that takes its `parts.json`, or every session's own lis
 its workspace's items; tries and train records alone do not), none of that run's sessions is carried (their notes are free
 text), and the run says so once in its output, in its journal (`sessions_not_carried`)
 and in `earlier.md`. Text a session or its edits wrote is shown escaped onto one line,
-and notes quoted, so it never reads as the run's own line. Every session stays in
-`earlier.md` while it can: when they do not all fit whole they list fewer of their tries
-(their last ones, saying how many are left out) before any session is left to its
-folder, and the newest is always there; a copied item record
+and notes quoted, so it never reads as the run's own line. In `earlier.md`, newest to
+oldest, each session is shown with its last try up to the first that does not fit; the
+ones from there on are counted and left to their folders. Room left over goes to the
+earlier tries of the sessions shown, the newest session's first, each saying how many
+it does not list. The newest is always there; a copied item record
 over 200,000 bytes, or past 2,000,000 in all, is named in `earlier/omitted.json`
 instead. This is the one place the workspace holds a val result: a score and opaque
 keys, never an item.
@@ -1476,7 +1477,8 @@ first step that a later step reads is made by no merged step.
 
 A step made from another step is that step's work, so an agent a `split` or a `merge`
 makes runs as the agents it replaces did, and the edit says only what it changes: the
-same role and route, sealed workspace and tools, timeout and retry, and every setting
+same role and route, sealed workspace and tools (a tool the edit names is that
+backend's tool of the same name, beside the tools they had), timeout and retry, and every setting
 a knob holds for them (a turn cap, a bash limit), bound to the same knob, frozen or
 not. Its system prompt starts as theirs, in a knob of its own, and its task is the
 edit's `text` (a merge without one keeps the two prompts), in a knob of its own: no
@@ -2509,6 +2511,21 @@ state is promised, on any graph shape:
   copies go with the dispatch. Since `workspace.is_sealed` takes these tools, a step the
   search adds with them in a fresh workspace is judged as a sealed step on its route
   (`E-new-node-tools` when the run cannot run one, or when `new_step_tools` is off).
+- **A sealed step a gate sends back keeps the files it wrote.** Each visit of a sealed
+  step starts in a fresh workspace holding only the files it reads, and the files of its
+  previous visit are set aside before the new one runs. A visit a gate sent back
+  (it carries the gate's reason) is given them again: its declared writes after the
+  first (its reply, which the prompt already quotes), less those it reads anyway and its
+  session log, copied in as it left them (`agent_delivery.earlier_outputs`), on both
+  runtimes. Its prompt says so in one line after the feedback, naming them and saying
+  nothing else of that visit is there: "Of what you made on your previous visit, only
+  these files are in your working directory again: ... Nothing else from that visit is
+  there." (a script or a note it never declared is not). What each held is noted with
+  the visit's snapshot, so a visit that leaves one as it was is still delivered (the
+  gate may have been wrong) and its receipt says `unchanged_since`: the file, and the
+  visit it has not changed since. A first visit, and a visit with no feedback, is as
+  before. This holds for every sealed step, a mode's own included, not only one the
+  search added.
 - **Protected nodes are untouched.** A mode names them in `Mode.protected_nodes()`
   (default none). An edit that removes one, changes its declaration or out-edges, moves a
   knob it reads, or lets a run finish without one that every run used to visit is refused
@@ -2608,6 +2625,29 @@ Undeclared, a gate inside a data pass continues (or fails its item when it has n
 `proceed` edge), and a gate outside one halts, as before. Outside a pass there is no item,
 so `fail_item` halts there too. So a check-and-retry loop the optimizer adds can never
 stop the evaluation of a whole candidate; only a graph that declares `halt` does that.
+
+**What the records say.** The item's record and the walker's event log say that visit
+the same way: `verdict` is what the gate answered, `exhausted` and `cap` say its cap
+refused it, and `took` says what the run did instead (`proceed`, `fail_item` or `halt`;
+`items.mark_refused`). What each step said on each visit is in the item's pass folder,
+which a proposer session reads: the latest visit's reply is the step's first write, and
+the reply of a visit a later one replaced is kept in `<step>/visit-<n>/`
+(`agent_delivery._keep_earlier_visit`), with its session log. A sealed Claude Code step
+that declares no session log (one the search added) still leaves its tool calls in
+`<step>/.refactory-session.json`, where a mode's own steps declare theirs
+(`workspace.own_session_log`); a step on another backend has no such log. When the
+pass ends the platform writes `step_visits.json` there (`items.agent_visits`): every
+agent visit in run order, from its delivery receipt, with the step, the visit's number,
+how it ended, its tool calls where there is a log (its reply is in the item's record), and `unchanged_since` for
+a visit that left a file of its previous visit as it was (the item's record lists those
+visits under `unchanged`). A package that writes files of its own about the steps can
+build them from the same list: SpreadsheetBench V2's `conversation.json` and
+`tool_calls.json` name every visit under the step that made it once an item ran more
+than the mode's own steps once each, and are as before otherwise.
+A code step's visit says, for each file it declares, whether the visit left other bytes
+than it found (`files`: `new`, `changed`, `unchanged` or `missing`; `items.op_visit`),
+so a step that wrote a file again as it was, or a file that is no text, does not read
+as a visit that said nothing.
 Design mode's gates are outside any pass, so they halt as before.
 
 `loop` also works on the last step of a pass (a step with no out-edge): it first adds a
@@ -2962,6 +3002,42 @@ for. The proposer writes what kind of step (`agent`, `code`, or `op` with a `cal
   gate is code that cannot be read, so it keeps every read and input it has, since it may
   need what it declares optional; only the slots of the knobs it fills honour their
   guards. A step whose inputs cannot be read is said, never skipped.
+
+**What the neighbour is told.** A new agent step attached to an agent (a loop's judge, a
+route's judge and ways, an inserted step, a fallback, a branch, a map's runs and combine
+step) is shown what that step is told under `## What <step> was asked to do`: its system
+prompt, then its task, as the step gets them, between two lines of dashes, with one line
+saying they were addressed to that step (`core_ops.build._anchor_instructions`). A
+prompt bound to a knob is referenced as `{{<knob> | filled}}`, never copied: the
+renderer fills that knob's text first, in a pass of its own, as its owner gets it
+(conditions, slots, and a `| filled` slot inside it), then pastes it, so the quote
+follows the knob as it is tuned. Only a knob's text is filled this way, never a fact.
+The new step does not read the quoted knob (it is not among its `knobs`), so the knob
+stays its owner's alone; the facts its slots name count as taken in by the new step and
+are not required of it. A prompt that is no knob is the step's own template, which the
+renderer fills the same way in the new step's prompt. The quoted step's own feedback
+is filled only when it is there. A step made from others (`split`, `merge`) quotes
+nothing: it starts with their system prompt and has a task of its own. A fact the quote shows gets no section of its own in the new step's prompt, a
+setting gets its section only while it holds something, and a file the quote names is
+the quoted step's: the new step is not refused for not reading it (V15).
+`"context": false` or an explicit `sees` leaves the quote out, as before.
+
+**Running the way the neighbour does.** A new agent step takes, from the agent it is
+attached to or is a copy of, its role, timeout and route (unless the edit names a
+route), and also its retry rule and every route limit it binds to a knob
+(`route.<field>`: a turn cap, a command timeout, an output cap), bound to the same knob,
+so one value holds for both as it is tuned (`core_ops.build._beside`, read by the one
+reader a split's and a merge's steps use, `_inherited`). A new node never binds its
+text to a knob another node binds or reads; a setting's knob it may share. When the neighbour runs its
+tools sealed, a new step with tools gets the neighbour's whole tool list, and a tool the
+edit names is that backend's tool of the same name: `bash` beside a Claude Code step
+becomes `Bash`, and `Bash` beside a step on DSH's shell becomes `bash`, so the two run
+on one backend (`workspace.sealed_backend`). A tool the neighbour's backend does not
+have is refused, naming the tools that are allowed. Beside a step that runs no sealed
+tools a tool list is taken as written. A new tool step is given the item's input files
+by default, except one it already reads a file of the same name of (the pipeline's
+working copy). A code step takes no timeout from its neighbour. A new branch of a
+fork runs the way a branch beside it does, else the agent before the fork.
 
 **Wiring.** Facts reach a model step as `{{slots}}` in its own prompt knob, files through
 a `collect` step in front of it (so a missing or binary file is said, not a crash); a

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import re
+from pathlib import PurePosixPath
 from typing import Any, Collection, Mapping, Sequence
 
 from refactory_dsh.nn.graph import Graph, Node
@@ -76,7 +77,8 @@ def _with_item_files(start: Mapping[str, Any], steps: Sequence[dict],
     """Steps that give each new sealed tool step (`workspace.is_sealed`) the operator wired
     by default (``wired``: the proposer gave no 'sees' or 'reads' for it) the item's input
     files of the pass it runs in (`item_files_before`) in its declared ``reads``, beside
-    what it reads already: a default, never a limit. A step whose inputs the proposer named
+    what it reads already (none it reads a file of the same name of): a default, never
+    a limit. A step whose inputs the proposer named
     keeps exactly those (the candidate's notes say when it does not see the item's input
     files, `item_input_notes`)."""
     from refactory_dsh.workspace import is_sealed
@@ -90,8 +92,11 @@ def _with_item_files(start: Mapping[str, Any], steps: Sequence[dict],
         node = new.nodes[node_id]
         if not is_sealed(node):
             continue
+        # Not one it is given already, under its own name or as a file of that name
+        # that it reads elsewhere (the pipeline's working copy of the item's input).
+        named = {PurePosixPath(path).name for path in node.reads}
         missing = [path for path in item_files_before(new, end, node_id)
-                   if path not in node.reads]
+                   if path not in node.reads and PurePosixPath(path).name not in named]
         if not missing:
             continue
         more = _respec(end, node_id, {**node.to_state(), "reads": [*node.reads, *missing]})

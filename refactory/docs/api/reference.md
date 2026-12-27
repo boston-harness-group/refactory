@@ -257,6 +257,7 @@ The validator: what makes architecture-in-the-state safe.
 | function | `fallback_gate_issues` | `(graph: 'Graph') -> 'list[Issue]'` |
 | function | `feedback_channel_issues` | `(graph: 'Graph', *, grader_side: 'Iterable[str]' = ()) -> 'list[Issue]'` |
 | function | `filled_knobs` | `(node: 'Node', *, resolve_calls: 'bool' = True) -> 'tuple[str, ...]'` |
+| function | `filled_texts` | `(template: 'str', knob_values: 'Mapping[str, Any]') -> 'dict[str, str]'` |
 | function | `fills_facts` | `(node: 'Node', *, resolve_calls: 'bool' = True) -> 'bool \| None'` |
 | function | `fork_branch_conflicts` | `(graph: 'Graph', knob_values: 'Mapping[str, Any]') -> 'list[tuple[str, str]]'` |
 | function | `fork_branches` | `(graph: 'Graph', fork: 'Node', join: 'str \| None') -> 'list[set[str]]'` |
@@ -298,6 +299,7 @@ The validator: what makes architecture-in-the-state safe.
 - **`fallback_gate_issues`** — V5 for a fallback gate (`graph.FALLBACK_GATE_CALL`): it reads whether the one step
 - **`feedback_channel_issues`** — V17's one exception, held to its shape: a train-feedback node
 - **`filled_knobs`** — The knobs whose slots an op or gate fills: every knob it reads that is not bound
+- **`filled_texts`** — The knob texts the renderer fills on the way into ``template``, by knob: each
 - **`fills_facts`** — Whether an op or a gate's callable fills the ``{{name}}`` slots in the knobs it
 - **`fork_branch_conflicts`** — ``(fork, reason)`` for each fork whose branches cannot run side by side.
 - **`fork_branches`** — Each branch's members, walked as both runtimes walk it: edges and nested forks'
@@ -1429,6 +1431,7 @@ The per-item half of a data node, from the command line.
 |---|---|---|
 | class | `AllItemsFailedError` | `` |
 | class | `ItemsError` | `` |
+| function | `agent_visits` | `(pass_dir: 'Path') -> 'list[dict[str, Any]]'` |
 | function | `clear_live` | `(workdir: 'Path', node_id: 'str') -> 'None'` |
 | function | `command_begin` | `(node: 'Node', workdir: 'Path', index: 'int', *, concurrent: 'bool' = False, task: "'Task \| None'" = None) -> 'dict[str, Any]'` |
 | function | `command_end` | `(node: 'Node', workdir: 'Path', index: 'int', *, failed_reason: 'str \| None' = None, failed_kind: 'str \| None' = None, concurrent: 'bool' = False, task: "'Task \| None'" = None) -> 'dict[str, Any]'` |
@@ -1439,6 +1442,7 @@ The per-item half of a data node, from the command line.
 | function | `data_node` | `(workdir: 'Path', node_id: 'str') -> 'Node'` |
 | function | `detach_read_through` | `(workdir: 'Path', name: 'str') -> 'None'` |
 | function | `error_kind` | `(error: 'BaseException') -> 'str'` |
+| function | `files_before` | `(workdir: 'Path', writes: 'Iterable[str]' = ()) -> 'dict[str, str \| None]'` |
 | function | `finished_pass_record` | `(pass_dir: 'Path') -> 'dict[str, Any] \| None'` |
 | function | `first_line` | `(text: 'Any') -> 'str'` |
 | function | `gate_visit` | `(node: 'str', verdict: 'Any') -> 'dict[str, Any]'` |
@@ -1452,11 +1456,11 @@ The per-item half of a data node, from the command line.
 | function | `main` | `(argv: 'list[str] \| None' = None) -> 'int'` |
 | function | `make_item_record` | `(item_id: 'str', verdict: 'VerifyResult \| None', error: 'Exception \| None' = None, *, exchanges: 'list[dict[str, Any]] \| None' = None, prediction: 'str \| None' = None, label: 'str \| None' = None, label_text: 'str \| None' = None, fail_reason: 'str \| None' = None, metadata: 'dict[str, Any] \| None' = None, pass_dir: 'Path \| None' = None, outputs_of: 'Callable[[str], Iterable[str]] \| None' = None, task: 'Any' = None) -> 'dict[str, Any] \| None'` |
 | function | `mark_pass_complete` | `(pass_dir: 'Path', record: 'dict[str, Any] \| None' = None) -> 'None'` |
-| function | `mark_refused` | `(visit: 'dict[str, Any]', cap: 'Any') -> 'dict[str, Any]'` |
+| function | `mark_refused` | `(visit: 'dict[str, Any]', cap: 'Any', on_exhausted: 'Any' = None) -> 'dict[str, Any]'` |
 | function | `merge_pass_results` | `(run_dir: 'Path', pass_dir: 'Path', produces: 'tuple[str, ...]') -> 'None'` |
 | function | `missing_steps` | `(pass_dir: 'Path') -> 'dict[str, dict[str, Any]]'` |
 | function | `no_answer` | `(pass_dir: 'Path', error_text: 'str', outputs_of: 'Callable[[str], Iterable[str]]') -> 'dict[str, dict[str, Any]]'` |
-| function | `op_visit` | `(workdir: 'Path', node: 'str', produced: 'Any', writes: 'Iterable[str]' = ()) -> 'dict[str, Any]'` |
+| function | `op_visit` | `(workdir: 'Path', node: 'str', produced: 'Any', writes: 'Iterable[str]' = (), before: 'Mapping[str, str \| None] \| None' = None) -> 'dict[str, Any]'` |
 | function | `pass_dir_of` | `(run_dir: 'Path', node_id: 'str', item_id: 'str', index: 'int') -> 'Path'` |
 | function | `pass_read_through` | `(declared: 'dict[str, tuple[tuple[str, ...] \| list[str], tuple[str, ...] \| list[str]]]', body: 'set[str] \| list[str] \| tuple[str, ...]', data_writes: 'tuple[str, ...] \| list[str]' = ()) -> 'tuple[str, ...]'` |
 | function | `prepare_pass_dir` | `(run_dir: 'Path', node_id: 'str', item_id: 'str', index: 'int', declared_reads: 'tuple[str, ...] \| list[str]' = (), *, starting: 'bool' = True, task_ref: 'str' = '') -> 'Path'` |
@@ -1471,6 +1475,7 @@ The per-item half of a data node, from the command line.
 | function | `source_override` | `(workdir: 'Path', node_id: 'str') -> 'dict[str, Any]'` |
 | function | `strict_code` | `(workdir: 'Path', step: 'str') -> 'bool'` |
 | function | `strict_gate` | `(workdir: 'Path', gate: 'str') -> 'bool'` |
+| function | `unchanged_outputs` | `(pass_dir: 'Path \| None') -> 'list[dict[str, Any]]'` |
 | function | `unfilled_slots` | `(template: 'str', values: 'Mapping[str, Any]', refilled: 'Iterable[str]' = ()) -> 'list[str]'` |
 | function | `unfilled_slots_refusal` | `(workdir: 'Path', step: 'str', slots: 'Iterable[str]') -> 'str \| None'` |
 | function | `update_record_file` | `(path: 'Path', change: 'Callable[[Any], Any]', empty: 'Callable[[], Any]') -> 'Any'` |
@@ -1480,6 +1485,7 @@ The per-item half of a data node, from the command line.
 
 - **`AllItemsFailedError`** — Raised when every item in a data pass failed (the all-fail rule).
 - **`ItemsError`** — A data node cannot be iterated: named, because the node id alone is not a reason.
+- **`agent_visits`** — Every finished agent visit of an item's pass, oldest first, from the platform's
 - **`clear_live`** — Remove *node_id*'s per-item aliases, and anything an abandoned phase left there.
 - **`command_begin`** — Materialise one item and prepare the workspace for its pass.
 - **`command_end`** — The Task's verdict on one pass, folded into the run's facts.
@@ -1490,6 +1496,7 @@ The per-item half of a data node, from the command line.
 - **`data_node`** — The data node the declarations describe, as the graph language's own node.
 - **`detach_read_through`** — Before a write to *name* in a pass directory, cut it loose from the run.
 - **`error_kind`** — A failed item's ``error_kind``: ``"harness_incident"`` for a harness fault
+- **`files_before`** — A digest of each declared file as it is now (None: not there, or no regular
 - **`finished_pass_record`** — The record a finished pass kept, or None when it is unfinished or kept none.
 - **`first_line`** — The first line of an error's text: the only one the harness writes itself. Empty
 - **`gate_visit`** — One code-gate visit of an item's pass: the verdict it answered and its reason.
@@ -1501,8 +1508,8 @@ The per-item half of a data node, from the command line.
 - **`items_of`** — The data node's items, loaded the one way both runtimes load them.
 - **`live_dir`** — The folder of *node_id*'s per-item aliases (``data_parallel._live_alias``).
 - **`make_item_record`** — Build a per-item record for one evaluated item.
-- **`mark_pass_complete`** — Finish a pass: keep its item record (when there is one), then the ``.done`` marker.
-- **`mark_refused`** — ``visit`` marked as a reloop its cap of ``cap`` refused (`refused_at_cap`).
+- **`mark_pass_complete`** — Finish a pass: keep every agent visit beside the item's files (`AGENT_VISITS`), its
+- **`mark_refused`** — ``visit`` marked as a reloop its cap of ``cap`` refused (`refused_at_cap`): its
 - **`merge_pass_results`** — Merge declared produces from a pass directory back to the run.
 - **`missing_steps`** — The steps a pass went on without, each with why: ``cause`` (``output_limit``,
 - **`no_answer`** — The missing steps whose absent output is why a later step of the pass failed, or {}.
@@ -1521,6 +1528,7 @@ The per-item half of a data node, from the command line.
 - **`source_override`** — What this run says the data node should read, or an empty answer.
 - **`strict_code`** — Whether the run holds code step ``step`` to returning every fact it declares: a
 - **`strict_gate`** — Whether the run holds ``gate`` to a verdict its judge names: a structure step's
+- **`unchanged_outputs`** — The visits of an item's pass that left a file of the step's previous visit as it
 - **`unfilled_slots`** — The slots of ``template`` that ``values`` (the knobs and facts a step is filled
 - **`unfilled_slots_refusal`** — Why ``step`` cannot run with ``slots`` of its prompt unfilled, when the run
 - **`update_record_file`** — Read, change and rewrite the JSON record file ``path`` under an exclusive lock

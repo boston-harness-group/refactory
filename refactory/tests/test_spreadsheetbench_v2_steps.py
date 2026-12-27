@@ -778,3 +778,55 @@ def test_the_steps_task_names_each_capped_step_and_missing_facts():
     assert task.session_note({"session_facts_missing": ["plan"]}) == (
         "(no session facts from Claude Code's adapter for the plan step: its turn count "
         "and whether it reached the turn cap are unknown)")
+
+
+# ── what the item's files say of steps an edit added and of earlier visits ────
+
+
+class CountingStub(StepsStub):
+    """`StepsStub`, each reply saying which call of the run it was; a step an edit added
+    quotes its neighbour's prompt, so it acts as the first step its prompt names."""
+
+    def complete(self, prompt: str, **kwargs: Any) -> str:
+        first = re.search(r"This is step (\d) of 4", prompt)
+        own = prompt[:first.start()] + f"This is step {first.group(1)} of 4"
+        reply = super().complete(own, **kwargs)
+        self.calls[-1]["prompt"] = prompt
+        return f"{reply} (call {len(self.calls)})"
+
+
+_REVISE = "def main(inp):\n    return {'verdict': 'revise', 'reason': 'look again'}\n"
+_ONCE_MORE = ("def main(inp):\n"
+              "    again = 'call 3' in ' '.join(str(v) for v in inp['files'].values())\n"
+              "    return {'verdict': 'reloop' if again else 'proceed', 'reason': 'once more'}\n")
+
+
+@needs_linux
+@pytest.mark.parametrize("edit, ran", [
+    # A route's alternate step: its reply is its own, not the step's it stands in for.
+    ({"op": "route", "after": "verify", "judge": "code", "text": _REVISE},
+     [("inspect", 1), ("plan", 1), ("implement", 1), ("verify", 1), ("verify_revise", 1)]),
+    # A step sent back once: both visits.
+    ({"op": "loop", "step": "implement", "judge": "code", "text": _ONCE_MORE},
+     [("inspect", 1), ("plan", 1), ("implement", 1), ("implement", 2), ("verify", 1)]),
+])
+def test_the_items_files_name_every_visit_under_the_step_that_made_it(
+        tmp_path, sb2_env, office, edit, ran):
+    from refactory_dsh import items
+    from refactory_dsh.nn.edits import apply
+
+    state = apply(edit, _state())
+    work = tmp_path / "walk"
+    task_module.make_manifest(work, **{f"{p}_ids": ids for p, ids in PARTS.items()})
+    task_module.write_subset(work, "val", 0.0)
+    model = CountingStub(_commands(implement=8, verify=7))
+    result = WalkerEvaluator(model=model, project=Path("."), max_steps=400).evaluate(
+        steps_mode.Steps(state=state), state, work)
+    assert result.exit_ok, result.error
+    (pass_dir,) = {p.parent for p in work.rglob("final.json")}
+    said = [(step, visit, f"(call {number})") for number, (step, visit) in enumerate(ran, 1)]
+    conversation = json.loads((pass_dir / "conversation.json").read_text())
+    assert [(m["step"], m["visit"], m["content"].split(" ", 2)[2]) for m in conversation] == said
+    visits = json.loads((pass_dir / "step_visits.json").read_text())
+    assert [(v["step"], v["visit"]) for v in visits] == ran
+    assert all("reply" not in v for v in visits)

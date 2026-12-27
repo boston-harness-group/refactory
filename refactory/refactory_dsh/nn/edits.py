@@ -31,7 +31,7 @@ import re
 from dataclasses import dataclass, replace
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
-from .graph import Edge, Graph, GraphError, Node
+from .graph import TEXT_FIELDS, Edge, Graph, GraphError, Node
 from .loops import LOOP_END_CALL
 
 State = dict[str, Any]
@@ -241,8 +241,12 @@ def _own_bindings(node: Node, graph: Graph, state: Mapping[str, Any], *,
                   exact: bool = False, respec: bool = False) -> tuple[Node, dict[str, Any]]:
     """The new node with knobs of its own, and the knobs to declare for it.
 
-    A new node may not bind its text to a knob another node binds: it would silently
-    run that node's value (a copied agent running the original's system prompt). A new agent
+    A new node may not bind its text (`graph.TEXT_FIELDS`) to a knob another node binds
+    or reads: it would silently run that node's value (a copied agent running the
+    original's system prompt). A setting (any other bound field: a turn cap, a command
+    timeout) may be one knob for several steps, as a mode binds its own: they are tuned
+    as one, and a new step runs as the step it is beside or made from does
+    (`core_ops.build._inherited`). A new agent
     node gets its own ``<id>__system_prompt`` knob for its system prompt, as a mode's
     agent nodes do when it is built (``Mode._auto_system_prompt_knobs``), and its own
     ``<id>__task`` knob for its ``prompt_template`` (its task text, as a seed graph's
@@ -252,16 +256,13 @@ def _own_bindings(node: Node, graph: Graph, state: Mapping[str, Any], *,
     and a later ``set_knob`` rewrites the code alone. A field the node already binds
     keeps its binding. With ``exact`` (an exact copy of a step, `core_ops._clone_agent`)
     no knob is added: the copy has the knobs of the step it copies, each its own.
-    A setting (any bound field that is not its text: a turn cap, a limit) may be bound
-    to a knob other steps bind, as a mode's own steps share one, and as a step made from
-    another keeps that one's (`core_ops.build._inherited`).
     """
     if not respec:
         owners = {knob: owner.id for owner in graph.nodes.values()
                   for _field, knob in owner.field_bindings}
         readers = graph.knob_consumers()
         for field_name, knob in node.field_bindings:
-            if field_name not in ("prompt_template", "system_prompt_template", "code"):
+            if field_name not in TEXT_FIELDS:
                 continue
             if knob in owners or knob in readers:
                 other = owners.get(knob) or readers[knob][0]
