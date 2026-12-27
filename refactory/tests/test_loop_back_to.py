@@ -61,8 +61,9 @@ class _Script:
     """Answers per node; a list is answered in turn, starting over after the last, counted
     per (node, prompt) -- a step run again on the same inputs sees the same prompt, so each
     item keeps its own count however items interleave; a prompt that ends with one seen
-    before (the same prompt under a reloop's feedback) counts with it. Logs (node, prompt)
-    for every call."""
+    before (the same prompt under a reloop's feedback), or that is one seen before with
+    text put in (a judge's quote of a step sent back opens with what that step was
+    handed), counts with it. Logs (node, prompt) for every call."""
 
     def __init__(self, answers: dict[str, Any], log: list | None = None, node: str = "",
                  turns: dict | None = None):
@@ -92,8 +93,12 @@ class _Script:
         self.log.append((self.node, prompt))
         answer = self.answers.get(self.node, "<answer>B</answer>")
         if isinstance(answer, list):
+            import os
+
             key = next(((node, seen) for node, seen in self.turns
-                        if node == self.node and prompt.endswith(seen)), (self.node, prompt))
+                        if node == self.node and prompt.endswith(
+                            seen[len(os.path.commonprefix([seen, prompt])):])),
+                       (self.node, prompt))
             turn = self.turns.get(key, 0)
             self.turns[key] = turn + 1
             answer = answer[turn % len(answer)]

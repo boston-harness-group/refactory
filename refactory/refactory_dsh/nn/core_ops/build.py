@@ -513,13 +513,17 @@ def _step_nodes(graph: Graph, state: Mapping[str, Any], spec: dict, node_id: str
         # its knob as it is tuned, `_as_received`). Beside it, the new step has what the
         # slots of that text need; an agent further off (`_nearest_agent`) may be told of
         # facts made after the new step runs, so its system prompt is not taken.
+        # A step told what it sees (`sees`), or to take no context, takes neither the
+        # quote nor that system prompt: it is sent what the edit names and no more.
         system, system_knobs = spec.get("system") or had.get("system") or "", []
+        quotes = anchor is not None and spec.get("sees") is None
         neighbours = (not system and not made_from and source is not None and source.kind == "agent"
-                      and (like is not None or (settings_from is not None and source.id == settings_from.id)))
+                      and (like is not None or (quotes and settings_from is not None
+                                                and source.id == settings_from.id)))
         if neighbours:
             system, system_knobs = _as_received(source, "system_prompt_template", state)
         context, anchor_knobs = "", []
-        if anchor is not None and spec.get("sees") is None:
+        if quotes:
             # A step that has the anchor's system prompt for its own is quoted its task.
             shared = neighbours and bool(system) and source.id == anchor.id
             context, anchor_knobs = _anchor_instructions(

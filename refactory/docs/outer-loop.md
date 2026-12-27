@@ -3050,7 +3050,8 @@ setting gets its section only while it holds something, and a file the quote nam
 the quoted step's: the new step is not refused for not reading one that step writes
 (V15). One the quoted step reads, a step with sealed tools has in its workspace too (a
 map's runs get them with the quote), and an edit that takes it away is refused (V15).
-`"context": false` or an explicit `sees` leaves the quote out, as before.
+`"context": false` or an explicit `sees` leaves the quote out, as before, and the
+neighbour's system prompt with it: such a step is sent what the edit names and no more.
 
 **Running the way the neighbour does.** A new agent step takes, from the agent it is
 attached to or is a copy of, its role, timeout and route (unless the edit names a
