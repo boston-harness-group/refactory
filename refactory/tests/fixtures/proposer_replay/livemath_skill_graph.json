@@ -1833,8 +1833,8 @@
       },
       "expected": {
         "accepted": true,
-        "candidate_digest": "9579cdd9a84ee80e",
-        "candidate_id": "a004f8d6ef5b"
+        "candidate_digest": "316bd4dff2b4701e",
+        "candidate_id": "62c084536030"
       },
       "parent_state_ref": "46bfe50750349fed",
       "provenance": [

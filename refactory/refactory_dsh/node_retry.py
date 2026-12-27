@@ -780,7 +780,8 @@ def deliver(
                 delivery = begin(workdir, node, attempt_prompt, asked, reads=list(reads),
                                  model_context=_context(attempt_client),
                                  **({"workspace": place.describe()} if place is not None else {}),
-                                 tool_policy=tool_policy, earlier=earlier)
+                                 **({"earlier": earlier} if earlier else {}),
+                                 tool_policy=tool_policy)
                 started = _clock()
                 try:
                     output = ask(attempt_client, delivery["prompt"], place)
