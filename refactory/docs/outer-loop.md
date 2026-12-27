@@ -3003,6 +3003,12 @@ for. The proposer writes what kind of step (`agent`, `code`, or `op` with a `cal
   need what it declares optional; only the slots of the knobs it fills honour their
   guards. A step whose inputs cannot be read is said, never skipped.
 
+**The files a new step writes.** A new agent step that writes more than its reply (the
+files its edit names, or those of a step it takes over, as a route's way does) is told
+each of them in one line of its prompt, after its own task and ahead of any quote
+(`core_ops.build.WRITES_RULE`): its task may name only some, and a quote is addressed
+to the step it quotes.
+
 **What the neighbour is told.** A new agent step attached to an agent (a loop's judge, a
 route's judge and ways, an inserted step, a fallback, a branch, a map's runs and combine
 step) is shown what that step is told under `## What <step> was asked to do`: its system

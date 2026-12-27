@@ -1296,3 +1296,34 @@ def test_a_quote_does_not_free_a_frozen_knob_of_its_step(edit, why):
         "review"].quoted_knobs(knob_values(one.state))
     refused = _then(one, [edit], mode)
     assert isinstance(refused, list) and any(why in r for r in refused), refused
+
+
+def test_a_new_step_that_uses_tools_is_told_every_file_it_writes():
+    """A route's way that takes over a step writes that step's files in its place. Its
+    own task may name one of them, and the quote of the step it stands in for is
+    addressed to that step: its prompt names each file it is expected to leave, once,
+    ahead of the quote. A step that writes only its reply is told nothing more."""
+    from refactory_dsh.nn.core_ops.build import WRITES_RULE
+
+    said = WRITES_RULE.split("{files}")[0]
+    routed = _nodes(_attempt([{
+        "op": "route", "after": "verify", "judge": "agent", "text": "Good?",
+        "to": {"proceed": "finalize", "repair": {
+            "kind": "agent", "id": "verify_repair", "text": "Fix output.xlsx.",
+            "takes_over": "verify", "tools": ["bash"]}}}], mode=_steps()))
+    repair = routed["verify_repair"]
+    assert repair["writes"] == ["verify_reply.txt", "verify_report.md", "output.xlsx"]
+    assert repair["prompt_template"].startswith(
+        "Fix output.xlsx.\n\n" + WRITES_RULE.format(files="`verify_report.md`, `output.xlsx`")
+        + "\n\n## What `verify` was asked to do\n")
+    assert repair["prompt_template"].count(said) == 1
+    # The judge writes its reply alone, as a step with no tools does.
+    assert said not in routed["verify_route_judge"]["prompt_template"]
+    plain = _nodes(_attempt([{"op": "insert", "after": "plan", "kind": "agent", "id": "review",
+                              "text": "Review the plan."}], mode=_steps()))["review"]
+    assert plain["writes"] == ["review.txt"] and said not in plain["prompt_template"]
+    # The files its own edit names, the same.
+    named = _nodes(_attempt([{"op": "insert", "after": "plan", "kind": "agent", "id": "review",
+                              "text": "Review the plan.", "tools": ["bash"],
+                              "writes": ["review.txt", "risks.md"]}], mode=_steps()))["review"]
+    assert WRITES_RULE.format(files="`risks.md`") in named["prompt_template"]

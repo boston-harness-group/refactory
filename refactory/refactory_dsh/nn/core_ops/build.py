@@ -121,6 +121,12 @@ def _output_renames(source: Node, facts: Sequence[str], files: Sequence[str]
     return out or None
 
 
+#: What a new step is told of the files it is expected to leave beside
+#: its reply (its declared writes after the first, which its reply is kept as): the ones
+#: its edit names, and the ones of a step it takes over (a route's way). Its own task
+#: may name only some, and a quote of the step it stands in for is addressed to that step.
+WRITES_RULE = ("When you finish, these files are in your working directory, each written "
+               "by you, whole: {files}. The steps after you read them as you leave them.")
 #: The heading of a quote of what a step is told, in the prompt of a step added beside it.
 QUOTE_HEADING = "## What `{step}` was asked to do"
 #: The sentence under the heading of a quote: whose text it is, and whom it addressed.
@@ -474,6 +480,11 @@ def _step_nodes(graph: Graph, state: Mapping[str, Any], spec: dict, node_id: str
         # A fact the quote already shows gets no section of its own.
         text = _with_sections(text, facts, shown=_quoted_names(context, state),
                               knobs=state.get("knobs") or {})
+        written = [f"{node_id}.txt"] if verdict else list(
+            writes or spec.get("writes") or [f"{node_id}.txt"])
+        if len(written) > 1:  # only a step with tools has more than its reply (V15)
+            text = f"{text}\n\n" + WRITES_RULE.format(
+                files=", ".join(f"`{name}`" for name in written[1:]))
         if context:
             text = f"{text}\n\n{context}"
         if verdict:
@@ -482,8 +493,7 @@ def _step_nodes(graph: Graph, state: Mapping[str, Any], spec: dict, node_id: str
             "id": node_id, "kind": "agent", "prompt_template": text,
             "system_prompt_template": (spec.get("system") or had.get("system")
                                        or "You are one step of a pipeline."),
-            "writes": [f"{node_id}.txt"] if verdict else list(
-                writes or spec.get("writes") or [f"{node_id}.txt"]),
+            "writes": written,
             "tool_policy": "none",
         }
         if not verdict:
