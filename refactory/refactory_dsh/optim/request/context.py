@@ -267,6 +267,9 @@ class ProposalContext:
     leaderboard: list[dict[str, Any]] = field(default_factory=list)
     traces: list[dict[str, Any]] = field(default_factory=list)
     catalogue: list[dict[str, Any]] = field(default_factory=list)
+    #: Whether each operator's example is tried as a proposal's edit before it is shown
+    #: (a structure step with ``reshape``).
+    examples_tried: bool = False
     insertable: list[dict[str, Any]] = field(default_factory=list)
     rejections: list[dict[str, Any]] = field(default_factory=list)
     #: Every evaluated candidate this run, bounded. An optimizer that can only see
@@ -762,7 +765,7 @@ class ProposalContext:
                              protected=self.protected,
                              knob_values={k.get("name"): k.get("value") for k in self.knobs},
                              step_routes=self.step_routes, tools=self.new_node_tools,
-                             code_nodes=self.code_nodes),
+                             code_nodes=self.code_nodes, tried=self.examples_tried),
             "",
             *composition_section(self.catalogue, self.node_states, self.edges,
                                  code_nodes=self.code_nodes,

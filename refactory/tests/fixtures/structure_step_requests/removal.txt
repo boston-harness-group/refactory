@@ -1,0 +1,744 @@
+# Update request — generation 0, epoch 0
+
+Mode: `fake/chain`. Best score so far: 1. Mean score so far: n/a.
+
+## What the score measures
+- The score is `score`: what the test mode's score() returns
+- The run's score is this value for the whole run; higher is better.
+- Winners are picked by the score; nothing else counts.
+
+## Writing changes that generalise
+A change is kept only if it scores better on the train items shown here; there is no separate validation set.
+Write rules that would help on NEW items of the task, motivated by patterns across several failures where possible, not by a single item. Never quote or closely paraphrase item inputs or expected answers in an edit: a rule that embeds a specific item's text will not generalise. Before proposing a rule, check it against the PASSING items shown — a rule that would flip a passing item is a regression.
+
+## Computed summary
+
+### Noise (rescore spread)
+No repeat scoring of one graph yet; differences of a few items may be noise.
+
+### Stability across items
+Source: pass/fail of each train item across every candidate scored in this run (1 scoring(s), 13 item(s)).
+Always pass: 13. Never pass: 0. Sometimes pass: 0.
+
+### History by kind of change
+Source: every evaluated candidate's own edits classified by kind, with the train score change against its parent and the gate outcome.
+| kind | count | mean change | best | worst |
+|---|---|---|---|---|
+| other | 0 | n/a | n/a | n/a |
+
+## What this round is for
+The search strategy (`structure_step`) decided the following for this round. It decides where the search goes; you decide what to write. Take it into account, and say in your rationale if the evidence argues against it.
+- purpose: Propose exactly one removal: a single `remove` of one step. Add no step.
+- parent: 768ef035e91b
+
+## The pipeline you may edit
+You may change the pipeline's structure -- its steps and how they connect, with the operations in the reference at the end -- and each step's settings -- its prompts and parameters, under "Each step's settings". Both are levers of the same standing: read where the pipeline fails first, then choose by the cause the evidence shows.
+The pipeline, one line per step, generated from the graph in the operators' own words: `sees` lists a step's inputs as `"sees"` names them, `name@maker` (`@run`: no step makes it); a plain op that only assembles a model step's input is folded in as `name (via op: its inputs)`; an agent with tools sees the run dir, its own workspace, or a sealed one (its inputs only); `told` is each knob whose text reaches the step, its opening words (`*` frozen; `?` read by an op with several outputs, for all of them), or a code step's code; `->` what it writes; a per-item block's `item files` are files the task lays into each item's pass, under the same name for every item, and the steps that read them: a new step reads one by naming it (or the data step) in 'sees'; `parallel fork { ... } -> join`; `loop(step, judge ..., max N -> N+1 runs)`; `loop(back_to … step, judge ..., max N -> N+1 runs)`; `route(after step, judge ..., {label: step})`; `fallback(step fails -> step)`; `map(step … step over list, max N)`; `per item (data -> its writes; item files: path seen by step, ...) { ... }`; `step agent on model=M effort=E max_completion_tokens=N`; a loop that does not go on with its last attempt past its cap says so: `past the cap: fail_item` (only that item fails) or `past the cap: halt` (the whole run stops); `[optional]`; `[protected]`.
+```text
+per item (data -> current_item.json) {
+  note agent  sees question (via prep: current_item.json@data)  told note__system_prompt "You note."  -> note.txt, note
+  draft agent  sees note@note, question (via prep: current_item.json@data)  told draft__system_prompt "You draft."  -> draft.txt, draft
+  solve agent  sees draft@draft, question (via prep: current_item.json@data)  told solve__system_prompt "You solve."  -> answer.txt
+}
+finish op  -> done
+```
+The operations you may use, how nodes compose, every node in full (its declarations, what it has before it runs), the node schemas and the validator's rules are in the reference at the end.
+
+## Recent results
+| id | parent | score | structural |
+|---|---|---|---|
+| 768ef035e91b | null | 1 | false |
+
+## What this run has already tried
+1 candidate(s), best 1. One line each, oldest first: the edits it added to its parent, what they built (its first pipeline line, `+` new or `~` changed), its train score beside its parent's, and the gate's decision.
+- `768ef035e91b` from `(start)`: (none) | train 1 [1.000 (n=1)]
+
+## Evidence from the traces
+| what | value |
+|---|---|
+| structural changes | No structural change has been tried in this run yet; every candidate so far (1) keeps the starting pipeline's structure. |
+
+## What the last edit changed
+The latest children of the candidate you edit (every child of its last round, siblings included), or that candidate itself when it has none yet, each compared with its parent item by item on the train items both were scored on (the parent's records from the child's epoch, so the same seed, when it was scored then; a pair scored with different seeds is marked, and some of its changes may be run-to-run noise). Each changed item is one line: both scores, each side's answer and the steps whose reply changed, is new or is gone. For the first broken and the first fixed item of each child, the replies that moved follow, parent's then child's, each at most 4,000 characters (head and tail).
+
+### Child 768ef035e91b of (none)
+Edits:
+(none)
+This candidate has no parent (it is the seed), so there is nothing to compare.
+
+## Each step's settings
+The prompts and parameters the steps read, which `set_knob` moves (a new step brings its own). A patch quotes its target text exactly: a value in the table is exact as shown.
+| name | value | kind | values | range | frozen | reachable | description |
+|---|---|---|---|---|---|---|---|
+| draft__system_prompt | You draft. | str | [] | [null, null] | false | true | system prompt for draft |
+| note__system_prompt | You note. | str | [] | [null, null] | false | true | system prompt for note |
+| solve__system_prompt | You solve. | str | [] | [null, null] | false | true | system prompt for solve |
+
+## About this mode
+(the mode's author offered no guidance)
+
+
+## New nodes
+This mode declares no ready-made blocks. A new node is written from the node schema in the reference (or copied from a node's JSON under "Each node in full", with a new id).
+
+
+## Item results of the candidate being edited
+13 train item(s): 13 passed, 0 answered wrong, 0 failed with an error, mean score 1. An error is the item's run failing (its cause is below), not a wrong answer.
+
+## Trajectories of the candidate being edited
+The 13 train item(s) counted under "Item results".
+Every item. Each item: its verdict, what was expected and what it gave, the grader's reason, its input once, the steps the harness completed as code, each named once with how often (`Completed by the harness:`; their order among the model steps is not recorded), then each model step in the order it ran: at its first run in the request, how it runs (`Ran as:` a model's reply, the tools its graph gave it and its real tool calls where the harness records them), what its prompt took from the input or an earlier step's reply, by name (`Sees:`), any part of its prompt that is not in its settings (`Also in its prompt (not in its settings)`: a reason a judge sent it back with, say), and its reply. A step's own instructions are its settings, under "Each step's settings". A step run again says in place what its prompt has exactly as the run of it that fed it had, counted as that run's block and reply show them (`[same as solve's prompt (step 3), all but its last shown line]`, `[same as solve's reply (step 3), lines 1-6]`). Anything a model wrote -- a step's reply, and that reply quoted in a later prompt -- is that model's claim, so command output, tool results or scores written inside a reply are unverified. What the harness itself produced is real: the steps it completed (`Completed by the harness:`), the expected answer, the prediction, the grader's verdict and feedback, and the output of code it ran. The rest of a prompt was assembled by the harness but may still carry a model's earlier text (a file a step wrote, a reply an op reshaped): treat claims there with the same care.
+
+### Item t1 — passed (score 1)
+Given: 
+Completed by the harness: prep
+#### Step `note` (1 of 3)
+Ran as: model reply · tools: none · real tool calls: 0
+Also in its prompt (not in its settings):
+```
+Note t1
+```
+Reply:
+```
+NO
+```
+#### Step `draft` (2 of 3)
+Ran as: model reply · tools: none · real tool calls: 0
+Also in its prompt (not in its settings):
+```
+Draft t1 NO
+```
+Reply:
+```
+NO
+```
+#### Step `solve` (3 of 3)
+Ran as: model reply · tools: none · real tool calls: 0
+Also in its prompt (not in its settings):
+```
+Item t1 NO
+```
+Reply:
+```
+OK:t1
+```
+
+### Item t2 — passed (score 1)
+Given: 
+Completed by the harness: prep
+#### Step `note` (1 of 3)
+Also in its prompt (not in its settings):
+```
+Note t2
+```
+Reply:
+```
+NO
+```
+#### Step `draft` (2 of 3)
+Also in its prompt (not in its settings):
+```
+Draft t2 NO
+```
+Reply:
+```
+NO
+```
+#### Step `solve` (3 of 3)
+Also in its prompt (not in its settings):
+```
+Item t2 NO
+```
+Reply:
+```
+OK:t2
+```
+
+### Item t3 — passed (score 1)
+Given: 
+Completed by the harness: prep
+#### Step `note` (1 of 3)
+Also in its prompt (not in its settings):
+```
+Note t3
+```
+Reply:
+```
+NO
+```
+#### Step `draft` (2 of 3)
+Also in its prompt (not in its settings):
+```
+Draft t3 NO
+```
+Reply:
+```
+NO
+```
+#### Step `solve` (3 of 3)
+Also in its prompt (not in its settings):
+```
+Item t3 NO
+```
+Reply:
+```
+OK:t3
+```
+
+### Item t4 — passed (score 1)
+Given: 
+Completed by the harness: prep
+#### Step `note` (1 of 3)
+Also in its prompt (not in its settings):
+```
+Note t4
+```
+Reply:
+```
+NO
+```
+#### Step `draft` (2 of 3)
+Also in its prompt (not in its settings):
+```
+Draft t4 NO
+```
+Reply:
+```
+NO
+```
+#### Step `solve` (3 of 3)
+Also in its prompt (not in its settings):
+```
+Item t4 NO
+```
+Reply:
+```
+OK:t4
+```
+
+### Item t5 — passed (score 1)
+Given: 
+Completed by the harness: prep
+#### Step `note` (1 of 3)
+Also in its prompt (not in its settings):
+```
+Note t5
+```
+Reply:
+```
+NO
+```
+#### Step `draft` (2 of 3)
+Also in its prompt (not in its settings):
+```
+Draft t5 NO
+```
+Reply:
+```
+NO
+```
+#### Step `solve` (3 of 3)
+Also in its prompt (not in its settings):
+```
+Item t5 NO
+```
+Reply:
+```
+OK:t5
+```
+
+### Item t6 — passed (score 1)
+Given: 
+Completed by the harness: prep
+#### Step `note` (1 of 3)
+Also in its prompt (not in its settings):
+```
+Note t6
+```
+Reply:
+```
+NO
+```
+#### Step `draft` (2 of 3)
+Also in its prompt (not in its settings):
+```
+Draft t6 NO
+```
+Reply:
+```
+NO
+```
+#### Step `solve` (3 of 3)
+Also in its prompt (not in its settings):
+```
+Item t6 NO
+```
+Reply:
+```
+OK:t6
+```
+
+### Item v1 — passed (score 1)
+Given: 
+Completed by the harness: prep
+#### Step `note` (1 of 3)
+Also in its prompt (not in its settings):
+```
+Note v1
+```
+Reply:
+```
+NO
+```
+#### Step `draft` (2 of 3)
+Also in its prompt (not in its settings):
+```
+Draft v1 NO
+```
+Reply:
+```
+NO
+```
+#### Step `solve` (3 of 3)
+Also in its prompt (not in its settings):
+```
+Item v1 NO
+```
+Reply:
+```
+OK:v1
+```
+
+### Item v2 — passed (score 1)
+Given: 
+Completed by the harness: prep
+#### Step `note` (1 of 3)
+Also in its prompt (not in its settings):
+```
+Note v2
+```
+Reply:
+```
+NO
+```
+#### Step `draft` (2 of 3)
+Also in its prompt (not in its settings):
+```
+Draft v2 NO
+```
+Reply:
+```
+NO
+```
+#### Step `solve` (3 of 3)
+Also in its prompt (not in its settings):
+```
+Item v2 NO
+```
+Reply:
+```
+OK:v2
+```
+
+### Item v3 — passed (score 1)
+Given: 
+Completed by the harness: prep
+#### Step `note` (1 of 3)
+Also in its prompt (not in its settings):
+```
+Note v3
+```
+Reply:
+```
+NO
+```
+#### Step `draft` (2 of 3)
+Also in its prompt (not in its settings):
+```
+Draft v3 NO
+```
+Reply:
+```
+NO
+```
+#### Step `solve` (3 of 3)
+Also in its prompt (not in its settings):
+```
+Item v3 NO
+```
+Reply:
+```
+OK:v3
+```
+
+### Item v4 — passed (score 1)
+Given: 
+Completed by the harness: prep
+#### Step `note` (1 of 3)
+Also in its prompt (not in its settings):
+```
+Note v4
+```
+Reply:
+```
+NO
+```
+#### Step `draft` (2 of 3)
+Also in its prompt (not in its settings):
+```
+Draft v4 NO
+```
+Reply:
+```
+NO
+```
+#### Step `solve` (3 of 3)
+Also in its prompt (not in its settings):
+```
+Item v4 NO
+```
+Reply:
+```
+OK:v4
+```
+
+### Item x1 — passed (score 1)
+Given: 
+Completed by the harness: prep
+#### Step `note` (1 of 3)
+Also in its prompt (not in its settings):
+```
+Note x1
+```
+Reply:
+```
+NO
+```
+#### Step `draft` (2 of 3)
+Also in its prompt (not in its settings):
+```
+Draft x1 NO
+```
+Reply:
+```
+NO
+```
+#### Step `solve` (3 of 3)
+Also in its prompt (not in its settings):
+```
+Item x1 NO
+```
+Reply:
+```
+OK:x1
+```
+
+### Item x2 — passed (score 1)
+Given: 
+Completed by the harness: prep
+#### Step `note` (1 of 3)
+Also in its prompt (not in its settings):
+```
+Note x2
+```
+Reply:
+```
+NO
+```
+#### Step `draft` (2 of 3)
+Also in its prompt (not in its settings):
+```
+Draft x2 NO
+```
+Reply:
+```
+NO
+```
+#### Step `solve` (3 of 3)
+Also in its prompt (not in its settings):
+```
+Item x2 NO
+```
+Reply:
+```
+OK:x2
+```
+
+### Item x3 — passed (score 1)
+Given: 
+Completed by the harness: prep
+#### Step `note` (1 of 3)
+Also in its prompt (not in its settings):
+```
+Note x3
+```
+Reply:
+```
+NO
+```
+#### Step `draft` (2 of 3)
+Also in its prompt (not in its settings):
+```
+Draft x3 NO
+```
+Reply:
+```
+NO
+```
+#### Step `solve` (3 of 3)
+Also in its prompt (not in its settings):
+```
+Item x3 NO
+```
+Reply:
+```
+OK:x3
+```
+
+## Reference: the operations, the nodes and the rules
+Everything an edit is written from, each said once: the operations, how nodes compose, what each node has before it runs, each node in full with the node schema, and the rules the validator checks (the pipeline view is the graph's steps and edges).
+
+### The operations you may use
+| op | kind | macro | fields | description |
+|---|---|---|---|---|
+| add_edge | edge | false | source, target, condition | Add an edge. A 'condition' makes it a gate verdict. |
+| add_knob | knob | false | name, spec | Declare a new parameter. A node must consume it or the validator refuses the state. |
+| add_node | node | false | node: a full node object (see the node schemas below), position | Add a node. 'position' is {after\|before: id}, {start: true}, {terminal: true} or {detached: true} to add it without edges. |
+| bypass | topology | true | target | Remove a node and reconnect each predecessor to each successor. Refused when the node is the only writer of an output that a later step reads. |
+| duplicate | topology | true | target, new_id | Insert a copy of a node directly after it; the copy gets its own knobs (same current values) for every field the original binds to a knob. The copy writes the original's files, so a copy of a step without tools overwrites the original's output before anything reads it (rule V19). |
+| insert_after | topology | true | target, node: a full node object (see the node schemas below) | Splice a new node onto the out-edge of an existing node. |
+| insert_before | topology | true | target, node: a full node object (see the node schemas below) | Splice a new node in front of an existing node. |
+| parallel | topology | true | target, branches: a list of 2-8 full node objects (see the node schemas below) | Run 2-8 new steps at once after an existing step: a fork after 'target', each node of 'branches' (agent or op, distinct writes and facts) on its own branch, then a join that leads on to target's old successor. The successor's declarations do not change: to use the branches' outputs, insert a node after the join that reads their files or facts (or read a branch's fact as {{name}} in a later node's prompt knob). |
+| remove_edge | edge | false | source, target, condition | Remove the edge between two nodes, optionally only one condition. |
+| remove_knob | knob | false | name | Remove a parameter. Any node still consuming it becomes a validation failure. |
+| remove_node | node | false | id | Delete a node and every edge touching it, with the knobs that were its own (`<id>__...`, e.g. its system prompt). Leaves the hole for the validator to report. |
+| reorder | topology | true | first, second | Swap two adjacent steps. Refused when the first produces what the second reads. |
+| set_knob | knob | false | name, value, patch, config | Set a parameter: exactly one of 'value' (the whole new value) or 'patch' (an ordered list of text edits applied to a str knob as one patch, configured by 'config'); each patch entry is {"kind": <action>, "target": "<exact text in the knob>", "content": "<new text>"}, its action under "kind" -- one of replace, delete, insert_after, insert_before, append (append needs no target, delete no content); e.g. {"op": "set_knob", "name": "<str knob>", "patch": [{"kind": "replace", "target": "<exact text in the knob>", "content": "<its replacement>"}]}. Refused for a frozen knob or a value outside its bounds. |
+| wrap | topology | true | target, node: a full node object (see the node schemas below) | Put a new node on every out-edge of an existing node, so it sees the same verdicts (an observer, a verifier, a retry wrapper). |
+
+The structural operators, each one line: what kind of step (`agent`, `op` or `code`), where (a step id), and its text (a prompt, or code). The system does the wiring, as each operator's line below says. Ids, files and facts are generated; each text goes into a knob of its own (`<id>__task`, `<id>__code`) for a later `set_knob`; the candidate says what was wired. Every text has a default (the neighbour's, or a neutral line), and each operator counts as one change. The written-out operations in the table above stay for what these do not express.
+- `insert` (after, before, kind, text, system, sees, to, id, call, reads, tools, takes_over, sealed, produces, writes, context): a new step after (or before) a step; 'before' puts it on every edge into that step, so 'sees' must name only what every path carries there: 'kind' agent (text = its prompt; 'system' its system prompt), code (text = Python) or op (with 'call' and 'reads'); a new agent step sees what that step sees plus its outputs and knows what that step was asked to do (its instruction knobs, unless 'sees' overrides or 'context' false); its output goes into the nearest prompt after it that can take it -- an agent's prompt (its own prompt knob, or one made for a prompt that is no knob), or the one text knob an op fills facts into -- or where 'to' says (a prompt knob, or a step: an agent whose prompt is no knob gets a section for it); with neither, refused unless a step reads it; 'tools' (an agent): e.g. ["bash"]; a new step may have them though the steps beside it have none or refuse theirs (an existing step keeps its own tool rules); it runs sealed: only the files it sees (in the per-item part, without 'sees', the item's input files too), no network, no grader files; 'sealed' true on a code step: its code runs in the Task's tool environment (its Python interpreter, its extra commands) sealed -- the files it sees read-only, no network, no grader files -- so it may import any package the Task provides and read item files; the import allowlist does not apply; the Task must declare a tool environment; 'takes_over' an earlier step: the new step writes that step's outputs, so what read them reads the new step's (a choice among attempts reaching what is scored), and that step's own go under new names; 'takes_over' as [step, output, ...] takes only those outputs (the new step writes them and its own; the rest pass through unchanged, so downstream steps keep reading them from the original step). E.g. {"op": "insert", "after": "<step>", "kind": "agent", "text": "<what the new step does>"}
+- `remove` (step, keep): take a step out and reconnect around it (a fork branch too); on a gate, 'keep' names the verdict whose path stays. E.g. {"op": "remove", "step": "<step>"}
+- `parallelize` (steps, copies, after, new, sees, context): run consecutive 'steps' at once, or one step beside 'copies' of itself, or 'new' steps after 'after', between a fork and a join; a new agent step inherits its predecessors' instruction knobs ('sees' or 'context' false overrides). E.g. {"op": "parallelize", "steps": ["<step>"], "copies": 2}
+- `serialize` (fork): run a fork's branches one after another, in their order. E.g. {"op": "serialize", "fork": "<fork>"}
+- `branch` (fork, kind, text, system, sees, optional, id, to, tools, sealed, produces, writes, context): a new step as another branch of a fork ('optional': true lets it fail without failing the item; 'sees' names its inputs: "task", step ids, or single fact or file names there before the fork; 'system' as insert's); a new agent step inherits its predecessors' instruction knobs ('sees' or 'context' false overrides); its output goes into the nearest prompt after the join that can take it -- an agent's prompt (its own prompt knob, or one made for a prompt that is no knob), or the one text knob an op fills facts into -- or where 'to' says (a prompt knob, or a step: an agent whose prompt is no knob gets a section for it); with neither, refused unless a step reads it; 'tools' as insert's (sealed); 'sealed' as insert's on a code step. E.g. {"op": "branch", "fork": "<fork>", "kind": "agent", "text": "<what this branch does>"}
+- `rewire` (step, sees, text): change what a step sees: "task" (the task's own input, once, as the model steps receive it: never a step's output or a knob's text (an op's output carries the knobs the op declares for it in `knob_outputs`, else every knob the op reads)), step ids (their outputs), or single fact or file names there before it (that input alone); 'text' gives an agent step new instructions too, in place: the same id, outputs and place in a fork or join (so a branch can work from the task alone); with 'text' and no 'sees' it keeps what it sees. E.g. {"op": "rewire", "step": "draft", "sees": ["task"]}
+- `loop` (step, back_to, judge, text, sees, tools, max_iterations, id, sealed, context): a judge after a step that can send it back with its reason -- or, with 'back_to', send the work back to an earlier agent step, so every step from there to the judge runs again (a fork in between whole); 'back_to' is one every run passes before the step, in the same per-item pass and fork branch: 'judge' agent (text = what to check; its answer starts with proceed or reloop, then why), code (text = Python returning {'verdict': 'proceed' or 'reloop', 'reason': why}) or a callable. The agent judge is handed what the step read and wrote and what the step was asked to do (its instruction knobs), unless 'sees' says otherwise, as text (a binary or very long file only named); 'context' false turns the instructions off; with 'tools' (an agent judge, as insert's) it runs sealed instead, with the files it sees in its workspace, and its reply starts with the verdict; with 'sealed' true on a code judge, it runs in the Task's tool environment sealed, as insert's 'sealed' on a code step. The reason reaches the step sent back, with that step's own last output; it is sent back at most 'max_iterations' times, so it runs at most that many times plus one (default 2: up to 3 runs; 1 to 5; afterwards the knob <gate>__max_iterations, the gate being <step>_check unless 'id' names it), then the run goes on. E.g. {"op": "loop", "step": "draft", "judge": "agent", "text": "<what to check>", "max_iterations": 2}
+- `route` (after, judge, text, to, sees, tools, id, sealed, context): a judge after a step chooses one labelled next step ('to': label -> step id or a new step, whose 'takes_over' rewrites an earlier step's outputs on that way); the judge and new steps know what the anchor was asked to do (its instruction knobs, unless 'sees' overrides or 'context' false); the branches rejoin; with no 'to', proceed or redo the step in place; 'tools' as loop's judge. E.g. {"op": "route", "after": "<step>", "judge": "agent", "text": "<how to choose>", "to": {"proceed": "<next step>", "revise": {"kind": "agent", "text": "<what it does>"}}}
+- `split` (step, into: one or two steps, each like {kind, text, sees}, context): replace a step by two new steps run in turn ('into' two), or by one ('into' one: replace); each piece knows what the original was asked to do (its instruction knobs, unless 'sees' overrides or 'context' false); the last takes over its outputs. E.g. {"op": "split", "step": "draft", "into": [{"kind": "agent", "text": "<first part>"}, {"kind": "agent", "text": "<second part>"}]}
+- `merge` (steps, kind, text, system, id, tools, sealed, context): two consecutive steps as one, with the first's inputs and the second's outputs; 'system' as insert's; a new agent step inherits its predecessors' instruction knobs ('sees' or 'context' false overrides); 'tools' as insert's (sealed), else a sealed step's own come along; 'sealed' as insert's on a code step. E.g. {"op": "merge", "steps": ["draft", "solve"], "text": "<what the merged step does>"}
+- `fallback` (step, kind, text, system, sees, id, call, reads, tools, sealed, context): a step run instead when 'step' (one run per item) fails -- it raises, crashes past its retries, hits its output limit, its turn cap, its prompt limit, or is still writing at the session time limit (backstop); never for a timeout (the harness's, a declared wall or the step's own) or a harness fault: it writes that step's outputs, so what reads them still gets an answer; 'kind' as in insert; it sees what 'step' sees and knows what it was asked to do (its instruction knobs, unless 'sees' overrides or 'context' false); when the step writes more than one file, the fallback must be a code step or an agent with tools (a plain agent writes only its reply); 'sealed' as insert's on a code step. E.g. {"op": "fallback", "step": "draft", "kind": "agent", "text": "<a simpler way to the same output>"}
+- `map` (after, over, text, system, sees, max, combine, id, to, tools, context): after a step, a new agent step run once per element of 'over' (a list there: a fact, a file or a step's output), one model call each, all at once: a JSON array gives its items, a bulleted, numbered or lettered list its items, other text its non-empty lines; at most 'max' run (default 4, up to 8; past it the first 'max', and the combine is told so); 'text' says what to do with one element; 'combine' (a step as in insert) sees every result and writes one output, placed as insert's is; 'system' as insert's, for each run; 'tools' as insert's: each run sealed; remove the elements step or the combine and the whole map goes; a new agent step inherits its predecessors' instruction knobs ('sees' or 'context' false overrides). E.g. {"op": "map", "after": "<step>", "over": "<step>", "text": "<what to do with one element>", "combine": {"kind": "agent", "text": "<how to combine the results>"}}
+
+### How nodes compose
+The pipeline is made of four kinds of step, and any of them may be put anywhere the validator's rules (listed below) allow:
+- **agent**: one model call. Its prompt fills each `{{name}}` from a fact (or knob) produced upstream; its reply is written to its first `writes` file and, when it declares `produces`, also becomes that fact. A new agent without `tools` sees only its prompt and the files it names in `sees` (they become its declared reads, pasted in after the prompt): hand it anything else as `{{facts}}`. A file's text becomes a fact through a code op that reads the file and `produces` the fact, or when the agent that writes the file declares `produces`.
+- **where `{{fact}}` is filled in**: only in an agent's `prompt_template` (its `<id>__task` knob) and its system prompt (its `<id>__system_prompt` knob). Any other knob is read as written, so a `{{fact}}` there would never arrive and is refused (V20).
+- **tools**: every existing step keeps its own tool rules (a step that has no tools or refuses them stays so). A new agent step may still have `tools` (made by `insert`, `parallelize`, `branch`, `loop`, `route`, `split`, `merge`, `fallback`, `map`, `add_node`, `insert_after`, `insert_before`, `parallel` or `wrap`: in the edit's own 'tools', or in a step or node it carries): it runs sealed, in a fresh workspace holding only the files it reads -- in the per-item part, unless its 'sees' names its inputs, the item's input files (the pipeline view lists them) beside what it sees -- with no network and no grader files.
+- **code op**: `"call": "refactory_dsh.snippet:run"` with `code`, Python that defines `main(inp)`. `inp` is `{"files": {each declared read whose content is text: its text}, "facts": {each name in its `inputs`: its value}}`; binary reads are silently absent from `inp["files"]`, and without `"sealed": true` a code step cannot read them from disk (the sandbox has no file access). `main` returns `{"facts": {...}, "files": {...}}`, each one declared in its `produces` / `writes`. An insert takes `produces` (default: one fact named after the step's id; none when it declares `writes`) and `writes` (default: none; a takes_over adds the taken-over files). `main` must return exactly the declared names. It costs no model call. Limits: imports only these modules: re, json, math, collections, itertools, statistics, fractions, unicodedata, string; at most 4096 bytes, 10 s, no files, network, open/exec/eval or dunders (rule V18). The code goes into the node's own `<id>__code` knob, which a later `set_knob` patches or rewrites.
+- **gate**: routes by a verdict, to the out-edge whose `condition` is that verdict. Give each out-edge a single-word condition (`proceed`, `reloop`, `revise` ...). Any declared upstream output can be the verdict: with `"evaluator": "refactory_dsh.snippet:verdict"` the gate reads the verdict from its first `required_reads` file (or, with none, its first `inputs` fact) -- whatever an agent or a code op upstream wrote there: its first word, or else its last line when that is the word alone or the word then `:`, `—`, `–`, `-` or `.` and more (leading markdown or quotes are skipped; a list item or a code fence is not read) -- and the rest of the text is the reason. The word must be one of the conditions (any case) or `halt`, which ends the whole run. Anything else fails that item's run, and so does a first word and a last line that name different verdicts, so tell the writer to start with the word or put it alone on the last line.
+  With `"evaluator": "refactory_dsh.snippet:gate"` and `code`, `main(inp)` returns `{"verdict": <condition or halt>, "reason": <text>}`.
+- **loop**: a gate's out-edge back to an earlier step. The `loop` operation makes one around a step (step -> gate; gate -> step on `reloop`, gate -> the step's old successor on `proceed`); a reloop hands the gate's reason to the step it goes back to as feedback, and the gate's `max_iterations` bounds how often it may. When a gate would reloop once more than that, its `on_exhausted` decides: `continue` (the default inside the per-item pass) goes on along `proceed` with the last attempt, which is graded as it stands; `fail_item` fails that item only; `halt` ends the whole run (no later item runs). A gate with no forward `proceed` edge defaults to `fail_item`. The last step of the pass can be looped too: the loop then adds a step after the gate to end the pass.
+- **running out of output**: a model call that uses its whole output allowance without answering is the model failing that question. It is not retried unless the step opts in (retry.on): the step has no answer, and the item goes on without it (a gate after it sees no answer and may reloop; a fork's join sees that branch without one; a code op's `inp['files']` holds only the files that exist; an item left with nothing to grade scores 0).
+- **running out of turns**: an agent that uses its whole turn cap without finishing is the model failing that question, like running out of output. It is not retried unless the step opts in (retry.on): the step has no answer, and the item goes on without it, as above.
+- **crashes**: when the worker or product fails (not the model's own output or turn cap), an agent step in the per-item pass that is safe to rerun (no tools, its own report files only, or a workspace) is run again in a fresh session, up to 2 more times; if every session crashes it has no answer, as above. An item that times out is a harness timeout: not caused by the pipeline's design; not a target.
+- **fork**: steps run at once between a fork and a join; branches write distinct files and facts. `parallelize` and `branch` wire what the branches make into the step after the join; the written-out `parallel` operation leaves that to you.
+What makes a new step pay off depends on the failure it addresses. For example, a step can add an independent attempt that does not see earlier steps' conclusions, several attempts combined by a vote or a check, a deterministic computation or check in code, a retry sent back with a specific reason, a critic of an earlier step's work, or a step that reformats or summarises for the next one. Design a structural change from the evidence as you would a prompt edit: which failure it addresses, how it changes what each step sees or how the work is done, and what it should change in the results. Choose between a prompt edit and a structural change by which one addresses the cause you diagnosed; neither is the safer default.
+
+One example of each composition shape, with this graph's ids (how to write it; none is preferred):
+- a new agent step: {"edits": [{"op": "insert", "before": "draft", "kind": "agent", "text": "<what the new step does>", "id": "draft_prep"}, {"op": "rewire", "step": "draft", "sees": ["note", "question", "draft_prep"]}]}
+- a parallel fork and join: {"op": "parallelize", "after": "draft", "new": [{"kind": "agent", "text": "<what one branch does>", "to": "solve"}, {"kind": "agent", "text": "<what another branch does>", "to": "solve"}]}
+- a verdict loop (a judge that can send a step back): {"op": "loop", "step": "draft", "judge": "agent", "text": "<what to check>"}
+- a route (a judge choosing the next step): {"op": "route", "after": "draft", "judge": "agent", "text": "<how to choose>"}
+- a code op: {"edits": [{"op": "insert", "before": "draft", "kind": "code", "id": "draft_code", "text": "def main(inp):\n    result = len(inp['facts'])  # <what it computes>\n    return {'facts': {'draft_code': str(result)}, 'files': {}}\n", "produces": ["draft_code"]}, {"op": "rewire", "step": "draft", "sees": ["note", "question", "draft_code"]}]}
+- an agent step with tools: {"edits": [{"op": "insert", "before": "draft", "kind": "agent", "tools": ["bash"], "text": "<what to find out with tools>", "id": "draft_prep"}, {"op": "rewire", "step": "draft", "sees": ["note", "question", "draft_prep"]}]}
+
+### What each node has before it runs
+On every path that reaches it, each written as the pipeline view writes it (`name@maker`; `@run`: no step makes it); nodes with the same row share it. A step's input is not its output: name the fact or file the step makes. A prompt's `{{name}}` may name only a fact listed for its node (or a knob): a file's name is not a fact, and `{{notes}}` does not read `notes.txt`. An agent without tools sees its prompt and the files in its `sees` (its declared reads, pasted in after the prompt). To hand files to a prompt as one `{{name}}`, insert a collect op before the node (`"call": "refactory_dsh.nn.operators:collect"`, the files in `reads`, the fact in `produces`: each file under its own header, a missing one said to be missing; one file over 40000 characters is shown as its path and size), or a file_text op for one file's whole text (`"call": "refactory_dsh.nn.operators:file_text"`), or a code op (`"call": "refactory_dsh.snippet:run"`) that reads the file and `produces` the fact, or have the agent that writes the file declare `produces`, which makes its reply that fact too.
+| node(s) | facts available | files written before it |
+|---|---|---|
+| data | - | - |
+| draft | as at `note`, plus note@note | as at `note`, plus note.txt@note |
+| finish | as at `prep`, plus item_scores@data | as at `prep` |
+| note | as at `prep`, plus question@prep | as at `prep` |
+| prep | - | current_item.json@data |
+| solve | as at `draft`, plus draft@draft | as at `draft`, plus draft.txt@draft |
+
+### What this graph allows
+Worked out on the pipeline you edit, by an attempt of each edit: what a new step's `sees` can name, and which removals, replacements and merges are refused, with why; one that could not be worked out says so. An edit not listed for a step was accepted.
+- `"sees": ["task"]` gives a new step question, where it is there before the step: the task's own input, once, as the model steps receive it: never a step's output or a knob's text (an op's output carries the knobs the op declares for it in `knob_outputs`, else every knob the op reads).
+- `draft`: remove is refused (removing 'draft' leaves steps without an input only it makes: 'solve' needs draft; remove or rewire those first); replace by one step is refused (E-structure: only 'remove' is allowed as a removal, got 'split'); merge with the next step is refused (E-structure: only 'remove' is allowed as a removal, got 'merge').
+- `finish`: replace by one step is refused ('finish' writes no file; a new agent writes one file (its reply), so the step taking its place should be code).
+- `note`: remove is refused (removing 'note' leaves steps without an input only it makes: 'draft' needs note; remove or rewire those first); replace by one step is refused (E-structure: only 'remove' is allowed as a removal, got 'split'); merge with the next step is refused (E-structure: only 'remove' is allowed as a removal, got 'merge').
+- `prep`: remove is refused ('prep' is the entry of a data pass, so it stays; replace it with {"op": "split", "step": "prep", "into": [{"kind": "code"}]} (not dry-run) (its default code joins what it is given; give 'text', your def main(inp), for your own)); replace by one step is refused ('prep' writes no file; a new agent writes one file (its reply), so the step taking its place should be code); merge with the next step is refused (draft, solve read(s) what 'prep' makes, which a merged step would no longer make).
+- `solve`: remove is refused ('solve' is the exit of a data pass, so it stays; replace it with {"op": "split", "step": "solve", "into": [{"kind": "agent", "text": "<what it does>"}]}); replace by one step is refused (E-structure: only 'remove' is allowed as a removal, got 'split').
+
+### Each node in full
+Copy a node object, give it a new id, change what you mean to change (prompt, reads, writes, produces, knobs), and use it as the `node` field of `add_node`, `insert_after`, `insert_before` or `wrap`. Knob bindings are left out of these copies: a new agent node gets its own `<id>__system_prompt` knob holding its `system_prompt_template` and its own `<id>__task` knob holding its `prompt_template`, and a new node may not bind another node's knob. A field bound to a knob shows where its text is (`[the value of knob ...]`); a copy keeping that pointer, or an operation's 'text' that is that pointer, gets the knob's current text. A clipped text (marked `[... N characters omitted ...]`) must not be copied: write your own, or edit the knob; an edit carrying the marker is refused.
+#### `data` (data)
+```json
+{"id": "data", "kind": "data", "call": "", "evaluator": "", "knobs": [], "reads": [], "writes": ["current_item.json"], "produces": ["item_scores"], "prompt_template": "", "role": "ceo", "tools": [], "max_iterations": 1, "notes": "", "blocking": true, "score_effect": "affects", "subgraph_entry": "prep", "subgraph_exit": "solve", "task_ref": "search_combo_task"}
+```
+#### `draft` (agent)
+```json
+{"id": "draft", "kind": "agent", "call": "", "evaluator": "", "knobs": [], "reads": [], "writes": ["draft.txt"], "produces": ["draft"], "prompt_template": "Draft {{question}} {{note}}", "system_prompt_template": "[the value of knob `draft__system_prompt`, under \"Each step's settings\"]", "role": "ceo", "tools": [], "max_iterations": 1, "notes": "", "blocking": true, "score_effect": "affects", "tool_policy": "none"}
+```
+#### `finish` (op)
+```json
+{"id": "finish", "kind": "op", "call": "combo_ops:finish", "evaluator": "", "knobs": [], "reads": [], "writes": [], "produces": ["done"], "prompt_template": "", "role": "ceo", "tools": [], "max_iterations": 1, "notes": "", "blocking": true, "score_effect": "affects"}
+```
+#### `note` (agent)
+```json
+{"id": "note", "kind": "agent", "call": "", "evaluator": "", "knobs": [], "reads": [], "writes": ["note.txt"], "produces": ["note"], "prompt_template": "Note {{question}}", "system_prompt_template": "[the value of knob `note__system_prompt`, under \"Each step's settings\"]", "role": "ceo", "tools": [], "max_iterations": 1, "notes": "", "blocking": true, "score_effect": "affects", "tool_policy": "none"}
+```
+#### `prep` (op)
+```json
+{"id": "prep", "kind": "op", "call": "combo_ops:prep", "evaluator": "", "knobs": [], "reads": ["current_item.json"], "writes": [], "produces": ["question"], "prompt_template": "", "role": "ceo", "tools": [], "max_iterations": 1, "notes": "", "blocking": true, "score_effect": "affects"}
+```
+#### `solve` (agent)
+```json
+{"id": "solve", "kind": "agent", "call": "", "evaluator": "", "knobs": [], "reads": [], "writes": ["answer.txt"], "produces": [], "prompt_template": "Item {{question}} {{draft}}", "system_prompt_template": "[the value of knob `solve__system_prompt`, under \"Each step's settings\"]", "role": "ceo", "tools": [], "max_iterations": 1, "notes": "", "blocking": true, "score_effect": "affects", "tool_policy": "none"}
+```
+
+### Node schemas
+A node object, as `add_node`, `insert_after`, `insert_before`, `wrap`, `split` and `loop` take it, has these fields (generated from the node definition and its validator). `call` and `evaluator` must name an importable `module:function` (rule V8), so a new op or fn-gate node reuses a callable an existing node already names, or is one of the generic ones in `refactory_dsh.snippet` (a code op or gate, or a verdict gate; see "How nodes compose").
+Nobody answers a gate in this run's candidate runs, so `gate_kind` `user` and `agent` are not offered (an edit that adds one is refused `E-gate-kind`): such a gate would stop or fail every item that reaches it. A gate here is `fn`: a code gate, or a verdict gate reading what a reviewing agent wrote.
+| field | type | default | kinds | meaning |
+|---|---|---|---|---|
+| id | str | (required) | all | The node's unique id within the graph. |
+| kind | str | (required) | all | What the node is: op, agent, gate, fork, join or data (``NODE_KINDS``). |
+| call | str | "" | op | `op`: the ``module:function`` it runs; must be importable (V8). |
+| evaluator | str | "" | gate (fn) | `gate` with gate_kind ``fn``: the ``module:function`` that returns the verdict (V8). |
+| gate_kind | str | "fn" | gate (fn) | `gate`: who answers it: ``fn`` (the default), ``user`` or ``agent``. |
+| knobs | tuple[str, ...] | [] | all | The parameters (knobs) the node consumes; template ``{{name}}`` values come from these. |
+| reads | tuple[str, ...] | [] | all | Files in the run directory the node reads; each must be written by an earlier node. |
+| required_reads | tuple[str, ...] | [] | op, gate (fn) | `op` or `gate`: the reads it cannot run without, a subset of ``reads``. |
+| writes | tuple[str, ...] | [] | all | Files the node writes; an `agent`'s reply goes into its first write. |
+| produces | tuple[str, ...] | [] | all | Run facts the node sets, which later templates and nodes can read. |
+| prompt_template | str | "" | agent | `agent`: the user prompt, with ``{{knob}}`` and ``{{fact}}`` filled in. |
+| system_prompt_template | str | "" | agent | `agent`: an optional system-prompt template, rendered with knobs/facts. |
+| role | str | "ceo" | agent | `agent`: the worker role, which picks the model route (``role_routes``). |
+| tools | tuple[str, ...] | [] | agent | `agent`: tools the model may use. |
+| max_iterations | int | 1 | gate (fn) | `gate`: how many times its reloop edge may send work back, counted at the gate on both runtimes (the walker's ``_count_retry``, the spine's ``reloopCap``). |
+| on_exhausted | str | "" | gate (fn) | `gate`: what a reloop past ``max_iterations`` does instead: ``continue`` takes the gate's ``proceed`` edge with the last attempt's output, ``fail_item`` fails only the data-pass item the gate is in, ``halt`` halts the whole run. |
+| notes | str | "" | all | Free text for readers; no effect on the run. |
+| gate_ask | str | "" | gate (fn) | `gate` with gate_kind ``user``: the one-line question title shown on the card, kept out of the displayed ``notes`` text. |
+| blocking | bool | true | all | Carried to the lowered workflow as the node's blocking flag; leave it true unless you know otherwise. |
+| score_effect | str | "affects" | all | Whether inserting this node can change the score. |
+| targets | tuple[str, ...] | [] | fork | `fork`: the nodes whose branches start here. |
+| optional_targets | tuple[str, ...] | [] | fork | `fork`: targets whose failure does not fail the fork. |
+| sources | tuple[str, ...] | [] | join | `join`: the nodes this barrier waits for. |
+| subgraph_entry | str | "" | data | `data`: the first node of the subgraph it runs once per item. |
+| subgraph_exit | str | "" | data | `data`: the last node of the per-item subgraph. |
+| task_ref | str | "" | data | `data`: the Task (``module:Class``) whose items it iterates. |
+| source_path | str | "" | data | `data`: a file of items to read instead of the Task's own source. |
+| source_format | str | "" | data | `data`: the format of ``source_path``. |
+| inline_items | tuple[dict[str, Any], ...] | [] | data | `data`: items declared inline, instead of a Task or a file. |
+| limit | int | 0 | data | `data`: the most items to run (0 is all). |
+| parallelism | int | 1 | data | `data`: the most items to run at once. |
+| parallelism_knob | str | "" | data | `data`: the knob whose value is this node's parallelism, when one is bound. |
+| resource_role | str \| None | null | all | Resource phase is independent of worker routing. |
+| feedback_keys | tuple[str, ...] | [] | agent | `agent`: facts re-derived from the run directory before each dispatch. |
+| timeout_s | int \| None | null | agent | `agent`: the most wall time the node's model work may take, in seconds, on either runtime. |
+| retry | dict[str, Any] \| None | null | agent | `agent`: what the runtime does when the node's session fails, in its canonical form (`retry_declaration`), e.g. |
+| outputs_only | bool | false | agent | `agent`: the node's only effect is its declared writes, its own report files -- a reviewer, a judge, a researcher -- never the run's worktree or the target. |
+| workspace | dict[str, str] \| None | null | agent | `agent`: where the node changes files and runs commands (`WORKSPACE_KINDS`), in its canonical form (`workspace_declaration`). |
+| tool_policy | str \| None | null | agent | `agent`: optional tool policy (`refactory_dsh.tool_policy`). |
+| keeps_tool_markup | bool | false | agent | `agent` with ``tool_policy`` ``"none"``: True keeps a reply that writes out tool calls or their results as the step's output, as it is. |
+| field_bindings | tuple[tuple[str, str], ...] | [] | all | Typed knob-to-field bindings: each pair ``(field_name, knob_name)`` says the knob's value replaces this node's field when the graph runs. |
+| code | str | "" | op, gate (fn) | `op` or `gate` code node: the Python whose ``main(inp)`` it runs, sandboxed (rule V18). |
+| inputs | tuple[str, ...] | [] | op, gate (fn) | `op` or `gate`: the run facts it reads (a code node gets them as ``inp["facts"]``, a verdict gate reads its first one when it has no ``required_reads``). |
+| knob_outputs | dict[str, tuple[str, ...]] \| None | null | op | `op`: which of its outputs carry which of its knobs' text, ``{output: [knobs]}``, naming every output (a file it writes or a fact it produces) once, each with the knobs (among ``knobs``) whose value may reach that output's text, possibly none. |
+
+`op`: required id, kind, call; refused on_exhausted, targets, optional_targets, sources, parallelism, parallelism_knob, timeout_s, retry, outputs_only, workspace. Minimal example:
+`{"id":"new_op","kind":"op","call":"<call>","knobs":[],"reads":[],"writes":[],"produces":[],"notes":"","blocking":true,"score_effect":"affects"}`
+`agent`: required id, kind, prompt_template; refused required_reads, on_exhausted, targets, optional_targets, sources, parallelism, parallelism_knob, code, inputs, knob_outputs. Minimal example:
+`{"id":"new_agent","kind":"agent","knobs":[],"reads":[],"writes":[],"produces":[],"prompt_template":"<prompt_template>","role":"ceo","tools":[],"notes":"","blocking":true,"score_effect":"affects"}`
+`fork`: required id, kind, targets; refused required_reads, on_exhausted, sources, parallelism, parallelism_knob, timeout_s, retry, outputs_only, workspace, code, inputs, knob_outputs. Minimal example:
+`{"id":"new_fork","kind":"fork","knobs":[],"reads":[],"writes":[],"produces":[],"notes":"","blocking":true,"score_effect":"affects","targets":["<targets>"]}`
+`join`: required id, kind, sources; refused required_reads, on_exhausted, targets, optional_targets, parallelism, parallelism_knob, timeout_s, retry, outputs_only, workspace, code, inputs, knob_outputs. Minimal example:
+`{"id":"new_join","kind":"join","knobs":[],"reads":[],"writes":[],"produces":[],"notes":"","blocking":true,"score_effect":"affects","sources":["<sources>"]}`
+`data`: required id, kind, subgraph_entry, subgraph_exit; refused required_reads, on_exhausted, targets, optional_targets, sources, timeout_s, retry, outputs_only, workspace, code, inputs, knob_outputs. Minimal example:
+`{"id":"new_data","kind":"data","knobs":[],"reads":[],"writes":[],"produces":[],"notes":"","blocking":true,"score_effect":"affects","subgraph_entry":"<subgraph_entry>","subgraph_exit":"<subgraph_exit>"}`
+`gate (fn)`: required id, kind, evaluator; refused targets, optional_targets, sources, parallelism, parallelism_knob, timeout_s, retry, outputs_only, workspace, knob_outputs. Minimal example:
+`{"id":"new_fn_gate","kind":"gate","evaluator":"<evaluator>","knobs":[],"reads":[],"writes":[],"produces":[],"max_iterations":1,"notes":"","blocking":true,"score_effect":"affects"}`
+
+### The rules the validator checks
+Every proposal is checked against these rules before anything runs; they are the validator's own, generated from it. One that breaks a rule comes back with the rule's code and the reason, so it can be fixed and proposed again, and it costs nothing but the answer.
+- `V0` — the state must be readable: it needs a graph, and the graph must parse
+- `V1` — the graph must name a start node, and it must exist
+- `V2` — every node must be reachable from the start node
+- `V3` — the graph must have a terminal (a node with no out-edge)
+- `V4` — a non-gate node has at most one out-edge, and it carries no verdict
+- `V5` — a gate has at least two out-edges, each with its own condition, and no unconditional out-edge (one is 'proceed' when it declares on_exhausted 'continue'); a code or verdict gate's conditions are single words (no spaces or punctuation), as its answer is read as one word; a fallback gate follows one step in a data pass, its only way in, and leads on by 'proceed' and 'fallback'
+- `V6` — every file a node reads must be written by a node on a path from the start node to a terminal; a map's element files are read by its runs alone
+- `V7` — every knob a node consumes must be declared, and every declared knob must be consumed by some node
+- `V8` — every call and evaluator must resolve to a real callable
+- `V9` — every knob value must be of the declared kind and within its bounds; a required knob must be non-empty
+- `V10` — every cycle must pass through a gate; after explicit reloop edges are removed, each remaining cyclic region must have exactly one gate
+- `V11` — every declared port must be a file some node on a path writes
+- `V12` — a fork's targets, a join's sources and a data node's subgraph must name nodes that exist; a data node's entry reaches its exit, which is not a gate and has no out-edge (its pass ends there); a pass is entered only through its data node, never by an edge from the data node or from outside, and never leads back to it; and a data node declares in its writes each item file its Task lays into the pass (Task.item_files: what the item gives its solver, never a file the grader reads or writes)
+- `V13` — a data node must not appear inside a fork branch
+- `V14` — every field binding must name a declared knob of the field's kind, once per field, and the field must be in the bindable allowlist
+- `V15` — a node's required inputs must be produced upstream on every path that reaches it (a data pass's own files and facts stay inside the pass): an agent's reads and every {{name}} its prompts fill in (not a knob, not in its feedback_keys, not inside an {% if name %} on the same name), an op's or a gate's required_reads and inputs (facts), and every {{name}} in a knob an op that fills facts reads; a tool_policy 'none' or 'refused' agent declares exactly one write
+- `V16` — a fork has one unconditional out-edge, to its join, and each join belongs to one fork; branches are disjoint, never lead back to the fork or past the join, declare no shared facts or conflicting files, and a gate in a branch reloops only within it; a join is entered only from its fork's branches and waits only for nodes every run of their branch visits
+- `V17` — no node outside the grader side consumes grader-derived data: what a data pass publishes (its graded records), the runtime's grading files, what a Task declares its grader writes (Task.grader_outputs), everything a node the mode declares as grading writes or produces (Mode.grader_nodes), and whatever a node that consumes any of these writes or produces in turn -- whether through a prompt slot or an {% if %} condition (bound fields included), feedback_keys, reads, required_reads or inputs. The grader side is the data nodes, the mode's protected nodes and its grader nodes. No node declares a read or a write under .refactory/ (the runtime's own records, the gold-feedback count among them)
+- `V18` — a code node (call refactory_dsh.snippet:run, or evaluator refactory_dsh.snippet:gate) has code that parses, defines main(inp), is at most 4096 bytes, imports only these modules: re, json, math, collections, itertools, statistics, fractions, unicodedata, string; and uses no open, exec, eval, compile, __import__, getattr/setattr/delattr, globals/locals/vars or dunder name or attribute; no other node carries code; a verdict gate (evaluator refactory_dsh.snippet:verdict) reads its verdict from its first required_reads file or, with none, its first inputs fact; a sealed script node (sealed_script) is exempt from the import allowlist but its code must still parse and define main(inp)
+- `V19` — a no-tools agent or a code op that sets no fact has a reader for what it writes: a step whose every file is written again by a no-tools agent, on every path from it, before any node reads it or may read it (a Python op or gate, an agent with tools, a data pass) and before the run or its pass ends, does work nothing sees
+- `V20` — a {{name}} slot an edit leaves in a knob is filled in only where a runtime fills it: in an agent's prompt_template and system_prompt_template (so in the knobs bound to them, such as <id>__task and <id>__system_prompt) and in a knob read by an op that fills facts (marked nn.fills_facts); a slot in a knob any other node reads would reach it as written, braces and all, so it is refused (one the parent already left unfilled for the same node and knob is not judged)
+- `I:` — the mode's own invariant, stated in Mode.invariants()
+
+## Answer
+Write one JSON object and nothing else:
+
+{"diagnosis": "<what the evidence shows is limiting the score>",
+ "considered": "<optional, short: the kinds of change you weighed for this diagnosis (a prompt or setting, a new agent step, a code step, a gate or loop, parallel steps, removing, rewiring or merging steps) and why you chose yours>",
+ "proposals": [{"edit": {"op": "<operation>", ...},
+                "rationale": "<why, citing the evidence>",
+                "addresses": "<structural: the failure it targets, citing the steps and items in the evidence by id>",
+                "flow_change": "<structural: which step sees what, or what runs beside or after what, once it is made>",
+                "prediction": "<expected effect: which steps' outputs or which items change, and how>",
+                "confidence": 0.0}]
+}
+
+Rules:
+- A parameter move is {"op": "set_knob", "name": "<parameter>", "value": <value>} or, for a text parameter, the same with "patch" in place of "value" (its form is in the `set_knob` row above).
+- To change a text parameter such as a prompt, patch it, in the form the `set_knob` row above gives.
+  A whole new `value` is for a setting that is not text, a new step's own
+  prompt, or a prompt that has to be replaced outright.
+- A structural move is one line: a structural operator above (or a written-out operation, with the fields it lists). For example:
+  {"op": "insert", "after": "<existing step id>", "kind": "agent", "text": "<what the new step does>"}
+  The new step gets its own `<id>__task` knob holding its text, so a later round can patch or rewrite it with `set_knob`.
+- A structural proposal also says what it `addresses` (the failure, citing steps and items in the evidence by id), its `flow_change` (which step sees what, or what runs beside or after what) and a `prediction` that can be checked (which steps' outputs or which items change, and how). Its edit line stays one line; the thought goes here. A proposal without them is still judged, and marked.
+- Ground each change in the evidence: a setting, a prompt or a structural change, whose
+  effect you can state -- the failure it addresses (the step where it starts), how it
+  changes what a step sees or how the work is done, and a prediction that can be
+  checked. Choose the kind of change by the cause you diagnosed; neither kind is the
+  safer default.
+- Your prediction is recorded and later checked against the outcome, so say what
+  you expect and how you could be wrong.
+- If the evidence justifies no change, return an empty proposal list and say why.
+
+
+Bundling: when one fix needs coordinated changes -- several steps' prompts that have
+to agree, or a new node and the knob that feeds it -- one proposal may carry up to
+4 changes as an ordered list of edits under "edits" instead of "edit". The limit counts changes, not edits: a structural edit plus its own prompt and settings, edges to it, and set_knob edits of steps that read its output or name it count as one change (e.g. a new branch and the tuning of the step that reads it). Every other edit counts as one more. At most 12 edits in all.
+They are applied in order to the same parent, each to the state the one before it left,
+and the result is evaluated and judged once as one candidate; if any edit is refused,
+the whole proposal is, and the refusal names the edit.
+
+Only one proposal is asked for, so only one candidate is evaluated: an idea left for a
+separate proposal is not run this round. When your diagnosis traces a failure through
+several steps, make this one proposal's edits cover every step it names on that
+failure path (up to 4 changes), so the fix is evaluated as a whole; changes that
+only work together each fail when tried alone.
+
+Examples:
+
+{"proposals": [{"edits": [{"op": "set_knob", "name": "<step A's prompt knob>", "patch": [{"kind": "replace", "target": "<exact text in it>", "content": "<new text>"}]}, {"op": "set_knob", "name": "<step B's prompt knob>", "patch": [{"kind": "replace", "target": "<exact text in it>", "content": "<new text>"}]}], "rationale": "<why these changes only work together>", "prediction": "<expected effect on the score>", "confidence": 0.0}]}
+
+or:
+
+{"proposals": [{"edits": [{"op": "insert", "after": "<existing step id>", "kind": "agent", "text": "<what the new step does>"}, {"op": "set_knob", "name": "<a later step's prompt knob>", "patch": [{"kind": "append", "content": "<how to use the new step's output>"}]}], "rationale": "<why these changes only work together>", "prediction": "<expected effect on the score>", "confidence": 0.0}]}
+
+Propose at most 1 update(s). Reply with the JSON object described under 'Answer' and nothing else.

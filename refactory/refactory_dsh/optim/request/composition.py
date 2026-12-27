@@ -15,7 +15,8 @@ def operation_lines(catalogue: Sequence[Mapping[str, Any]],
                     edges: Sequence[dict[str, Any]] = (), *, protected: Sequence[str] = (),
                     knob_values: Mapping[str, Any] | None = None,
                     step_routes: Mapping[str, Sequence[str]] | None = None,
-                    tools: bool = True, code_nodes: bool = False) -> list[str]:
+                    tools: bool = True, code_nodes: bool = False,
+                    tried: bool = False) -> list[str]:
     """"The operations you may use", each said once: the written-out operations in a
     table (fields and description), then the core operators, one line and one example each
     (`operator_lines`, `nn.core_ops.OPERATORS`). Without ``tools`` (the run offers no tool
@@ -28,7 +29,7 @@ def operation_lines(catalogue: Sequence[Mapping[str, Any]],
                      for c in written])] if written else []
     return lines + operator_lines(catalogue, node_states, edges, protected=protected,
                                   knob_values=knob_values, step_routes=step_routes,
-                                  tools=tools, code_nodes=code_nodes)
+                                  tools=tools, code_nodes=code_nodes, tried=tried)
 
 
 #: The catalogue kinds that change the pipeline's structure (``nn.edits.catalogue``).
@@ -706,9 +707,10 @@ def _removable_step(node_states: Sequence[dict[str, Any]], edges: Sequence[dict[
 
 def _fitting_ids(name: str, ids: Mapping[str, str], node_states: Sequence[dict[str, Any]],
                  edges: Sequence[dict[str, Any]], protected: Sequence[str],
-                 state: Mapping[str, Any] | None) -> dict[str, str]:
+                 state: Mapping[str, Any] | None, tried: bool = False) -> dict[str, str]:
     """The example ids for operator ``name``: ``ids`` when its example passes its
-    precondition on this graph, else the first other step (agents first, each with its one
+    precondition on this graph (with ``tried``, as a proposal's edit too,
+    `_taken_as_a_proposal`), else the first other step (agents first, each with its one
     plain next step) for which it does, else placeholders for the step ids."""
     from refactory_dsh.nn import core_ops
 
@@ -738,7 +740,7 @@ def _fitting_ids(name: str, ids: Mapping[str, str], node_states: Sequence[dict[s
         if _precheck(example, state) is None \
                 and _completed(state, [example]) == [example] \
                 and not _new_input_issues(state, [example]) \
-                and _taken_as_a_proposal(example, state):
+                and (not tried or _taken_as_a_proposal(example, state)):
             return option
     return placeholders
 
@@ -1019,7 +1021,8 @@ def operator_lines(catalogue: Sequence[dict[str, Any]], node_states: Sequence[di
                    edges: Sequence[dict[str, Any]], *, protected: Sequence[str] = (),
                    knob_values: Mapping[str, Any] | None = None,
                    step_routes: Mapping[str, Sequence[str]] | None = None,
-                   tools: bool = True, code_nodes: bool = False) -> list[str]:
+                   tools: bool = True, code_nodes: bool = False,
+                   tried: bool = False) -> list[str]:
     """The structural operators: what the system wires for every one, then each core operator
     the run permits in one line -- its fields and its catalogue description (its
     `nn.core_ops.OPERATORS` line, and a written-out form where it has one) -- with one
@@ -1043,7 +1046,7 @@ def operator_lines(catalogue: Sequence[dict[str, Any]], node_states: Sequence[di
         # Ids this graph's own steps fill where the operator applies to them; a step this
         # graph can lose for `remove`; placeholders otherwise, never a step it refuses.
         own = {**ids, "step": removable or "<step>"} if name == "remove" else _fitting_ids(
-            name, ids, node_states, edges, protected, state)
+            name, ids, node_states, edges, protected, state, tried)
         entry = by_op.get(name) or {}
         description = str(entry.get("description") or f"{spec['line']}.")
         fields = [f for f in entry.get("fields") or spec["fields"]

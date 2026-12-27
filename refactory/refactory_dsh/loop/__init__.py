@@ -971,16 +971,16 @@ class Loop(_ResumeMixin, _PartsMixin, _ForwardMixin, _EvaluateMixin, _IncidentsM
 
     def _catalogue(self) -> list[dict[str, Any]]:
         """The operators a request, a slim repair call and a session's reference list:
-        the edit preset's, within an explicit ``allowed_ops``; in a structure step, only
-        those its check accepts a change by (`structure_check.refused_ops`), so what a
-        proposer is shown is what is taken."""
+        the edit preset's, within an explicit ``allowed_ops``; in a structure step with
+        ``reshape``, only those its check accepts a change by
+        (`structure_check.refused_ops`), so what a proposer is shown is what is taken."""
         listed = [op for op in nn_edits.catalogue(self.config.edit_preset)
                   if not self.config.allowed_ops or op["op"] in self.config.allowed_ops]
         phase = getattr(self, "structure_step", None)
-        if phase:
+        if phase and getattr(self, "reshape", False):
             from refactory_dsh.optim.structure_check import refused_ops
 
-            out = refused_ops(str(phase), bool(getattr(self, "reshape", False)))
+            out = refused_ops(str(phase))
             listed = [op for op in listed if op["op"] not in out]
         return listed
 

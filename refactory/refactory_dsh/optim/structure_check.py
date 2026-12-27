@@ -50,15 +50,14 @@ _COMPANION_OPS: frozenset[str] = frozenset({
     "add_edge", "remove_edge", "add_knob", "set_knob", "remove_knob"})
 
 
-def refused_ops(phase: str, reshape: bool = False) -> frozenset[str]:
-    """The operators a structure step in ``phase`` (``"addition"`` or ``"removal"``)
-    accepts no change by, so the run lists none of them to a proposer: what a request
-    or a session's reference lists is what `check_structure` takes. An edge or knob edit
-    that goes with a change (`_COMPANION_OPS`) is never one."""
+def refused_ops(phase: str) -> frozenset[str]:
+    """The operators a structure step with ``reshape`` in ``phase`` (``"addition"`` or
+    ``"removal"``) accepts no change by, so the run lists none of them to a proposer:
+    what a request or a session's reference lists is what `check_structure` takes. An
+    edge or knob edit that goes with a change (`_COMPANION_OPS`) is never one."""
     if phase == "removal":
         return (ADDITIVE_ALWAYS | ADDITIVE_WITH_CHECK | ALWAYS_OUT) - _COMPANION_OPS
-    return ((ALWAYS_OUT | REMOVAL_OPS) - _COMPANION_OPS
-            - (RESHAPE_OPS if reshape else frozenset()))
+    return (ALWAYS_OUT | REMOVAL_OPS) - _COMPANION_OPS - RESHAPE_OPS
 
 
 def _nodes(state: Mapping[str, Any] | None) -> dict[str, Any]:
@@ -370,7 +369,8 @@ def _without_wiring(edits: Sequence[Mapping[str, Any]], parent_state: Mapping[st
     one with no 'text', of a step of the parent, after which that step is given all it
     was and besides only what the added steps make. It goes with the addition, as an
     edge to a new step does (`edit_count`), so the two are one change -- the form a
-    request's own examples and the operators' hints write an addition in."""
+    request's own examples and the operators' hints write an addition in. With the
+    ``reshape`` option only: without it a rewire is a change the step does not take."""
     edits = list(edits)
     before, after = _nodes(parent_state), _nodes(applied_state)
     made = {str(name) for node_id, node in after.items()
@@ -465,7 +465,8 @@ def check_structure(
     by one `RESHAPE_OPS` operator is checked by `_check_reshape` in place of the
     addition's rules, and held to the same rule about the places kept.
     """
-    edits_list = _without_wiring(edits_list, parent_state, applied_state)
+    if reshape:
+        edits_list = _without_wiring(edits_list, parent_state, applied_state)
     tally = edit_count(list(edits_list), parent_state)
 
     # 1. logical == 1

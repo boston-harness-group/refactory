@@ -216,32 +216,76 @@ def test_a_split_that_names_no_tools_keeps_the_sealed_step_s_own():
     assert isinstance(_attempt([SPLIT_AGENTS], mode=_steps()), Candidate)
 
 
-def test_a_rewire_that_names_nothing_keeps_the_facts_its_prompt_is_written_around():
-    """The step's prompt names facts inside its sentences. A rewire with neither 'sees'
-    nor 'text' gives it the task's inputs and keeps those facts, so it applies; one
-    that names 'sees' is held to what it names, as before."""
-    seed = _steps().state_dict()
-    edit = {"op": "rewire", "step": "plan"}
-    out = _made(edit)
-    node = out.state["graph"]["nodes"]["plan"]
-    assert node["reads"] == ["input.xlsx"] != seed["graph"]["nodes"]["plan"]["reads"]
-    assert out.state["knobs"]["plan__task"] == seed["knobs"]["plan__task"]
-    assert _check(edit, reshape=True) == []
-    (refused,) = _attempt([{**edit, "sees": ["inspect"]}], mode=_steps())
+def test_a_rewire_that_names_neither_sees_nor_text_is_refused():
+    """What a step should read is said, never guessed from its prompt: the refusal lists
+    what it reads now. On the steps pipeline and on a plain graph."""
+    from reshape_mode import Chain
+
+    for step, reads in (
+            ("verify", "SKILL.md, input.xlsx, inspect_notes.md, instruction, output.xlsx, "
+                       "output_path, plan.md, skill_section, spreadsheet_path"),
+            ("plan", "SKILL.md, input.xlsx, inspect_notes.md, instruction, output_path, "
+                     "skill_section, spreadsheet_path")):
+        assert _attempt([{"op": "rewire", "step": step}], mode=_steps()) == [
+            f"E-precondition: a rewire names in 'sees' everything {step!r} should read; it "
+            f"reads now: {reads}"]
+    assert _attempt([{"op": "rewire", "step": "draft"}], mode=Chain()) == [
+        "E-precondition: a rewire names in 'sees' everything 'draft' should read; it reads "
+        "now: note, question"]
+
+
+def test_a_rewire_that_leaves_an_input_out_says_so_and_a_refusal_names_the_source():
+    """Leaving out what the step reads now is a rewire's point, and the candidate's notes
+    say what it no longer reads. A slot of the kept prompt that would go unfilled is
+    refused with the step that makes it."""
+    out = _made({"op": "rewire", "step": "verify", "sees": ["task", "prepare", "inspect", "plan"]})
+    assert "output.xlsx" not in out.state["graph"]["nodes"]["verify"]["reads"]
+    assert any("took output.xlsx away from verify" in note for note in out.notes), out.notes
+    (refused,) = _attempt([{"op": "rewire", "step": "plan", "sees": ["task", "inspect"]}],
+                          mode=_steps())
+    assert refused.startswith(
+        "E-precondition: the prompt of step 'plan' names {{skill_section}}, which the step "
+        "will not receive (not in its reads or available facts); name its source in 'sees' "
+        "({{skill_section}} is made by prepare), or ")
+    (refused,) = _attempt([{"op": "rewire", "step": "plan", "sees": ["inspect"]}], mode=_steps())
     assert refused.startswith(
         "E-precondition: the prompt of step 'plan' names {{instruction}}, {{output_path}}, "
         "{{skill_section}}, {{spreadsheet_path}}, which the step will not receive")
 
 
+def test_the_pieces_of_an_unsealed_tool_step_keep_its_tools_unless_one_says_otherwise():
+    from structure_fuzz_graphs import ToolStep
+
+    seed = ToolStep().state_dict()["graph"]["nodes"]["gather"]
+    assert (seed.get("tool_policy"), seed["workspace"]["kind"]) == (None, "scratch")
+    pieces = [{"kind": "agent", "id": "g1", "text": "Look: {{brief}}"},
+              {"kind": "agent", "id": "g2", "text": "Write found.txt."}]
+    out = _attempt([{"op": "split", "step": "gather", "into": pieces}], mode=ToolStep(),
+                   sealed=False)
+    assert isinstance(out, Candidate), out
+    nodes = out.state["graph"]["nodes"]
+    for piece in ("g1", "g2"):
+        assert (nodes[piece].get("tool_policy"), nodes[piece].get("tools") or [],
+                nodes[piece]["workspace"]) == (None, [], seed["workspace"])
+    out = _attempt([{"op": "split", "step": "gather", "into": [
+        {**pieces[0], "tools": ["bash"]}, pieces[1]]}], mode=ToolStep())
+    assert isinstance(out, Candidate), out
+    nodes = out.state["graph"]["nodes"]
+    assert nodes["g1"]["tools"] == ["bash"] and not nodes["g2"].get("tools")
+    # A step with a tool list of its own: the piece that names tools has those.
+    state = ToolStep().state_dict()
+    state["graph"]["nodes"]["gather"]["tools"] = ["web_search"]
+    nodes = nn_edits.apply({"op": "split", "step": "gather", "into": [
+        {**pieces[0], "tools": ["bash"]}, pieces[1]]}, state)["graph"]["nodes"]
+    assert (nodes["g1"]["tools"], nodes["g2"]["tools"]) == (["bash"], ["web_search"])
+
+
 # ── what a proposer is shown ───────────────────────────────────────────────────
 
 def test_the_operators_listed_are_the_ones_the_step_takes():
-    assert refused_ops("addition") == {"remove", "remove_node", "bypass", "reorder",
-                                       "serialize", "split", "merge", "rewire"}
-    assert refused_ops("addition", True) == refused_ops("addition") - RESHAPE_OPS
+    assert refused_ops("addition") == {"remove", "remove_node", "bypass", "reorder", "serialize"}
     out = refused_ops("removal")
     assert "remove" not in out and RESHAPE_OPS <= out and {"insert", "loop", "route"} <= out
-    assert refused_ops("removal", True) == out
     for phase in ("addition", "removal"):
         assert not refused_ops(phase) & {"add_edge", "remove_edge", "add_knob", "set_knob",
                                          "remove_knob"}
@@ -357,9 +401,10 @@ def test_the_request_states_the_rules_whole_and_the_kept_changes_on_their_own_li
 
 
 def test_a_request_lists_only_the_operators_the_step_takes(reshaped, tmp_path):
-    """With the option the three are listed; without, none of them; `serialize` and
-    `remove` in neither. The removal phase lists `remove` and no adding operator. What
-    a refused operator would answer is the check's own refusal."""
+    """With the option the three are listed and `serialize` and `remove` are not; the
+    removal phase lists `remove` and no adding operator. Without it the list is the one
+    it was (`test_without_the_option_the_requests_are_the_base_s`), and what a refused
+    operator answers is the check's own refusal."""
     _loop, model = reshaped
     always_out = {"serialize", "remove", "remove_node", "bypass", "reorder"}
     adding = {"insert", "insert_after", "insert_before", "add_node", "loop", "route", "branch",
@@ -367,45 +412,37 @@ def test_a_request_lists_only_the_operators_the_step_takes(reshaped, tmp_path):
     for request in model.requests:
         assert RESHAPE_OPS <= _listed(request) and adding <= _listed(request)
         assert not _listed(request) & always_out
-    plain = StructureModel([[CHAIN_SPLIT], []])
-    off = _chain_loop(tmp_path, plain, variants=2, removals=1)
-    addition, removal = plain.requests[0], plain.requests[-1]
+    both = StructureModel([[], []])
+    _chain_loop(tmp_path / "on", both, variants=2, removals=1, reshape=True)
+    removal = both.requests[-1]
     assert "Propose exactly one removal" in removal
-    assert adding <= _listed(addition) and not _listed(addition) & (always_out | RESHAPE_OPS)
     assert "remove" in _listed(removal)
     assert not _listed(removal) & (adding | RESHAPE_OPS | (always_out - {"remove"}))
-    for request in plain.requests:
+    for request in both.requests:
         assert {"add_edge", "remove_edge", "add_knob", "set_knob", "remove_knob"} <= _listed(request)
+    plain = StructureModel([[CHAIN_SPLIT], []])
+    off = _chain_loop(tmp_path / "off", plain, variants=2, removals=1)
+    assert RESHAPE_OPS | always_out <= _listed(plain.requests[0])
     assert off.rejections[0].reasons == [
         "E-structure: an addition must not remove any of the parent's steps, but removed: draft"]
     assert off.strategy_state_dict()["kept"] == []
 
 
-def test_without_the_option_the_request_is_the_one_before_but_for_the_operators_listed(
-        tmp_path, monkeypatch):
-    """Off, the only difference from listing every operator is the lines of the
-    operators the step refuses: the purpose and every other line are the same bytes."""
-    from refactory_dsh.optim import structure_check
-
-    asked = StructureModel([[]])
-    _chain_loop(tmp_path / "now", asked, variants=1)
-    monkeypatch.setattr(structure_check, "refused_ops", lambda phase, reshape=False: frozenset())
-    before = StructureModel([[]])
-    _chain_loop(tmp_path / "before", before, variants=1)
-    now, was = asked.requests[0].splitlines(), before.requests[0].splitlines()
-    assert f"- purpose: {strategies.StructureStep._NEUTRAL_ADDITION}" in now
-    out = r"\b(split|merge|rewire|serialize|remove|remove_node|bypass|reorder)\b"
-    gone = [line for line in was if line not in now]
-    new = [line for line in now if line not in was]
-    assert len(gone) > len(new) and all(re.search(out + "|removing", line) for line in gone)
-
-    def without(line: str) -> str:
-        return line.replace("`split`, `merge`, ", "").replace(
-            ", removing, rewiring or merging steps", "")
-
-    # A line that names operators in passing is the same line without the refused ones.
-    assert new and all(line in [without(old) for old in gone] for line in new), new
-    assert [line for line in now if line in was] == [line for line in was if line in now]
+def test_without_the_option_the_requests_are_the_base_s(tmp_path):
+    """Off, the request of an addition and of a removal are what the base commit
+    fcf4f1e645 wrote for this run (``tests/fixtures/structure_step_requests``, its own
+    output), byte for byte but for two lines: what `split` and `merge` do, which changed
+    for every run (a step made from another runs as it did; neither takes 'context')."""
+    asked = _Answering()
+    _chain_loop(tmp_path / "off", asked, variants=2, removals=1)
+    fixtures = Path(__file__).parent / "fixtures" / "structure_step_requests"
+    assert len(asked.requests) == 2
+    for request, name in zip(asked.requests, ("addition", "removal")):
+        now, was = request.split("\n"), (fixtures / f"{name}.txt").read_text().split("\n")
+        assert len(now) == len(was)
+        differing = [(old, new) for old, new in zip(was, now) if old != new]
+        assert [(old[:10], new[:10]) for old, new in differing] == [
+            ("- `split` ", "- `split` "), ("- `merge` ", "- `merge` ")], name
 
 
 def test_the_option_is_a_switch_that_needs_the_neutral_rules(tmp_path):
@@ -475,7 +512,7 @@ def _session(seen: dict[str, Any]):
 @pytest.mark.parametrize("reshape", [True, False])
 def test_a_session_s_reference_lists_what_is_taken_and_its_split_is_kept_or_refused(
         tmp_path, reshape):
-    """The session's reference and README list the three only with the option. With it,
+    """With the option the session's reference and README list what the step takes. With it,
     the split the session tried is kept, and the trial adds the item its try ran the
     two new steps on. Without, the session's own command refuses the split with the
     check's reason, and nothing is changed."""
@@ -486,9 +523,9 @@ def test_a_session_s_reference_lists_what_is_taken_and_its_split_is_kept_or_refu
                         strategy_options={"variants": 1, "removals": 0, "reshape": reshape})
     _session_ok(model)
     for text in (seen["reference"], seen["readme"]):
-        assert (RESHAPE_OPS <= _listed(text)) is reshape
-        assert bool(RESHAPE_OPS & _listed(text)) is reshape
-        assert "insert" in _listed(text) and not {"serialize", "remove"} & _listed(text)
+        assert RESHAPE_OPS | {"insert"} <= _listed(text)
+        # Without the option the list is the one it was, every operator in it.
+        assert bool({"serialize", "remove"} & _listed(text)) is not reshape
     kept = loop.strategy_state_dict()["kept"]
     if not reshape:
         assert kept == [] and len(loop.population) == 1
@@ -689,7 +726,6 @@ def test_a_rewire_that_changes_no_input_is_knob_tuning_not_a_structural_change()
             "E-structure: this rewire gives plan the inputs it already has, so it changes "
             "only its text: that is a knob's tuning, not a structural change (anchor: rewire)")
     assert _check(REWIRE, reshape=True) == []
-    assert _check({"op": "rewire", "step": "plan"}, reshape=True) == []
     assert _check({"op": "rewire", "step": "verify", "sees": ["task", "prepare", "implement"]},
                   reshape=True) == []
 
@@ -792,14 +828,12 @@ def _shown(request: str, steps: set[str]) -> list[list[dict[str, Any]]]:
     return found
 
 
-@pytest.mark.parametrize("reshape", [True, False])
-def test_every_edit_a_request_writes_out_is_taken_by_the_step(tmp_path, reshape):
-    """Each worked example and each edit a refusal names, in the request of an addition
-    and of a removal, submitted as it stands: none is refused, with the option or
-    without."""
+def test_every_edit_a_request_writes_out_is_taken_by_the_step(tmp_path):
+    """With the option, each worked example and each edit a refusal names, in the request
+    of an addition and of a removal, submitted as it stands: none is refused."""
     from reshape_mode import Chain
 
-    options = {"reshape": True} if reshape else {}
+    options = {"reshape": True}
     seen = _Answering()
     _chain_loop(tmp_path / "seen", seen, variants=2, removals=1, **options)
     steps = set(Chain().state_dict()["graph"]["nodes"])
@@ -807,7 +841,9 @@ def test_every_edit_a_request_writes_out_is_taken_by_the_step(tmp_path, reshape)
     shown = {phase: _shown(request, steps) for phase, request in by_phase.items()}
     # The worked examples: an agent step, a fork, a loop, a route, a code op, a tool step.
     assert len(shown[ADDS]) >= 6 and any(len(edits) == 2 for edits in shown[ADDS])
-    assert [e["op"] for edits in shown[ADDS] for e in edits if e["op"] == "rewire"]
+    for phase, name in ((ADDS, "addition"), (REMOVES, "removal")):
+        used = {e["op"] for edits in shown[phase] for e in edits}
+        assert not used & refused_ops(name), (phase, used)
     for phase, examples in shown.items():
         for index, edits in enumerate(examples):
             model = _Answering(phase, [{"edits": edits, "rationale": "as the request shows"}])
@@ -823,9 +859,10 @@ def test_every_edit_a_request_writes_out_is_taken_by_the_step(tmp_path, reshape)
 
 @pytest.mark.parametrize("reshape", [True, False])
 def test_a_rewire_that_only_hands_on_what_the_addition_makes_is_part_of_it(reshape):
-    """An insert and the rewire giving the step after it the new step's output are one
-    change, as a request's example writes it. A rewire that also takes an input away,
-    or adds one the proposal did not make, is a change of its own."""
+    """With the option, an insert and the rewire giving the step after it the new step's
+    output are one change, as a request's example writes it; a rewire that also takes an
+    input away, or adds one the proposal did not make, is a change of its own. Without
+    it a rewire is a second change, as before the option."""
     from reshape_mode import Chain
 
     seed = Chain().state_dict()
@@ -838,16 +875,34 @@ def test_a_rewire_that_only_hands_on_what_the_addition_makes_is_part_of_it(resha
         return check_structure(out.own_edits(), seed, out.state, reshape=reshape)
 
     two = ["E-structure: a structure step allows exactly one logical change, got 2"]
-    assert reasons({"op": "rewire", "step": "draft", "sees": ["note", "question", "look"]}) == []
+    one = [] if reshape else two
+    assert reasons({"op": "rewire", "step": "draft", "sees": ["note", "question", "look"]}) == one
     assert reasons({"op": "rewire", "step": "draft", "sees": ["question", "look"],
                     "text": "Draft from {{question}} and {{look}}."}) == two
     # On the steps pipeline, where a step reads files a rewire can take away.
     look = {"op": "insert", "after": "inspect", "kind": "agent", "text": "Look.", "id": "look"}
     facts = ["instruction", "output_path", "skill_section", "spreadsheet_path"]
-    for sees, expected in ((["SKILL.md", "input.xlsx", "inspect_notes.md", "look"], []),
+    for sees, expected in ((["SKILL.md", "input.xlsx", "inspect_notes.md", "look"], one),
                            (["inspect_notes.md", "look"], two)):
         out = _made_all([look, {"op": "rewire", "step": "plan", "sees": [*facts, *sees]}])
         assert check_structure(out.own_edits(), _steps().state_dict(), out.state,
                                protected=_steps().edit_protected(), reshape=reshape) == expected
     assert reasons({"op": "rewire", "step": "solve",
                     "sees": ["prep", "note", "draft", "look"]}) == two
+
+
+def test_each_piece_of_a_split_reads_the_knobs_its_prompt_names():
+    """A split without 'into' copies the step: the copy's prompt names the step's knob,
+    so the copy reads it (it is the first piece, not the last)."""
+    from structure_fuzz_graphs import ForkJoin
+
+    out = _attempt([{"op": "split", "step": "decide"}], mode=ForkJoin())
+    assert isinstance(out, Candidate), out
+    nodes = out.state["graph"]["nodes"]
+    assert "{{style}}" in out.state["knobs"]["decide_a__task"]["value"]
+    assert "style" in nodes["decide_a"]["knobs"] and "style" not in nodes["decide_b"]["knobs"]
+    # Frozen, the knob is carried by the piece that names it, whichever piece that is.
+    state = ForkJoin().state_dict()
+    state["knobs"]["style"]["spec"]["frozen"] = True
+    kept = nn_edits.apply({"op": "split", "step": "decide"}, state)
+    assert "style" in kept["knobs"] and "style" in kept["graph"]["nodes"]["decide_a"]["knobs"]
