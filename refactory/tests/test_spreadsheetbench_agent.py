@@ -452,6 +452,10 @@ export function query({ prompt, options }) {
         mkdirSync(dirname(saved), { recursive: true })
         writeFileSync(saved, 'BIG OUTPUT')
         record.decisions.read_own_output = (await ask('Read', { file_path: saved }))?.permissionDecision
+        // The same file through the sealed Bash, at the path Claude Code names.
+        const sealedSh = async (command) => execSync((await ask('Bash', { command })).updatedInput.command,
+          { cwd: options.cwd, shell: '/bin/bash', encoding: 'utf8' }).trim()
+        record.catOwnOutput = await sealedSh(`cat '${saved}' 2>/dev/null || echo BLOCKED`)
         // Claude Code 2.1.299 makes an empty memory folder in each project folder.
         mkdirSync(join(process.env.CLAUDE_CONFIG_DIR, 'projects', slug, 'memory'), { recursive: true })
         record.ownProject = join(process.env.CLAUDE_CONFIG_DIR, 'projects', slug)
@@ -465,6 +469,11 @@ export function query({ prompt, options }) {
         writeFileSync(other, 'NOT YOURS')
         writeFileSync(join(process.env.CLAUDE_CONFIG_DIR, 'projects', slug, 'other-session.jsonl'), '{}')
         record.decisions.read_other_session = (await ask('Read', { file_path: other }))?.permissionDecision
+        const sealedSh = async (command) => execSync((await ask('Bash', { command })).updatedInput.command,
+          { cwd: options.cwd, shell: '/bin/bash', encoding: 'utf8' }).trim()
+        record.catOtherSession = await sealedSh(`cat '${other}' 2>/dev/null || echo BLOCKED`)
+        record.catOtherTranscript = await sealedSh(
+          `cat '${join(process.env.CLAUDE_CONFIG_DIR, 'projects', slug, 'other-session.jsonl')}' 2>/dev/null || echo BLOCKED`)
         record.decisions.read_other_transcript = (await ask('Read', { file_path: join(process.env.CLAUDE_CONFIG_DIR, 'projects', slug, 'other-session.jsonl') }))?.permissionDecision
         record.ownProject = join(process.env.CLAUDE_CONFIG_DIR, 'projects', slug)
       }
@@ -547,6 +556,11 @@ def _adapter_sent(record: Path) -> dict[str, Any]:
                                  "read_link": "deny", "write_tool": "deny",
                                  "read_own_output": "allow", "read_other_session": "deny",
                                  "read_other_transcript": "deny"}
+    # A large result Claude Code saved: the sealed Bash opens this session's, at the path
+    # it is told, and no other session's results or transcript (Linux's runner binds it).
+    if sys.platform.startswith("linux"):
+        assert (sent["catOwnOutput"], sent["catOtherSession"], sent["catOtherTranscript"]) == (
+            "BIG OUTPUT", "BLOCKED", "BLOCKED")
     # The session's own folders go with it; another session's of the same name stay.
     own = Path(sent["ownProject"])
     assert not (own / "fake-session").exists() and (own / "other-session").exists()

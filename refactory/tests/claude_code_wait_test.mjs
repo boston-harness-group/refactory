@@ -2,7 +2,7 @@
  * session in the foreground for the route's whole Bash timeout, whatever the call named.
  * Runs sealedToolUse itself; no product or model starts. */
 import { readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
+import { join, resolve } from 'node:path'
 import vm from 'node:vm'
 import assert from 'node:assert/strict'
 
@@ -13,9 +13,9 @@ const part = name => {
   assert.ok(start >= 0, `${name} is in the adapter`)
   return source.slice(start, source.indexOf('\n/**', start))
 }
-const scope = {}
+const scope = { join }
 vm.createContext(scope)
-vm.runInContext(part('shellQuote') + '\n' + part('sealedToolUse'), scope)
+vm.runInContext(part('shellQuote') + '\n' + part('sealedOwn') + '\n' + part('sealedToolUse'), scope)
 
 const seal = (more = {}) => ({ tools: ['Read', 'Bash'], runner: ['/seal/run', '--root', '/ws'], root: '/ws', ...more })
 const bash = (input, more) => scope.sealedToolUse({ tool_name: 'Bash', tool_input: input }, seal(more)).hookSpecificOutput
@@ -39,4 +39,10 @@ for (const more of [{}, { waitFor: [], waitMs: 60000 }, { waitFor: ['refactory-t
   assert.deepEqual({ ...bash({ command: 'refactory-try t1', timeout: 600000 }, more).updatedInput },
     { command: under('refactory-try t1'), timeout: 600000 })
 }
+// Once the session has an id, the runner is told its own tool-results folder (where
+// Claude Code saves a large result), and no other folder of Claude Code's.
+const told = { project: '/home/.claude/projects/-ws', temporary: '/tmp/claude-1/-ws', sessionId: 'abc-1' }
+assert.equal(bash({ command: 'ls' }, told).updatedInput.command,
+  "'/seal/run' '--root' '/ws' '--own-read' '/home/.claude/projects/-ws/abc-1/tool-results' '--' '/bin/bash' '-c' 'ls'")
+assert.equal(bash({ command: 'ls' }, { ...told, sessionId: '../other' }).updatedInput.command, under('ls'))
 console.log('ok')

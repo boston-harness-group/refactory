@@ -313,6 +313,53 @@ def test_collecting_a_sealed_workspace_ends_what_its_runner_could_not(tmp_path):
         mine.kill()
 
 
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="the Linux runner binds it")
+def test_a_sealed_command_opens_its_sessions_saved_tool_results_and_nothing_beside_them(tmp_path):
+    """Claude Code saves a large tool result under its own folders and tells the model
+    the path. The hook names this session's folder to the runner (``--own-read``): the
+    command reads the file there, at the path it was told, cannot change it, and sees
+    nothing else of that home: not another session's results, a transcript, or a file
+    beside the projects."""
+    _sealable()
+    _run, place = _layout(tmp_path)
+    config = tmp_path / "home" / ".claude"  # a scratch home, never the real one
+    project = config / "projects" / "-a-workspace"
+    own = project / "this-session" / "tool-results"
+    other = project / "other-session" / "tool-results"
+    for folder, text in ((own, "THE-WHOLE-OUTPUT"), (other, "NOT-YOURS")):
+        folder.mkdir(parents=True)
+        (folder / "saved.txt").write_text(text)
+    (project / "this-session.jsonl").write_text("TRANSCRIPT")
+    (config / "credentials.json").write_text("SECRET")
+
+    def sealed(script: str, *extra: str) -> subprocess.CompletedProcess:
+        argv = [*place.runner, *extra, "--", "/bin/bash", "-c", script]
+        return subprocess.run(argv, cwd=place.path, capture_output=True, text=True, timeout=60)
+
+    probe = (f"cat '{own}/saved.txt'; echo; "
+             f"for f in '{other}/saved.txt' '{project}/this-session.jsonl' "
+             f"'{config}/credentials.json'; do cat \"$f\" 2>/dev/null && echo READ || echo HIDDEN; done; "
+             f"echo more >> '{own}/saved.txt' 2>/dev/null && echo WROTE || echo READ-ONLY; "
+             f"ls '{config}' '{project}' '{project}/this-session'")
+    shown = sealed(probe, "--own-read", str(own))
+    assert shown.returncode == 0, shown.stderr
+    assert shown.stdout.split() == ["THE-WHOLE-OUTPUT", "HIDDEN", "HIDDEN", "HIDDEN", "READ-ONLY",
+                                    f"{config}:", "projects", f"{project}:", "this-session",
+                                    f"{project}/this-session:", "tool-results"]
+    assert (own / "saved.txt").read_text() == "THE-WHOLE-OUTPUT"
+    # Not named, it is not there; and a folder that is no session's tool results is refused.
+    assert sealed(f"cat '{own}/saved.txt'").returncode != 0
+    absent = sealed("echo ran", "--own-read", str(project / "no-session" / "tool-results"))
+    assert absent.stdout.strip() == "ran"
+    refused = sealed("echo ran", "--own-read", str(config))
+    assert refused.returncode == 97 and "not a session's tool results" in refused.stderr
+    # What the command itself passes after ``--`` names nothing.
+    late = subprocess.run([*place.runner, "--", "/bin/bash", "-c", f"cat '{own}/saved.txt'; echo ran",
+                           "--own-read", str(own)], cwd=place.path, capture_output=True, text=True,
+                          timeout=60)
+    assert late.stdout.strip() == "ran"
+
+
 def test_a_seal_that_cannot_be_set_up_runs_nothing(tmp_path):
     _sealable()
     _run, place = _layout(tmp_path)

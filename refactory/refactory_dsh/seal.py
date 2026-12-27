@@ -58,7 +58,10 @@ from :data:`CLAUDE_CODE_TOOLS` (``Read`` and ``Bash``), as a harness that runs C
 Code with ``--tools Read,Bash`` does. Claude Code runs them in its own process, so the
 adapter confines them with a ``PreToolUse`` hook: each Bash command is rewritten to run
 under the same runner (the runner, ``--``, ``/bin/bash -c`` and the command), and a Read
-of any path whose real path is outside the workspace is refused. Any other tool is
+of any path whose real path is outside the workspace is refused. The one exception, for
+both: the session's own tool-results folder, where Claude Code saves a large tool result
+and tells the model its path; the hook names it to the Linux runner (``--own-read``),
+which binds that folder alone, read only. Any other tool is
 refused. The workspace and its runner are made here and in `workspace` as for a DSH
 step; only who puts the runner in front of a command differs.
 """

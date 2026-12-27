@@ -467,7 +467,7 @@ index 9efd305a475c8ae4d1dd8411664f84d221a0f9fe..00272941055641eeb383b2416bef7d9d
  		disallowedTools: spec.permissionMode === "plan" ? ["AskUserQuestion", "ExitPlanMode"] : ["AskUserQuestion"],
  		permissionMode: spec.permissionMode,
  		...spec.permissionMode === "bypassPermissions" ? { allowDangerouslySkipPermissions: true } : { canUseTool: () => {
-@@ -327,8 +708,302 @@ function claudeQueryOptions(spec, controller, capture, captureDiagnostic) {
+@@ -327,8 +708,307 @@ function claudeQueryOptions(spec, controller, capture, captureDiagnostic) {
  			const process = new ManagedClaudeCodeProcess(child);
  			capture(child, process);
  			return process;
@@ -721,7 +721,12 @@ index 9efd305a475c8ae4d1dd8411664f84d221a0f9fe..00272941055641eeb383b2416bef7d9d
 +	if (!tools.includes(name)) return deny(`${name} is not one of this step's tools (${tools.join(", ")})`);
 +	if (name === "Bash") {
 +		if (typeof given.command !== "string") return deny("a Bash call needs a command");
-+		const command = [...runner, "--", "/bin/bash", "-c", given.command].map(shellQuote).join(" ");
++		// A large tool result Claude Code saves for the model to read back is in this session's
++		// own tool-results folder (`sealedOwn`): the runner binds that one folder read only
++		// (`--own-read`, refactory_dsh/seal_linux.sh), so the command can open the file it is
++		// told the output was saved to. Nothing else of Claude Code's folders is bound.
++		const own = sealedOwn(seal).slice(0, 1).flatMap((place) => ["--own-read", place]);
++		const command = [...runner, ...own, "--", "/bin/bash", "-c", given.command].map(shellQuote).join(" ");
 +		// A command of the session's own that answers only when its run ends (`waitFor`, by
 +		// name): it waits the route's whole Bash timeout, in the foreground, whatever timeout
 +		// the call named. Any other command keeps the call's own.
@@ -771,7 +776,7 @@ index 9efd305a475c8ae4d1dd8411664f84d221a0f9fe..00272941055641eeb383b2416bef7d9d
  }
  /**
  * Start one official Claude Agent SDK query and publish its one-shot run.
-@@ -338,6 +1013,45 @@ function claudeQueryOptions(spec, controller, capture, captureDiagnostic) {
+@@ -338,6 +1018,45 @@ function claudeQueryOptions(spec, controller, capture, captureDiagnostic) {
  */
  async function startClaudeCodeRun(request, spec) {
  	const prompt = textTask(request.prompt);
@@ -817,7 +822,7 @@ index 9efd305a475c8ae4d1dd8411664f84d221a0f9fe..00272941055641eeb383b2416bef7d9d
  	if (request.signal.aborted) throw new Error("subagent-claude-code: request was aborted before SDK startup");
  	const controller = new AbortController();
  	const requestCancel = () => {
-@@ -358,6 +1072,8 @@ async function startClaudeCodeRun(request, spec) {
+@@ -358,6 +1077,8 @@ async function startClaudeCodeRun(request, spec) {
  	let query$1;
  	let managedProcess;
  	let diagnostic;
@@ -826,7 +831,7 @@ index 9efd305a475c8ae4d1dd8411664f84d221a0f9fe..00272941055641eeb383b2416bef7d9d
  	const capturePermissionDiagnostic = (value) => {
  		diagnostic = value;
  	};
-@@ -375,13 +1091,39 @@ async function startClaudeCodeRun(request, spec) {
+@@ -375,13 +1096,39 @@ async function startClaudeCodeRun(request, spec) {
  		childProcessFailure.catch(() => {});
  	};
  	try {
@@ -868,7 +873,7 @@ index 9efd305a475c8ae4d1dd8411664f84d221a0f9fe..00272941055641eeb383b2416bef7d9d
  		request.signal.removeEventListener("abort", onAbort);
  		const cancelledBeforeCleanup = controller.signal.aborted;
  		await Promise.resolve();
-@@ -434,7 +1176,10 @@ async function startClaudeCodeRun(request, spec) {
+@@ -434,7 +1181,10 @@ async function startClaudeCodeRun(request, spec) {
  					capturePermissionDiagnostic(unattendedDiagnostic(spec.permissionMode, "tool permission", "denied", "Claude Code denied the request before an interactive prompt"));
  				}, () => {
  					receivedResult = true;
@@ -880,7 +885,7 @@ index 9efd305a475c8ae4d1dd8411664f84d221a0f9fe..00272941055641eeb383b2416bef7d9d
  			} catch (error) {
  				const processOutcome = managedProcess?.outcome;
  				let facts;
-@@ -458,7 +1203,7 @@ async function startClaudeCodeRun(request, spec) {
+@@ -458,7 +1208,7 @@ async function startClaudeCodeRun(request, spec) {
  		},
  		collectOutput: () => [],
  		collectDiagnostic: () => diagnostic,
@@ -889,7 +894,7 @@ index 9efd305a475c8ae4d1dd8411664f84d221a0f9fe..00272941055641eeb383b2416bef7d9d
  		onError: spec.onError,
  		signal: request.signal,
  		onAbort
-@@ -470,12 +1215,16 @@ async function startClaudeCodeRun(request, spec) {
+@@ -470,12 +1220,16 @@ async function startClaudeCodeRun(request, spec) {
  		onAbort,
  		requestCancel,
  		teardown: async () => {
@@ -906,7 +911,7 @@ index 9efd305a475c8ae4d1dd8411664f84d221a0f9fe..00272941055641eeb383b2416bef7d9d
  			}
  		}
  	});
-@@ -529,6 +1278,12 @@ var ClaudeCodeProvider = class {
+@@ -529,6 +1283,12 @@ var ClaudeCodeProvider = class {
  			env: this.config.env,
  			disposeGraceMs: this.config.disposeGraceMs,
  			spawn: (spawnSpec) => this.ctx.subprocess.spawn(spawnSpec),

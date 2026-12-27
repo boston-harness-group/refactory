@@ -331,7 +331,10 @@ the same:
    except of this session's own tool-results and temporary folders in Claude Code's
    folders (where it saves a large tool result for the model to Read back): never another
    session's (an earlier attempt's, or a workspace whose folder name collides), and the
-   session's own go with it. SkillOpt's agent may read anything.
+   session's own go with it. On Linux the sealed Bash opens this session's tool-results
+   folder too, read only, at the path Claude Code names when it saves a large result
+   ("Full output saved to: ..."), and nothing else of Claude Code's folders (the hook
+   names that one folder to the runner, `--own-read`). SkillOpt's agent may read anything.
 9. **Transport.** The Agent SDK's streamed session, not `claude -p --output-format text`.
    On Claude Code 2.1.299 against a stub API the two requests differ slightly: the SDK
    session's system prompt has two lines `-p`'s does not and lacks one it has, the Bash

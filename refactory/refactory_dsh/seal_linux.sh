@@ -11,12 +11,25 @@
 # pivot_root's path (resolved by refactory: a service's PATH may lack /usr/sbin), and the
 # folders of the Task's tool environment to bind read only (colon-separated, maybe none:
 # `seal.tool_path`), and the step's own folder to bind writable at /tmp (maybe none:
-# `seal.ToolPath.tmp`); then whatever DSH appends, its command after "--".
+# `seal.ToolPath.tmp`); then whatever the caller appends, its command after "--". Of what
+# is appended only `--own-read <folder>` is read: a folder of the session's own outside
+# the workspace (where Claude Code saves a large tool result for the model to read back),
+# bound read only at its own path when it is there, and nothing beside it.
 [ "$1" = refactory-seal ] || { echo "refactory-seal: bad arguments" >&2; exit 97; }
 ws="$2"; uid="$3"; gid="$4"; limits="$5"; closer="$6"; reads="$7"; kept="$8"
 cmd_path="$9"; locale="${10}"; pivot="${11}"; tools="${12}"; tmp="${13}"
 shift 13
 fail() { echo "refactory-seal: $1" >&2; exit 97; }
+own=; own_fd=
+i=1
+while [ "$i" -le "$#" ] && [ "${!i}" != "--" ]; do
+    if [ "${!i}" = "--own-read" ]; then i=$((i + 1)); own="${!i}"; fi
+    i=$((i + 1))
+done
+if [ -n "$own" ] && [ -d "$own" ] && [ ! -L "$own" ]; then
+    case "$own" in /*/tool-results) ;; *) fail "not a session's tool results: $own" ;; esac
+    exec {own_fd}<"$own" || fail "cannot open $own"
+fi
 exec 3<"$ws" || fail "cannot open the workspace"
 # The step's /tmp folder, opened now too: it may be under the /tmp covered below.
 tmp_fd=
@@ -89,6 +102,11 @@ for d in "${tool_dirs[@]}"; do
         && mount -n -o remount,bind,ro "$r$d"; } || fail "cannot bind $d"
     exec {fd}<&- || fail "cannot close $d"
 done
+if [ -n "$own_fd" ]; then
+    { mkdir -p "$r$own" && mount -n --bind "/proc/self/fd/$own_fd" "$r$own" \
+        && mount -n -o remount,bind,ro "$r$own"; } || fail "cannot bind $own"
+    exec {own_fd}<&- || fail "cannot close $own"
+fi
 mkdir -p "$r/dev" "$r/proc" "$r/tmp" || fail "cannot make the mount points"
 for n in null zero random urandom; do
     { touch "$r/dev/$n" && mount -n --bind "/dev/$n" "$r/dev/$n"; } || fail "cannot bind /dev/$n"
