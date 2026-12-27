@@ -345,14 +345,25 @@ def test_both_runtimes_say_the_files_a_step_writes_where_its_prompt_has_the_line
     from refactory_dsh.run import NODE_ENV
 
     graph = _two_step_loop()
-    graph.nodes["make"] = dataclasses.replace(graph.nodes["make"],
-                                              prompt_template=f"Make it.\n\n{WRITES_MARK}")
-    said = WRITES_RULE.format(files="`book.bin`")
+    # Declared in one order, lowered in another (the spine's workers get the reply's
+    # file first and the rest sorted): the sentence names them in one order on both.
+    graph.nodes["make"] = dataclasses.replace(
+        graph.nodes["make"], prompt_template=f"Make it.\n\n{WRITES_MARK}",
+        writes=("make.txt", "notes.md", "book.bin"))
+    said = WRITES_RULE.format(files="`book.bin`, `notes.md`")
     walk = tmp_path / "walk"
     walk.mkdir()
     (walk / "rules.md").write_text("Totals add up.")
-    model = _Maker(walk)
-    assert nn.execute(graph, walk, model=model).exit_ok
+
+    class Noting(_Maker):
+        def complete(self, prompt: str, *, system: str = "") -> str:
+            if "Make it." in prompt:
+                (self.run / "notes.md").write_text(f"notes {len(self.prompts)}")
+            return super().complete(prompt, system=system)
+
+    model = Noting(walk)
+    ran = nn.execute(graph, walk, model=model)
+    assert ran.exit_ok, ran.error
     makes = [p for _s, p in model.prompts if "Make it." in p]
     looks = [p for _s, p in model.prompts if "Look at it." in p]
     assert makes and all(f"Make it.\n\n{said}" in p and WRITES_MARK not in p for p in makes)
@@ -375,7 +386,7 @@ def test_both_runtimes_say_the_files_a_step_writes_where_its_prompt_has_the_line
 
     step = graph.nodes["make"]
     spec = {"schema_version": 1, "node_id": "make", "prompt": step.prompt_template,
-            "reads": list(step.reads), "writes": list(step.writes),
+            "reads": list(step.reads), "writes": ["make.txt", "book.bin", "notes.md"],
             "model_context": {"provider": "test", "model": "test"}}
     with pytest.MonkeyPatch.context() as patch:
         patch.setenv(NODE_ENV, json.dumps({"id": "make"}))

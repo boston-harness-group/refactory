@@ -1,9 +1,9 @@
 /** The patched Claude Code adapter's tool hook keeps a waiting command of a sealed
  * session in the foreground for the route's whole Bash timeout, whatever the call named.
  * Runs sealedToolUse itself; no product or model starts. */
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { basename, join, resolve } from 'node:path'
 import vm from 'node:vm'
 import assert from 'node:assert/strict'
 
@@ -14,7 +14,7 @@ const part = name => {
   assert.ok(start >= 0, `${name} is in the adapter`)
   return source.slice(start, source.indexOf('\n/**', start))
 }
-const scope = { join, statSync, readdirSync }
+const scope = { basename, join, lstatSync, readdirSync }
 vm.createContext(scope)
 vm.runInContext(part('shellQuote') + '\n' + part('sealedOwn') + '\n' + part('sealedProject') + '\n' + part('sealedToolUse'), scope)
 
@@ -59,6 +59,16 @@ try {
   writeFileSync(join(cut, 'abc-1.jsonl'), '{}')
   writeFileSync(join(home, 'projects', '-another', 'abc-2.jsonl'), '{}')
   assert.ok(bash({ command: 'ls' }, long).updatedInput.command.includes(`'--own-read' '${cut}/abc-1/tool-results' '--'`))
+  // Two folders hold the id: the one cut from this working directory's name is the one,
+  // whichever is listed first; and a session folder that is a link is not followed.
+  for (const name of ['-0-listed-first', '-zz-listed-last']) {
+    mkdirSync(join(home, 'projects', name), { recursive: true })
+    writeFileSync(join(home, 'projects', name, 'abc-1.jsonl'), '{}')
+  }
+  assert.ok(bash({ command: 'ls' }, long).updatedInput.command.includes(`'--own-read' '${cut}/abc-1/tool-results' '--'`))
+  const linked = { ...long, sessionId: 'abc-9' }
+  symlinkSync(cut, join(home, 'projects', '-another', 'abc-9'))
+  assert.ok(bash({ command: 'ls' }, linked).updatedInput.command.includes(`'${long.project}/abc-9/tool-results'`))
 } finally {
   rmSync(home, { recursive: true, force: true })
 }

@@ -440,15 +440,23 @@ WRITES_RULE = ('When you finish, these files are in your working directory, each
 
 
 def with_writes(prompt: str, writes: Sequence[str]) -> str:
-    """``prompt`` with each `WRITES_MARK` line as `WRITES_RULE` of the step's ``writes``;
-    a step that writes its reply alone has the line left out, with the blank line
-    before it."""
-    files = ', '.join(f'`{name}`' for name in list(writes)[1:])
-    if files:
-        return prompt.replace(WRITES_MARK, WRITES_RULE.format(files=files))
+    """``prompt`` with its `WRITES_MARK` as `WRITES_RULE` of the step's ``writes``: the
+    files after the first, sorted (one order on both runtimes, whatever order they are
+    declared or lowered in). Said once, where the mark first stands, however the mark is
+    spaced; any other mark is left out, and so is every mark of a step that writes its
+    reply alone -- a mark on a line of its own with the blank lines before it."""
     import re
 
-    return re.sub(r'\n*^' + re.escape(WRITES_MARK) + r'$', '', prompt, flags=re.M)
+    mark = r'\{%\s*writes\s*%\}'
+
+    def without(text: str) -> str:
+        return re.sub(mark, '', re.sub(r'\n*^[ \t]*' + mark + r'[ \t]*$', '', text, flags=re.M))
+
+    files = ', '.join(f'`{name}`' for name in sorted(list(writes)[1:]))
+    first = re.search(mark, prompt)
+    if not files or first is None:
+        return without(prompt)
+    return prompt[:first.start()] + WRITES_RULE.format(files=files) + without(prompt[first.end():])
 
 
 def render(template: str, ctx: RunContext) -> str:

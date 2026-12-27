@@ -1241,6 +1241,46 @@ def test_a_kept_quote_opens_with_the_send_back_of_the_step_that_writes_the_outpu
     assert f"`{piece}`" not in judge_prompt(three)
 
 
+def test_a_kept_quote_names_the_piece_the_edit_made_not_a_step_that_wrote_the_file_before(tmp_path):
+    """A route's way takes over ``verify``'s files, so both write them. Judged, then
+    split: the judge's kept quote names the piece the split made, and opens with that
+    piece's send-back; it is not said of ``verify``, which wrote the file all along. The
+    line for the way's own files is not in the judge's prompt."""
+    from refactory_dsh.agent_delivery import FEEDBACK_HEADING, delivered_prompt
+    from refactory_dsh.nn.core_ops.build import QUOTE_INTRO_GONE, QUOTE_NOW
+    from refactory_dsh.nn.graph import knob_values
+
+    mode = _steps()
+    optimizer = Optimizer()
+    optimizer.sealed_tools = (True, "")
+    current = seed_candidate(mode)
+    for edit in (
+            {"op": "route", "after": "verify", "judge": "agent", "text": "Good?",
+             "to": {"proceed": "finalize", "repair": {
+                 "kind": "agent", "id": "verify_repair", "text": "Fix output.xlsx.",
+                 "takes_over": "verify", "tools": ["bash"]}}},
+            {"op": "loop", "step": "verify_repair", "judge": "agent", "text": "Check it.",
+             "tools": ["bash"]},
+            {"op": "split", "step": "verify_repair", "into": [
+                {"kind": "agent", "text": "The first part."},
+                {"kind": "agent", "text": "The second part."}]}):
+        current = optimizer.attempt(Proposal(edits=[edit]), current, mode.invariants(), True, (),
+                                    protected=mode.edit_protected(), record=False)
+        assert isinstance(current, Candidate), current
+    nodes = _nodes(current)
+    assert "verify_reply.txt" in nodes["verify"]["writes"]
+    [piece] = [name for name, node in nodes.items()
+               if name.startswith("verify_repair_") and "verify_reply.txt" in (node.get("writes") or ())]
+    judge = Graph.from_state(current.state["graph"]).nodes["verify_repair_check_judge"]
+    prompt = str(judge.bound("prompt_template", knob_values(current.state)))
+    said = QUOTE_INTRO_GONE.format(step="verify_repair") + QUOTE_NOW.format(now=piece)
+    assert prompt.count(said) == 1 and "writes" not in prompt.replace(said, "")
+    delivered_prompt(tmp_path, piece, "Its task.", "The totals are wrong.")
+    sent = delivered_prompt(tmp_path, "verify_repair_check_judge", prompt, "",
+                            writes=nodes["verify_repair_check_judge"]["writes"])
+    assert f"{said}\n----------\n{FEEDBACK_HEADING}\n\nThe totals are wrong.\n\n" in sent
+
+
 def test_a_quote_that_becomes_text_reads_the_knobs_that_text_names():
     """The quoted prompt was tuned to name a knob its step reads; when the step is split
     away the step that quoted it reads that knob, so the slot is still filled."""
@@ -1417,8 +1457,14 @@ def test_a_new_step_that_uses_tools_is_told_every_file_it_writes():
         f"Fix output.xlsx.\n\n{WRITES_MARK}\n\n## What `verify` was asked to do\n")
     assert repair["prompt_template"].count(said) == 1
     assert with_writes(repair["prompt_template"], repair["writes"]).startswith(
-        "Fix output.xlsx.\n\n" + WRITES_RULE.format(files="`verify_report.md`, `output.xlsx`")
+        "Fix output.xlsx.\n\n" + WRITES_RULE.format(files="`output.xlsx`, `verify_report.md`")
         + "\n\n## What `verify` was asked to do\n")
+    # However a tuned prompt spaces or repeats the mark, the sentence is said once and no
+    # mark is sent; a step that writes its reply alone is sent none, mid-line either.
+    rule = WRITES_RULE.format(files="`a.md`")
+    assert with_writes("Do it.\n\n{%  writes %}\n\nThen: {%writes%} stop.\n\n{% writes %}",
+                       ["r.txt", "a.md"]) == f"Do it.\n\n{rule}\n\nThen:  stop."
+    assert with_writes("Do it. {%  writes  %}\n\n{% writes %}\nEnd.", ["r.txt"]) == "Do it. \nEnd."
     # Left writing its reply alone, it is sent no such line; a quote of it has none.
     assert with_writes(repair["prompt_template"], repair["writes"][:1]).startswith(
         "Fix output.xlsx.\n\n## What `verify` was asked to do\n")

@@ -6,7 +6,7 @@ index 9efd305a475c8ae4d1dd8411664f84d221a0f9fe..00272941055641eeb383b2416bef7d9d
  import { brandString } from "@deepseek-ai/dsh-brand";
  import { scrubbedParentEnv } from "@deepseek-ai/dsh-subprocess";
  import { EventEmitter } from "node:events";
-+import { appendFileSync, renameSync, writeFileSync, rmdirSync, closeSync, constants as fsConstants, copyFileSync, fstatSync, mkdirSync, mkdtempSync, openSync, readlinkSync, realpathSync, rmSync, readFileSync, readdirSync, statSync } from "node:fs";
++import { appendFileSync, renameSync, writeFileSync, rmdirSync, closeSync, constants as fsConstants, copyFileSync, fstatSync, mkdirSync, mkdtempSync, openSync, readlinkSync, realpathSync, rmSync, readFileSync, readdirSync, lstatSync, statSync } from "node:fs";
 +import { homedir, tmpdir } from "node:os";
 +import { basename, dirname, isAbsolute, join, resolve } from "node:path";
  //#region lib/types/process.js
@@ -467,7 +467,7 @@ index 9efd305a475c8ae4d1dd8411664f84d221a0f9fe..00272941055641eeb383b2416bef7d9d
  		disallowedTools: spec.permissionMode === "plan" ? ["AskUserQuestion", "ExitPlanMode"] : ["AskUserQuestion"],
  		permissionMode: spec.permissionMode,
  		...spec.permissionMode === "bypassPermissions" ? { allowDangerouslySkipPermissions: true } : { canUseTool: () => {
-@@ -327,8 +708,321 @@ function claudeQueryOptions(spec, controller, capture, captureDiagnostic) {
+@@ -327,8 +708,326 @@ function claudeQueryOptions(spec, controller, capture, captureDiagnostic) {
  			const process = new ManagedClaudeCodeProcess(child);
  			capture(child, process);
  			return process;
@@ -649,15 +649,20 @@ index 9efd305a475c8ae4d1dd8411664f84d221a0f9fe..00272941055641eeb383b2416bef7d9d
 +/**
 +* The project folder that holds a sealed session: the one that has its transcript or its
 +* folder. Claude Code names it after the working directory, but cuts a long name and adds
-+* a hash, so it is found by the session's id among the project folders, not by its name;
++* a hash, so it is found by the session's id among the project folders, not by its name
++* (never through a link; of two that hold the id, the one named most like this one);
 +* the name from the working directory stands until the session has written there.
 +*/
 +function sealedProject(seal) {
-+	const holds = (dir) => [`${seal.sessionId}.jsonl`, seal.sessionId].some((name) => { try { statSync(join(dir, name)); return true; } catch { return false; } });
++	const holds = (dir) => [`${seal.sessionId}.jsonl`, seal.sessionId].some((name) => { try { return !lstatSync(join(dir, name)).isSymbolicLink(); } catch { return false; } });
 +	if (holds(seal.project)) return seal.project;
-+	const projects = join(seal.configDir, "projects");
-+	try { for (const name of readdirSync(projects)) if (holds(join(projects, name))) return join(projects, name); } catch {}
-+	return seal.project;
++	const projects = join(seal.configDir, "projects"), slug = basename(seal.project);
++	let found;
++	try { found = readdirSync(projects).filter((name) => holds(join(projects, name))); } catch { found = []; }
++	// Two folders may hold one id: the one cut from this working directory's name comes first.
++	const shared = (name) => { let i = 0; while (i < name.length && name[i] === slug[i]) i++; return i; };
++	found.sort((a, b) => shared(b) - shared(a));
++	return found.length ? join(projects, found[0]) : seal.project;
 +}
 +/**
 +* Remove what Claude Code kept of a sealed session: its transcript and tool results in the
@@ -790,7 +795,7 @@ index 9efd305a475c8ae4d1dd8411664f84d221a0f9fe..00272941055641eeb383b2416bef7d9d
  }
  /**
  * Start one official Claude Agent SDK query and publish its one-shot run.
-@@ -338,6 +1032,45 @@ function claudeQueryOptions(spec, controller, capture, captureDiagnostic) {
+@@ -338,6 +1037,45 @@ function claudeQueryOptions(spec, controller, capture, captureDiagnostic) {
  */
  async function startClaudeCodeRun(request, spec) {
  	const prompt = textTask(request.prompt);
@@ -836,7 +841,7 @@ index 9efd305a475c8ae4d1dd8411664f84d221a0f9fe..00272941055641eeb383b2416bef7d9d
  	if (request.signal.aborted) throw new Error("subagent-claude-code: request was aborted before SDK startup");
  	const controller = new AbortController();
  	const requestCancel = () => {
-@@ -358,6 +1091,8 @@ async function startClaudeCodeRun(request, spec) {
+@@ -358,6 +1096,8 @@ async function startClaudeCodeRun(request, spec) {
  	let query$1;
  	let managedProcess;
  	let diagnostic;
@@ -845,7 +850,7 @@ index 9efd305a475c8ae4d1dd8411664f84d221a0f9fe..00272941055641eeb383b2416bef7d9d
  	const capturePermissionDiagnostic = (value) => {
  		diagnostic = value;
  	};
-@@ -375,13 +1110,39 @@ async function startClaudeCodeRun(request, spec) {
+@@ -375,13 +1115,39 @@ async function startClaudeCodeRun(request, spec) {
  		childProcessFailure.catch(() => {});
  	};
  	try {
@@ -887,7 +892,7 @@ index 9efd305a475c8ae4d1dd8411664f84d221a0f9fe..00272941055641eeb383b2416bef7d9d
  		request.signal.removeEventListener("abort", onAbort);
  		const cancelledBeforeCleanup = controller.signal.aborted;
  		await Promise.resolve();
-@@ -434,7 +1195,10 @@ async function startClaudeCodeRun(request, spec) {
+@@ -434,7 +1200,10 @@ async function startClaudeCodeRun(request, spec) {
  					capturePermissionDiagnostic(unattendedDiagnostic(spec.permissionMode, "tool permission", "denied", "Claude Code denied the request before an interactive prompt"));
  				}, () => {
  					receivedResult = true;
@@ -899,7 +904,7 @@ index 9efd305a475c8ae4d1dd8411664f84d221a0f9fe..00272941055641eeb383b2416bef7d9d
  			} catch (error) {
  				const processOutcome = managedProcess?.outcome;
  				let facts;
-@@ -458,7 +1222,7 @@ async function startClaudeCodeRun(request, spec) {
+@@ -458,7 +1227,7 @@ async function startClaudeCodeRun(request, spec) {
  		},
  		collectOutput: () => [],
  		collectDiagnostic: () => diagnostic,
@@ -908,7 +913,7 @@ index 9efd305a475c8ae4d1dd8411664f84d221a0f9fe..00272941055641eeb383b2416bef7d9d
  		onError: spec.onError,
  		signal: request.signal,
  		onAbort
-@@ -470,12 +1234,16 @@ async function startClaudeCodeRun(request, spec) {
+@@ -470,12 +1239,16 @@ async function startClaudeCodeRun(request, spec) {
  		onAbort,
  		requestCancel,
  		teardown: async () => {
@@ -925,7 +930,7 @@ index 9efd305a475c8ae4d1dd8411664f84d221a0f9fe..00272941055641eeb383b2416bef7d9d
  			}
  		}
  	});
-@@ -529,6 +1297,12 @@ var ClaudeCodeProvider = class {
+@@ -529,6 +1302,12 @@ var ClaudeCodeProvider = class {
  			env: this.config.env,
  			disposeGraceMs: this.config.disposeGraceMs,
  			spawn: (spawnSpec) => this.ctx.subprocess.spawn(spawnSpec),

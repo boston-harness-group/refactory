@@ -148,14 +148,17 @@ def _says_gone(text: str, before: Graph, after: Graph) -> str:
     """``text`` with each quote's sentence said of the steps as they are in ``after``
     (``before``: the pipeline the edit started from): a quoted step that is gone is said
     to be (`QUOTE_INTRO_GONE`), with the step that writes its output now when one does
-    (`QUOTE_NOW`: the one that writes the file its reply was kept as); and a step named
+    (`QUOTE_NOW`: the one the edit made that writes the file its reply was kept as); and a step named
     as writing a gone step's output that is itself gone gives way to the one that
     writes it now, the same way."""
     def now(step: str) -> str:
         was = before.nodes.get(step)
         reply = was.writes[0] if was is not None and was.writes else None
+        # Among the steps the edit made: another step may have written that file all
+        # along (the step a route's way stands in for).
         return next((QUOTE_NOW.format(now=node.id) for node in after.nodes.values()
-                     if reply and node.kind == "agent" and reply in node.writes), "")
+                     if reply and node.kind == "agent" and reply in node.writes
+                     and node.id not in before.nodes), "")
 
     def named(sentence: str, group: str) -> re.Pattern[str]:
         first, *rest = sentence.split("{" + group + "}")
@@ -659,7 +662,7 @@ def _keep_quoted(build: "_Steps", gone: Sequence[str]) -> None:
     each only when there is something to fill it (what the step that is gone was given
     may be gone too); a knob the text names that is still declared is read by the
     quoting step from now on."""
-    from refactory_dsh.nn.executor.context import slot_sections
+    from refactory_dsh.nn.executor.context import slot_sections, with_writes
     from refactory_dsh.nn.validate import ANY_SLOT, template_names
 
     gone = set(gone)
@@ -678,7 +681,8 @@ def _keep_quoted(build: "_Steps", gone: Sequence[str]) -> None:
             name = match.group(1)
             if not match.group(2) or name not in gone or depth > len(gone):
                 return match.group(0)
-            text = str(values.get(name) or "")
+            # The line for its owner's files went with its owner (`with_writes`).
+            text = with_writes(str(values.get(name) or ""), ())
             # A section that holds only slots goes whole when none has a value, as it
             # does where a quote is filled (`executor.render`).
             for start, end, names in reversed(slot_sections(text)):

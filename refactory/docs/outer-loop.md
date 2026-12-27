@@ -3011,10 +3011,15 @@ files its edit names, or those of a step it takes over, as a route's way does) i
 each of them in one line of its prompt, after its own task and ahead of any quote: its
 task may name only some, and a quote is addressed to the step it quotes. The prompt
 holds a mark on a line of its own (`{% writes %}`, `executor.context.WRITES_MARK`) and each
-delivery, on both runtimes, makes the sentence from the step's writes as they are then
-(`executor.context.with_writes`), so a copy of the step is told its own files and no edit
-has to rewrite the line; a step left writing its reply alone is sent no such line, and a
-quote of the prompt leaves the line out.
+delivery, on both runtimes, makes the sentence from the step's writes as they are then,
+sorted (`executor.context.with_writes`), so a copy of the step is told its own files and
+no edit has to rewrite the line. The prompt is a knob, so the mark may be tuned: however
+it is spaced the sentence is said once, where the mark first stands, and no mark is ever
+sent; a step left writing its reply alone is sent no such line; a quote of the prompt,
+live or kept, leaves it out; a prompt tuned to drop the mark says nothing of the files.
+The proposer's request says what the mark is in one line (`insert`'s). (The platform cannot add the
+line by itself at delivery: nothing in a state tells an added step from a mode's own,
+and a mode's own prompts are sent as written.)
 
 **What the neighbour is told.** A new agent step attached to an agent (a loop's judge, a
 route's judge and ways, an inserted step, a fallback, a branch, a map's runs and combine

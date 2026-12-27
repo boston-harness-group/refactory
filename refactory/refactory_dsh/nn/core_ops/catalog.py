@@ -287,7 +287,9 @@ OPERATORS: dict[str, dict[str, Any]] = {
                 "what is scored), and that step's own go under new names; "
                 "'takes_over' as [step, output, ...] takes only those outputs "
                 "(the new step writes them and its own; the rest pass through unchanged, "
-                "so downstream steps keep reading them from the original step)",
+                "so downstream steps keep reading them from the original step); a line "
+                "`{% writes %}` in a new step's task is sent as one sentence naming the "
+                "files that step writes",
         "example": {"op": "insert", "after": "<step>", "kind": "agent",
                     "text": "<what the new step does>"},
     },
