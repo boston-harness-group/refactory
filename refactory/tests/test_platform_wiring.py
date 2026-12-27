@@ -421,15 +421,25 @@ def _quoted(prompt: str) -> str:
 @pytest.mark.parametrize("runtime", RUNTIMES)
 def test_a_new_step_is_shown_what_its_neighbour_is_told_with_the_slots_filled(tmp_path, runtime):
     """``solve``'s task is a knob that holds a slot: the judge an edit adds is sent it as
-    ``solve`` gets it, the slot filled, under a heading that says whose it is."""
+    ``solve`` gets it, the slot filled, under a heading that says whose it is. Its system
+    prompt is ``solve``'s, following that knob, and is not quoted a second time."""
     edits, plan, _expected = CASES["loop-agent"]
     state = _applied(edits, KnobPolished)
     assert "{{solve_task | filled}}" in state["knobs"]["solve_check_judge__task"]["value"]
-    dsh, _item, error = _run(runtime, state, tmp_path, {**plan, **BASE})
+    assert state["knobs"]["solve_check_judge__system_prompt"]["value"] == "{{solve__system_prompt | filled}}"
+    dsh, item, error = _run(runtime, state, tmp_path, {**plan, **BASE})
     assert error is None, error
     sent = dsh.prompts("Is it right")
     assert sent and all("## What `solve` was asked to do" in prompt for prompt in sent)
-    assert all(SEED_PROMPT in _quoted(prompt) and "Item t1" in _quoted(prompt)
+    # The item's record says the system prompt each call was sent with: the judge's is
+    # ``solve``'s, filled, on both runtimes.
+    import json
+
+    calls = json.loads((item / ".item_record.json").read_text())["exchanges"]
+    systems = {call["node"]: call.get("system") for call in calls}
+    assert systems["solve_check_judge"] == systems["solve"] == SEED_PROMPT, systems
+    assert all(call.get("system") for call in calls), systems
+    assert all(SEED_PROMPT not in _quoted(prompt) and "Item t1" in _quoted(prompt)
                for prompt in sent), sent
     assert not any("{{" in prompt for prompt in sent), sent
     # What ``solve`` itself is sent is as it was.

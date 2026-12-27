@@ -394,12 +394,18 @@ def _prompt(candidate: Candidate, node_id: str) -> str:
     return str(_graph(candidate).nodes[node_id].prompt_template or "")
 
 
+def _system_of(candidate: Candidate, node_id: str) -> str:
+    return str(_graph(candidate).nodes[node_id].system_prompt_template or "")
+
+
 def test_loop_judge_sees_anchor_instructions():
-    """An agent loop judge's prompt includes live references to the anchor's leaf knobs."""
+    """An agent loop judge's prompts hold live references to the anchor's leaf knobs: its
+    system prompt is the anchor's, and its task quotes the anchor's task."""
     _a, out = _ok("fuzz_draft_review", {"op": "loop", "step": "draft", "judge": "agent"})
     prompt = _prompt(out, "draft_check_judge")
     assert "## What `draft` was asked to do" in prompt
-    assert "{{draft__system_prompt | filled}}" in prompt
+    assert "{{draft_task | filled}}" in prompt and "{{draft__system_prompt | filled}}" not in prompt
+    assert _system_of(out, "draft_check_judge") == "{{draft__system_prompt | filled}}"
 
 
 def test_loop_judge_anchor_instructions_suppressed_by_context_false():
@@ -421,7 +427,8 @@ def test_insert_new_step_sees_anchor_instructions():
                    {"op": "insert", "after": "draft", "kind": "agent", "text": "List issues."})
     prompt = _prompt(out, "draft_next")
     assert "## What `draft` was asked to do" in prompt
-    assert "{{draft__system_prompt | filled}}" in prompt
+    assert "{{draft_task | filled}}" in prompt and "{{draft__system_prompt | filled}}" not in prompt
+    assert _system_of(out, "draft_next") == "{{draft__system_prompt | filled}}"
 
 
 def test_insert_context_false_suppresses_anchor_instructions():
@@ -1316,9 +1323,13 @@ def test_the_quote_is_the_text_the_anchor_gets_whether_or_not_it_is_a_knob(case)
     looped = apply({"op": "loop", "step": anchor, "judge": "agent", "text": "Is it right?"},
                    state)
     system, task = _rendered_pair(looped, anchor)
-    _own, prompt = _rendered_pair(looped, judge)
+    own, prompt = _rendered_pair(looped, judge)
     assert task.strip() and task.strip() in prompt
-    assert not system.strip() or system.strip() in prompt
+    # Its system prompt is the anchor's, as the anchor gets it, said once: not quoted too.
+    from refactory_dsh.nn.core_ops.build import NEUTRAL_SYSTEM
+
+    assert own == (system if system.strip() else NEUTRAL_SYSTEM)
+    assert not system.strip() or system.strip() not in prompt
     # It says whose text it is, once, and where it starts and ends.
     assert prompt.count(QUOTE_INTRO.format(step=anchor)) == 1
     assert f"It was addressed to `{anchor}`." in prompt

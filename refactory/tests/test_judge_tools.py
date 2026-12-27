@@ -1024,8 +1024,10 @@ def test_a_file_left_alone_over_several_visits_is_unchanged_since_the_first_of_t
     assert _restored(tmp_path, "work", ["notes.md"])["notes.md"]["since"] == 3
 
 
-def test_a_step_beside_another_shares_its_route_limits_and_nothing_else_of_its_own():
-    """Its neighbour's other bound settings and its system prompt stay the neighbour's."""
+def test_a_step_beside_another_shares_its_route_limits_and_follows_its_system_prompt():
+    """Its neighbour's other bound settings stay the neighbour's. Its system prompt is a
+    knob of its own that starts as the neighbour's, read from the neighbour's knob (so it
+    follows that knob as it is tuned, and the neighbour's knob stays the neighbour's)."""
     import copy
 
     mode, optimizer = _steps(), Optimizer()
@@ -1042,8 +1044,14 @@ def test_a_step_beside_another_shares_its_route_limits_and_nothing_else_of_its_o
     assert [list(pair) for pair in new["field_bindings"] if pair[0] == "max_iterations"] == []
     assert [list(p) for p in new["field_bindings"] if p[0].startswith("route.")] == _LIMITS
     knobs = out.state["knobs"]
-    assert knobs["review__system_prompt"]["value"] == "You are one step of a pipeline."
-    assert knobs["plan__system_prompt"]["value"] != knobs["review__system_prompt"]["value"]
+    assert knobs["review__system_prompt"]["value"] == "{{plan__system_prompt | filled}}"
+    graph = Graph.from_state(out.state["graph"])
+    assert graph.knob_consumers(quotes=False)["plan__system_prompt"] == ["plan"]
+    values = {name: entry["value"] for name, entry in knobs.items()}
+    assert "review" in graph.knob_consumers(values)["plan__system_prompt"]
+    # Not quoted a second time in its task, which quotes the neighbour's task alone.
+    assert "{{plan__system_prompt | filled}}" not in knobs["review__task"]["value"]
+    assert "{{plan__task | filled}}" in knobs["review__task"]["value"]
     # A step made from it keeps that setting on the same knob, as it keeps the limits.
     out = optimizer.attempt(
         Proposal(edits=[{"op": "split", "step": "plan", "into": [
@@ -1327,3 +1335,20 @@ def test_a_new_step_that_uses_tools_is_told_every_file_it_writes():
                               "text": "Review the plan.", "tools": ["bash"],
                               "writes": ["review.txt", "risks.md"]}], mode=_steps()))["review"]
     assert WRITES_RULE.format(files="`risks.md`") in named["prompt_template"]
+
+
+def test_a_maps_runs_have_the_system_prompt_of_the_step_they_are_attached_to():
+    """Each run of a map is an agent beside the step it is attached to: its system prompt
+    is a knob of its own that starts as that step's, read from that step's knob, and the
+    quote in its task is that step's task alone."""
+    out = _attempt([{"op": "map", "after": "plan", "over": "plan", "text": "Do this one.",
+                     "max": 2, "tools": ["bash"],
+                     "combine": {"kind": "agent", "text": "Put them together.", "tools": ["bash"]}}],
+                   mode=_steps())
+    nodes, knobs = _nodes(out), out.state["knobs"]
+    runs = ["plan_map_1", "plan_map_2"]
+    assert all(nodes[name]["kind"] == "agent" for name in runs)
+    for name in runs:
+        assert knobs[f"{name}__system_prompt"]["value"] == "{{plan__system_prompt | filled}}"
+        task = nodes[name]["prompt_template"]
+        assert "{{plan__task | filled}}" in task and "{{plan__system_prompt | filled}}" not in task

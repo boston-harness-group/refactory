@@ -1657,6 +1657,9 @@ class Executor:
                 "node": node.id,
                 "prompt": sent,
                 "response": response,
+                # The system prompt it was sent with, as the spine's record says it
+                # (`items.note_system`).
+                **({"system": system} if system else {}),
             })
             return response
 

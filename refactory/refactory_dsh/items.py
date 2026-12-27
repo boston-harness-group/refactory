@@ -587,6 +587,24 @@ def record_exchange(workdir: Path, node: str, prompt: str, response: str) -> Non
     _append_to_sidecar(workdir, {"node": node, "prompt": prompt, "response": response})
 
 
+def note_system(workdir: Path, node: str, system: str) -> None:
+    """Say the system prompt ``node``'s model calls of this visit were sent with, on each
+    of its exchanges in the per-item sidecar that does not say one yet (the spine's
+    delivery records an exchange without it; the walker keeps it with the exchange). A
+    step sent no system prompt, and a run outside a data pass, record nothing."""
+    path = Path(workdir) / EXCHANGES_SIDECAR
+    if not system or not path.exists():
+        return
+
+    def stamp(existing: list[Any]) -> None:
+        for entry in existing:
+            if (isinstance(entry, dict) and entry.get("node") == node and "prompt" in entry
+                    and "system" not in entry):
+                entry["system"] = system
+
+    update_record_file(path, stamp, list)
+
+
 #: The kinds of step visit an item's record keeps beside its model calls (``steps``):
 #: an op's output and a code gate's verdict, which no exchange records.
 STEP_KINDS = ("op", "gate")
@@ -926,7 +944,8 @@ def make_item_record(
 
     One record per item, same shape on both runtimes.  Extends F4's existing
     error_kind convention (exception class name or ``"timeout"``).  The
-    ``exchanges`` list carries one ``{node, prompt, response}`` dict per agent
+    ``exchanges`` list carries one ``{node, prompt, response}`` dict (with ``system``, the
+    system prompt sent, when there was one) per agent
     call in the item's pass, so a multi-node pass records every model call. Op and
     code-gate visits handed in the same list (``kind`` ``op``/``gate``: `op_visit`,
     `gate_visit`) go under ``steps`` instead, in run order; no visits, no ``steps``.

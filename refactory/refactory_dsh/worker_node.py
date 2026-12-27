@@ -245,6 +245,9 @@ def execute(spec: dict[str, Any], workdir: Path) -> dict[str, Any]:
         verdict=_declared(workdir, node).get('verdict'),
         write_renames=dict(spec['write_renames']) if spec.get('write_renames') else None,
         earlier=earlier)
+    # The item's record says the system prompt its calls were sent with, as the walker's does.
+    from refactory_dsh.items import note_system
+    note_system(workdir, node, system)
     for check in spec.get('post_checks', []):
         artifact = _path(workdir, check['path'])
         if check.get('must_exist', True) and not artifact.exists():

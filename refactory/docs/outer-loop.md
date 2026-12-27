@@ -3011,9 +3011,14 @@ to the step it quotes.
 
 **What the neighbour is told.** A new agent step attached to an agent (a loop's judge, a
 route's judge and ways, an inserted step, a fallback, a branch, a map's runs and combine
-step) is shown what that step is told under `## What <step> was asked to do`: its system
-prompt, then its task, as the step gets them, between two lines of dashes, with one line
-saying they were addressed to that step (`core_ops.build._anchor_instructions`). A
+step) has that step's system prompt for its own, as that step gets it (`_as_received`: read
+from that step's knob, so it follows the knob as it is tuned; the edit's `system`
+overrides; a step beside no agent starts with the neutral one), and is shown what that
+step is told under `## What <step> was asked to do`: its task (and its system prompt,
+for a step that has another), as the step gets them, between two lines of dashes, with
+one line saying they were addressed to that step
+(`core_ops.build._anchor_instructions`). The item's record says the system prompt each
+model call was sent with (`exchanges[].system`), on both runtimes. A
 prompt bound to a knob is referenced as `{{<knob> | filled}}`, never copied: the
 renderer fills that knob's text first, in a pass of its own, as its owner gets it
 (conditions, slots, and a `| filled` slot inside it), then pastes it, so the quote

@@ -121,6 +121,8 @@ def _output_renames(source: Node, facts: Sequence[str], files: Sequence[str]
     return out or None
 
 
+#: The system prompt of a new agent step with no neighbour to take one from.
+NEUTRAL_SYSTEM = "You are one step of a pipeline."
 #: What a new step is told of the files it is expected to leave beside
 #: its reply (its declared writes after the first, which its reply is kept as): the ones
 #: its edit names, and the ones of a step it takes over (a route's way). Its own task
@@ -145,45 +147,59 @@ def quote_opening() -> re.Pattern[str]:
                       + r"(?P=step)".join(re.escape(part) for part in parts[1:]))
 
 
-def _anchor_instructions(anchor: Node, state: Mapping[str, Any]) -> tuple[str, list[str]]:
-    """What ``anchor`` is told, for a new step attached to it: ``(section, knob_names)``.
+def _as_received(anchor: Node, field: str, state: Mapping[str, Any]) -> tuple[str, list[str]]:
+    """One prompt of ``anchor`` (``field``) as another step's prompt says it, so that it
+    renders there as ``anchor`` gets it: ``(text, knob_names)``, empty for a blank one.
 
-    *section* quotes the anchor's two prompts (system, then task) as the anchor gets
-    them, under a heading that says whose they are. A prompt bound to a knob is
-    referenced as ``{{knob | filled}}``, never copied: the renderer fills its slots as the
-    anchor gets them, then pastes it (`executor.render`), so the quote follows the knob
-    as it is tuned and the knob stays its owner's alone (`Graph.knob_consumers`). A
-    prompt with no knob to follow is the anchor's text itself, which the renderer fills
-    the same way in the new step's prompt. *knob_names* are the knobs that text names,
-    which the new node reads. A new step beside the anchor has what the slots need; the
-    anchor's own feedback (``feedback_keys``) it has not, so those slots are filled only
-    when there is something to fill them. What a gate handed the anchor on its latest
-    visit is added where the new step's prompt is delivered (`quote_opening`), so the
-    quote is what the anchor received on that visit.
-    """
-    from refactory_dsh.nn.validate import QUOTE_LINE, template_names
+    A prompt bound to a knob is referenced as ``{{knob | filled}}``, never copied: the
+    renderer fills its slots as the anchor gets them, then pastes it (`executor.render`),
+    so the text follows the knob as it is tuned and the knob stays its owner's alone
+    (`Graph.knob_consumers`). A prompt with no knob to follow is the anchor's text
+    itself, which the renderer fills the same way in the other step's prompt; the
+    anchor's own feedback (``feedback_keys``) that step has not, so those slots are
+    filled only when there is something to fill them. *knob_names* are the knobs that
+    text names, which the other step reads."""
+    from refactory_dsh.nn.validate import template_names
 
     knob_values = state.get("knobs") or {}
+    knob = anchor.bound_knob(field)
+    text = getattr(anchor, field)
+    if knob:
+        entry = knob_values.get(knob)
+        text = (entry or {}).get("value") if isinstance(entry, Mapping) else entry
+    text = str(text or "")
+    if not text.strip():
+        return "", []
+    if knob:
+        return f"{{{{{knob} | filled}}}}", []
+    slots = template_names(text)
+    for key in sorted(set(anchor.feedback_keys) & slots):
+        text = re.sub(r"\{\{\s*" + re.escape(key) + r"\s*\}\}",
+                      f"{{% if {key} %}}{{{{{key}}}}}{{% endif %}}", text)
+    return text, sorted(name for name in slots if name in knob_values)
+
+
+def _anchor_instructions(anchor: Node, state: Mapping[str, Any],
+                         fields: Sequence[str] = ("system_prompt_template", "prompt_template")
+                         ) -> tuple[str, list[str]]:
+    """What ``anchor`` is told, for a new step attached to it: ``(section, knob_names)``.
+
+    *section* quotes the anchor's prompts (``fields``: system, then task; the task alone
+    for a step that has the anchor's system prompt for its own, `_step_nodes`) as the
+    anchor gets them (`_as_received`), under a heading that says whose they are.
+    *knob_names* are the knobs that text names, which the new node reads. What a gate
+    handed the anchor on its latest visit is added where the new step's prompt is
+    delivered (`quote_opening`), so the quote is what the anchor received on that visit.
+    """
+    from refactory_dsh.nn.validate import QUOTE_LINE
+
     quoted: list[str] = []
     names: list[str] = []
-    for field in ("system_prompt_template", "prompt_template"):
-        knob = anchor.bound_knob(field)
-        text = getattr(anchor, field)
-        if knob:
-            entry = knob_values.get(knob)
-            text = (entry or {}).get("value") if isinstance(entry, Mapping) else entry
-        text = str(text or "")
-        if not text.strip():
-            continue
-        if knob:
-            quoted.append(f"{{{{{knob} | filled}}}}")
-            continue
-        slots = template_names(text)
-        for key in sorted(set(anchor.feedback_keys) & slots):
-            text = re.sub(r"\{\{\s*" + re.escape(key) + r"\s*\}\}",
-                          f"{{% if {key} %}}{{{{{key}}}}}{{% endif %}}", text)
-        quoted.append(text)
-        names += sorted(name for name in slots if name in knob_values)
+    for field in fields:
+        text, named = _as_received(anchor, field, state)
+        if text:
+            quoted.append(text)
+            names += named
     if not quoted:
         return "", []
     body = "\n\n".join(quoted)
@@ -301,9 +317,10 @@ def _beside(source: Node | None, state: Mapping[str, Any]) -> dict[str, Any]:
     """How an agent added beside the agent ``source`` runs, of how ``source`` does
     (`_inherited`): on its backend (role, route), with its timeout and retry, and with
     each route limit it binds to a knob (``route.<field>``: a turn cap, a command
-    timeout, an output cap) on the same knob, so the two are tuned as one. Its system
-    prompt, its tools' workspace and its other settings stay its own. Nothing for a
-    ``source`` that is no agent."""
+    timeout, an output cap) on the same knob, so the two are tuned as one. Its tools'
+    workspace and its other settings stay its own; its system prompt is ``source``'s as
+    ``source`` gets it (`_step_nodes`, `_as_received`). Nothing for a ``source`` that is
+    no agent."""
     if source is None or source.kind != "agent":
         return {}
     had = _inherited([source], state)
@@ -474,11 +491,30 @@ def _step_nodes(graph: Graph, state: Mapping[str, Any], spec: dict, node_id: str
             out.append(collect_node(gather, files, gather,
                                     notes=f"Hands {node_id} the files it sees."))
             facts = [*facts, gather]
+        # Its system prompt: the edit's, else that of the steps it is made from, else
+        # that of the agent it is beside (or copies), as that agent gets it (following
+        # its knob as it is tuned, `_as_received`). Beside it, the new step has what the
+        # slots of that text need; an agent further off (`_nearest_agent`) may be told of
+        # facts made after the new step runs, so its system prompt is not taken.
+        system, system_knobs = spec.get("system") or had.get("system") or "", []
+        neighbours = (not system and not made_from and source is not None and source.kind == "agent"
+                      and (like is not None or (settings_from is not None and source.id == settings_from.id)))
+        if neighbours:
+            system, system_knobs = _as_received(source, "system_prompt_template", state)
         context, anchor_knobs = "", []
         if anchor is not None and spec.get("sees") is None:
-            context, anchor_knobs = _anchor_instructions(anchor, state)
-        # A fact the quote already shows gets no section of its own.
-        text = _with_sections(text, facts, shown=_quoted_names(context, state),
+            # A step that has the anchor's system prompt for its own is quoted its task.
+            shared = neighbours and bool(system) and source.id == anchor.id
+            context, anchor_knobs = _anchor_instructions(
+                anchor, state, ("prompt_template",) if shared else
+                ("system_prompt_template", "prompt_template"))
+            anchor_knobs = [*system_knobs, *anchor_knobs]
+        else:
+            anchor_knobs = list(system_knobs)
+        # A fact the quote, or the system prompt it has of its neighbour, already shows
+        # gets no section of its own.
+        shown_by = f"{system}\n{context}" if neighbours else context
+        text = _with_sections(text, facts, shown=_quoted_names(shown_by, state),
                               knobs=state.get("knobs") or {})
         written = [f"{node_id}.txt"] if verdict else list(
             writes or spec.get("writes") or [f"{node_id}.txt"])
@@ -491,8 +527,7 @@ def _step_nodes(graph: Graph, state: Mapping[str, Any], spec: dict, node_id: str
             text = f"{text}\n\n{verdict_rule(verdict)}"
         node: dict[str, Any] = {
             "id": node_id, "kind": "agent", "prompt_template": text,
-            "system_prompt_template": (spec.get("system") or had.get("system")
-                                       or "You are one step of a pipeline."),
+            "system_prompt_template": system or NEUTRAL_SYSTEM,
             "writes": written,
             "tool_policy": "none",
         }

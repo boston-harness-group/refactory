@@ -559,8 +559,8 @@
       },
       "expected": {
         "accepted": true,
-        "candidate_digest": "709c8796a658273e",
-        "candidate_id": "05dfde560a61"
+        "candidate_digest": "daed9fb8195c4ac9",
+        "candidate_id": "e838753832b3"
       },
       "parent_state_ref": "8934a8b802e0b788",
       "provenance": [
