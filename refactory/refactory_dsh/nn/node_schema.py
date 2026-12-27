@@ -48,8 +48,9 @@ _CONSTRAINED: dict[str, dict[str, Any]] = {
 #: a code step's run stores its returned outputs under, set by the core operators that
 #: give its outputs new names (`core_ops._output_renames`). ``sealed_script`` marks a code
 #: node that runs sealed in the Task's tool environment, set by the core operators when the
-#: proposer says ``sealed: true`` on a code step.
-INTERNAL_FIELDS = frozenset({"renames", "sealed_script", "provenance"})
+#: proposer says ``sealed: true`` on a code step. ``added`` marks an agent step with tools
+#: and a prompt of its own that a core operator added (`core_ops.build._step_nodes`).
+INTERNAL_FIELDS = frozenset({"renames", "sealed_script", "provenance", "added"})
 
 
 def _fields() -> list[dataclasses.Field]:
