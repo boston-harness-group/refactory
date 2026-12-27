@@ -16,6 +16,7 @@ against a real LibreOffice where one is installed (`test_recalculation_with_libr
 """
 from __future__ import annotations
 
+import dataclasses
 import json
 import os
 import shutil
@@ -762,6 +763,40 @@ def test_the_task_requires_the_grades_check_and_leaves_failing_goldens_out(tmp_p
 
     with pytest.raises(prepare.PrepareError, match="grader failed"):
         prepare.check_grades(out, grade=broken)
+
+
+def test_a_failed_items_reason_names_a_mismatch_of_a_part_that_failed(tmp_path, monkeypatch):
+    """V2 reports its first mismatch, regression ones first, and counts regression at or
+    above 99.8% as 1.0. The reason a failed item is given names a mismatch of the part
+    that made it fail; with both parts failed, or the first mismatch already of the failed
+    part, it is V2's own message. Text only: the grade is not touched."""
+    reg, mod = ("Regression error at S!G13: answer=None, output=3",
+                "Modification error at S!B2: answer=7, output=8")
+
+    def graded(regression: float, modification: float, errors: list[str]) -> ev.Grade:
+        return ev.Grade(exact=False, error_message=errors[0],
+                        regression={"correct": 44765, "total": 44769},
+                        modification={"correct": 208, "total": 213},
+                        regression_accuracy=regression, modification_accuracy=modification,
+                        accuracy=0.0, errors=errors)
+
+    allowed = graded(1.0, 0.9765, [reg, reg, mod, mod])
+    before = dataclasses.asdict(allowed)
+    assert tasks.failed_on(allowed) == mod
+    assert dataclasses.asdict(allowed) == before and ev.feedback(allowed).split("\n")[3] == reg
+    assert tasks.failed_on(graded(0.9, 0.9765, [reg, mod])) == reg  # both failed: V2's order
+    assert tasks.failed_on(graded(0.9, 1.0, [reg])) == reg
+    assert tasks.failed_on(graded(1.0, 0.9765, [mod, reg])) == mod
+    # A grade that lists no mismatch of the failed part keeps V2's message.
+    assert tasks.failed_on(graded(1.0, 0.0, [reg])) == reg
+    # The item's verdict: that reason, and V2's score, numbers and mismatch lines as they are.
+    task = object.__new__(tasks.SpreadsheetBenchV2Task)
+    monkeypatch.setattr(tasks.SpreadsheetBenchV2Task, "grade", lambda self, item, pred: (allowed, ""))
+    verdict = task.verify(None, tmp_path)
+    assert verdict.details == f"eval-mismatch: {mod}"
+    assert (verdict.passed, verdict.score) == (False, 0.0)
+    assert verdict.components == {"modification": 0.9765, "regression": 1.0}
+    assert verdict.prediction == ev.feedback(allowed)
 
 
 def _fake_python(folder: Path, body: str) -> None:

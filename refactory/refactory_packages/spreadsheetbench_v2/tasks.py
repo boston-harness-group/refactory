@@ -99,6 +99,21 @@ def swe_reads() -> list[str]:
             *(path for path in SWE_ETC if os.path.isdir(path))]
 
 
+def failed_on(g: Any) -> str:
+    """The mismatch a failed grade is said to have failed on: V2's own message (the first
+    mismatch), unless that names a part that did not fail -- regression mismatches inside
+    the share V2 allows count as 1.0 -- and the other part did: then that part's first
+    mismatch. The grade and its numbers are V2's, unchanged; only the reason's text is
+    chosen here."""
+    failed = [label for label, ratio in (("Regression", g.regression_accuracy),
+                                         ("Modification", g.modification_accuracy))
+              if ratio != 1.0]
+    if len(failed) != 1 or g.error_message.startswith(f"{failed[0]} error"):
+        return g.error_message
+    return next((text for text in g.errors if text.startswith(f"{failed[0]} error")),
+                g.error_message)
+
+
 class RecalcFailed(recalc.RecalcFailed):
     """LibreOffice failed on a known-good workbook while grading: the grader's failure."""
 
@@ -309,7 +324,7 @@ class SpreadsheetBenchV2Task(Task):
         if note:
             report = f"{report}\n({note})"
         return VerifyResult(passed=g.passed, score=g.accuracy,
-                            details="" if g.passed else f"eval-mismatch: {g.error_message[:200]}",
+                            details="" if g.passed else f"eval-mismatch: {failed_on(g)[:200]}",
                             prediction=report,
                             components={"modification": g.modification_accuracy,
                                         "regression": g.regression_accuracy})

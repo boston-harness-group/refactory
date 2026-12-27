@@ -501,7 +501,11 @@ V2's not-meaningful rule applies only between texts such as `"N/A"` and `"-"`, a
 error only matches the same formula), and an item
 correct when every changed cell matches and at least 99.8% of the unchanged ones do, after
 rounding to four places (1,955 of 1,959 passes). A task whose golden changes no answer cell
-fails whatever the output (V2's modification accuracy is 0.0 then). The parity fixture
+fails whatever the output (V2's modification accuracy is 0.0 then). A failed item's
+`fail_reason` names a mismatch of a part that failed (`tasks.failed_on`): V2's own
+message is its first mismatch, unchanged cells first, so when those are within the
+allowed share and a changed cell is what failed, the reason is the first changed-cell
+mismatch; the grade, its numbers and the mismatch lines shown are V2's. The parity fixture
 (`tests/fixtures/spreadsheetbench_v2_grader_parity.json`) holds V2's own results on 30
 cases and 28 value pairs.
 
