@@ -1157,7 +1157,15 @@ def _steps_text(steps: Sequence[Sequence[str]]) -> str:
 
 def _effect_text(effect: Mapping[str, Any]) -> str:
     """A candidate's per-item effect against its parent (`structure_memory.
-    per_item_effect`): how many items were compared and from which part, then the ids."""
+    per_item_effect`): how many items were compared and from which part, then the ids.
+    With no item scored on both, that it cannot be compared, and the parent's own mean."""
+    if not effect["compared"]:
+        from .objective import fmt_score
+
+        parent = effect.get("parent")
+        return ("It cannot be compared with its parent: no item was scored on both"
+                + (f" (its parent's mean score on the {parent['items']} item(s) it was "
+                   f"scored on: {fmt_score(parent['mean'])})" if parent else "") + ".")
     parts = ", ".join(f"{part} {count}" for part, count in sorted(effect["parts"].items()))
     by_score, by_mean = effect.get("by_score"), effect.get("by_mean")
     count = sum(len(ids) for ids in (by_score or {}).values())

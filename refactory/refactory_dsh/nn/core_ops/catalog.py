@@ -1069,11 +1069,29 @@ def wiring_notes(edit: Mapping[str, Any], before: Mapping[str, Any],
     return [f"{edit.get('op')}: " + "; ".join(parts)] if parts else []
 
 
-def item_input_notes(parent: Mapping[str, Any], final: Mapping[str, Any]) -> list[str]:
+def leaves_note(node: Any) -> str:
+    """What leaves an agent step, from its declared outputs alone: its reply (the facts it
+    produces, the file it is kept as) and the files it declares after it; a step with
+    tools is said to keep any other file it writes in its workspace."""
+    reply = ", ".join([*("{{" + fact + "}}" for fact in node.produces),
+                       *(f"`{name}`" for name in node.writes[:1])])
+    files = ", ".join(f"`{name}`" for name in node.writes[1:])
+    said = (f"later steps get from {node.id} its reply" + (f" ({reply})" if reply else "")
+            + (f" and the file(s) it declares ({files})" if files else ""))
+    if node.tools:
+        said += ("; any other file it writes stays in its workspace" if files else
+                 "; it declares no other file, so any file it writes stays in its workspace")
+    return said
+
+
+def item_input_notes(parent: Mapping[str, Any], final: Mapping[str, Any],
+                     sight: bool = True) -> list[str]:
     """What the candidate says of each sealed tool step (`workspace.is_sealed`) it adds or
-    changes inside a per-item pass whose Task lays item files: whether its sealed workspace
-    holds the item's input files (given by default when the proposer named none of its
-    inputs, `_with_item_files`), or which of them it does not see. Facts, never refusals."""
+    changes inside a per-item pass whose Task lays item files (with ``sight``): whether its
+    sealed workspace holds the item's input files (given by default when the proposer
+    named none of its inputs, `_with_item_files`), or which of them it does not see. And of
+    every agent step it adds, whatever made it, in the same note: what leaves it
+    (`leaves_note`). Facts, never refusals."""
     from refactory_dsh.workspace import is_sealed
 
     try:
@@ -1083,9 +1101,12 @@ def item_input_notes(parent: Mapping[str, Any], final: Mapping[str, Any]) -> lis
     notes = []
     for node_id in sorted(new.nodes):
         node = new.nodes[node_id]
-        if not is_sealed(node) or (node_id in old.nodes
-                                   and old.nodes[node_id].to_state() == node.to_state()):
+        leaves = [leaves_note(node)] if node.kind == "agent" and node_id not in old.nodes else []
+        if not sight or not is_sealed(node) or (
+                node_id in old.nodes and old.nodes[node_id].to_state() == node.to_state()):
+            notes += leaves
             continue
+        start = len(notes)
         files = item_files_before(new, final, node_id)
         has = [path for path in files if path in node.reads]
         missing = [path for path in files if path not in node.reads]
@@ -1104,6 +1125,8 @@ def item_input_notes(parent: Mapping[str, Any], final: Mapping[str, Any]) -> lis
             notes.append(f"{node_id} (tools, in the per-item part) does not see the item's "
                          f"input file(s) {', '.join(missing)}"
                          + (f" itself; it reads {'; '.join(made)}" if made else ""))
+        # One note for the step: what it sees, then what leaves it.
+        notes[start:] = ["; ".join([*notes[start:], *leaves])] if notes[start:] or leaves else []
     return notes
 
 

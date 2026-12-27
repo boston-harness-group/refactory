@@ -772,9 +772,12 @@ def write_patch(path: Path, runtime_root: Path, route: dict[str, Any],
     ``command_wall_ms`` is how long the workspace's shell waits for one command, by default
     and at most, in place of `WORKSPACE_COMMAND_TIMEOUT_MS` (`DshModelClient.with_command_wall`).
     ``wait_for`` names the commands of a sealed Claude Code session that answer only when
-    their run ends: the session runs nothing in the background
-    (``CLAUDE_CODE_DISABLE_BACKGROUND_TASKS``), and the adapter's hook gives a call of one
-    of them the route's whole ``bash_timeout_ms`` whatever timeout the call named.
+    their run ends: the adapter's hook gives a call of one of them the route's whole
+    ``bash_timeout_ms`` whatever timeout the call named. Every sealed Claude Code session
+    runs nothing in the background (``CLAUDE_CODE_DISABLE_BACKGROUND_TASKS``): a command
+    that passes its timeout is stopped there and answers with what it printed, where
+    Claude Code would otherwise move it to the background by itself and start another
+    turn, after the step's answer, when it ends.
     ``seal`` (``tools``, ``runner``) seals the agent (`refactory_dsh.seal`): DSH's local
     sandbox provider runs each command under ``runner``, and the agent has ``tools`` only.
     On the claude_code backend (``seal["backend"]``, Claude Code's own tools) the adapter
@@ -906,11 +909,13 @@ def write_patch(path: Path, runtime_root: Path, route: dict[str, Any],
                 ('REFACTORY_SEALED_TOOLS', ','.join(seal['tools']) if claude_seal else ''),
                 ('REFACTORY_SEAL_WORKSPACE', str(workspace_root) if claude_seal else ''),
                 ('REFACTORY_SEAL_RUNNER', json.dumps(list(seal['runner'])) if claude_seal else ''),
-                # A session whose own commands wait for its run (`with_command_wall`): none
-                # is put in the background, and the hook keeps a call of one from being
-                # cut off sooner than the route's Bash timeout.
+                # A session whose own commands wait for its run (`with_command_wall`): the
+                # hook keeps a call of one from being cut off sooner than the route's Bash
+                # timeout.
                 ('REFACTORY_BASH_WAIT_FOR', ','.join(wait_for) if waits else ''),
-                ('CLAUDE_CODE_DISABLE_BACKGROUND_TASKS', '1' if waits else ''),
+                # No sealed session runs a command in the background: one that passes its
+                # timeout ends there, and no notice of it starts a turn after the answer.
+                ('CLAUDE_CODE_DISABLE_BACKGROUND_TASKS', '1' if claude_seal else ''),
             ) if value}
             if env:
                 config['env'] = env

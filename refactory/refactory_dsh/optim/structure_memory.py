@@ -87,12 +87,19 @@ def per_item_effect(parent_items: Mapping[str, Mapping[str, Any]],
     either of them was scored on more than once (``scorings``) is compared by the mean
     over its scorings instead, under ``by_mean`` (``up``, ``down``, ``same``): the share
     of them it passed, or its mean score when a pass flag is missing. The val
-    items among them are listed under ``val_items``, for `key_val_items`."""
+    items among them are listed under ``val_items``, for `key_val_items`. With no item
+    scored on both there is nothing to compare: ``parent`` then says what the parent's
+    own records hold (``items``: how many it was scored on, ``mean``: their mean score),
+    when they hold any."""
     shared = sorted(set(parent_items) & set(child_items))
     effect: dict[str, Any] = {"compared": len(shared), "parts": {},
                               "fixed": [], "broken": [], "unchanged": [],
                               "val_items": [item for item in shared
                                             if child_items[item].get("part") == "val"]}
+    own = [float(entry["score"]) for entry in parent_items.values()
+           if entry.get("score") is not None]
+    if not shared and own:
+        effect["parent"] = {"items": len(own), "mean": statistics.mean(own)}
     by_score: dict[str, list[str]] = {"up": [], "down": [], "same": []}
     by_mean: dict[str, list[str]] = {"up": [], "down": [], "same": []}
     for item in shared:

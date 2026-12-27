@@ -1241,6 +1241,64 @@ def test_a_kept_quote_opens_with_the_send_back_of_the_step_that_writes_the_outpu
     assert f"`{piece}`" not in judge_prompt(three)
 
 
+@pytest.mark.parametrize("new_step_tools", [True, False])
+def test_the_candidate_says_what_leaves_each_agent_step_an_operator_adds(new_step_tools):
+    """Whatever operator adds an agent step, the candidate's note for the step says what
+    later steps get from it -- its reply, and the files it declares -- from its declared
+    outputs alone, and that a step with tools keeps any other file it writes in its
+    workspace. It is in the step's one note, after what the step sees, and is said with
+    the setting for new steps' tools off too. A step that was there is not spoken of."""
+    mode = _steps()
+    optimizer = Optimizer()
+    optimizer.sealed_tools = (True, "")
+    optimizer.new_step_tools = new_step_tools
+
+    def notes(edit: dict) -> list[str]:
+        made = optimizer.attempt(Proposal(edits=[edit]), seed_candidate(mode), mode.invariants(),
+                                 True, (), protected=mode.edit_protected(), record=False)
+        assert isinstance(made, Candidate), made
+        return [note for note in made.notes if "later steps get from" in note]
+
+    def of(step: str, said: list[str]) -> str:
+        [note] = [note for note in said if f"later steps get from {step} " in note]
+        return note.split("; later steps get from ")[-1].removeprefix("later steps get from ")
+
+    none = "; it declares no other file, so any file it writes stays in its workspace"
+    other = "; any other file it writes stays in its workspace"
+    tools = {"tools": ["bash"]} if new_step_tools else {}
+    kept = none if new_step_tools else ""
+    said = notes({"op": "insert", "after": "plan", "id": "audit", "kind": "agent",
+                  "text": "Audit the plan.", **tools})
+    assert of("audit", said) == "audit its reply ({{audit}}, `audit.txt`)" + kept
+    assert len(said) == 1  # the steps that were there are not spoken of
+    if new_step_tools:
+        # One note for the step: what it sees, then what leaves it.
+        assert said[0].startswith("audit (tools, in the per-item part) ")
+    if new_step_tools:  # a step that stands in for one that writes files has tools
+        said = notes({"op": "fallback", "step": "plan", "kind": "agent",
+                      "text": "A simpler way.", **tools})
+        assert of("plan_fallback", said) == (
+            "plan_fallback its reply (`plan_reply.txt`) and the file(s) it declares "
+            "(`plan.md`)" + other)
+        said = notes({"op": "route", "after": "verify", "judge": "agent", "text": "Good?",
+                      "to": {"proceed": "finalize", "repair": {
+                          "kind": "agent", "id": "verify_repair", "text": "Fix output.xlsx.",
+                          "takes_over": "verify", **tools}}})
+        assert of("verify_repair", said).startswith("verify_repair its reply (")
+        assert of("verify_route_judge", said).startswith("verify_route_judge its reply (")
+    said = notes({"op": "loop", "step": "verify", "judge": "agent", "text": "Check it.", **tools})
+    assert of("verify_check_judge", said) == (
+        "verify_check_judge its reply (`verify_check_judge.txt`)" + kept)
+    if not new_step_tools:
+        return  # the pieces of a split step keep its tools
+    said = notes({"op": "split", "step": "verify", "into": [
+        {"kind": "agent", "text": "The first part."}, {"kind": "agent", "text": "The second part."}]})
+    assert of("verify_b", said) == (
+        "verify_b its reply (`verify_reply.txt`) and the file(s) it declares "
+        "(`verify_report.md`, `output.xlsx`)" + other)
+    assert of("verify_a", said) == "verify_a its reply ({{verify_a}}, `verify_a.txt`)" + none
+
+
 def test_a_kept_quote_names_the_piece_the_edit_made_not_a_step_that_wrote_the_file_before(tmp_path):
     """A route's way takes over ``verify``'s files, so both write them. Judged, then
     split: the judge's kept quote names the piece the split made, and opens with that

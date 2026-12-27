@@ -73,8 +73,11 @@ def test_a_tool_step_an_operator_adds_in_the_pass_is_given_the_item_inputs():
     nodes = _nodes(out)
     assert nodes["look"]["reads"] == [ifo.INPUT]
     assert nodes["look"]["tools"] == ["bash"] and is_sealed(nodes["look"])
-    assert f"look (tools, in the per-item part) has the item's input file(s) {ifo.INPUT} " \
-        "in its sealed workspace" in out.notes, out.notes
+    # One note for the step: what it sees, then what leaves it, from its declared outputs.
+    assert (f"look (tools, in the per-item part) has the item's input file(s) {ifo.INPUT} "
+            "in its sealed workspace; later steps get from look its reply ({{look}}, "
+            "`look.txt`); it declares no other file, so any file it writes stays in its "
+            "workspace") in out.notes, out.notes
     out = _attempt(mode, [{"op": "fallback", "step": "solve", "kind": "agent",
                            "tools": ["bash"]}])
     assert ifo.INPUT in _nodes(out)["solve_fallback"]["reads"]
@@ -92,8 +95,9 @@ def test_a_step_whose_sees_leaves_the_input_out_is_accepted_without_it():
     for sees in ([], ["current_item.json"]):
         out = _attempt(ifo.AgentPass(), [{**LOOK, "sees": sees}])
         assert ifo.INPUT not in (_nodes(out)["look"].get("reads") or []), sees
-        assert f"look (tools, in the per-item part) does not see the item's input file(s) " \
-            f"{ifo.INPUT}" in out.notes, out.notes
+        assert any(note.startswith("look (tools, in the per-item part) does not see the "
+                                   f"item's input file(s) {ifo.INPUT}; later steps get from look")
+                   for note in out.notes), out.notes
 
 
 def test_the_note_names_a_file_the_step_reads_that_was_made_from_the_input():
@@ -113,7 +117,9 @@ def test_the_note_names_a_file_the_step_reads_that_was_made_from_the_input():
     notes = [note for note in item_input_notes(staged, out) if note.startswith("look ")]
     assert notes == [f"look (tools, in the per-item part) does not see the item's input "
                      f"file(s) {ifo.INPUT} itself; it reads {ifo.ANSWER}, which solve writes "
-                     f"after reading {ifo.INPUT}"], notes
+                     f"after reading {ifo.INPUT}; later steps get from look its reply "
+                     "({{look}}, `look.txt`); it declares no other file, so any file it "
+                     "writes stays in its workspace"], notes
 
 
 def _add_node(**node) -> list[dict]:

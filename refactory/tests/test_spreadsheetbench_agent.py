@@ -403,6 +403,7 @@ export function query({ prompt, options }) {
     strictMcpConfig: options.strictMcpConfig ?? null, effort: options.effort ?? null,
     maxThinkingTokens: options.maxThinkingTokens ?? null, systemPrompt: options.systemPrompt,
     model: options.model ?? null,
+    backgroundTasksInChildEnv: options.env.CLAUDE_CODE_DISABLE_BACKGROUND_TASKS ?? null,
     controlsInChildEnv: Object.keys(options.env).filter(key => key.startsWith('REFACTORY_SEAL')
       || key === 'REFACTORY_SEALED_TOOLS' || key === 'REFACTORY_MAX_THINKING_TOKENS'),
     decisions: {}, bash: {} }
@@ -556,6 +557,8 @@ def _adapter_sent(record: Path) -> dict[str, Any]:
     assert sent["model"] == "claude-opus-4-6"
     assert sent["prompt"] == agent_port.SOLVE_PROMPT
     assert sent["controlsInChildEnv"] == []
+    # The sealed step runs no command in the background, on either runtime.
+    assert sent["backgroundTasksInChildEnv"] == "1"
     assert sent["decisions"] == {"write": "allow", "probe": "allow", "read_inside": "allow",
                                  "read_relative": "allow", "read_outside": "deny",
                                  "read_link": "deny", "write_tool": "deny",

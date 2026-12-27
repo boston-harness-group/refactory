@@ -999,10 +999,11 @@ class Optimizer:
         wired_notes = [note for edit, before_step, after_step in wired
                        for note in nn_edits.core_wiring_notes(edit, before_step, after_step,
                                                               state)]
-        if getattr(self, "new_step_tools", True):
-            # Whether each sealed tool step the proposal adds or changes in a pass sees the
-            # item's input files: said of the candidate, after every edit.
-            wired_notes += core_ops.item_input_notes(parent.state, state)
+        # Whether each sealed tool step the proposal adds or changes in a pass sees the
+        # item's input files, and what leaves each agent step it adds: said of the
+        # candidate, after every edit.
+        wired_notes += core_ops.item_input_notes(
+            parent.state, state, sight=bool(getattr(self, "new_step_tools", True)))
         candidate.repairs, candidate.notes = list(repairs), [*wired_notes, *notes]
         if repairs and record:
             self.record_call(kind="repair", how="deterministic", candidate=candidate.id,

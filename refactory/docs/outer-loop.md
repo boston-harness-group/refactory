@@ -1519,7 +1519,9 @@ poll: Claude Code's `BASH_DEFAULT_TIMEOUT_MS` and `BASH_MAX_TIMEOUT_MS` (the ses
 the session's own client: the pipeline's steps keep the limits their routes declare. The
 wait is not working time, as before. An agent that names a shorter timeout on the call
 itself does not cut its try short on Claude Code: the session's worker runs no command
-in the background (`CLAUDE_CODE_DISABLE_BACKGROUND_TASKS`), and the adapter's tool hook
+in the background (`CLAUDE_CODE_DISABLE_BACKGROUND_TASKS`, as every sealed Claude Code
+session: a command of a sealed step that passes its timeout is stopped there and answers
+with what it printed and that it timed out), and the adapter's tool hook
 gives a call of `refactory-try` or `refactory-run-step` the session's whole limit
 whatever the call named. On DSH such a call is cut off at the timeout it named (DSH's
 workspace shell never backgrounds one); the try runs on, and its answer, which no
@@ -3129,7 +3131,11 @@ recorded holds them), so it gets a copy of each in its workspace. A default, nev
 limit: a step whose inputs are named keeps exactly those, and a rewire sees exactly what
 it says. The candidate's notes say, for each sealed tool step the proposal adds or changes
 in a pass, `<step> (tools, in the per-item part) has the item's input file(s) ...` or
-`... does not see the item's input file(s) ...`. A tool step outside a pass, or a step
+`... does not see the item's input file(s) ...`. For every agent step the proposal
+adds, by any operator, the same note also says what leaves the step, from its declared
+outputs alone (`core_ops.catalog.leaves_note`): `later steps get from <step> its reply
+(...) and the file(s) it declares (...)`, and of a step with tools that any other file it
+writes stays in its workspace. A tool step outside a pass, or a step
 without tools, gets nothing it did not name. An op opens one through `ctx.item_file(role)`, which refuses (at run time, on
 both runtimes) a file the op does not list in its `reads`, as do the context's
 `read_text`, `read_json` and `exists`. An item file is what the item gives its solver,

@@ -49,6 +49,19 @@ def test_per_item_effect_compares_shared_items_only():
     assert effect == {"compared": 4, "parts": {"train": 3, "val": 1},
                       "fixed": ["b", "v"], "broken": ["c"], "unchanged": ["a"],
                       "val_items": ["v"]}
+    # No item scored on both: nothing is compared, which is said, with the parent's own
+    # mean when its records hold a score; it is not a count of items that stayed as they were.
+    from refactory_dsh.optim.request.context import _effect_text
+
+    apart = per_item_effect({"p1": item(True), "p2": item(False)}, {"c1": item(True, "val")})
+    assert apart == {"compared": 0, "parts": {}, "fixed": [], "broken": [], "unchanged": [],
+                     "val_items": [], "parent": {"items": 2, "mean": 0.5}}
+    assert _effect_text(apart) == (
+        "It cannot be compared with its parent: no item was scored on both (its parent's "
+        "mean score on the 2 item(s) it was scored on: 0.5).")
+    unknown = per_item_effect({}, {"c1": item(True, "val")})
+    assert "parent" not in unknown and _effect_text(unknown) == (
+        "It cannot be compared with its parent: no item was scored on both.")
 
 
 def test_val_pass_is_the_tasks_flag_never_a_rule_on_the_score():
