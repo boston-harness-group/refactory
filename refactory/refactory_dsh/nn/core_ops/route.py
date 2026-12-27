@@ -215,7 +215,12 @@ def _expand_route(edit: dict, state: dict) -> list[dict]:
         if over is None:
             writers += _file_writer(nodes)
         if over is not None:
-            pass  # it writes the taken step's names, which the steps after the rejoin read
+            # It writes the taken step's names, which the steps after the rejoin read; a
+            # file it names besides is a way's file like any other.
+            own = [name for name in nodes[-1].get("writes") or () if name not in over.writes]
+            if own:
+                writers += _file_writer(nodes)
+                way_files[label] = (own, succ, None)
         elif spec.get("to") is not None:
             # Where its 'to' says, as an inserted step's (`_place_all`).
             _place_all(build, _new_facts(nodes), after=node_id, to=spec["to"], guarded=True)

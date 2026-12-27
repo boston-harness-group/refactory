@@ -457,14 +457,19 @@ def _step_nodes(graph: Graph, state: Mapping[str, Any], spec: dict, node_id: str
                 seen: Sequence[tuple[str, str]], *, writes: Sequence[str] | None = None,
                 produces: Sequence[str] | None = None, settings_from: Node | None = None,
                 verdict: Sequence[str] = (), knobs: Sequence[str] = (),
-                anchor: Node | None = None, made_from: Sequence[Node] = ()
-                ) -> list[dict[str, Any]]:
+                anchor: Node | None = None, made_from: Sequence[Node] = (),
+                taken: Sequence[str] = ()) -> list[dict[str, Any]]:
     """The node states a new step takes, in run order: a ``collect`` step for the files it
     sees (agents only) and the step itself.
 
     ``writes``/``produces`` are its outputs when it takes over another step's; by default
     one file ``<id>.txt`` and one fact ``<id>``, and no fact when it declares the files it
-    writes and no fact (`_default_facts`). ``settings_from`` is the step a new agent is added beside: it
+    writes and no fact (`_default_facts`). An agent's writes are made here, for every
+    operator, by one rule: its reply's file first (the first of ``writes``, the step's
+    whose outputs it takes over; else its own ``<id>.txt``), then the files its spec
+    names, then ``taken`` (single outputs of another step it takes over, its reply's
+    file not among them). A step without tools has only its reply, so the one file its
+    spec names is its reply, and more than that is refused (V15). ``settings_from`` is the step a new agent is added beside: it
     runs as that agent, or the agent nearest it, does (`_nearest_agent`, `_beside`), unless the spec names a route of its own, and whose backend its
     tools are named for (`_neighbour_tools`); a copy (``spec["_like"]``) of an agent that uses tools
     keeps them, in a fresh workspace of its own. ``verdict`` makes it a judge: its answer
@@ -530,13 +535,16 @@ def _step_nodes(graph: Graph, state: Mapping[str, Any], spec: dict, node_id: str
         if verdict:
             written = [reply]
         elif writes:
-            written = list(writes)  # another step's outputs: its reply's place with them
+            # Another step's outputs, its reply's place first; then the files the edit
+            # names (its own ``<id>.txt`` is its reply, which is kept in that place).
+            written = [*writes, *(name for name in named if name not in writes and name != reply)]
         elif named and (tools or (like is not None and _uses_tools(like))):
             # The files the edit names are files the step writes; its reply has a place
             # of its own, first, as when it names none (the first write is the reply's).
             written = [reply, *(name for name in named if name != reply)]
         else:
             written = named or [reply]  # without tools it has only its reply
+        written += [name for name in _handed(taken) if name not in written]
         if len(written) > 1:  # only a step with tools has more than its reply (V15)
             text = f"{text}\n\n{WRITES_MARK}"
         if context:

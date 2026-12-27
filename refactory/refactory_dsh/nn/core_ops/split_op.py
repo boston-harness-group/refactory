@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Any, Mapping
+from typing import Any, Mapping, Sequence
 
 from refactory_dsh.nn.graph import Graph, Node
 
@@ -107,6 +107,16 @@ def _pre_split_line(edit: dict, state: dict) -> str | None:
     return None
 
 
+def _wire_named(build: _Steps, nodes: Sequence[dict], was: Node) -> None:
+    """The piece that writes the split step's outputs may name files besides (its
+    spec's ``writes``): each is read by the step that receives its work, as a new step's
+    file is (`placement._wire_files`), or the split is refused there for want of one."""
+    named = [name for name in nodes[-1].get("writes") or () if name not in was.writes]
+    if named:
+        placement._wire_files(build, named, after=str(nodes[-1]["id"]),
+                              writer=_file_writer(nodes))
+
+
 def _expand_split_line(edit: dict, state: dict) -> list[dict]:
     build = _Steps(state)
     graph = build.graph
@@ -146,6 +156,7 @@ def _expand_split_line(edit: dict, state: dict) -> list[dict]:
                         "condition": e.condition} for e in graph.out_edges(node.id)])
         build.add([{"op": "remove_node", "id": node.id}])
         _drop_orphans(build)
+        _wire_named(build, nodes, node)
         return build.steps
     first, second = built
     build.add(_add_chain(first, {"before": node.id}))
@@ -159,4 +170,5 @@ def _expand_split_line(edit: dict, state: dict) -> list[dict]:
     if extra:
         placement._wire_files(build, extra, after=str(first[-1]["id"]), to=str(second[-1]["id"]),
                               writer=_file_writer(first))
+    _wire_named(build, second, node)
     return build.steps

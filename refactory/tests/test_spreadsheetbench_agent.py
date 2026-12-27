@@ -682,6 +682,67 @@ def test_the_file_an_added_sealed_step_names_reaches_the_next_step_on_the_spine(
     _the_file_and_the_reply_arrived(tmp_path / "spine")
 
 
+
+MORE = b"MORE \xfe of the step that took over\n"
+_BOTH_WRITE = ("cat notes.md more.md look.txt > seen.bin 2>/dev/null\n"
+               "[ -e notes.md ] || { printf 'NOTES \\x00\\xff of the step itself\\n' > notes.md; "
+               "printf 'MORE \\xfe of the step that took over\\n' > more.md; }\n"
+               "cat > solution.py <<'EOF'\n" + SOLUTION.format(n=7) + "EOF")
+
+
+def _with_a_step_that_takes_over_and_names_a_file() -> tuple[agent_mode.Agent, dict[str, Any]]:
+    """As above, then ``look`` split into the one step ``peek``, which names a file more:
+    it takes over ``look``'s outputs (its reply kept as ``look.txt``) and adds its own."""
+    from refactory_dsh.nn import edits as nn_edits
+
+    _, state = _with_a_step_that_names_its_file()
+    state = nn_edits.apply({"op": "split", "step": "look", "into": [
+        {"kind": "agent", "id": "peek", "text": "Look at the task.", "tools": ["Bash"],
+         "writes": ["more.md"]}]}, state)
+    return agent_mode.Agent(state=state), state
+
+
+def _the_taken_and_the_named_files_arrived(work: Path) -> None:
+    """In the item's pass: the file taken over and the file the edit named, byte for byte,
+    the reply in the reply's place; and ``solve``'s sealed workspace held all three."""
+    [item] = sorted(work.glob("passes/*/*/"))
+    assert (item / "notes.md").read_bytes() == NOTES
+    assert (item / "more.md").read_bytes() == MORE
+    assert (item / "look.txt").read_text() == "solution.py was written.\n"
+    seen = [path.read_bytes() for path in item.glob(".refactory/workspaces/solve/*/seen.bin")]
+    assert seen == [NOTES + MORE + b"solution.py was written.\n"], seen
+
+
+@needs_adapter
+def test_a_file_named_by_a_step_that_takes_over_outputs_reaches_the_next_step_on_the_walker(
+        tmp_path, sealed_sdk, monkeypatch):
+    """Walker, real adapter and seal: a step given another's outputs by a split keeps the
+    file its edit names; it is collected and handed on with the taken ones."""
+    monkeypatch.setenv("FAKE_AGENT_WRITE", _BOTH_WRITE)
+    mode, state = _with_a_step_that_takes_over_and_names_a_file()
+    assert state["graph"]["nodes"]["peek"]["writes"] == ["look.txt", "notes.md", "more.md"]
+    work = tmp_path / "walk"
+    task_module.make_manifest(work, **{f"{p}_ids": ids for p, ids in PARTS.items()
+                                       if p != "train"}, train_ids=["t1"])
+    task_module.write_subset(work, "val", 0.0)
+    result = WalkerEvaluator(model=_claude(tmp_path), project=Path("."), max_steps=400) \
+        .evaluate(mode, state, work)
+    assert result.exit_ok, result.error
+    _the_taken_and_the_named_files_arrived(work)
+
+
+@needs_spine
+@needs_adapter
+def test_a_file_named_by_a_step_that_takes_over_outputs_reaches_the_next_step_on_the_spine(
+        tmp_path, sealed_sdk, monkeypatch):
+    """Spine: the same, each step a dispatched worker (`worker_node`)."""
+    monkeypatch.setenv("FAKE_AGENT_WRITE", _BOTH_WRITE)
+    made = _with_a_step_that_takes_over_and_names_a_file()
+    monkeypatch.setattr(sys.modules[__name__], "_agent_state", lambda **knobs: made)
+    _drain(tmp_path, _claude(tmp_path))
+    _the_taken_and_the_named_files_arrived(tmp_path / "spine")
+
+
 # ── the outer loop on it: SkillOpt's strategy and the default loop ───────────
 
 class LoopStub(AgentStub):

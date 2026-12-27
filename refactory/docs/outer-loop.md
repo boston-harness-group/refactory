@@ -3095,8 +3095,14 @@ with tools names in `writes` are files it writes itself: its reply keeps a file 
 own, `<id>.txt`, first in the node's writes as when it names none (`build._step_nodes`,
 for every operator that makes a step), and is handed on like the files beside it; the
 line that tells the step its files (`{% writes %}`) names the declared ones, never the
-reply. A step that takes over another's outputs, its reply's file among them, keeps
-that step's reply file; a step without tools has only its reply, so the one file it
+reply. A step that takes over another's outputs, its reply's file among them (by
+`insert` with `takes_over`, as the last or only piece of a `split`, or as a route's way),
+keeps that step's reply file first, then the taken files, and the files its edit names
+are added to them: declared, named in that line and read by the step that receives its
+work, or the edit is refused where none can be told to read them (no model step after
+it; a route's way, since the other ways leave no such file). Its own `<id>.txt` named
+there is the reply, kept in that place. A step that takes over single files is told
+them in the same line. A step without tools has only its reply, so the one file it
 names is its reply; and a route's way hands on the files it names as before, its reply
 as a fact or not at all (a file only one way leaves has no reader after the route). A file some path to the
 receiver does not make (the new step is on one way of a route, the receiver after the
@@ -3140,10 +3146,12 @@ limit: a step whose inputs are named keeps exactly those, and a rewire sees exac
 it says. The candidate's notes say, for each sealed tool step the proposal adds or changes
 in a pass, `<step> (tools, in the per-item part) has the item's input file(s) ...` or
 `... does not see the item's input file(s) ...`. For every agent step the proposal
-adds, by any operator, the same note also says what leaves the step, from its declared
-outputs alone (`core_ops.catalog.leaves_note`): `later steps get from <step> its reply
-(...) and the file(s) it declares (...)`, and of a step with tools that any other file it
-writes stays in its workspace. A tool step outside a pass, or a step
+adds, by any operator, the same note also says what leaves the step
+(`core_ops.catalog.leaves_note`): `later steps get from <step> its reply (...) and the
+file(s) it declares (...)`, naming there only the outputs another step takes in, then
+`no step reads its reply (...)` or `no step reads ...` for the rest (with `its pass's
+Task may score a file it leaves` where that is so), and of a step with tools that any
+other file it writes stays in its workspace. A tool step outside a pass, or a step
 without tools, gets nothing it did not name. An op opens one through `ctx.item_file(role)`, which refuses (at run time, on
 both runtimes) a file the op does not list in its `reads`, as do the context's
 `read_text`, `read_json` and `exists`. An item file is what the item gives its solver,

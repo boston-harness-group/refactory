@@ -531,18 +531,29 @@ def _expand_insert(edit: dict, state: dict) -> list[dict]:
     else:
         only = None
         plan = None
+    agent = spec["kind"] == "agent"
     if plan is not None and only is None:
-        # Every output of the step taken over, then what the edit says it writes besides.
-        step_kw = {"writes": list(dict.fromkeys([*plan[0].writes, *(edit.get("writes") or ())])),
+        # Every output of the step taken over, then what the edit says it writes besides
+        # (an agent's: its spec's, added where the step is built, `_step_nodes`).
+        step_kw = {"writes": list(plan[0].writes) if agent else list(dict.fromkeys(
+                       [*plan[0].writes, *(edit.get("writes") or ())])),
                    "produces": list(dict.fromkeys([*plan[0].produces,
                                                    *(edit.get("produces") or ())]))}
     else:
         step_kw: dict[str, Any] = {}
         if edit.get("produces") is not None:
             step_kw["produces"] = list(edit["produces"])
-        if edit.get("writes") is not None and spec["kind"] != "agent":
+        if edit.get("writes") is not None and not agent:
             # An agent's own files are its spec's (`_step_nodes`: beside its reply).
             step_kw["writes"] = list(edit["writes"])
+    if plan is not None and only is not None and agent:
+        # Single outputs of the step: written beside the new step's own. With that step's
+        # reply among them, the new step's reply is kept there, as when it takes over all.
+        files = [old for (kind, old) in plan[1] if kind == "file"]
+        theirs = plan[0].writes[0] if plan[0].kind == "agent" and plan[0].writes else None
+        if theirs in files:
+            step_kw["writes"] = [theirs]
+        step_kw["taken"] = [name for name in files if name != theirs or theirs not in files]
     ins_anchor = (anchor if anchor.kind == "agent" and edit.get("context") is not False
                   else None)
     nodes = _step_nodes(graph, state, spec, node_id,
@@ -554,13 +565,8 @@ def _expand_insert(edit: dict, state: dict) -> list[dict]:
         taken_writes = [old for (kind, old) in plan[1] if kind == "file"]
         taken_produces = [old for (kind, old) in plan[1] if kind == "fact"]
         step = nodes[-1]
-        step["writes"] = list(dict.fromkeys([*step.get("writes", []), *taken_writes]))
-        theirs = plan[0].writes[0] if plan[0].kind == "agent" and plan[0].writes else None
-        if step.get("kind") == "agent" and theirs in taken_writes:
-            # It takes over that step's reply: its own reply is kept there, as a step
-            # that takes over every output keeps it, and needs no file of its own.
-            step["writes"] = [theirs, *(name for name in step["writes"]
-                                        if name not in (theirs, f"{node_id}.txt"))]
+        if not agent:
+            step["writes"] = list(dict.fromkeys([*step.get("writes", []), *taken_writes]))
         step["produces"] = list(dict.fromkeys([*step.get("produces", []), *taken_produces]))
     if plan is not None:
         target, names, readers, texts, renames, group = plan

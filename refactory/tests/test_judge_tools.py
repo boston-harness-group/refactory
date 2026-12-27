@@ -1244,8 +1244,8 @@ def test_a_kept_quote_opens_with_the_send_back_of_the_step_that_writes_the_outpu
 @pytest.mark.parametrize("new_step_tools", [True, False])
 def test_the_candidate_says_what_leaves_each_agent_step_an_operator_adds(new_step_tools):
     """Whatever operator adds an agent step, the candidate's note for the step says what
-    later steps get from it -- its reply, and the files it declares -- from its declared
-    outputs alone, and that a step with tools keeps any other file it writes in its
+    later steps get from it -- its reply, and the files it declares, each named where
+    another step reads it and said to be read by none otherwise -- and that a step with tools keeps any other file it writes in its
     workspace. It is in the step's one note, after what the step sees, and is said with
     the setting for new steps' tools off too. A step that was there is not spoken of."""
     mode = _steps()
@@ -1269,7 +1269,7 @@ def test_the_candidate_says_what_leaves_each_agent_step_an_operator_adds(new_ste
     kept = none if new_step_tools else ""
     said = notes({"op": "insert", "after": "plan", "id": "audit", "kind": "agent",
                   "text": "Audit the plan.", **tools})
-    assert of("audit", said) == "audit its reply ({{audit}}, `audit.txt`)" + kept
+    assert of("audit", said) == "audit its reply ({{audit}})" + kept  # the fact is what is read
     assert len(said) == 1  # the steps that were there are not spoken of
     if new_step_tools:
         # One note for the step: what it sees, then what leaves it.
@@ -1295,8 +1295,8 @@ def test_the_candidate_says_what_leaves_each_agent_step_an_operator_adds(new_ste
         {"kind": "agent", "text": "The first part."}, {"kind": "agent", "text": "The second part."}]})
     assert of("verify_b", said) == (
         "verify_b its reply (`verify_reply.txt`) and the file(s) it declares "
-        "(`verify_report.md`, `output.xlsx`)" + other)
-    assert of("verify_a", said) == "verify_a its reply ({{verify_a}}, `verify_a.txt`)" + none
+        "(`output.xlsx`); no step reads `verify_report.md`" + other)
+    assert of("verify_a", said) == "verify_a its reply ({{verify_a}})" + none
 
 
 def test_a_kept_quote_names_the_piece_the_edit_made_not_a_step_that_wrote_the_file_before(tmp_path):
@@ -1611,6 +1611,125 @@ def test_a_reply_file_is_not_named_twice_and_other_steps_keep_theirs():
             "kind": "agent", "id": "n1", "text": "Fix output.xlsx.", "takes_over": "verify",
             "tools": ["bash"]}}}], mode=_steps()))["n1"]
     assert over["writes"] == ["verify_reply.txt", "verify_report.md", "output.xlsx"]
+
+
+
+def _told(node):
+    """The files the step's task names as those it writes ('' when it names none)."""
+    from refactory_dsh.nn.executor.context import WRITES_RULE, with_writes
+
+    told = with_writes(node["prompt_template"], node["writes"])
+    files = ", ".join(f"`{name}`" for name in sorted(node["writes"][1:]))
+    return files if files and WRITES_RULE.format(files=files) in told else ""
+
+
+_OVER = {
+    "split into one": {"op": "split", "step": "plan", "into": [{"id": "n1", **_FILE}]},
+    "split, last piece": {"op": "split", "step": "plan", "into": [
+        {"id": "n2", "kind": "agent", "text": "First."}, {"id": "n1", **_FILE}]},
+    "insert, whole": {"op": "insert", "after": "plan", "id": "n1", **_FILE, "takes_over": "plan"},
+}
+
+
+@pytest.mark.parametrize("where", sorted(_OVER))
+def test_a_step_that_takes_over_outputs_keeps_the_files_its_edit_names(where):
+    """Whatever operator hands it another step's outputs: it keeps them, that step's
+    reply's place first, and the files its edit names are added -- declared, told to the
+    step, and read by a step after it."""
+    out = _attempt([_OVER[where]], mode=_steps())
+    node = _nodes(out)["n1"]
+    assert node["writes"] == ["plan_reply.txt", "plan.md", "notes.md"], node["writes"]
+    assert _told(node) == "`notes.md`, `plan.md`", _told(node)
+    assert [name for name, other in _nodes(out).items()
+            if name != "n1" and "notes.md" in (other.get("reads") or ())], where
+
+
+def test_a_named_file_that_cannot_be_wired_refuses_the_take_over_and_is_never_dropped():
+    """Where no step can be told to read it, the edit is refused, naming the file: after
+    the last model step, and on one way of a route (the other way leaves no such file)."""
+    last = _attempt([{"op": "split", "step": "verify", "into": [
+        {"id": "n2", "kind": "agent", "text": "First."}, {"id": "n1", **_FILE}]}], mode=_steps())
+    assert not isinstance(last, Candidate) and "no step reads 'notes.md'" in str(last), last
+    way = _attempt([{
+        "op": "route", "after": "verify", "judge": "agent", "text": "Good?",
+        "to": {"proceed": "finalize", "repair": {"id": "n1", **_FILE, "takes_over": "verify"}}}],
+        mode=_steps())
+    assert not isinstance(way, Candidate) and "writes 'notes.md', which the way(s) 'proceed'" \
+        in str(way), way
+
+
+def test_a_reply_file_named_under_a_take_over_is_the_reply_kept_where_that_steps_was():
+    """The edit may name the new step's own ``<id>.txt`` when it takes over every output:
+    its reply is kept in that step's reply file, so the name adds no file, as when it
+    takes over single outputs with the reply among them."""
+    def made(writes, takes):
+        return _nodes(_attempt([{"op": "insert", "after": "plan", "id": "n1", "kind": "agent",
+                                 "text": "Write your notes.", "tools": ["bash"],
+                                 "writes": writes, "takes_over": takes}], mode=_steps()))["n1"]
+
+    assert made(["n1.txt"], "plan")["writes"] == ["plan_reply.txt", "plan.md"]
+    for named in (["n1.txt", "notes.md"], ["notes.md", "n1.txt"]):
+        assert made(named, "plan")["writes"] == ["plan_reply.txt", "plan.md", "notes.md"]
+        assert made(named, ["plan", "plan_reply.txt"])["writes"] == ["plan_reply.txt", "notes.md"]
+
+
+def test_a_step_that_takes_over_single_outputs_is_told_the_files_it_must_write():
+    """With or without files of its own: the taken file is among those its task names."""
+    def made(**fields):
+        return _nodes(_attempt([{"op": "insert", "after": "plan", "id": "n1", "kind": "agent",
+                                 "text": "Write the plan again.", "tools": ["bash"],
+                                 "takes_over": ["plan", "plan.md"], **fields}],
+                               mode=_steps()))["n1"]
+
+    bare = made()
+    assert bare["writes"] == ["n1.txt", "plan.md"] and _told(bare) == "`plan.md`", bare
+    named = made(writes=["notes.md"])
+    assert named["writes"] == ["n1.txt", "notes.md", "plan.md"], named["writes"]
+    assert _told(named) == "`notes.md`, `plan.md`"
+
+
+_UNREAD = {
+    "a route's way": ({"op": "route", "after": "implement", "judge": "agent", "text": "Good?",
+                       "to": {"one": {"id": "n1", **_FILE}, "two": {"id": "n2", **_FILE}}},
+                      "later steps get from n1 the file(s) it declares (`notes.md`); no step "
+                      "reads its reply (`n1.txt`); any other file"),
+    "single outputs": ({"op": "insert", "after": "plan", "id": "n1", "kind": "agent",
+                        "text": "Write the plan again.", "tools": ["bash"],
+                        "takes_over": ["plan", "plan.md"]},
+                       "later steps get from n1 the file(s) it declares (`plan.md`); no step "
+                       "reads its reply ({{n1}}, `n1.txt`); any other file"),
+}
+
+
+@pytest.mark.parametrize("where", sorted(_UNREAD))
+def test_the_candidates_note_says_which_of_a_new_steps_outputs_no_step_reads(where):
+    """The note names as got only what another step takes in; a reply none reads is said
+    to be read by no step. And every name it says later steps get is one a step reads."""
+    import re
+
+    from refactory_dsh.nn.core_ops import catalog
+
+    edit, said = _UNREAD[where]
+    out = _attempt([edit], mode=_steps())
+    assert any(said in note for note in out.notes), out.notes
+    for node_id, node in _nodes(out).items():
+        for note in out.notes:
+            if f"later steps get from {node_id} " not in note:
+                continue
+            got = note.split(f"later steps get from {node_id} ")[1].split(";")[0]
+            read = set().union(*catalog._outputs_read(out.state, node_id).values())
+            for name in re.findall(r"`([^`]+)`", got):
+                assert ("file", name) in read, (node_id, name, note)
+            for name in re.findall(r"\{\{(\w+)\}\}", got):
+                assert ("fact", name) in read, (node_id, name, note)
+
+
+def test_the_operator_line_says_where_a_new_steps_reply_is_kept_under_a_take_over():
+    from refactory_dsh.nn.core_ops import catalog
+
+    assert "or where the reply of a step it takes over was kept" in catalog.WRITES_TOOLS
+    assert "keeps a file of its own" not in catalog.OPERATORS["insert"]["line"]
+    assert catalog.WRITES_TOOLS in catalog.OPERATORS["insert"]["line"]
 
 
 def test_copies_of_a_step_that_is_told_its_files_are_each_told_their_own():

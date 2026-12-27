@@ -209,7 +209,8 @@ INSERT_TOOLS = ("; 'tools' (an agent): e.g. " + json.dumps(list(SEALED_TOOLS))
 
 #: What 'writes' names on a new agent step that has tools (`build._step_nodes`).
 WRITES_TOOLS = ("; 'writes' of a new agent step with tools names the files it writes beside "
-                "its reply, which keeps a file of its own (`<id>.txt`)")
+                "its reply; the reply is kept as `<id>.txt`, or where the reply of a step it "
+                "takes over was kept")
 
 MAP_TOOLS = "; 'tools' as insert's: each run sealed"
 
@@ -1074,19 +1075,40 @@ def wiring_notes(edit: Mapping[str, Any], before: Mapping[str, Any],
     return [f"{edit.get('op')}: " + "; ".join(parts)] if parts else []
 
 
-def leaves_note(node: Any) -> str:
-    """What leaves an agent step, from its declared outputs alone: its reply (the facts it
-    produces, the file it is kept as) and the files it declares after it; a step with
-    tools is said to keep any other file it writes in its workspace."""
-    reply = ", ".join([*("{{" + fact + "}}" for fact in node.produces),
-                       *(f"`{name}`" for name in node.writes[:1])])
-    files = ", ".join(f"`{name}`" for name in node.writes[1:])
-    said = (f"later steps get from {node.id} its reply" + (f" ({reply})" if reply else "")
-            + (f" and the file(s) it declares ({files})" if files else ""))
+def leaves_note(node: Any, read: Collection[tuple[str, str]] | None = None,
+                scored: bool = False) -> str:
+    """What leaves an agent step: its reply (the facts it produces, the file it is kept
+    as) and the files it declares after it; a step with tools is said to keep any other
+    file it writes in its workspace. With ``read`` (the outputs another step takes in,
+    `_outputs_read`) only those are said to be got, and the rest are named as read by no
+    step (``scored``: its pass's Task may score such a file); without it, every declared
+    output is named."""
+    def got(key: tuple[str, str]) -> bool:
+        return read is None or key in read
+
+    def said(key: tuple[str, str]) -> str:
+        return "{{" + key[1] + "}}" if key[0] == "fact" else f"`{key[1]}`"
+
+    replies = [*(("fact", fact) for fact in node.produces),
+               *(("file", name) for name in node.writes[:1])]
+    files = [("file", name) for name in node.writes[1:]]
+    reply = ", ".join(said(key) for key in replies if got(key))
+    named = ", ".join(said(key) for key in files if got(key))
+    parts = [*([f"its reply ({reply})"] if reply else ["its reply"] if not replies else []),
+             *([f"the file(s) it declares ({named})"] if named else [])]
+    text = f"later steps get from {node.id} " + (" and ".join(parts) or "no output")
+    lost_reply = [said(key) for key in replies if not got(key)]
+    if lost_reply and not reply:
+        text += f"; no step reads its reply ({', '.join(lost_reply)})"
+    lost = [said(key) for key in files if not got(key)]
+    if lost:
+        text += f"; no step reads {', '.join(lost)}"
+    if scored and (lost or (lost_reply and not reply)):
+        text += " (its pass's Task may score a file it leaves)"
     if node.tools:
-        said += ("; any other file it writes stays in its workspace" if files else
+        text += ("; any other file it writes stays in its workspace" if files else
                  "; it declares no other file, so any file it writes stays in its workspace")
-    return said
+    return text
 
 
 def item_input_notes(parent: Mapping[str, Any], final: Mapping[str, Any],
@@ -1095,8 +1117,8 @@ def item_input_notes(parent: Mapping[str, Any], final: Mapping[str, Any],
     changes inside a per-item pass whose Task lays item files (with ``sight``): whether its
     sealed workspace holds the item's input files (given by default when the proposer
     named none of its inputs, `_with_item_files`), or which of them it does not see. And of
-    every agent step it adds, whatever made it, in the same note: what leaves it
-    (`leaves_note`). Facts, never refusals."""
+    every agent step it adds, whatever made it, in the same note: what leaves it and
+    which of that no step reads (`leaves_note`). Facts, never refusals."""
     from refactory_dsh.workspace import is_sealed
 
     try:
@@ -1106,7 +1128,10 @@ def item_input_notes(parent: Mapping[str, Any], final: Mapping[str, Any],
     notes = []
     for node_id in sorted(new.nodes):
         node = new.nodes[node_id]
-        leaves = [leaves_note(node)] if node.kind == "agent" and node_id not in old.nodes else []
+        leaves = []
+        if node.kind == "agent" and node_id not in old.nodes:
+            read = set().union(*_outputs_read(final, node_id).values())
+            leaves = [leaves_note(node, read, _scored(new, node_id, set(node.writes)))]
         if not sight or not is_sealed(node) or (
                 node_id in old.nodes and old.nodes[node_id].to_state() == node.to_state()):
             notes += leaves
