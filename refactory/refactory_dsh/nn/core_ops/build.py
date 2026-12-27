@@ -121,9 +121,22 @@ def _output_renames(source: Node, facts: Sequence[str], files: Sequence[str]
     return out or None
 
 
+#: The heading of a quote of what a step is told, in the prompt of a step added beside it.
+QUOTE_HEADING = "## What `{step}` was asked to do"
 #: The sentence under the heading of a quote: whose text it is, and whom it addressed.
 QUOTE_INTRO = ("Between the two lines of dashes is what the step `{step}` received, quoted "
                "whole. It was addressed to `{step}`.")
+
+
+def quote_opening() -> re.Pattern[str]:
+    """How a quote opens in a rendered prompt (heading, sentence, the first line of
+    dashes), the quoted step's id as ``step``: where a delivery puts what that step was
+    handed on its latest visit (`agent_delivery.with_received`)."""
+    from refactory_dsh.nn.validate import QUOTE_LINE
+
+    parts = f"{QUOTE_HEADING}\n{QUOTE_INTRO}\n{QUOTE_LINE}\n".split("{step}")
+    return re.compile(re.escape(parts[0]) + r"(?P<step>[^`\n]+)"
+                      + r"(?P=step)".join(re.escape(part) for part in parts[1:]))
 
 
 def _anchor_instructions(anchor: Node, state: Mapping[str, Any]) -> tuple[str, list[str]]:
@@ -138,7 +151,9 @@ def _anchor_instructions(anchor: Node, state: Mapping[str, Any]) -> tuple[str, l
     the same way in the new step's prompt. *knob_names* are the knobs that text names,
     which the new node reads. A new step beside the anchor has what the slots need; the
     anchor's own feedback (``feedback_keys``) it has not, so those slots are filled only
-    when there is something to fill them.
+    when there is something to fill them. What a gate handed the anchor on its latest
+    visit is added where the new step's prompt is delivered (`quote_opening`), so the
+    quote is what the anchor received on that visit.
     """
     from refactory_dsh.nn.validate import QUOTE_LINE, template_names
 
@@ -166,7 +181,7 @@ def _anchor_instructions(anchor: Node, state: Mapping[str, Any]) -> tuple[str, l
     if not quoted:
         return "", []
     body = "\n\n".join(quoted)
-    return (f"## What `{anchor.id}` was asked to do\n{QUOTE_INTRO.format(step=anchor.id)}\n"
+    return (f"{QUOTE_HEADING.format(step=anchor.id)}\n{QUOTE_INTRO.format(step=anchor.id)}\n"
             f"{QUOTE_LINE}\n{body}\n{QUOTE_LINE}"), list(dict.fromkeys(names))
 
 

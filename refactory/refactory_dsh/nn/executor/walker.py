@@ -1468,7 +1468,7 @@ class Executor:
                 "with no tool_policy"
             )
         from refactory_dsh.agent_delivery import (_path, earlier_outputs, fill_feedback,
-                                                  previous_output, with_feedback)
+                                                  delivered_prompt, previous_output)
 
         # ASK-4a / gap 15: Refuse a node whose declared reads are missing,
         # matching the spine's worker_node.py:82-84; a sealed Claude Code step runs
@@ -1585,7 +1585,7 @@ class Executor:
         # the spine's worker reads it (`agent_delivery.previous_output`).
         previous = previous_output(self.ctx.workdir, node.writes, node=node.id, sees_run_dir=(
             not tool_policies.no_effect(node.tool_policy) and not node.workspace)) if feedback else ""
-        prompt = with_feedback(render(_pt, self.ctx), feedback, previous, _earlier)
+        prompt = delivered_prompt(self.ctx.workdir, node.id, render(_pt, self.ctx), feedback, previous, _earlier)
         # A step the person's pause stopped mid-work is told so, with what it had changed
         # (`interruption`), as the spine's worker tells it.
         from refactory_dsh import interruption

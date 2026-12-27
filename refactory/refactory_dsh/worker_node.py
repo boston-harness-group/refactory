@@ -168,7 +168,7 @@ def execute(spec: dict[str, Any], workdir: Path) -> dict[str, Any]:
     # delivery bracket opens, so the contract can name it, and collected into the node's
     # outputs before the bracket closes, so delivery checks what the workspace produced.
     from refactory_dsh import workspace as workspaces
-    from refactory_dsh.agent_delivery import earlier_outputs, previous_output, with_feedback
+    from refactory_dsh.agent_delivery import delivered_prompt, earlier_outputs, previous_output
     from refactory_dsh.node_retry import deliver
     runtime_root = (client.context() or {}).get('runtime_root') if spec.get('workspace') else None
 
@@ -232,7 +232,7 @@ def execute(spec: dict[str, Any], workdir: Path) -> dict[str, Any]:
     # (`interruption`), as the walker tells it.
     from refactory_dsh import interruption
     output, receipt = deliver(
-        workdir, node, prompt=interruption.with_notice(with_feedback(render(prompt, context), feedback, previous_output(
+        workdir, node, prompt=interruption.with_notice(delivered_prompt(workdir, node, render(prompt, context), feedback, previous_output(
             workdir, spec['writes'], node=node, sees_run_dir=not tool_policies.no_effect(tool_policy) and not spec.get('workspace'))
             if feedback else '', earlier), workdir, node, writes=spec['writes']),
         writes=spec['writes'], reads=spec['reads'], client=client, ask=ask,

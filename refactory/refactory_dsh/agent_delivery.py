@@ -245,6 +245,53 @@ def with_feedback(prompt: str, feedback: str, previous: str = '',
     return f'{FEEDBACK_HEADING}\n\n{feedback}\n\n{prompt}'
 
 
+#: Where what a gate handed each step on its latest visit is kept, a file a step.
+RECEIVED = ROOT / 'received'
+
+
+def received(workdir: Path, node: str) -> str:
+    """What a gate handed ``node`` on its latest visit (:func:`delivered_prompt`); empty
+    when that visit was handed nothing, or it has not run."""
+    try:
+        return (Path(workdir) / RECEIVED / f'{node}.md').read_text(encoding='utf-8').strip()
+    except (OSError, ValueError):
+        return ''
+
+
+def with_received(prompt: str, workdir: Path) -> str:
+    """``prompt`` with each quote of what another step received (`core_ops.build.
+    _anchor_instructions`) opened by what a gate handed that step on its latest visit,
+    under the heading that step saw it under: the step's prompts alone are what it got
+    on a first visit, and a step sent back got the send-back too. A judge of a step's
+    second answer reads what that answer was asked for."""
+    from refactory_dsh.nn.core_ops.build import quote_opening
+
+    def opened(match: re.Match[str]) -> str:
+        said = received(workdir, match.group('step'))
+        return match.group(0) + (f'{FEEDBACK_HEADING}\n\n{said}\n\n' if said else '')
+
+    return quote_opening().sub(opened, prompt)
+
+
+def delivered_prompt(workdir: Path, node: str, prompt: str, feedback: str, previous: str = '',
+                     earlier: Sequence[str] = ()) -> str:
+    """The rendered ``prompt`` as ``node`` is sent it on this visit, on both runtimes:
+    with its feedback (:func:`with_feedback`), and with each quote of another step
+    saying what that step was handed too (:func:`with_received`). What ``node`` is handed
+    is kept for the steps that quote it (:func:`received`), in place of its last visit's."""
+    kept = Path(workdir) / RECEIVED / f'{node}.md'
+    try:
+        if (feedback or '').strip():
+            kept.parent.mkdir(parents=True, exist_ok=True)
+            kept.write_text(feedback.strip() + '\n', encoding='utf-8')
+        else:
+            kept.unlink(missing_ok=True)
+    except OSError:  # a quote then says less; the step itself is told all the same
+        pass
+    sent = with_feedback(prompt, feedback, previous, earlier)
+    return sent[:len(sent) - len(prompt)] + with_received(prompt, workdir)
+
+
 #: How a gate's reason over the runner's limit is clipped: head, this marker, tail
 #: (`run._clipped`, and `reasonOf` in workflow-spine's `execute.ts`).
 _CLIPPED = re.compile(r'\n… \(clipped from \d+ characters\) …\n')

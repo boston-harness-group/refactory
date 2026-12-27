@@ -3022,7 +3022,10 @@ text as it stood, in the quoting step's own prompt, its slots filled as before
 (`core_ops.build._keep_quoted`). A prompt that quotes a knob the run does not declare
 as text is refused (V7): no prompt is sent with a `| filled` slot left in it. A prompt that is no knob is the step's own template, which the
 renderer fills the same way in the new step's prompt. The quoted step's own feedback
-is filled only when it is there. A step made from others (`split`, `merge`) quotes
+is filled only when it is there. When a gate sent the quoted step back, the quote opens
+with what it was handed on its latest visit, under the heading that step saw it under
+(`agent_delivery.with_received`, on both runtimes), so a judge of a second answer
+reads what that answer was asked for; a visit handed nothing is quoted as before. A step made from others (`split`, `merge`) quotes
 nothing: it starts with their system prompt and has a task of its own. A fact the quote shows gets no section of its own in the new step's prompt, a
 setting gets its section only while it holds something, and a file the quote names is
 the quoted step's: the new step is not refused for not reading one that step writes

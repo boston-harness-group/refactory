@@ -336,6 +336,95 @@ def test_both_runtimes_tell_each_step_its_own_files(tmp_path):
     assert f"{signed}\n{rules}" in sent["look"] and "look.txt" not in sent["look"].split("Look at it.")[0]
 
 
+def _quoting_loop() -> nn.Graph:
+    """The review loop, its reviewer told what ``write`` was asked to do, as a step an
+    operator adds beside ``write`` is (`core_ops.build._anchor_instructions`)."""
+    from refactory_dsh.nn.core_ops.build import _anchor_instructions
+
+    graph = _review_loop(False)
+    quote, _knobs = _anchor_instructions(graph.nodes["write"], {"knobs": {}})
+    graph.nodes["review"] = dataclasses.replace(
+        graph.nodes["review"], prompt_template=f"Review it.\n\n{quote}")
+    return graph
+
+
+class _Critic(FakeModel):
+    """Sends ``write`` back once, saying why."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.reviews = 0
+
+    def complete(self, prompt: str, *, system: str = "") -> str:
+        super().complete(prompt, system=system)
+        if "Review it." in prompt:
+            self.reviews += 1
+            return "reloop\n\nShow the step." if self.reviews == 1 else "proceed"
+        return "B"
+
+
+_QUOTE = ("## What `write` was asked to do\nBetween the two lines of dashes is what the step "
+          "`write` received, quoted whole. It was addressed to `write`.\n----------\n")
+
+
+def test_a_quote_of_a_step_sent_back_says_what_it_received_on_that_visit(tmp_path):
+    """[both runtimes] A step that quotes what ``write`` received is shown ``write``'s
+    prompt on its first visit, and the send-back ``write`` was handed with it on the
+    second: its two prompts differ. The walker run whole; the spine's worker for each
+    step in turn."""
+    from refactory_dsh import worker_node
+    from refactory_dsh.agent_delivery import received
+    from refactory_dsh.run import NODE_ENV
+
+    graph = _quoting_loop()
+    model = _Critic()
+    result = nn.execute(graph, tmp_path / "walk", model=model)
+    assert result.exit_ok, result.error
+    reviews = [_task(p) for _s, p in model.prompts if p.count("Review it.")]
+    assert reviews == [f"Review it.\n\n{_QUOTE}Write it.\n----------",
+                       f"Review it.\n\n{_QUOTE}## Feedback for this visit\n\nShow the step.\n\n"
+                       "Write it.\n----------"]
+    assert received(tmp_path / "walk", "write") == "Show the step."
+
+    spine = tmp_path / "spine"
+    (spine / "prompts").mkdir(parents=True)
+    (spine / "prompts" / "fb.md").write_text("Show the step.\n")
+    sent: list[str] = []
+
+    class Client:
+        def __init__(self, **_kw: Any) -> None: ...
+        def for_node(self, _node: str, role: str = "worker") -> "Client": return self
+        def context(self) -> dict: return {}
+        def route(self) -> dict: return {"worker_backend": "dsh"}
+
+    def deliver(_workdir: Path, node: str, *, prompt: str, **_kw: Any):
+        sent.append(prompt)
+        return "done", {"node": node, "status": "delivered"}
+
+    def worker(name: str, feedback: bool) -> None:
+        step = graph.nodes[name]
+        spec = {"schema_version": 1, "node_id": name, "prompt": step.prompt_template, "reads": [],
+                "writes": list(step.writes), "model_context": {"provider": "test", "model": "test"}}
+        manifest = {"id": name, **({"feedback_file": str(spine / "prompts" / "fb.md")} if feedback else {})}
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setenv(NODE_ENV, json.dumps(manifest))
+            patch.setattr("refactory_dsh.model.DshModelClient", Client)
+            patch.setattr("refactory_dsh.node_retry.deliver", deliver)
+            patch.setattr("refactory_dsh.workers.resumable", lambda client, *_a, **_k: client)
+            try:
+                worker_node.execute(spec, spine)
+            except Exception:  # noqa: BLE001 - only what it sent is read here
+                pass
+
+    for name, feedback in (("write", False), ("review", False), ("write", True), ("review", False),
+                           ("write", False), ("review", False)):
+        worker(name, feedback)
+    assert len(sent) == 6
+    # The same two prompts as on the walker; a later visit handed nothing quotes none.
+    assert [sent[1], sent[3], sent[5]] == [reviews[0], reviews[1], reviews[0]]
+    assert sent[2].startswith("## Feedback for this visit\n\nShow the step.\n\n")
+
+
 def _two_step_loop() -> nn.Graph:
     """``make`` writes a workbook, ``look`` reports on it, a code gate reads all of it
     and its own rules and sends back to ``make``; ``look`` is the step it judged."""
