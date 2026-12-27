@@ -444,6 +444,12 @@ def render(template: str, ctx: RunContext) -> str:
     fact: what a model or the data wrote is pasted as written, and so is the slot itself
     when the name is no knob.
 
+    A filled text says what its owner has received, and its owner may be told of things
+    made after the step that quotes it runs (a step put in before it, whose output it
+    reads). So in a filled text a slot with no value yet is never pasted as a slot: a
+    section that holds nothing but such slots is left out, heading and all
+    (`_without_sections_to_come`), and such a slot anywhere else is left out alone.
+
     When a node has ``fact_renames`` (chain compilation), bare names in the
     template resolve through the renames so a component's ``{{accuracy}}``
     finds its own ``comp__accuracy`` without colliding with another component's
@@ -462,7 +468,7 @@ def render(template: str, ctx: RunContext) -> str:
         def replace(match: re.Match[str]) -> str:
             key = match.group(1).strip()
             if key not in values:
-                return match.group(0)
+                return "" if depth else match.group(0)
             if not match.group(2):
                 return str(values[key])
             # Filled: a knob's own text only (no fact of that name stands in for it).
@@ -471,9 +477,51 @@ def render(template: str, ctx: RunContext) -> str:
                 return match.group(0)
             return fill(value, depth + 1) if depth < FILLED_DEPTH else value
 
-        return ANY_SLOT.sub(replace, _render_conditionals(text, values))
+        kept = _render_conditionals(text, values)
+        if depth:
+            kept = _without_sections_to_come(kept, values)
+        return ANY_SLOT.sub(replace, kept)
 
     return fill(template, 0)
+
+
+def slot_sections(text: str) -> list[tuple[int, int, list[str]]]:
+    """The sections of ``text`` (a ``#`` heading line and what follows it, to the next
+    heading or the end) that hold nothing but slots: ``(start, end, names)``, the span
+    of ``text`` that goes when the section does (its heading, and the blank lines before
+    it that would otherwise be left doubled or trailing) and the slots' names."""
+    import re
+
+    from refactory_dsh.nn.validate import ANY_SLOT
+
+    lines = text.split("\n")
+    offsets = [0]
+    for line in lines:
+        offsets.append(offsets[-1] + len(line) + 1)
+    starts = [i for i, line in enumerate(lines) if re.match(r"#{1,6}[ \t]+\S", line)]
+    found = []
+    for start, end in zip(starts, [*starts[1:], len(lines)]):
+        body = "\n".join(lines[start + 1:end])
+        names = list(dict.fromkeys(m.group(1).strip() for m in ANY_SLOT.finditer(body)))
+        if not names or ANY_SLOT.sub("", body).strip():
+            continue
+        if end < len(lines):
+            found.append((offsets[start], offsets[end], names))
+            continue
+        first = start
+        while first > 0 and not lines[first - 1].strip():
+            first -= 1
+        found.append((max(offsets[first] - 1, 0), len(text), names))
+    return found
+
+
+def _without_sections_to_come(text: str, values: Mapping[str, Any]) -> str:
+    """``text`` without each section that holds nothing but slots with no value yet
+    (`slot_sections`): the heading goes with them."""
+    for start, end, names in reversed(slot_sections(text)):
+        if not any(name in values for name in names):
+            text = text[:start] + text[end:]
+    return text
 
 
 def unfilled(template: str, values: Mapping[str, Any]) -> list[str]:

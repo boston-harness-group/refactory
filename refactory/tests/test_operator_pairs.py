@@ -3,7 +3,8 @@
 One operator is applied to a step, then every operator to that same step, to the step
 next to it and to the steps the first one added, through the outer loop's own attempt.
 Whatever is accepted must be a pipeline that runs as it should: every agent's prompt
-renders with no slot left (a quoted prompt among them: ``{{knob | filled}}``), a sealed
+renders with no slot left on its first visit, when no step after it has made anything
+yet (a quoted prompt among them: ``{{knob | filled}}``), a sealed
 step has in its workspace every file its prompt names that is there by then, the
 pipeline's own steps run as they did, each added agent runs the way the pipeline's
 agents do (their backend, timeout, retry and bound limits), and the text an edit gives
@@ -23,7 +24,7 @@ import pytest
 from refactory_dsh.nn.core_ops import CORE_OPS
 from refactory_dsh.nn.executor.context import render
 from refactory_dsh.nn.graph import Graph
-from refactory_dsh.nn.validate import ANY_SLOT, template_names
+from refactory_dsh.nn.validate import ANY_SLOT, available_inputs, template_names
 from refactory_dsh.optim import Candidate, Optimizer, Proposal
 from conftest import seed_candidate
 from refactory_dsh.workspace import is_sealed, sealed_backend
@@ -43,21 +44,21 @@ PIPELINES = {
     "plain prompts": (lambda: sf.seeds()["livemath_skill_graph"].mode(), "compare", "decide", None),
     "knob prompts": (lambda: sf.seeds()["fuzz_draft_review"].mode(), "review", "finalize", None),
 }
-#: How many of the twelve operators are accepted after each first one, at least, per
-#: pipeline (a fallback needs a per-item pass, a map a list to run over): the test is not
-#: passing because everything was refused.
+#: How many pairs of edits are accepted after each first operator, at least, per pipeline
+#: (a fallback needs a per-item pass, a map a list to run over): the test is not passing
+#: because a second edit was refused, as it is when the first left something the
+#: validator will not take.
 ACCEPTED_AT_LEAST = {
-    "sealed steps": {"insert": 10, "remove": 10, "parallelize": 12, "serialize": 10,
-                     "branch": 12, "rewire": 9, "loop": 9, "route": 10, "split": 9,
-                     "merge": 9, "fallback": 10, "map": 10},
-    "plain prompts": {"insert": 12, "remove": 11, "parallelize": 11, "serialize": 12,
-                      "branch": 12, "rewire": 10, "loop": 11, "route": 12, "split": 11,
-                      "merge": 10, "fallback": 12},
-    "knob prompts": {"insert": 9, "remove": 11, "parallelize": 11, "serialize": 9,
-                     "branch": 11, "rewire": 8, "loop": 8, "route": 9, "split": 8,
-                     "merge": 9, "map": 9},
+    "sealed steps": {"insert": 137, "remove": 68, "parallelize": 126, "serialize": 45,
+                     "branch": 52, "rewire": 43, "loop": 62, "route": 84, "split": 69,
+                     "merge": 50, "fallback": 56, "map": 54},
+    "plain prompts": {"insert": 59, "remove": 46, "parallelize": 29, "serialize": 67,
+                      "branch": 43, "rewire": 66, "loop": 63, "route": 98, "split": 59,
+                      "merge": 22, "fallback": 46},
+    "knob prompts": {"insert": 85, "remove": 114, "parallelize": 78, "serialize": 64,
+                     "branch": 71, "rewire": 49, "loop": 48, "route": 82, "split": 55,
+                     "merge": 23, "map": 21},
 }
-
 SETTINGS = ("role", "route", "timeout_s", "retry")
 
 
@@ -146,10 +147,13 @@ class Pipeline:
                 for name in ANY_SLOT.findall(text):
                     if isinstance(knobs.get(name[0]), str):
                         names |= template_names(knobs[name[0]])
-            ctx = SimpleNamespace(knobs=knobs, facts={n: "x" for n in names if n not in knobs})
+            # As on the step's first visit: what no step before it makes has no value yet
+            # (its own output, and that of every step that runs after it).
+            to_come = _to_come(graph, node.id, knobs)
+            ctx = SimpleNamespace(knobs=knobs, facts={
+                n: "x" for n in names if n not in knobs and n not in to_come})
             sent = [render(text, ctx) for text in texts]
-            left = sorted({m.group(0) for text in sent for m in ANY_SLOT.finditer(text)
-                           if m.group(2) or m.group(1) in knobs})
+            left = sorted({m.group(0) for text in sent for m in ANY_SLOT.finditer(text)})
             if left:
                 out.append(f"{node.id}: its prompt is sent with {left} unfilled")
             if is_sealed(node):
@@ -178,6 +182,14 @@ class Pipeline:
                 if now != value:
                     out.append(f"{node.id}: its {key} is {now!r}, not {value!r}")
         return out
+
+
+def _to_come(graph: Graph, node_id: str, knobs: dict[str, Any]) -> set[str]:
+    """The facts steps make that are not there when ``node_id`` starts, on every path
+    that reaches it (the validator's own account, `available_inputs`): its own output
+    and that of every step that has not run by then."""
+    there = {name for kind, name in available_inputs(graph, knobs)[node_id] if kind == "fact"}
+    return {fact for node in graph.nodes.values() for fact in node.produces} - there
 
 
 def _values(state: dict) -> dict[str, Any]:
@@ -220,12 +232,12 @@ def _added(pipeline: Pipeline, candidate: Candidate) -> list[str]:
     return sorted(set(candidate.state["graph"]["nodes"]) - set(pipeline.graph.nodes))
 
 
-def pairs(pipeline: Pipeline, first: str) -> tuple[set[str], list[str]]:
+def pairs(pipeline: Pipeline, first: str) -> tuple[list[tuple[str, str]], list[str]]:
     """``first`` on the pipeline's step or the one next to it, then every operator on
-    those two and on what ``first`` added: the operators accepted after it, and what is
-    wrong with any accepted pipeline."""
+    those two and on what ``first`` added: the pairs of edits accepted (each once), and
+    what is wrong with any accepted pipeline."""
     wrong: list[str] = []
-    accepted: set[str] = set()
+    accepted: dict[tuple[str, str], None] = {}
     starts = [pipeline.seed]
     if first in ("serialize", "branch", "remove"):  # they need a fork, or a step to spare
         starts = [made for edit in _edits("parallelize", pipeline.seed.state, pipeline.step,
@@ -245,10 +257,10 @@ def pairs(pipeline: Pipeline, first: str) -> tuple[set[str], list[str]]:
                     for then in _edits(second, one.state, target, pipeline.tools):
                         two = pipeline.attempt(one, then)
                         if isinstance(two, Candidate):
-                            accepted.add(second)
+                            accepted[(repr(edit), repr(then))] = None
                             wrong += [f"{edit}, then {then}: {p}" for p in
                                       pipeline.problems(two.state) + _unsaid(then, two.state)]
-    return accepted, wrong
+    return list(accepted), wrong
 
 
 @pytest.mark.parametrize("first", CORE_OPS)
@@ -257,4 +269,4 @@ def test_two_operators_in_a_row_leave_a_pipeline_that_runs_as_it_should(name, fi
     accepted, wrong = pairs(Pipeline(name), first)
     assert not wrong, "\n".join(sorted(set(wrong))[:40])
     # Not passing because everything was refused.
-    assert len(accepted) >= ACCEPTED_AT_LEAST[name].get(first, 0), sorted(accepted)
+    assert len(accepted) >= ACCEPTED_AT_LEAST[name].get(first, 0), (len(accepted), sorted(accepted))

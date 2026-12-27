@@ -446,6 +446,46 @@ def test_a_new_step_is_shown_what_its_neighbour_is_told_with_the_slots_filled(tm
     assert _flat(dsh.prompts("Item ")[0]).startswith("Item t1")
 
 
+@pytest.mark.parametrize("runtime", RUNTIMES)
+def test_a_step_put_in_before_another_is_never_sent_a_slot_for_its_own_output(tmp_path, runtime):
+    """``solve`` is told of the new step's output under a heading of its own; the new step
+    quotes what ``solve`` is told and runs first, so its quote leaves that section out,
+    heading and all, and it is sent no slot. ``solve`` gets the section, filled."""
+    edits, plan, _expected = CASES["insert-before-agent"]
+    state = _applied(edits, KnobPolished)
+    [added] = set(state["graph"]["nodes"]) - set(_applied([], KnobPolished)["graph"]["nodes"]) \
+        - {name for name in state["graph"]["nodes"] if name.endswith("_inputs")}
+    told = state["knobs"]["solve_task"]["value"]
+    assert "{{" + added + "}}" in told, told
+    heading = told.split("{{" + added + "}}")[0].rstrip().splitlines()[-1]
+    assert heading.startswith("## "), heading
+    dsh, _item, error = _run(runtime, state, tmp_path, {**plan, **BASE})
+    assert error is None, error
+    sent = dsh.prompts("Plan ")
+    assert sent and all("## What `solve` was asked to do" in prompt for prompt in sent)
+    assert all("{{" not in prompt and heading not in prompt for prompt in sent), sent
+    assert all("Item t1" in _quoted(prompt) for prompt in sent), sent
+    solved = dsh.prompts("Item ")
+    assert any(heading + "\nMARK-plan" in prompt for prompt in solved), solved
+
+
+def test_a_filled_text_leaves_out_what_has_no_value_yet():
+    """In a filled text (``{{knob | filled}}``) a section that holds only slots with no
+    value yet goes, heading and all; such a slot beside other text goes alone; a section
+    with a value stays. The same text sent as a prompt of its own keeps its slots."""
+    from refactory_dsh.nn.executor.context import render
+
+    text = ("Do {{item}}.\n\n## Later\n{{later}}\n\n## Notes\n{{notes}}\n\n"
+            "## Mixed\nSee {{later}} and {{notes}}.\n\n## Last\n{{later}}\n{{other}}")
+    ctx = types.SimpleNamespace(knobs={"told": text}, facts={"item": "t1", "notes": "N"})
+    assert render("Q:\n{{told | filled}}\n--", ctx) == (
+        "Q:\nDo t1.\n\n## Notes\nN\n\n## Mixed\nSee  and N.\n--")
+    assert render(text, ctx).count("{{later}}") == 3
+    # A slot with an empty value is a value: its section stays, as its owner gets it.
+    ctx.facts["later"] = ""
+    assert "## Later\n\n" in render("{{told | filled}}", ctx)
+
+
 def test_what_a_new_step_quotes_follows_the_knob_and_leaves_it_its_owners():
     from refactory_dsh.nn import edits as nn_edits
     from refactory_dsh.nn.executor import render

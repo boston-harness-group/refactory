@@ -3031,9 +3031,14 @@ A quote reads the knob and does not own it: the new step does not list it among 
 reads a knob counts the quoting step (`Graph.knob_consumers`, `Node.quoted_knobs`: a
 knob still quoted is not unread, and a step is run again when a prompt it quotes is
 tuned). The facts its slots name count as taken in by the new step and are not required
-of it. When the quoted step goes (a split, a merge, a removal), the quote becomes that
-text as it stood, in the quoting step's own prompt, its slots filled as before
-(`core_ops.build._keep_quoted`). A prompt that quotes a knob the run does not declare
+of it. A slot of a filled text that has no value yet is never sent as a slot (the quoted
+step may be told of things made after the quoting step runs: the output of a step put
+in before it): a section that holds nothing but such slots is left out, heading and
+all, and such a slot elsewhere is left out alone (`executor.render`). When the quoted
+step goes (a split, a merge, a removal), the quote becomes that text as it stood, in
+the quoting step's own prompt, its slots filled as before and the same sections left
+out; the prompt's field and its knob's default get that text too, and the sentence over
+it says the step is no longer a step of the pipeline (`core_ops.build._keep_quoted`). A prompt that quotes a knob the run does not declare
 as text is refused (V7): no prompt is sent with a `| filled` slot left in it. A prompt that is no knob is the step's own template, which the
 renderer fills the same way in the new step's prompt. The quoted step's own feedback
 is filled only when it is there. When a gate sent the quoted step back, the quote opens

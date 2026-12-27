@@ -136,6 +136,23 @@ QUOTE_INTRO = ("Between the two lines of dashes is what the step `{step}` receiv
                "whole. It was addressed to `{step}`.")
 
 
+#: The same sentence once the quoted step is gone (split, merged or removed): the quote
+#: stays as the text that step received, and says so (`_keep_quoted`).
+QUOTE_INTRO_GONE = ("Between the two lines of dashes is what a step `{step}` received, quoted "
+                    "whole. It was addressed to `{step}`, which is no longer a step of this "
+                    "pipeline.")
+
+
+def _says_gone(text: str, steps: Collection[str]) -> str:
+    """``text`` with each quote's sentence about a step that is not among ``steps`` said
+    of a step that is gone (`QUOTE_INTRO_GONE`)."""
+    first, *rest = QUOTE_INTRO.split("{step}")
+    pattern = re.compile(re.escape(first) + r"(?P<step>[^`\n]+)"
+                         + r"(?P=step)".join(re.escape(part) for part in rest))
+    return pattern.sub(lambda m: m.group(0) if m.group("step") in steps
+                       else QUOTE_INTRO_GONE.format(step=m.group("step")), text)
+
+
 def quote_opening() -> re.Pattern[str]:
     """How a quote opens in a rendered prompt (heading, sentence, the first line of
     dashes), the quoted step's id as ``step``: where a delivery puts what that step was
@@ -645,10 +662,14 @@ def _drop_orphans(build: "_Steps") -> None:
 def _keep_quoted(build: "_Steps", gone: Sequence[str]) -> None:
     """Before the knobs ``gone`` go with the steps that owned them: every prompt that
     quotes one (``{{knob | filled}}``) gets its text as it stood in the quote's place,
-    so what the quote says the step received stays what it received. The text's own
-    slots are filled where the prompt is rendered, as they were, each only when there is
-    something to fill it (what the step that is gone was given may be gone too); a knob
-    the text names that is still declared is read by the quoting step from now on."""
+    so what the quote says the step received stays what it received, and says of a step
+    that is gone that it is (`QUOTE_INTRO_GONE`). The prompt's field, the knob it is
+    bound to and that knob's default all get it: none is left quoting a knob that is no
+    more. The text's own slots are filled where the prompt is rendered, as they were,
+    each only when there is something to fill it (what the step that is gone was given
+    may be gone too); a knob the text names that is still declared is read by the
+    quoting step from now on."""
+    from refactory_dsh.nn.executor.context import slot_sections
     from refactory_dsh.nn.validate import ANY_SLOT, template_names
 
     gone = set(gone)
@@ -656,36 +677,65 @@ def _keep_quoted(build: "_Steps", gone: Sequence[str]) -> None:
         return
     for node_id in sorted(build.graph.nodes):
         values = _knob_values(build.state)
+        entries = build.state.get("knobs") or {}
         node = build.graph.nodes[node_id]
-        if not gone & set(node.quoted_knobs(values)):
-            continue
-        new_state, texts, named = node.to_state(), {}, set()
+        new_state, texts, defaults, named = node.to_state(), {}, {}, set()
 
         def stood(match: "re.Match[str]", depth: int = 0) -> str:
             name = match.group(1)
             if not match.group(2) or name not in gone or depth > len(gone):
                 return match.group(0)
             text = str(values.get(name) or "")
+            # A section that holds only slots goes whole when none has a value, as it
+            # does where a quote is filled (`executor.render`).
+            for start, end, names in reversed(slot_sections(text)):
+                if not set(names) & set(values):
+                    section = text[start:end]
+                    text = (text[:start] + "".join(
+                        f"{{% {'if' if n == names[0] else 'elif'} {n} %}}{section}"
+                        for n in names) + "{% endif %}" + text[end:])
             for key in sorted(template_names(text) - set(values)):
                 text = re.sub(r"\{\{\s*" + re.escape(key) + r"\s*\}\}",
                               f"{{% if {key} %}}{{{{{key}}}}}{{% endif %}}", text)
             named.update(template_names(text) & (set(values) - gone))
             return ANY_SLOT.sub(lambda inner: stood(inner, depth + 1), text)
 
-        for field_name in ("system_prompt_template", "prompt_template"):
-            old = str(node.bound(field_name, values) or "")
+        def kept(old: Any) -> Any:
+            if not isinstance(old, str):
+                return old
             new = ANY_SLOT.sub(stood, old)
-            if new == old:
+            return old if new == old else _says_gone(new, build.graph.nodes)
+
+        for field_name in ("system_prompt_template", "prompt_template"):
+            knob = node.bound_knob(field_name)
+            old = str(node.bound(field_name, values) or "")
+            new = kept(old)
+            if isinstance(new_state.get(field_name), str):
+                # The field itself, also under a knob that is read in its place.
+                new_state[field_name] = new if not knob else kept(new_state[field_name])
+            if not knob:
                 continue
-            if node.bound_knob(field_name):
-                texts[node.bound_knob(field_name)] = new
-            else:
-                new_state[field_name] = new
+            if new != old:
+                texts[knob] = new
+            spec = (entries.get(knob) or {}).get("spec") or {}
+            if kept(spec.get("default")) != spec.get("default"):
+                defaults[knob] = kept(spec.get("default"))
+        if not (texts or defaults or new_state != node.to_state()):
+            continue
         if set(named) - set(node.knobs) or new_state != node.to_state():
             new_state["knobs"] = list(dict.fromkeys([*node.knobs, *sorted(named)]))
             build.add(_respec(build.state, node_id, new_state, exact=True))
         build.add([{"op": "set_knob", "name": knob, "value": text}
                    for knob, text in texts.items()])
+        for knob, default in defaults.items():
+            # A default is part of the knob's declaration: declared again with it, at
+            # the value it has.
+            entry = (build.state.get("knobs") or {})[knob]
+            build.add([{"op": "remove_knob", "name": knob},
+                       {"op": "add_knob", "name": knob,
+                        "spec": {**dict(entry.get("spec") or {}), "default": default}},
+                       *([{"op": "set_knob", "name": knob, "value": entry.get("value")}]
+                         if entry.get("value") != default else [])])
 
 
 def _frozen_settings(graph: Graph, state: Mapping[str, Any], gone: set[str]) -> list[str]:

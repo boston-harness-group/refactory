@@ -1148,10 +1148,50 @@ def test_a_quote_keeps_the_text_of_a_step_that_is_split_or_merged_away(goes, whe
     two = _then(one, [edit])
     assert isinstance(two, Candidate), two
     assert "plan__task" not in two.state["knobs"]
-    assert _sent(two, "review") == before
+    # The same text, said of a step that is gone: ``plan`` is no step any more.
+    from refactory_dsh.nn import edits as nn_edits
+    from refactory_dsh.nn.core_ops.build import QUOTE_INTRO, QUOTE_INTRO_GONE
+
+    assert "plan" not in two.state["graph"]["nodes"]
+    assert QUOTE_INTRO.format(step="plan") in before
+    assert _sent(two, "review") == before.replace(QUOTE_INTRO.format(step="plan"),
+                                                  QUOTE_INTRO_GONE.format(step="plan"))
     values = knob_values(two.state)
     review = Graph.from_state(two.state["graph"]).nodes["review"]
     assert review.quoted_knobs(values) == []
+    # Nothing of the step is left quoting a knob that is no more: not its fields, not
+    # its knobs' defaults, so each knob can be set back to its default.
+    stored = two.state["graph"]["nodes"]["review"]
+    for field, knob in stored["field_bindings"]:
+        if field not in ("system_prompt_template", "prompt_template"):
+            continue
+        entry = two.state["knobs"][knob]
+        for text in (stored.get(field) or "", entry["value"], entry["spec"]["default"]):
+            assert "plan__" not in text and "the step `plan` received" not in text, (knob, text)
+        back = nn_edits.apply({"op": "set_knob", "name": knob, "value": entry["spec"]["default"]},
+                              two.state)
+        assert back["knobs"][knob]["value"] == entry["spec"]["default"]
+    # Before ``review`` has run nothing fills the section ``plan`` had for its output:
+    # the kept quote leaves it out, heading and all, as the live quote did.
+    def first_visit(candidate) -> str:
+        from types import SimpleNamespace
+
+        from refactory_dsh.nn.executor.context import render
+        from refactory_dsh.nn.validate import template_names
+
+        knobs = knob_values(candidate.state)
+        node = Graph.from_state(candidate.state["graph"]).nodes["review"]
+        text = str(node.bound("prompt_template", knobs))
+        names = template_names(text) | {n for v in knobs.values() if isinstance(v, str)
+                                        for n in template_names(v)}
+        return render(text, SimpleNamespace(knobs=knobs, facts={
+            n: f"<{n}>" for n in names - set(knobs) if n != "review"}))
+
+    assert "## Review" in plan_text if where == "before" else "## Review" not in plan_text
+    for candidate in (one, two):
+        assert "{{" not in first_visit(candidate) and "## Review" not in first_visit(candidate)
+    assert first_visit(two) == first_visit(one).replace(QUOTE_INTRO.format(step="plan"),
+                                                        QUOTE_INTRO_GONE.format(step="plan"))
 
 
 def test_a_quote_that_becomes_text_reads_the_knobs_that_text_names():
