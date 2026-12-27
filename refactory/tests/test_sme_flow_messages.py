@@ -214,12 +214,13 @@ def test_the_ceo_report_of_a_draft_starts_with_the_runs_own_ending(tmp_path, cap
     assert "(not installed at run end)" in capsys.readouterr().err
 
 
-def test_a_finished_runs_report_is_left_as_written(tmp_path):
+def test_a_finished_runs_report_keeps_what_was_written_under_the_runs_record(tmp_path):
     run = _finished_run(tmp_path)
     report = run / ending.FINAL_REPORT
     _write(report, "All done.\n")
     ending.say(run)
-    assert report.read_text() == "All done.\n"
+    text = report.read_text()
+    assert text.startswith("<!-- run-outcome -->") and text.endswith("\n\nAll done.\n")
 
 
 def test_a_new_run_in_a_reused_folder_forgets_the_old_item_scores(tmp_path, monkeypatch):

@@ -292,6 +292,8 @@ def test_a_case_the_tool_fails_is_advice_retired_and_followed_by_another_form(
     assert str(folder) not in json.dumps(receipt)
     assert (ctx.workdir / success_author.RETIRED / "aliased" / "oracle.py").read_text() == ORACLE
     assert not (ctx.workdir / success_author.RETIRED / "module").exists()
+    assert json.loads((ctx.workdir / success_author.RETIRED / "aliased"
+                       / success_author.RETIRED_WHY).read_text()) == {"why": "failed"}
     # A second instance, in another form, was asked for once.
     after = _wait(folder)
     assert after["state"] == "done"
@@ -339,7 +341,8 @@ def test_a_case_the_packages_code_names_word_for_word_is_retired_unjudged(
     assert package_check.check(ctx, attempt="a1").ok
     rows = ctx.read_json(success_author.RECEIPT)["cases"]
     assert [(r["id"], r["status"]) for r in rows] == [("aliased", "leaked")]
-    assert (ctx.workdir / success_author.RETIRED / "aliased").is_dir()
+    assert json.loads((ctx.workdir / success_author.RETIRED / "aliased"
+                       / success_author.RETIRED_WHY).read_text()) == {"why": "leaked"}
 
 
 def test_the_literal_scan_names_case_text_the_code_holds_unless_the_brief_does(tmp_path):
