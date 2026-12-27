@@ -1545,6 +1545,74 @@ def test_a_new_step_that_uses_tools_is_told_every_file_it_writes():
                                                                  named["writes"])
 
 
+_FILE = {"kind": "agent", "text": "Write your notes.", "tools": ["bash"], "writes": ["notes.md"]}
+
+#: Every place an edit hands a new agent step the files it writes (`STEP_FIELDS` and the
+#: operators whose own fields take 'writes'): the edit, and the step it makes.
+_NAMING = {
+    "insert after": ({"op": "insert", "after": "plan", "id": "n1", **_FILE}, "n1"),
+    "insert before": ({"op": "insert", "before": "implement", "id": "n1", **_FILE}, "n1"),
+    "parallelize new": ({"op": "parallelize", "after": "plan", "new": [
+        {"id": "n1", **_FILE}, {"id": "n2", **_FILE, "writes": ["more.md"]}]}, "n1"),
+    "split piece": ({"op": "split", "step": "verify", "into": [
+        {"id": "n1", **_FILE}, {"id": "n2", "kind": "agent", "text": "The rest."}]}, "n1"),
+}
+
+
+def test_the_table_names_every_place_an_edit_names_a_new_steps_files():
+    """Read from the catalogue: an operator's own 'writes', and the step specs written
+    inside one ('new', 'into', a route's 'to'), which are built the same way. `branch`
+    needs a fork and a route's way a file every way writes, so the table stands for them
+    through the one place that builds them all (`build._step_nodes`)."""
+    from refactory_dsh.nn.core_ops import catalog
+
+    assert "writes" in catalog.STEP_FIELDS
+    takes = sorted(op for op, entry in catalog.OPERATORS.items() if "writes" in entry["fields"])
+    assert takes == ["branch", "insert"], takes
+
+
+@pytest.mark.parametrize("where", sorted(_NAMING))
+def test_the_files_a_new_step_with_tools_names_are_its_own_and_its_reply_has_its_place(where):
+    """Whatever operator makes it: the files the edit names are files the step writes,
+    and its reply keeps a file of its own, ``<id>.txt``, first, as when it names none.
+    The line that tells it its files names the declared ones, never the reply; the step
+    after it reads both; and the candidate's note tells the two apart."""
+    from refactory_dsh.nn.executor.context import WRITES_RULE, with_writes
+
+    edit, step = _NAMING[where]
+    out = _attempt([edit], mode=_steps())
+    node = _nodes(out)[step]
+    assert node["writes"] == [f"{step}.txt", "notes.md"], node["writes"]
+    told = with_writes(node["prompt_template"], node["writes"])
+    assert WRITES_RULE.format(files="`notes.md`") in told and f"{step}.txt" not in told
+    readers = [name for name, other in _nodes(out).items()
+               if {f"{step}.txt", "notes.md"} <= set(other.get("reads") or ())]
+    assert readers, where
+    assert any(f"later steps get from {step} its reply (`{step}.txt`) and the file(s) it "
+               "declares (`notes.md`); any other file it writes stays in its workspace" in note
+               for note in out.notes), out.notes
+
+
+def test_a_reply_file_is_not_named_twice_and_other_steps_keep_theirs():
+    """The edit may name the reply's own file: it is first, once. Without tools a step
+    has only its reply, so the file it names is its reply. A step that takes over
+    another's outputs keeps that step's reply file, and what it names beside them."""
+    def made(**fields):
+        return _nodes(_attempt([{"op": "insert", "after": "plan", "id": "n1", "kind": "agent",
+                                 "text": "Write your notes.", **fields}], mode=_steps()))["n1"]
+
+    for named in (["n1.txt", "notes.md"], ["notes.md", "n1.txt"]):
+        assert made(tools=["bash"], writes=named)["writes"] == ["n1.txt", "notes.md"]
+    assert made(tools=["bash"])["writes"] == ["n1.txt"]
+    assert made(writes=["notes.md"])["writes"] == ["notes.md"]
+    over = _nodes(_attempt([{
+        "op": "route", "after": "verify", "judge": "agent", "text": "Good?",
+        "to": {"proceed": "finalize", "repair": {
+            "kind": "agent", "id": "n1", "text": "Fix output.xlsx.", "takes_over": "verify",
+            "tools": ["bash"]}}}], mode=_steps()))["n1"]
+    assert over["writes"] == ["verify_reply.txt", "verify_report.md", "output.xlsx"]
+
+
 def test_copies_of_a_step_that_is_told_its_files_are_each_told_their_own():
     """A fallback writes the files of the step it stands in for; run as two branches, each
     copy writes files of its own name. No copy's prompt names a file it does not write:

@@ -660,8 +660,9 @@ class TestSB2Proposals:
         assert isinstance(result, Candidate), f"should accept: {result}"
         g = Graph.from_state(result.state["graph"])
         assert "regression_check_report.md" in g.nodes["verify"].reads
-        assert sorted(g.nodes["regression_check"].writes) == [
-            "output.xlsx", "regression_check_report.md"]
+        # Its reply has a file of its own, first: the report it names is the file it writes.
+        assert list(g.nodes["regression_check"].writes) == [
+            "regression_check.txt", "regression_check_report.md", "output.xlsx"]
 
     def test_6d66c04cce12_wiring_disabled_refused(self):
         """audit with file wiring disabled → refused naming audit_report.md."""

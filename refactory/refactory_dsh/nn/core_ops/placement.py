@@ -408,7 +408,7 @@ def _new_files(nodes: Sequence[dict[str, Any]]) -> list[str]:
     Excludes: (1) a file whose base name matches a produces fact (backed by that fact),
     and (2) the step's standard first output file ``<id>.txt`` (already carried through
     the step's fact or its edge).  Only additional files like ``audit_report.md`` need
-    explicit wiring."""
+    explicit wiring -- and the ``<id>.txt`` of a step that makes no fact beside them."""
     from refactory_dsh import snippet
 
     if not nodes:
@@ -417,8 +417,11 @@ def _new_files(nodes: Sequence[dict[str, Any]]) -> list[str]:
     writes = list(step.get("writes") or ())
     facts = set(step.get("produces") or ())
     step_id = str(step.get("id") or "")
-    # A code step that makes no fact hands on every file it writes, its ``<id>.txt`` too.
-    code_only = not facts and step.get("call") == snippet.RUN
+    # A code step that makes no fact hands on every file it writes, its ``<id>.txt`` too;
+    # so does an agent that makes none and writes files beside its reply: no fact carries
+    # the reply, so it is handed on as its file, like the files written beside it.
+    code_only = not facts and (step.get("call") == snippet.RUN or (
+        step.get("kind") == "agent" and len(writes) > 1))
     standard = {f"{step_id}.txt"} if step_id and not code_only else set()
     return [f for f in writes
             if f not in standard and f.rsplit(".", 1)[0] not in facts]

@@ -526,8 +526,17 @@ def _step_nodes(graph: Graph, state: Mapping[str, Any], spec: dict, node_id: str
         # A fact the quote already shows gets no section of its own.
         text = _with_sections(text, facts, shown=_quoted_names(context, state),
                               knobs=state.get("knobs") or {})
-        written = [f"{node_id}.txt"] if verdict else list(
-            writes or spec.get("writes") or [f"{node_id}.txt"])
+        reply, named = f"{node_id}.txt", list(spec.get("writes") or ())
+        if verdict:
+            written = [reply]
+        elif writes:
+            written = list(writes)  # another step's outputs: its reply's place with them
+        elif named and (tools or (like is not None and _uses_tools(like))):
+            # The files the edit names are files the step writes; its reply has a place
+            # of its own, first, as when it names none (the first write is the reply's).
+            written = [reply, *(name for name in named if name != reply)]
+        else:
+            written = named or [reply]  # without tools it has only its reply
         if len(written) > 1:  # only a step with tools has more than its reply (V15)
             text = f"{text}\n\n{WRITES_MARK}"
         if context:

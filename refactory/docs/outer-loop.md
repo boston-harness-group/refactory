@@ -3090,7 +3090,15 @@ a `collect` step in front of it (so a missing or binary file is said, not a cras
 code step gets both in `inp`. An agent's reply that is also its fact is handed over once,
 as the fact. A new step that declares the files it writes and no fact makes no fact: the
 step that receives its work reads each file and its prompt names it in one generated
-line ("Read the file `<file>`, written by the step `<id>`."). A file some path to the
+line ("Read the file `<file>`, written by the step `<id>`."). The files a new agent step
+with tools names in `writes` are files it writes itself: its reply keeps a file of its
+own, `<id>.txt`, first in the node's writes as when it names none (`build._step_nodes`,
+for every operator that makes a step), and is handed on like the files beside it; the
+line that tells the step its files (`{% writes %}`) names the declared ones, never the
+reply. A step that takes over another's outputs, its reply's file among them, keeps
+that step's reply file; a step without tools has only its reply, so the one file it
+names is its reply; and a route's way hands on the files it names as before, its reply
+as a fact or not at all (a file only one way leaves has no reader after the route). A file some path to the
 receiver does not make (the new step is on one way of a route, the receiver after the
 ways meet) cannot be a read of it: a `collect` step right after the new step
 (`<id>_files`) hands it on as a fact, in a section the receiver's prompt has only on the

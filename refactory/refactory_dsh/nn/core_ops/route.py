@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import re
-from typing import Any, Mapping
+from typing import Any, Mapping, Sequence
 
 from refactory_dsh.nn.graph import Graph, GraphError, Node
 
@@ -18,6 +18,13 @@ from .fallback import _at_rejoin, _fallback_parts
 
 
 _LABEL = re.compile(r"[A-Za-z][A-Za-z0-9_-]*")
+
+
+def _way_files(nodes: Sequence[dict[str, Any]]) -> list[str]:
+    """The files a way's new step hands on (`_new_files`), less its reply's own file: a
+    way's reply reaches the step after the route as a fact or not at all, never as a file
+    only that way leaves."""
+    return [name for name in _new_files(nodes) if name != f"{nodes[-1]['id']}.txt"]
 
 
 def _route_next(graph: Graph, step: str) -> str | None:
@@ -212,10 +219,10 @@ def _expand_route(edit: dict, state: dict) -> list[dict]:
         elif spec.get("to") is not None:
             # Where its 'to' says, as an inserted step's (`_place_all`).
             _place_all(build, _new_facts(nodes), after=node_id, to=spec["to"], guarded=True)
-            way_files[label] = (_new_files(nodes), node_id, spec["to"])
+            way_files[label] = (_way_files(nodes), node_id, spec["to"])
         else:
             new_facts += _new_facts(nodes)
-            way_files[label] = (_new_files(nodes), succ, None)
+            way_files[label] = (_way_files(nodes), succ, None)
     # A step after the route must read a way's file on every run, and a way that does
     # not write it leaves it missing there: refused here, naming the file and those ways.
     for label, (files, _after, _to) in way_files.items():

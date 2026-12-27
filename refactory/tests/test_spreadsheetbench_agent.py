@@ -617,6 +617,71 @@ def test_the_adapter_runs_the_spines_solve_step_sealed(tmp_path, sealed_sdk):
     _adapter_sent(sealed_sdk)
 
 
+#: What the (faked) session does in each sealed workspace: says what it finds of the
+#: step before it, then writes the solution and, where there is none yet, a file of bytes.
+NOTES = b"NOTES \x00\xff of the step itself\n"
+_NOTES_WRITE = ("cat notes.md look.txt > seen.bin 2>/dev/null\n"
+                "[ -e notes.md ] || printf 'NOTES \\x00\\xff of the step itself\\n' > notes.md\n"
+                "cat > solution.py <<'EOF'\n" + SOLUTION.format(n=7) + "EOF")
+
+
+def _with_a_step_that_names_its_file() -> tuple[agent_mode.Agent, dict[str, Any]]:
+    """The agent mode with a sealed step ``look`` put in before ``solve`` that names the
+    file it writes (``solve``'s prompt, frozen in the mode, is left free to name it)."""
+    import copy
+
+    from refactory_dsh.nn import edits as nn_edits
+
+    _, state = _agent_state()
+    state = copy.deepcopy(state)
+    state["knobs"]["solve__prompt_template"]["spec"]["frozen"] = False
+    state = nn_edits.apply({"op": "insert", "before": "solve", "id": "look", "kind": "agent",
+                            "text": "Look at the task.", "tools": ["Bash"],
+                            "writes": ["notes.md"]}, state)
+    return agent_mode.Agent(state=state), state
+
+
+def _the_file_and_the_reply_arrived(work: Path) -> None:
+    """In the item's pass: the file ``look`` wrote, byte for byte, and its reply beside it,
+    not in its place; and ``solve``'s sealed workspace held both."""
+    [item] = sorted(work.glob("passes/*/*/"))
+    assert (item / "notes.md").read_bytes() == NOTES
+    assert (item / "look.txt").read_text() == "solution.py was written.\n"
+    seen = [path.read_bytes() for path in item.glob(".refactory/workspaces/solve/*/seen.bin")]
+    assert seen == [NOTES + b"solution.py was written.\n"], seen
+
+
+@needs_adapter
+def test_the_file_an_added_sealed_step_names_reaches_the_next_step_on_the_walker(
+        tmp_path, sealed_sdk, monkeypatch):
+    """Walker, real adapter and seal: the file the added step names in ``writes`` is the
+    file it wrote, not its reply, which has a file of its own; the step after it is
+    handed both."""
+    monkeypatch.setenv("FAKE_AGENT_WRITE", _NOTES_WRITE)
+    mode, state = _with_a_step_that_names_its_file()
+    assert state["graph"]["nodes"]["look"]["writes"] == ["look.txt", "notes.md"]
+    work = tmp_path / "walk"
+    task_module.make_manifest(work, **{f"{p}_ids": ids for p, ids in PARTS.items()
+                                       if p != "train"}, train_ids=["t1"])
+    task_module.write_subset(work, "val", 0.0)
+    result = WalkerEvaluator(model=_claude(tmp_path), project=Path("."), max_steps=400) \
+        .evaluate(mode, state, work)
+    assert result.exit_ok, result.error
+    _the_file_and_the_reply_arrived(work)
+
+
+@needs_spine
+@needs_adapter
+def test_the_file_an_added_sealed_step_names_reaches_the_next_step_on_the_spine(
+        tmp_path, sealed_sdk, monkeypatch):
+    """Spine: the same, each step a dispatched worker (`worker_node`)."""
+    monkeypatch.setenv("FAKE_AGENT_WRITE", _NOTES_WRITE)
+    made = _with_a_step_that_names_its_file()
+    monkeypatch.setattr(sys.modules[__name__], "_agent_state", lambda **knobs: made)
+    _drain(tmp_path, _claude(tmp_path))
+    _the_file_and_the_reply_arrived(tmp_path / "spine")
+
+
 # ── the outer loop on it: SkillOpt's strategy and the default loop ───────────
 
 class LoopStub(AgentStub):

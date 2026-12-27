@@ -207,6 +207,10 @@ INSERT_TOOLS = ("; 'tools' (an agent): e.g. " + json.dumps(list(SEALED_TOOLS))
                 "too), no network, no grader files")
 
 
+#: What 'writes' names on a new agent step that has tools (`build._step_nodes`).
+WRITES_TOOLS = ("; 'writes' of a new agent step with tools names the files it writes beside "
+                "its reply, which keeps a file of its own (`<id>.txt`)")
+
 MAP_TOOLS = "; 'tools' as insert's: each run sealed"
 
 
@@ -258,7 +262,7 @@ def refusal_without_tools(reason: str) -> str:
 def without_tools(description: str, fields: Sequence[str]) -> tuple[str, list[str]]:
     """An operator's request line and fields with no offer of tools: for a run where a new
     step has none (no seal, or ``new_step_tools`` off)."""
-    for clause in (INSERT_TOOLS, MAP_TOOLS, JUDGE_TOOLS, ROUTE_JUDGE_TOOLS, MERGE_TOOLS,
+    for clause in (INSERT_TOOLS, WRITES_TOOLS, MAP_TOOLS, JUDGE_TOOLS, ROUTE_JUDGE_TOOLS, MERGE_TOOLS,
                    STEP_TOOLS, SEALED_CODE, SEALED_JUDGE_CODE, STEP_SEALED, FALLBACK_TOOLS):
         description = description.replace(clause, "")
     return description, [f for f in fields if f not in ("tools", "sealed")]
@@ -287,7 +291,8 @@ OPERATORS: dict[str, dict[str, Any]] = {
                 "what is scored), and that step's own go under new names; "
                 "'takes_over' as [step, output, ...] takes only those outputs "
                 "(the new step writes them and its own; the rest pass through unchanged, "
-                "so downstream steps keep reading them from the original step); a line "
+                "so downstream steps keep reading them from the original step)"
+                + WRITES_TOOLS + "; a line "
                 "`{% writes %}` in a new step's task is sent as one sentence naming the "
                 "files that step writes",
         "example": {"op": "insert", "after": "<step>", "kind": "agent",

@@ -226,7 +226,8 @@ def _expand_parallelize(edit: dict, state: dict) -> list[dict]:
         build.add([{"op": "add_edge", "source": nodes[-1]["id"], "target": join,
                     "condition": None}])
     _place_all(build, [f for nodes in copies for f in _new_facts(nodes)], after=join,
-               files=[f for nodes in copies for f in _new_files(nodes)])
+               files=[f for nodes in copies for f in _new_files(nodes)
+                      if f != f"{nodes[-1]['id']}.txt"])  # a copy's reply: below
     # A copy that makes no fact hands its work on as its reply's file: the step after the
     # join reads each copy's, as it reads the step's own.
     replies = [f"{nodes[-1]['id']}.txt" for nodes in copies if not nodes[-1].get("produces")
