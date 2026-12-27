@@ -160,21 +160,21 @@ def _walked_writes(graph: nn.Graph, run: Path) -> list[str]:
 def test_which_reloops_are_blind():
     from refactory_dsh.nn.loops import blind_reloops
 
-    assert blind_reloops(_review_loop(False)) == {"check": {"reloop": ["review.txt"]}}
+    assert blind_reloops(_review_loop(False)) == {"check": {"reloop": {"write": ["review.txt"]}}}
     assert blind_reloops(_review_loop(True)) == {}, "it reads the review"
     assert blind_reloops(_review_loop("fact")) == {}, "its prompt renders the review's fact"
     # Judged file by file: a fact from another of the gate's files shows not the review.
-    assert blind_reloops(_review_loop("brief")) == {"check": {"reloop": ["review.txt"]}}
-    assert blind_reloops(_review_loop("answer")) == {"check": {"reloop": ["review.txt"]}}
+    assert blind_reloops(_review_loop("brief")) == {"check": {"reloop": {"write": ["review.txt"]}}}
+    assert blind_reloops(_review_loop("answer")) == {"check": {"reloop": {"write": ["review.txt"]}}}
     keys = _review_loop(False)
     keys.nodes["write"] = dataclasses.replace(keys.nodes["write"], feedback_keys=("note",))
     assert blind_reloops(keys) == {}, "its facts are re-derived from the run's files"
     # A file no step writes (the run's own input): read by the step, it is seen.
     given = _review_loop(False)
     given.nodes["check"] = dataclasses.replace(given.nodes["check"], reads=("review.txt", "brief.md"))
-    assert blind_reloops(given) == {"check": {"reloop": ["review.txt", "brief.md"]}}
+    assert blind_reloops(given) == {"check": {"reloop": {"write": ["review.txt", "brief.md"]}}}
     given.nodes["write"] = dataclasses.replace(given.nodes["write"], reads=("brief.md",))
-    assert blind_reloops(given) == {"check": {"reloop": ["review.txt"]}}
+    assert blind_reloops(given) == {"check": {"reloop": {"write": ["review.txt"]}}}
     given.nodes["check"] = dataclasses.replace(given.nodes["check"], reads=("brief.md",),
                                                required_reads=("brief.md",))
     assert blind_reloops(given) == {}, "it reads every file the gate reads"
@@ -201,43 +201,212 @@ def test_a_wired_redo_is_byte_identical_to_before(tmp_path, monkeypatch):
     for wired in (True, "fact"):
         now = _walked_writes(_review_loop(wired), tmp_path / f"now-{wired}")
         with monkeypatch.context() as patch:
-            patch.setattr(runner, "with_unseen_reads", lambda verdict, *_a, **_k: verdict)
+            patch.setattr(runner, "sent_back", lambda verdict, *_a, **_k: verdict)
+            patch.setattr(runner, "with_unseen_reads", lambda feedback, *_a, **_k: feedback)
             before = _walked_writes(_review_loop(wired), tmp_path / f"before-{wired}")
         assert now == before and len(now) == 2, wired
         assert "Why this step is being redone" not in now[1]
     assert "Last review: reloop" in now[1]
 
 
+def _told(verdict, files, run, gate="g"):
+    """What a step that cannot see ``files`` is told of ``verdict``, the gate's: the
+    gate signs its reason (`run.sent_back`), the step's delivery adds its files."""
+    from refactory_dsh.run import sent_back, with_unseen_reads
+
+    label = str(verdict).lower()
+    signed = sent_back(verdict, gate, {label: {"step": files}}, run)
+    return with_unseen_reads(str(getattr(signed, "reason", "") or ""), {gate: {label: files}}, run)
+
+
 def test_a_reason_that_already_says_the_file_adds_nothing(tmp_path):
-    from refactory_dsh.run import with_unseen_reads
+    from refactory_dsh.run import sent_back, with_unseen_reads
 
     (tmp_path / "review.txt").write_text("reloop\n\nOption C was dismissed without proof.")
     given = nn.Verdict("reloop", reason="Option C was dismissed without proof.")
-    assert with_unseen_reads(given, "g", {"reloop": ["review.txt"]}, tmp_path) is given
-    assert with_unseen_reads(given, "g", {"other": ["review.txt"]}, tmp_path) is given
-    assert with_unseen_reads(nn.Verdict("proceed"), "g", {"reloop": ["review.txt"]},
-                             tmp_path) == "proceed"
+    # Nothing to show any step: the gate's verdict is left as it is.
+    assert sent_back(given, "g", {"reloop": {"step": ["review.txt"]}}, tmp_path) is given
+    assert _told(given, ["review.txt"], tmp_path) == given.reason
+    assert sent_back(given, "g", {"other": {"step": ["review.txt"]}}, tmp_path) is given
+    assert sent_back(nn.Verdict("proceed"), "g", {"reloop": {"step": ["review.txt"]}}, tmp_path) == "proceed"
+    # Feedback no gate signed (a person's note, a wired loop's reason) is left as it is.
+    assert with_unseen_reads(given.reason, {"g": {"reloop": ["review.txt"]}}, tmp_path) == given.reason
     (tmp_path.parent / "secret.txt").write_text("SECRET")
-    out = with_unseen_reads("reloop", "g", {"reloop": ["../secret.txt"]}, tmp_path)
-    assert "SECRET" not in out.reason and "without giving a reason" in out.reason
+    out = _told(nn.Verdict("reloop"), ["../secret.txt"], tmp_path)
+    assert "SECRET" not in out and "without giving a reason" in out
     # A short reason contained in a longer review does not hide the review.
     (tmp_path / "long.txt").write_text("reloop\n\n- tests failed\n- the lint step failed too")
-    terse = with_unseen_reads(nn.Verdict("reloop", reason="tests failed"), "g",
-                              {"reloop": ["long.txt"]}, tmp_path)
-    assert "`long.txt`:\nreloop\n\n- tests failed\n- the lint step failed too" in terse.reason
-    short = nn.Verdict("reloop", reason="not one of A-E")
-    added = with_unseen_reads(short, "g", {"reloop": ["review.txt"]}, tmp_path)
-    assert added.reason.startswith("not one of A-E\n\n## Why this step is being redone\n")
-    assert "`review.txt`:\nreloop\n\nOption C" in added.reason
+    terse = _told(nn.Verdict("reloop", reason="tests failed"), ["long.txt"], tmp_path)
+    assert "`long.txt`:\nreloop\n\n- tests failed\n- the lint step failed too" in terse
+    added = _told(nn.Verdict("reloop", reason="not one of A-E"), ["review.txt"], tmp_path)
+    assert added.startswith("not one of A-E\n\n## Why this step is being redone\n")
+    assert "`review.txt`:\nreloop\n\nOption C" in added
 
 
-def test_the_spines_runner_hands_over_only_what_lowering_declared_blind(tmp_path):
-    """The spine's node runner (``python -m refactory_dsh.run``) prints the gate's reason
-    before its verdict; the spine hands those lines to the step a reloop goes back to.
-    Blind: they carry the review, the walker's text exactly. Wired: nothing is added."""
-    from refactory_dsh import lowering
-    from refactory_dsh.run import NODE_ENV, WORKDIR_ENV, with_unseen_reads
+#: Sends back once (``look`` says so), then proceeds; reads no file that is not text.
+_CHECK = ("def main(inp):\n"
+          "    if 'again' in inp['files']['look.txt']:\n"
+          "        return {'verdict': 'reloop', 'reason': 'The total is wrong.'}\n"
+          "    return {'verdict': 'proceed', 'reason': 'fine'}\n")
+
+
+class _Maker(FakeModel):
+    """``make`` writes a workbook that is not text; ``look`` asks for one redo."""
+
+    def __init__(self, run: Path) -> None:
+        super().__init__()
+        self.run, self.looks = run, 0
+
+    def complete(self, prompt: str, *, system: str = "") -> str:
+        super().complete(prompt, system=system)
+        if "Look at it." in prompt:
+            self.looks += 1
+            (self.run / "report.md").write_text(f"Report {self.looks}.")
+            return "again" if self.looks == 1 else "good"
+        (self.run / "book.bin").write_bytes(b"PK\x03\x04\xff\xfe" * 50)
+        return "made"
+
+
+def test_both_runtimes_tell_each_step_its_own_files(tmp_path):
+    """[both runtimes] The walker, run whole, and the spine's worker, given the feedback
+    file the spine writes: ``make`` is told the reason and the two files it cannot see;
+    ``look``, which reads the workbook and wrote the rest, only the rules."""
+    from refactory_dsh import lowering, worker_node
+    from refactory_dsh.run import NODE_ENV, sent_back
     from refactory_dsh.nn.loops import blind_reloops
+
+    graph = _two_step_loop()
+    walk = tmp_path / "walk"
+    walk.mkdir()
+    (walk / "rules.md").write_text("Totals add up.")
+    model = _Maker(walk)
+    result = nn.execute(graph, walk, model=model)
+    assert result.exit_ok, result.error
+    walked = {name: [_task(p) for _s, p in model.prompts if text in p]
+              for name, text in (("make", "Make it."), ("look", "Look at it."))}
+    files = ("It read these files, which this step is not given:\n\n`look.txt`:\nagain\n\n"
+             "`report.md`:\nReport 1.\n\n`rules.md`:\nTotals add up.")
+    signed = "The total is wrong.\n\n## Why this step is being redone\nGate `check` sent this step back (`reloop`)."
+    assert [len(v) for v in walked.values()] == [2, 2]
+    assert walked["make"][1].startswith(f"## Feedback for this visit\n\n{signed}\n{files}\n\n")
+    rules = "It read these files, which this step is not given:\n\n`rules.md`:\nTotals add up."
+    assert walked["look"][1].startswith(f"## Feedback for this visit\n\n{signed}\n{rules}\n\n")
+    assert "book.bin" not in walked["make"][1] and "look.txt" not in walked["look"][1]
+
+    # The spine: the gate's runner signs the reason, the spine writes it to each step's
+    # feedback file, and each step's worker adds its own files.
+    spine = tmp_path / "spine"
+    spine.mkdir()
+    lowering.write_declarations({"graph": graph.to_state()}, spine)
+    (spine / "book.bin").write_bytes(b"PK\x03\x04\xff\xfe" * 50)
+    (spine / "look.txt").write_text("again")
+    (spine / "report.md").write_text("Report 1.")
+    (spine / "rules.md").write_text("Totals add up.")
+    reason = sent_back(nn.Verdict("reloop", reason="The total is wrong."), "check",
+                       blind_reloops(graph)["check"], spine).reason
+    assert reason == signed
+    (spine / "fb.md").write_text(reason + "\n")
+    sent: dict[str, str] = {}
+
+    class Client:
+        def __init__(self, **_kw: Any) -> None: ...
+        def for_node(self, _node: str, role: str = "worker") -> "Client": return self
+        def context(self) -> dict: return {}
+        def route(self) -> dict: return {"worker_backend": "dsh"}
+
+    def deliver(_workdir: Path, node: str, *, prompt: str, **_kw: Any):
+        sent[node] = prompt
+        return "done", {"node": node, "status": "delivered"}
+
+    for name, text in (("make", "Make it."), ("look", "Look at it.")):
+        step = graph.nodes[name]
+        spec = {"schema_version": 1, "node_id": name, "prompt": text, "reads": list(step.reads),
+                "writes": list(step.writes), "model_context": {"provider": "test", "model": "test"}}
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setenv(NODE_ENV, json.dumps({"id": name, "feedback_file": str(spine / "fb.md")}))
+            patch.setattr("refactory_dsh.model.DshModelClient", Client)
+            patch.setattr("refactory_dsh.node_retry.deliver", deliver)
+            patch.setattr("refactory_dsh.workers.resumable", lambda client, *_a, **_k: client)
+            try:
+                worker_node.execute(spec, spine)
+            except Exception:  # noqa: BLE001 - only what it sent is read here
+                assert name in sent
+    assert sent["make"].startswith(walked["make"][1].split("Make it.")[0].split("### Your output")[0].rstrip())
+    assert f"{signed}\n{files}" in sent["make"] and "book.bin" not in sent["make"].split("Make it.")[0]
+    assert f"{signed}\n{rules}" in sent["look"] and "look.txt" not in sent["look"].split("Look at it.")[0]
+
+
+def _two_step_loop() -> nn.Graph:
+    """``make`` writes a workbook, ``look`` reports on it, a code gate reads all of it
+    and its own rules and sends back to ``make``; ``look`` is the step it judged."""
+    from refactory_dsh import snippet
+
+    graph = nn.Graph()
+    graph.add(nn.Node("make", "agent", prompt_template="Make it.", writes=("make.txt", "book.bin")))
+    graph.add(nn.Node("look", "agent", prompt_template="Look at it.", reads=("book.bin",),
+                      writes=("look.txt", "report.md")))
+    graph.add(nn.Node("check", "gate", evaluator=snippet.GATE,
+                      reads=("book.bin", "look.txt", "report.md", "rules.md"),
+                      max_iterations=2, code=_CHECK))
+    graph.add(nn.Node("done", "op", call="loop_ops:noop", reads=("book.bin",)))
+    graph.connect("make", "look")
+    graph.connect("look", "check")
+    graph.connect("check", "make", condition="reloop")
+    graph.connect("check", "done", condition="proceed")
+    return graph
+
+
+def test_each_step_a_reason_goes_to_is_told_only_the_files_it_cannot_see(tmp_path):
+    """One reason goes to the step the gate goes back to and to the step it judged. Each
+    is told its own files: none it reads or wrote, a file that is not text by name only,
+    and the gate's reason whole, however long the files are."""
+    from refactory_dsh import lowering
+    from refactory_dsh.nn.loops import blind_reloops, unseen_reads
+    from refactory_dsh.run import REASON_LIMIT, _clipped, declarations, sent_back, with_unseen_reads
+
+    graph = _two_step_loop()
+    blind = blind_reloops(graph)
+    # ``look`` reads the workbook and wrote its reply and report: only the rules are new
+    # to it. ``make`` wrote the workbook.
+    assert blind == {"check": {"reloop": {"make": ["look.txt", "report.md", "rules.md"],
+                                          "look": ["rules.md"]}}}
+    lowering.write_declarations({"graph": graph.to_state()}, tmp_path)
+    assert declarations(tmp_path, "make")["unseen_reads"] == unseen_reads(blind, "make") == {
+        "check": {"reloop": ["look.txt", "report.md", "rules.md"]}}
+    assert declarations(tmp_path, "look")["unseen_reads"] == {"check": {"reloop": ["rules.md"]}}
+    assert "unseen_reads" not in declarations(tmp_path, "check")
+    (tmp_path / "look.txt").write_text("All fine.")
+    (tmp_path / "report.md").write_bytes(b"PK\x03\x04" + bytes(range(1, 256)) * 40)  # no NUL in it
+    reason = "\n".join(f"REGRESSION cell {n}: was 1, now 2" for n in range(116))
+    assert REASON_LIMIT - 250 < len(reason) < REASON_LIMIT - 100
+    signed = sent_back(nn.Verdict("reloop", reason=reason), "check", blind["check"], tmp_path)
+    # As the spine hands it on: the runner prints it under its limit, and nothing is cut.
+    feedback = _clipped(signed.reason)
+    assert feedback == signed.reason and feedback.startswith(reason)
+    made = with_unseen_reads(feedback, unseen_reads(blind, "make"), tmp_path)
+    assert made == (f"{reason}\n\n## Why this step is being redone\n"
+                    "Gate `check` sent this step back (`reloop`).\n"
+                    "It read these files, which this step is not given:\n\n"
+                    "`look.txt`:\nAll fine.\n\n"
+                    "`report.md`: not text (10204 bytes), so it is not shown here.")
+    # Only the files of the gate that sent it back, on that verdict.
+    for other in ({"other": {"reloop": ["look.txt"]}}, {"check": {"redo": ["look.txt"]}}):
+        assert with_unseen_reads(feedback, other, tmp_path) == reason
+    # The rules are not there: ``look`` has nothing to be shown, and is told the reason.
+    assert with_unseen_reads(feedback, unseen_reads(blind, "look"), tmp_path) == reason
+    # A reason over the runner's limit keeps head and tail; the gate's line is its tail.
+    long = sent_back(nn.Verdict("reloop", reason=reason * 2), "check", blind["check"], tmp_path)
+    cut = with_unseen_reads(_clipped(long.reason), unseen_reads(blind, "make"), tmp_path)
+    assert "`look.txt`:\nAll fine." in cut and cut.startswith(reason[:1500])
+
+
+def test_the_spines_runner_signs_only_what_lowering_declared_blind(tmp_path):
+    """The spine's node runner (``python -m refactory_dsh.run``) prints the gate's reason
+    before its verdict; the spine hands those lines to the steps the reason goes to.
+    Blind: the gate's line, to which the step's worker adds the review, the walker's
+    text exactly. Wired: nothing is added."""
+    from refactory_dsh import lowering
+    from refactory_dsh.run import NODE_ENV, WORKDIR_ENV, declarations, with_unseen_reads
 
     for wired in (False, True):
         run = tmp_path / str(wired)
@@ -255,11 +424,13 @@ def test_the_spines_runner_hands_over_only_what_lowering_declared_blind(tmp_path
         assert lines[-1] == "reloop"
         reason = "\n".join(lines[:-1]).strip()
         if wired:
-            assert reason == ""
+            assert reason == "" and "unseen_reads" not in declarations(run, "write")
         else:
-            walker = with_unseen_reads(nn.Verdict("reloop"), "check",
-                                       blind_reloops(graph)["check"], run)
-            assert reason == walker.reason and "`review.txt`:\nreloop" in reason
+            assert reason == ("## Why this step is being redone\n"
+                              "Gate `check` sent this step back (`reloop`) without giving a reason.")
+            told = with_unseen_reads(reason, declarations(run, "write")["unseen_reads"], run)
+            assert told == _told(nn.Verdict("reloop"), ["review.txt"], run, gate="check")
+            assert told.endswith("which this step is not given:\n\n`review.txt`:\nreloop")
 
 
 def _spine_writes(graph: nn.Graph, run: Path, tmp_path: Path, monkeypatch: Any) -> list[str]:
@@ -275,7 +446,13 @@ def _spine_writes(graph: nn.Graph, run: Path, tmp_path: Path, monkeypatch: Any) 
     sent = [json.loads(line) for line in record.read_text().splitlines()]
     # The worker renders the node's prompt with its feedback (`worker_node`), then the
     # delivery adds its preamble, as the walker does.
-    return [with_feedback(_task(e["prompt"]), e.get("feedback", ""))
+    from refactory_dsh.run import declarations, with_unseen_reads
+
+    unseen = declarations(run, "write").get("unseen_reads")
+    # The worker adds the gate's files as they are when the step is sent back: the
+    # review then, not the one the finished run left.
+    (run / "review.txt").write_text(REVIEWS[0])
+    return [with_feedback(_task(e["prompt"]), with_unseen_reads(e.get("feedback", ""), unseen, run))
             for e in sent if e.get("node") == "write"]
 
 

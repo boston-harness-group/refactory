@@ -1,6 +1,7 @@
 """Derive retry transitions without assigning forward outcomes a retry cost."""
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any
 
 from .graph import Graph, GraphError
@@ -104,29 +105,32 @@ def loop_edges(graph: Graph) -> set[tuple[str, str, str]]:
     return loops
 
 
-def blind_reloops(graph: Graph, knob_values: Any = None) -> dict[str, dict[str, list[str]]]:
-    """The reloops whose redone step cannot see what their gate read, as
-    ``{gate: {condition: [files]}}``: the gate's read files (``reads`` and
-    ``required_reads``) that the step it sends back to is not shown.
+def blind_reloops(graph: Graph, knob_values: Any = None) -> dict[str, dict[str, dict[str, list[str]]]]:
+    """The reloops whose reason goes to a step that cannot see what their gate read, as
+    ``{gate: {condition: {step: [files]}}}``: for each step the reason is handed to, the
+    gate's read files (``reads`` and ``required_reads``) that step is not shown.
 
-    Only a retry edge (`loop_edges`) from a code gate (``fn``) to an agent counts (any
-    other target has no prompt, `validate.wiring_warnings` names it; a person's note is
-    a person gate's feedback). A step with ``feedback_keys`` sees them all (its facts are
-    re-derived from the run's files before each dispatch, as design mode's steps are).
-    Otherwise each of the gate's files is judged on its own: the step sees it when
+    Only a retry edge (`loop_edges`) from a code gate (``fn``) counts, and of the steps
+    its reason goes to (the one it goes back to, and the one the gate judged when that is
+    another, `reason_receivers`) only an agent (any other has no prompt,
+    `validate.wiring_warnings` names it; a person's note is a person gate's feedback).
+    Each step is judged on its own. A step with ``feedback_keys`` sees every file (its
+    facts are re-derived from the run's files before each dispatch, as design mode's
+    steps are). Otherwise it sees a file when
 
-    - it declares that file in ``reads`` or ``required_reads`` (it is handed the file);
+    - it declares that file in ``reads``, ``required_reads`` or ``writes`` (it is handed
+      the file, or wrote it and has its own copy back);
     - a name its prompts read (a ``{{name}}`` slot or an ``{% if %}`` condition) is a fact
       set by a node that reads or writes *that* file (the gate itself reads every one);
     - it reads a file written by a node that reads or writes that file.
 
     A fact derived from one file says nothing of another, so a step that renders the
-    brief is still not shown the review. The reloop is wired, and left out, only when
-    every file is seen.
+    brief is still not shown the review. A step that sees every file is left out.
 
-    Both runtimes hand only these files over (`run.with_unseen_reads`): the walker from
-    the graph, the spine's node runner from the gate's ``blind_reloops`` declaration
-    (`lowering.declarations`), so a wired loop's prompts are unchanged.
+    The gate only says it sent the step back (`run.sent_back`); each step's own prompt
+    is given its own files where it is delivered (`run.with_unseen_reads`), the same on
+    both runtimes: the walker from the graph, the spine from the declarations
+    (`lowering.declarations`: the gate's ``blind_reloops``, the step's ``unseen_reads``).
     """
     from .validate import TEMPLATE_FIELDS, template_names
 
@@ -143,11 +147,46 @@ def blind_reloops(graph: Graph, knob_values: Any = None) -> dict[str, dict[str, 
             names |= template_names(str(text or ""))
         return names
 
-    out: dict[str, dict[str, list[str]]] = {}
+    out: dict[str, dict[str, dict[str, list[str]]]] = {}
     try:
-        retries = sorted(loop_edges(graph))
+        loops = loop_edges(graph)
     except GraphError:  # an ambiguous cycle is the validator's to refuse (V10)
         return out
+    for gate_id, target_id, condition in sorted(loops):
+        gate = graph.nodes.get(gate_id)
+        if gate is None or gate.gate_kind != "fn":
+            continue
+        label = condition.strip().lower()
+        files = list(dict.fromkeys((*gate.reads, *gate.required_reads)))
+        for step_id in dict.fromkeys((target_id, reason_receivers(graph, gate_id, loops).get(label))):
+            step = graph.nodes.get(step_id) if step_id else None
+            if step is None or step.kind != "agent" or step.feedback_keys:
+                continue
+            given = {*step.reads, *step.required_reads}
+            names = prompt_names(step)
+
+            def seen(name: str, step: Any = step, given: set[str] = given, names: set[str] = names) -> bool:
+                """Whether the step is shown ``name``: handed it, its own, or a fact or
+                file made by a node that reads or writes that very file."""
+                if name in given or name in step.writes:
+                    return True
+                touching = [node for node in graph.nodes.values()
+                            if name in (*node.reads, *node.required_reads, *node.writes)]
+                return any(set(node.produces) & names or set(node.writes) & given
+                           for node in touching)
+
+            unseen = [name for name in files if not seen(name)]
+            if unseen:
+                out.setdefault(gate_id, {}).setdefault(label, {})[step_id] = unseen
+    return out
+
+
+def unseen_reads(blind: Mapping[str, Mapping[str, Mapping[str, Any]]], step: str
+                 ) -> dict[str, dict[str, list[str]]]:
+    """``blind`` (:func:`blind_reloops`) from one step's side: the files it is not shown,
+    as ``{gate: {condition: [files]}}``."""
+    return {gate: found for gate, labels in blind.items()
+            if (found := {label: list(steps[step]) for label, steps in labels.items() if step in steps})}
     for gate_id, target_id, condition in retries:
         gate, target = graph.nodes.get(gate_id), graph.nodes.get(target_id)
         if gate is None or target is None or target.kind != "agent" or gate.gate_kind != "fn":

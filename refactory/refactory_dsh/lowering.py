@@ -92,9 +92,10 @@ def node_declarations(state: dict[str, Any]) -> dict[str, dict[str, Any]]:
     knob_values = {name: (entry or {}).get("value") for name, entry in (state.get("knobs") or {}).items()}
     optional_ids = _optional_node_ids(graph, knob_values)
     declarations: dict[str, dict[str, Any]] = {}
-    # The reloops whose redone step cannot see what the gate read: the gate's runner
-    # hands it those files (`run.with_unseen_reads`), as the walker does.
-    from refactory_dsh.nn.loops import blind_reloops
+    # The reloops whose reason goes to a step that cannot see what the gate read: the
+    # gate says it sent the step back (`run.sent_back`), and the step's worker adds the
+    # files that step cannot see (`run.with_unseen_reads`), as the walker does.
+    from refactory_dsh.nn.loops import blind_reloops, unseen_reads
 
     blind = blind_reloops(graph, knob_values)
     from refactory_dsh.nn.graph import GraphError
@@ -186,6 +187,9 @@ def node_declarations(state: dict[str, Any]) -> dict[str, dict[str, Any]]:
             entry["knob_renames"] = _kr
         if node_id in blind:
             entry["blind_reloops"] = blind[node_id]
+        unseen = unseen_reads(blind, node_id)
+        if unseen:
+            entry["unseen_reads"] = unseen
         verdicts = sorted({condition for gate, _target, condition in reloops if gate == node_id})
         if node.kind == "gate" and verdicts:
             # Its reloop verdicts and cap: the runner marks a reloop the cap refuses on the

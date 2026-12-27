@@ -1549,7 +1549,15 @@ class Executor:
         from refactory_dsh.lowering import judge_verdict
         from refactory_dsh.node_retry import deliver
 
+        # What a gate handed this step, with the files that gate read and this step
+        # cannot see, as the spine's worker adds them (`run.with_unseen_reads`).
+        from refactory_dsh.nn.loops import blind_reloops, unseen_reads
+        from refactory_dsh.run import with_unseen_reads
+
         feedback = self.record.feedback.get(node.id, "")
+        if feedback:
+            feedback = with_unseen_reads(
+                feedback, unseen_reads(blind_reloops(self.graph, self.ctx.knobs), node.id), self.ctx.workdir)
         # The files of its previous visit a sealed step a gate sent back is given again
         # (`agent_delivery.earlier_outputs`): found once, for its workspace, its prompt
         # and its receipt.
@@ -1743,14 +1751,13 @@ class Executor:
             self._keep_visit(node, verdict)
             if len(self._item_exchanges) > before:
                 kept = self._item_exchanges[-1]
-            # A reloop to a step that cannot see what the gate read hands it those
-            # files, as the spine's runner does (`run.with_unseen_reads`).
+            # A reloop whose reason goes to a step that cannot see what the gate read
+            # says which gate sent it back, as the spine's runner does (`run.sent_back`).
             from refactory_dsh.nn.loops import blind_reloops
-            from refactory_dsh.run import with_unseen_reads
+            from refactory_dsh.run import sent_back
 
-            verdict = with_unseen_reads(
-                verdict, node.id, blind_reloops(self.graph, self.ctx.knobs).get(node.id),
-                self.ctx.workdir)
+            verdict = sent_back(verdict, node.id, blind_reloops(self.graph, self.ctx.knobs).get(node.id),
+                                self.ctx.workdir)
         if not isinstance(verdict, str) or not verdict:
             raise ExecutionError(
                 f"gate {node.id!r} returned {verdict!r}; a gate must return a verdict label"

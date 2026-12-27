@@ -30,6 +30,7 @@ from __future__ import annotations
 import copy
 import json
 import os
+import re
 import sys
 from pathlib import Path
 from typing import Any
@@ -60,12 +61,17 @@ WORKDIR_ENV = "REFACTORY_WORKDIR"
 REASON_LIMIT = 4_000
 
 
-#: How much of each file a gate read is handed to the step it sends back to, when that
-#: step cannot see it (:func:`with_unseen_reads`); the whole reason is then clipped to
-#: :data:`REASON_LIMIT`.
+#: How much of each file a gate read is said to a step its reason goes to, when that
+#: step cannot see the file (:func:`with_unseen_reads`). The files are added where the
+#: step's prompt is made, after the gate's reason: the reason is never cut for them.
 UNSEEN_FILE_CHARS = 1_500
-#: The heading the unseen files go under, inside the reloop's feedback.
+#: The heading a gate's send-back goes under, at the end of its reason.
 REDO_HEADING = "## Why this step is being redone"
+#: What a gate says there (:func:`sent_back`), and how a step's delivery finds which gate
+#: sent it back, and on which verdict (:func:`with_unseen_reads`).
+_SENT_BACK = re.compile(r"(?:\A|\n\n)" + re.escape(REDO_HEADING)
+                        + r"\nGate `([^`\n]+)` sent this step back \(`([^`\n]+)`\)"
+                          r"( without giving a reason)?\.\s*\Z")
 
 
 def _adds_nothing(text: str, reason: str, label: str) -> bool:
@@ -87,39 +93,27 @@ def _adds_nothing(text: str, reason: str, label: str) -> bool:
     return parsed is not None and same(parsed[1], reason)
 
 
-def with_unseen_reads(verdict: Any, gate: str, blind: Any, workdir: Path) -> Any:
-    """``verdict``, its reason extended with the files its gate read that the step a
-    reloop sends back to cannot see (``blind``: ``{condition: [files]}``, from
-    `nn.loops.blind_reloops`), when its label is one of those reloops.
-
-    A gate's reason is all a reloop hands the step it goes back to. When that step is
-    not handed the gate's inputs either (not in its reads, not through a fact its prompt
-    fills in), a bare ``reloop`` re-ran it with exactly the input it had (B-s44). Each
-    unseen file is added once, under :data:`REDO_HEADING`, unless it adds nothing beyond
-    the reason (`_adds_nothing`: a verdict gate's reason is its file less the verdict
-    word). A reloop that
-    is wired, any other label, and a file the reason already carries change nothing,
-    so a wired loop's prompts stay as they were. Both runtimes apply it the same way:
-    the spine's runner below, the walker in ``_visit_gate``.
-    """
-    from refactory_dsh.nn import Verdict
-
-    if not isinstance(verdict, str) or not verdict.strip() or not isinstance(blind, dict):
-        return verdict
-    label = verdict.strip()
-    files = blind.get(label.lower())
-    if not files:
-        return verdict
-    reason = str(getattr(verdict, "reason", "") or "").strip()
+def _unseen_files(files: Any, reason: str, label: str, workdir: Path) -> list[str]:
+    """What a step is told of each of ``files`` a gate read: up to
+    :data:`UNSEEN_FILE_CHARS` of its text under its name; a file that is not text by
+    name only; nothing of one that is not in the run directory, or that adds nothing
+    beyond the gate's ``reason`` (`_adds_nothing`)."""
     root = Path(workdir).resolve()
     shown: list[str] = []
-    for name in dict.fromkeys(str(n) for n in files if n):
+    for name in dict.fromkeys(str(n) for n in files or () if n):
         path = (root / name).resolve()
         if root not in path.parents or not path.is_file():
             continue
         try:
-            text = path.read_text(errors="replace").strip()
+            data = path.read_bytes()
         except OSError:
+            continue
+        try:
+            text = data.decode("utf-8").strip()
+        except UnicodeDecodeError:
+            text = None
+        if text is None or "\x00" in text:
+            shown.append(f"`{name}`: not text ({len(data)} bytes), so it is not shown here.")
             continue
         if reason and _adds_nothing(text, reason, label):
             continue
@@ -127,17 +121,63 @@ def with_unseen_reads(verdict: Any, gate: str, blind: Any, workdir: Path) -> Any
             text = (text[:UNSEEN_FILE_CHARS]
                     + f"\n… ({len(text) - UNSEEN_FILE_CHARS} more characters) …")
         shown.append(f"`{name}`:\n{text or '(empty)'}")
-    if reason and not shown:
+    return shown
+
+
+def sent_back(verdict: Any, gate: str, blind: Any, workdir: Path) -> Any:
+    """``verdict``, its reason ending with the line that says which gate sent the step
+    back, when its label is a reloop whose reason goes to a step that cannot see what
+    the gate read (``blind``: the gate's own entry of `nn.loops.blind_reloops`).
+
+    A gate's reason is all a reloop hands the steps it goes to. When such a step is not
+    handed the gate's inputs either, a bare ``reloop`` re-ran it with exactly the input
+    it had (B-s44): so the gate names itself under :data:`REDO_HEADING`, and each step's
+    delivery adds the files that step cannot see (:func:`with_unseen_reads`). Any other
+    label, a reloop every step of which sees the gate's files, and a reason that leaves
+    no step a file to be shown (`_unseen_files`) change nothing. Both runtimes apply it
+    the same way: the spine's runner below, the walker in ``_visit_gate``."""
+    from refactory_dsh.nn import Verdict
+
+    if not isinstance(verdict, str) or not verdict.strip() or not isinstance(blind, dict):
         return verdict
-    lines = [REDO_HEADING,
-             f"Gate `{gate}` sent this step back (`{label}`)"
-             + ("." if reason else " without giving a reason.")]
-    if shown:
-        lines += ["It read these files, which this step is not given:", "", "\n\n".join(shown)]
-    out = Verdict(str(verdict), reason="\n\n".join(part for part in (reason, "\n".join(lines)) if part))
+    label = verdict.strip()
+    steps = blind.get(label.lower())
+    if not isinstance(steps, dict) or not steps:
+        return verdict
+    reason = str(getattr(verdict, "reason", "") or "").strip()
+    if reason and not any(_unseen_files(files, reason, label, workdir) for files in steps.values()):
+        return verdict
+    line = (f"{REDO_HEADING}\nGate `{gate}` sent this step back (`{label}`)"
+            + ("." if reason else " without giving a reason."))
+    out = Verdict(str(verdict), reason="\n\n".join(part for part in (reason, line) if part))
     if hasattr(verdict, "_fn_stdout"):
         out._fn_stdout = verdict._fn_stdout  # type: ignore[attr-defined]
     return out
+
+
+def with_unseen_reads(feedback: str, unseen: Any, workdir: Path) -> str:
+    """``feedback`` (what a gate's verdict handed a step) as that step is told it:
+    followed by the files the gate read that this step cannot see (``unseen``:
+    ``{gate: {condition: [files]}}``, the step's own side of `nn.loops.blind_reloops`).
+
+    Decided for the step that receives it, since one reason goes to several: a file
+    this step reads or wrote is not among ``unseen``, so it is not repeated. Each file
+    is added once, up to :data:`UNSEEN_FILE_CHARS` of it, unless it adds nothing beyond
+    the reason (`_adds_nothing`: a verdict gate's reason is its file less the verdict
+    word); a file that is not text is named, never shown. A step with nothing to be
+    shown is told the reason alone, as a step of a wired loop is. Feedback no gate
+    signed (:func:`sent_back`) is returned as it is. Both runtimes deliver through here
+    (`worker_node.execute`, the walker's ``_visit_agent``)."""
+    found = _SENT_BACK.search(feedback or "")
+    if found is None:
+        return feedback
+    gate, label = found.group(1), found.group(2)
+    reason = feedback[:found.start()].strip()
+    shown = _unseen_files(((unseen or {}).get(gate) or {}).get(label.lower()), reason, label, workdir)
+    if not shown:
+        return reason or feedback
+    return "\n".join([feedback.rstrip(), "It read these files, which this step is not given:",
+                      "", "\n\n".join(shown)])
 
 
 def _clipped(reason: str) -> str:
@@ -376,8 +416,9 @@ def declarations(workdir: Path, node_id: str) -> dict[str, Any]:
                 result["required_reads"] = list(entry["required_reads"])
             if isinstance(entry.get("snippet"), dict):
                 result["snippet"] = dict(entry["snippet"])
-            if isinstance(entry.get("blind_reloops"), dict):
-                result["blind_reloops"] = dict(entry["blind_reloops"])
+            for name in ("blind_reloops", "unseen_reads"):
+                if isinstance(entry.get(name), dict):
+                    result[name] = dict(entry[name])
             if isinstance(entry.get("reloop"), dict):
                 result["reloop"] = dict(entry["reloop"])
             if isinstance(entry.get("read_renames"), dict):
@@ -619,10 +660,10 @@ def run_node(
         clear_spent(directory, node_id)
     record_visit(directory, node_id, produced, gate=not is_retryable, before=files_then)
     if not is_retryable:
-        # A reloop to a step that cannot see what the gate read hands it those files.
-        produced = with_unseen_reads(produced, node_id,
-                                     declarations(directory, node_id).get("blind_reloops"),
-                                     ctx.workdir)
+        # A reloop whose reason goes to a step that cannot see what the gate read says
+        # which gate sent it back; the step's delivery adds its files.
+        produced = sent_back(produced, node_id, declarations(directory, node_id).get("blind_reloops"),
+                             ctx.workdir)
     return produced
 
 

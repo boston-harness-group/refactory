@@ -393,14 +393,17 @@ What the two share, rather than each doing its own way:
 - **One prompt.** An agent node is sent its rendered template and nothing else: its
   notes say what it does (its event summary, a gate's question), and are not part of
   its prompt. A reloop's feedback is said once (`agent_delivery.with_feedback`: added
-  unless the prompt already carries it as whole lines). When the agent a code gate
-  reloops to cannot see a file the gate read (judged file by file: not in its reads, no
-  fact its prompt reads from a node that reads or writes that file, no
-  `feedback_keys`: `nn.loops.blind_reloops`), the feedback also carries those files
-  under "## Why this step is being redone", unless a file adds nothing beyond the gate's
-  reason (`run.with_unseen_reads`; the walker from the graph, the
-  spine's node runner from the gate's `blind_reloops` declaration). A wired loop, as
-  every shipped design, create and edit loop is, is unchanged. And
+  unless the prompt already carries it as whole lines). When an agent a code gate's
+  reloop hands its reason to (the step it goes back to, and the step it judged) cannot
+  see a file the gate read (judged for that step, file by file: not in its reads or
+  writes, no fact its prompt reads from a node that reads or writes that file, no
+  `feedback_keys`: `nn.loops.blind_reloops`), the gate ends its reason with
+  "## Why this step is being redone" and its own name (`run.sent_back`), and that
+  step's delivery adds those files after the reason (`run.with_unseen_reads`; the
+  walker from the graph, the spine's worker from the step's `unseen_reads`
+  declaration): up to 1,500 characters of each, a file that is not text by name only,
+  none that adds nothing beyond the reason. The reason is never cut to make room for
+  them. A wired loop, as every shipped design, create and edit loop is, is unchanged. And
   the execution block lists its inputs in name order, as the lowered graph keeps them
   and as `Ledger.review` fingerprints a gate's. The session is opened with the node's
   role on both (`worker_node` reads it from the worker spec).

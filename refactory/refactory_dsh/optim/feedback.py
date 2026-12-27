@@ -985,7 +985,7 @@ def handed_to(state: Mapping[str, Any] | None, step: str) -> set[str]:
     wrote, though they do not read it (`nn.loops.blind_reloops`, `run.with_unseen_reads`):
     at run time they are given what it wrote."""
     from refactory_dsh.nn import Graph
-    from refactory_dsh.nn.loops import blind_reloops, loop_edges
+    from refactory_dsh.nn.loops import blind_reloops
 
     try:
         graph = Graph.from_state(dict((state or {}).get("graph") or {}))
@@ -993,15 +993,13 @@ def handed_to(state: Mapping[str, Any] | None, step: str) -> set[str]:
                  for name, spec in ((state or {}).get("knobs") or {}).items()
                  if isinstance(spec, Mapping)}
         unseen = blind_reloops(graph, knobs)
-        reloops = loop_edges(graph)
     except Exception:  # noqa: BLE001 - a graph that cannot be built hands nothing over
         return set()
     after = {step, *(downstream(state, step) or ())}
     written = {name for node_id in after if node_id in graph.nodes
                for name in graph.nodes[node_id].writes}
-    return {target for gate, target, condition in reloops
-            if target != step and written & set(
-                (unseen.get(gate) or {}).get(condition.strip().lower()) or ())}
+    return {receiver for labels in unseen.values() for steps in labels.values()
+            for receiver, files in steps.items() if receiver != step and written & set(files)}
 
 
 #: The most item ids a code step's or gate's line names per group.

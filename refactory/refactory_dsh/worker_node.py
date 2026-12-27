@@ -103,6 +103,11 @@ def execute(spec: dict[str, Any], workdir: Path) -> dict[str, Any]:
             feedback = fb_path.read_text(encoding='utf-8')
 
     node = spec['node_id']
+    if feedback:
+        # With the files the gate that sent it back read and this step cannot see, as
+        # the walker adds them (`run.with_unseen_reads`).
+        from refactory_dsh.run import with_unseen_reads
+        feedback = with_unseen_reads(feedback, _declared(workdir, node).get('unseen_reads'), workdir)
     from refactory_dsh import tool_policy as tool_policies
     tool_policy = tool_policies.check(spec.get('tool_policy'))
 
