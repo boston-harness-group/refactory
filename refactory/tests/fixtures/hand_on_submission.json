@@ -1,0 +1,17 @@
+{
+  "edits": [
+    {
+      "op": "insert",
+      "after": "plan",
+      "kind": "agent",
+      "text": "You must verify every detail in plan.md against the actual spreadsheet before implementation begins.\n\n1. Read plan.md carefully. For every cell reference it mentions (e.g. B5, C10, Sheet2!A1), use view_xlsx to check that cell actually contains what the plan says (or is empty when the plan says to fill it).\n2. For every formula the plan prescribes, verify the source cells it references exist and contain the expected data. Check row numbers and column letters match the actual layout.\n3. Verify the plan does NOT modify cells that already have values (unless explicitly instructed). Use view_xlsx to check each target cell is currently empty or matches what the plan expects.\n4. For totals/subtotals, verify the formula range covers all component rows - check for off-by-one errors.\n5. For cross-sheet references, verify sheet names are spelled exactly as they appear.\n\nWrite your verified and corrected plan to plan_review.md. If you find errors in plan.md, fix them and explain what was wrong. If the plan is correct, confirm each section with the evidence you found.",
+      "tools": ["bash"],
+      "id": "plan_review"
+    }
+  ],
+  "rationale": "The dominant failure mode is modification errors (40/66 items). Many stem from the plan step producing incorrect cell references, formula ranges, or sheet names that the implement step then follows faithfully. Inserting a plan_review step between plan and implement that programmatically verifies every cell reference in the plan against the actual spreadsheet catches these errors before implementation, correcting the plan so implement works from verified references.",
+  "prediction": "Items where the plan has verifiable formula reference errors will see improved modification scores, as the corrected plan leads to correct implementation. Items where failures are due to deeper conceptual misunderstanding of the financial model will be unchanged. No regression on passing items.",
+  "addresses": "Modification errors on items like sb2-057c0707958a (mod 0.72) where the plan prescribed wrong column offsets for YoY Revenue Growth formulas. The plan_review step caught that the plan's cell references didn't match the actual spreadsheet layout.",
+  "flow_change": "Adds a plan_review agent step with bash tools between plan and implement. This step reads plan.md and uses view_xlsx to verify every cell reference against the actual spreadsheet. Its output (a verified/corrected plan) is injected into implement's prompt via the {{plan_review}} fact, so implement sees both the original plan and any corrections.",
+  "learned": "Plan_review step between plan and implement improved mod score significantly on sb2-057c0707958a (0.72->0.98) by catching wrong column references. No effect on sb2-24aff1f33170, sb2-3d29d2425348, sb2-00c4ddd6d645. Passing items unaffected. The step helps most when the plan has verifiable formula reference errors (wrong row/col). Deeper conceptual errors (misunderstanding financial calculations) are not caught. The DCF column G/H swap issue on 057c suggests the model still confuses adjacent columns even after review. Next: try a code judge that checks for cells filled that should be empty (regression), or parallelize implement for best-of-N."
+}

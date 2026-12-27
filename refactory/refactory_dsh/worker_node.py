@@ -191,7 +191,7 @@ def execute(spec: dict[str, Any], workdir: Path) -> dict[str, Any]:
             tools=spec.get('tools') or (),
             reads=workspaces.present_reads(workdir, spec.get('reads') or (),
                                            spec.get('optional_reads'), node),
-            earlier=earlier)
+            earlier=earlier, hand_on=spec.get('hand_on'))
 
     system = render(spec.get('system_prompt', ''), context)
     # Pre-flight: refuse a non-empty system prompt on a route that cannot carry it.

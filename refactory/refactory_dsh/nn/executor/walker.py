@@ -1575,6 +1575,8 @@ class Executor:
                 reads=present_reads(self.ctx.workdir, node.reads, _optional_reads, node.id),
                 # A sealed step a gate sent back gets the files of its previous visit too.
                 earlier=_earlier,
+                # A step an operator added: who receives what it leaves undeclared.
+                hand_on=workspaces.hand_on(self.graph, node.id, self.ctx.knobs),
                 runtime_root=Path(model_context["runtime_root"]) if (model_context or {}).get("runtime_root")
                 else None)
 

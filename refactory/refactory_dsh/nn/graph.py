@@ -262,6 +262,7 @@ _NODE_FIELDS = frozenset(
         "system_prompt_template",
         "tool_policy",
         "keeps_tool_markup",
+        "added",
         "parallelism",
         "parallelism_knob",
         "field_bindings",
@@ -575,6 +576,11 @@ class Node:
     #: (`node_retry.refuses_tool_markup`); a step whose harness must match one that never
     #: did (LiveMath's, reproducing SkillOpt's) keeps it.
     keeps_tool_markup: bool = False
+    #: `agent`: True for a step with tools and a prompt of its own that an operator added
+    #: (`core_ops.build._step_nodes`; a copy has the mark of the step it copies). A file
+    #: such a step leaves in its sealed workspace without declaring it is handed to the
+    #: steps that receive its reply (`workspace.hand_on`). A step of the mode has no mark.
+    added: bool = False
     #: Typed knob-to-field bindings: each pair ``(field_name, knob_name)`` says
     #: the knob's value replaces this node's field when the graph runs.  Only
     #: fields in ``BINDABLE_FIELDS`` may be bound.  Generalises ``parallelism_knob``.
@@ -848,6 +854,7 @@ class Node:
             **({"route": dict(self.route)} if self.route is not None else {}),
             **({"tool_policy": self.tool_policy} if self.tool_policy is not None else {}),
             **({"keeps_tool_markup": True} if self.keeps_tool_markup else {}),
+            **({"added": True} if self.added else {}),
             **({"field_bindings": [list(pair) for pair in self.field_bindings]} if self.field_bindings else {}),
             **({"code": self.code} if self.code else {}),
             **({"inputs": list(self.inputs)} if self.inputs else {}),
@@ -911,6 +918,7 @@ class Node:
                    else state.get("route")),
             tool_policy=state.get("tool_policy"),
             keeps_tool_markup=bool(state.get("keeps_tool_markup", False)),
+            added=bool(state.get("added", False)),
             field_bindings=tuple(
                 tuple(pair) for pair in (state.get("field_bindings") or ())
             ),

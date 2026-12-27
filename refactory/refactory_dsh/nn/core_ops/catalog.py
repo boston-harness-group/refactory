@@ -249,7 +249,9 @@ INSERT_TOOLS = ("; 'tools' (an agent): e.g. " + json.dumps(list(SEALED_TOOLS))
 #: What 'writes' names on a new agent step that has tools (`build._step_nodes`).
 WRITES_TOOLS = ("; 'writes' of a new agent step with tools names the files it writes beside "
                 "its reply; the reply is kept as `<id>.txt`, or where the reply of a step it "
-                "takes over was kept")
+                "takes over was kept; any other file it leaves in its workspace is handed, "
+                "as it is, to the steps with tools that receive its reply (never to another "
+                "step, and it is no output of the run)")
 
 MAP_TOOLS = "; 'tools' as insert's: each run sealed"
 
@@ -1117,8 +1119,10 @@ def wiring_notes(edit: Mapping[str, Any], before: Mapping[str, Any],
 def leaves_note(node: Any, read: Collection[tuple[str, str]] | None = None,
                 scored: bool = False) -> str:
     """What leaves an agent step: its reply (the facts it produces, the file it is kept
-    as) and the files it declares after it; a step with tools is said to keep any other
-    file it writes in its workspace. With ``read`` (the outputs another step takes in,
+    as) and the files it declares after it; of a step with tools an operator added
+    (`graph.Node.added`), that any other file it leaves in its workspace is handed to the
+    steps with tools that receive its reply (`workspace.hand_on`), and of any other step
+    with tools that such a file stays in its workspace. With ``read`` (the outputs another step takes in,
     `_outputs_read`) only those are said to be got, and the rest are named as read by no
     step (``scored``: its pass's Task may score such a file); without it, every declared
     output is named."""
@@ -1144,7 +1148,12 @@ def leaves_note(node: Any, read: Collection[tuple[str, str]] | None = None,
         text += f"; no step reads {', '.join(lost)}"
     if scored and (lost or (lost_reply and not reply)):
         text += " (its pass's Task may score a file it leaves)"
-    if node.tools:
+    if node.tools and getattr(node, "added", False):
+        # `workspace.hand_on`: what it leaves undeclared goes on with its reply.
+        text += ("; any other file it leaves in its workspace" if files else
+                 "; it declares no other file; any file it leaves in its workspace")
+        text += " is handed to the steps with tools that receive its reply"
+    elif node.tools:
         text += ("; any other file it writes stays in its workspace" if files else
                  "; it declares no other file, so any file it writes stays in its workspace")
     return text

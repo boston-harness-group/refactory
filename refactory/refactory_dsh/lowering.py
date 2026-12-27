@@ -178,6 +178,14 @@ def node_declarations(state: dict[str, Any]) -> dict[str, dict[str, Any]]:
             entry["read_renames"] = dict(node.renames["reads"])
         if (node.renames or {}).get("files"):
             entry["write_renames"] = dict(node.renames["files"])
+        if node.kind == "agent" and node.added:
+            # A step an operator added: who receives what it leaves undeclared
+            # (`workspace.hand_on`), as the walker takes it from the graph.
+            from refactory_dsh.workspace import hand_on
+
+            handed = hand_on(graph, node_id, knob_values)
+            if handed is not None:
+                entry["hand_on"] = handed
         _fr = dict((node.renames or {}).get("facts") or {})
         _fr.update((node.renames or {}).get("fact_reads") or {})
         if _fr:

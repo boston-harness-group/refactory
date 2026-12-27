@@ -1032,6 +1032,11 @@ def lower_workflow(workflow: Any, workdir: Path, model_context: dict[str, Any] |
             # (a step whose output another took over, `Node.renames`), as the walker
             # hands them to the delivery (`worker_node.execute`).
             payload['write_renames'] = dict(write_renames)
+        handed = (declarations or {}).get(name, {}).get('hand_on')
+        if handed is not None:
+            # A step an operator added: who receives what it leaves undeclared
+            # (`workspace.hand_on`).
+            payload['hand_on'] = dict(handed)
         retry = getattr(node, 'retry', None)
         if retry and int(retry.get('times', 0)) <= 0:
             retry = None

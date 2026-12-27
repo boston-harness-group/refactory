@@ -1263,8 +1263,11 @@ def test_the_candidate_says_what_leaves_each_agent_step_an_operator_adds(new_ste
         [note] = [note for note in said if f"later steps get from {step} " in note]
         return note.split("; later steps get from ")[-1].removeprefix("later steps get from ")
 
-    none = "; it declares no other file, so any file it writes stays in its workspace"
-    other = "; any other file it writes stays in its workspace"
+    # Each is a step an operator added: what it leaves undeclared goes on with its reply.
+    none = ("; it declares no other file; any file it leaves in its workspace is handed to "
+            "the steps with tools that receive its reply")
+    other = ("; any other file it leaves in its workspace is handed to the steps with tools "
+             "that receive its reply")
     tools = {"tools": ["bash"]} if new_step_tools else {}
     kept = none if new_step_tools else ""
     said = notes({"op": "insert", "after": "plan", "id": "audit", "kind": "agent",
@@ -1637,7 +1640,8 @@ def test_the_files_a_new_step_with_tools_names_are_its_own_and_its_reply_has_its
                if {f"{step}.txt", "notes.md"} <= set(other.get("reads") or ())]
     assert readers, where
     assert any(f"later steps get from {step} its reply (`{step}.txt`) and the file(s) it "
-               "declares (`notes.md`); any other file it writes stays in its workspace" in note
+               "declares (`notes.md`); any other file it leaves in its workspace is handed "
+               "to the steps with tools that receive its reply" in note
                for note in out.notes), out.notes
 
 

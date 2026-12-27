@@ -888,6 +888,11 @@ def deliver(
             attempt_prompt = f"{attempt_prompt}\n\n{NO_TOOLS_NOTE}"
             continue
         receipt = finish(workdir, node, final_response=output, capture_final=capture_final)
+        # Its reply is delivered: what this visit left without declaring it is now what
+        # the steps that receive its reply are handed (`workspace.deliver_handed`).
+        handed = workspaces.deliver_handed(workdir, node)
+        if handed is not None:
+            receipt = _noted(workdir, receipt, "handed", handed)
         # A step a gate sent back after it went missing has answered now: it is no
         # longer missing (`items.missing_steps`).
         clear_spent(workdir, node)
@@ -996,6 +1001,17 @@ def _resettled(workdir: Path, receipt: dict[str, Any], name: str, settled: str
     receipt = {**receipt, "artifacts": {**(receipt.get("artifacts") or {}),
                                         name: _fingerprint(workdir, name)},
                "verdict_settled": settled}
+    path = Path(workdir) / ROOT / str(receipt.get("id") or "") / "receipt.json"
+    if receipt.get("id") and path.is_file():
+        path.write_text(json.dumps(receipt, indent=2) + "\n")
+    return receipt
+
+
+def _noted(workdir: Path, receipt: dict[str, Any], key: str, value: Any) -> dict[str, Any]:
+    """The delivery receipt with ``key`` set, written back (as `_resettled` does)."""
+    from refactory_dsh.agent_delivery import ROOT
+
+    receipt = {**receipt, key: value}
     path = Path(workdir) / ROOT / str(receipt.get("id") or "") / "receipt.json"
     if receipt.get("id") and path.is_file():
         path.write_text(json.dumps(receipt, indent=2) + "\n")

@@ -184,6 +184,7 @@ _FIELDS: dict[str, tuple[Aspect, Aspect]] = {
     "tool_policy": (_TOOLS, Gap("excluded by decision", "tools are not a configure setting")),
     "outputs_only": (_NEW, Gap("excluded by decision", "not a configure setting")),
     "keeps_tool_markup": (_NEW, Gap("excluded by decision", "not a configure setting")),
+    "added": (_NEW, Gap("excluded by decision", "set by the operator that adds the step")),
     "knob_outputs": (_NEW, Gap("excluded by decision",
                                "the mode's declaration of what its op does")),
     # What a code step's run records its returned outputs under: set by an edit that gives

@@ -573,6 +573,11 @@ def _step_nodes(graph: Graph, state: Mapping[str, Any], spec: dict, node_id: str
             if like.tools:
                 node["tools"] = list(like.tools)
             node["workspace"] = {"kind": "scratch"}
+        # A step with tools and a prompt of its own is one the edit added
+        # (`graph.Node.added`); a copy that keeps a step's prompt is as that step is.
+        copies = like is not None and kept and not made_from
+        if (tools and not copies) or (copies and like.added):
+            node["added"] = True
         if tools:
             # Its tools run sealed, in a fresh workspace holding only the files it reads
             # (`workspace.SEALED_TOOLS`): no other item, grader file or network.

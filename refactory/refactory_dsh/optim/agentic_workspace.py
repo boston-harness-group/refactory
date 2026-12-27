@@ -81,6 +81,7 @@ from typing import Any, Sequence
 
 from refactory_dsh.nn import pipeline_view
 from refactory_dsh.items import sanitize_item_id
+from refactory_dsh.workspace import handed_lines, handed_report
 
 from . import session_memory, step_run
 from .types import Candidate, Proposal
@@ -810,7 +811,8 @@ propose nothing.{learned}
                 _write_item(self.files, folder, record, ran["folders"].get(item))
             # Beside it, the parent's result on the same item, or that it has none.
             rows.append({"id": item, "folder": folder, **_outcome(record),
-                         "parent": self.parent_results.get(item) or dict(NO_PARENT_RECORD)})
+                         "parent": self.parent_results.get(item) or dict(NO_PARENT_RECORD),
+                         **_handed(ran["folders"].get(item))})
         scores = [row["score"] for row in rows if isinstance(row.get("score"), (int, float))]
         summary = {"try": number, "edits": list(self.edits), "candidate": candidate.id,
                    "seed": ran.get("seed"),
@@ -831,6 +833,9 @@ propose nothing.{learned}
                          + (f" ({row['feedback']})" if row.get("feedback") else ""))
             lines.append("    the parent on this item: " + (
                 _said(row["parent"]) if row["parent"].get("recorded") else "no record"))
+            # What each added step left without declaring it, and which step got it.
+            lines += [f"    {line}" for report in row.get("handed") or ()
+                      for line in handed_lines(report)]
         if ran["error"]:
             lines.append(f"  the run ended with an error: {ran['error']}")
         lines.append(f"tries left: {self.max_tries - len(self.tries)}")
@@ -1256,6 +1261,13 @@ def _outcome(record: dict[str, Any] | None) -> dict[str, Any]:
     feedback = record.get("fail_reason") or record.get("error_text")
     return {**_graded(record),
             **({"feedback": str(feedback).splitlines()[0][:300]} if feedback else {})}
+
+
+def _handed(source: Path | None) -> dict[str, Any]:
+    """What the steps an operator added left without declaring it on an item
+    (`workspace.handed_report`), as a try's row holds it; nothing when none did."""
+    reports = handed_report(Path(source)) if source is not None else []
+    return {"handed": reports} if reports else {}
 
 
 def _said(row: dict[str, Any]) -> str:

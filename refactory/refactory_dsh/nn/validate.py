@@ -747,7 +747,8 @@ def quoted_files(graph: Graph, knob_values: Mapping[str, Any],
     """The files a step with a sealed workspace is shown the name of in a prompt it quotes
     and does not have: ``(owner, knob, path, generated)`` for each file the quoted step
     ``owner`` reads that the text of its ``knob`` names; ``generated`` when only a
-    generated line names it (`FILE_LINES`)."""
+    generated line names it (`FILE_LINES`). Other text names a file by a word with an
+    extension; a generated line by the file's exact name (``NOTES``, ``a b.tar.gz``)."""
     from refactory_dsh.workspace import is_sealed
 
     node = graph.nodes[node_id]
@@ -760,13 +761,16 @@ def quoted_files(graph: Graph, knob_values: Mapping[str, Any],
         text = knob_values.get(knob)
         if not isinstance(text, str):
             continue
-        named = set(re.findall(r"[\w-]+\.\w{1,5}\b", text)) - has
         written = set(re.findall(r"[\w-]+\.\w{1,5}\b", FILE_LINES.sub("", text)))
+        # A generated line carries the file's exact name, whatever its shape.
+        lines = set(FILE_LINES.findall(text))
+        named = (written | lines | {PurePosixPath(name).name for name in lines}) - has
         for owner in owners.get(knob, ()):
             if owner != node_id:
                 found += [(owner, knob, path, PurePosixPath(path).name not in written)
                           for path in sorted(graph.nodes[owner].reads)
-                          if PurePosixPath(path).name in named]
+                          if path not in has and (path in named
+                                                  or PurePosixPath(path).name in named)]
     return found
 
 

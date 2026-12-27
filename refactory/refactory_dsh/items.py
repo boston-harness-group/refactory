@@ -398,6 +398,10 @@ def agent_visits(pass_dir: Path) -> list[dict[str, Any]]:
             # Its answer named no verdict and it was asked again for the word
             # (`node_retry.settle_verdict`): how that ended.
             visit["verdict_asked_again"] = str(receipt["verdict_settled"])
+        if receipt.get("handed"):
+            # What a step an operator added left without declaring it on this visit, and
+            # which step was handed it (`workspace.handed_report`).
+            visit["handed"] = dict(receipt["handed"])
         visits.append(visit)
     return visits
 

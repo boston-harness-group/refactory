@@ -3159,7 +3159,33 @@ adds, by any operator, the same note also says what leaves the step
 file(s) it declares (...)`, naming there only the outputs another step takes in, then
 `no step reads its reply (...)` or `no step reads ...` for the rest (with `its pass's
 Task may score a file it leaves` where that is so), and of a step with tools that any
-other file it writes stays in its workspace. A tool step outside a pass, or a step
+other file it leaves in its workspace is handed to the steps with tools that receive its
+reply.
+
+**A file an added step leaves without declaring it is handed on.** An agent step with
+tools that an operator added, with a prompt of its own, carries `added` in the saved
+graph (`graph.Node.added`; a plain copy of a step is what the step it copies is, the
+pieces of a split are new). After a visit of such a step whose reply is delivered, every
+new regular file it left in its sealed workspace that it neither received nor declared
+is kept under the pass's `.refactory/handed/<step>/` and laid, at its next dispatch, into
+the workspace of each step with a sealed workspace that takes in that step's reply, and
+of no other step (`workspace.hand_on`, `_collect_undeclared`, `deliver_handed`,
+`handed_for`). That step's prompt ends with one generated sentence per writer, naming
+the files that are there: ``The step `plan_review` also wrote `plan_review.md`; it is in
+your workspace.`` Nothing is replaced: a name that is a file of the pass, or one the
+receiving step has or declares, is not handed on (`name taken`), nor is a file the step
+received and changed (`received file changed`), nor one over 16 MiB or past 64 MiB for
+the visit (`too large`); with no receiving step that has a workspace the record says
+`the receiving step has no workspace` or `no step receives its reply`. Hidden files, cache folders, links and anything outside the
+workspace are left out. When two steps hand one receiver the same name, each is laid as
+`<step>/<name>`. A later visit's files take the place of the earlier visit's; a visit
+that failed or is retried hands on nothing. A handed file is never graded and is no
+output of the pass. The step's visit record (`step_visits.json`, the delivery receipt)
+and the try's result (`summary.json` and the text `refactory-try` prints) say per added
+step what it wrote without declaring, which step got it, and what was not handed on and
+why. A step of the mode, and a saved graph without the mark, behave as before: what
+such a step leaves undeclared stays in its workspace. The same on the walker and the
+spine. A tool step outside a pass, or a step
 without tools, gets nothing it did not name. An op opens one through `ctx.item_file(role)`, which refuses (at run time, on
 both runtimes) a file the op does not list in its `reads`, as do the context's
 `read_text`, `read_json` and `exists`. An item file is what the item gives its solver,

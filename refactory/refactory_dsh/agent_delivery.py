@@ -278,6 +278,7 @@ def delivered_prompt(workdir: Path, node: str, prompt: str, feedback: str, previ
                      earlier: Sequence[str] = (), writes: Sequence[str] = ()) -> str:
     """The rendered ``prompt`` as ``node`` is sent it on this visit, on both runtimes:
     saying the files it writes where it has a line for them (`executor.context.with_writes`),
+    naming the files another step left for it undeclared (`workspace.with_handed`),
     with its feedback (:func:`with_feedback`), and with each quote of another step
     saying what that step was handed too (:func:`with_received`). What ``node`` is handed
     is kept for the steps that quote it (:func:`received`), in place of its last visit's."""
@@ -292,7 +293,10 @@ def delivered_prompt(workdir: Path, node: str, prompt: str, feedback: str, previ
         pass
     from refactory_dsh.nn.executor.context import with_writes
 
-    prompt = with_writes(prompt, writes)
+    from refactory_dsh.workspace import with_handed
+
+    # What a step an operator added left for this one without declaring it, said last.
+    prompt = with_handed(with_writes(prompt, writes), workdir, node)
     sent = with_feedback(prompt, feedback, previous, earlier)
     return sent[:len(sent) - len(prompt)] + with_received(prompt, workdir)
 
