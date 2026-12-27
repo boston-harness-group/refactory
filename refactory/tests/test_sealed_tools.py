@@ -367,8 +367,10 @@ def test_the_patch_mounts_the_runner_and_the_tools_plugin_admits_only_the_listed
     assert observed["sandbox"] == {"runnerCommand": ["/bin/echo", "runner"],
                                    "runnerFailureSignatures": [seal.FAILURE.strip()]}
     assert observed["offered"] == ["bash"]
-    assert observed["requests"] == 5, observed
-    assert observed["hostile_executions"] == 0 and observed["bash_executions"] == 1
+    assert observed["requests"] == 7, observed
+    # bash with its own arguments, and asking for the mode it already has; never wider
+    # access, a background job, or a justification alone.
+    assert observed["hostile_executions"] == 0 and observed["bash_executions"] == 2
 
 
 def test_a_sealed_step_is_refused_where_it_cannot_run_sealed(tmp_path, monkeypatch):

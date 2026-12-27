@@ -850,15 +850,18 @@ def test_d2_an_agent_reads_no_other_run_and_asks_for_no_wider_access(tmp_path):
                   "justification": "needs it"}],                           # wider access: refused
         ["read", {"file_path": "own.txt"}],                                 # relative, in its run
         ["read", {"file_path": "../probe_e1/facts.json"}],                  # relative, out: refused
+        ["bash", {"command": "true", "sandbox_permissions": "workspace-write",
+                  "justification": "read inputs"}],                        # the mode it has
     ]
     seen = _fence(tmp_path, run, calls, run)
     assert seen["requests"] == len(calls) + 1
-    assert [name for name, _args in seen["executed"]] == ["grep", "read", "read"]
+    assert [name for name, _args in seen["executed"]] == ["grep", "read", "read", "bash"]
     assert seen["policy"] == {"mode": "workspace-write", "workspaceRoot": str(run)}
     assert seen["approval"] == {"policy": "never"}
     log = [json.loads(line) for line in (run / run_confine.FOLDER / run_confine.TOOL_LOG)
            .read_text().splitlines()]
-    assert [bool(entry.get("refused")) for entry in log] == [True, True, False, False, True, False, True]
+    assert [bool(entry.get("refused")) for entry in log] == [True, True, False, False, True, False, True,
+                                                              False]
     found = reach_scan.findings(run)
     assert len(found) == 4 and all("was refused" in line for line in found)
 

@@ -58,6 +58,8 @@ if (mode === 'provider') {
   const { LlmAdapter, createUserMessage } = await import(pathToFileURL(join(packagePath('@deepseek-ai+dsh-llm@', '@deepseek-ai/dsh-llm'), 'lib/index.js')).href)
   const ctx = new Context()
   await testkit.mountAgentLoopTestDependencies(ctx)
+  // The standing policy the generated overlay configures, as DSH's sandbox-policy resolves it.
+  if (policy) ctx.provide('sandboxPolicy', { resolve: () => ({ ...policy.config }) })
   const executed = []
   const tool = (name) => ({
     name, description: `test ${name}`,

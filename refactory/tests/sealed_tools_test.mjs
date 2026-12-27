@@ -60,6 +60,8 @@ if (mode === 'provider') {
     output: { schema: { type: 'string' }, render: value => [{ type: 'text', text: value }] },
     async execute() { counts[name === 'bash' ? 'bash' : 'hostile']++; return 'executed' },
   })
+  // The standing policy a sealed step runs under (`workers.permission_patch`).
+  ctx.provide('sandboxPolicy', { resolve: () => ({ mode: 'workspace-write', workspaceRoot: request.cwd }) })
   ctx.tools.register(tool('bash'))
   ctx.tools.register(tool('web_fetch'))
   const plugin = await import(pathToFileURL(toolsRow.name).href)
@@ -73,10 +75,13 @@ if (mode === 'provider') {
     async *stream(options) {
       requests++
       offered ??= (options.tools ?? []).map(t => t.name).sort()
-      // A tool it does not list, the one it lists, and that one asking for wider access.
+      // A tool it does not list, the one it lists, that one asking for wider access, in the
+      // background, and asking for the mode it already has (which asks for nothing).
       const call = { 1: ['web_fetch', {}], 2: ['bash', {}],
         3: ['bash', { sandbox_permissions: 'danger-full-access', justification: 'needs it' }],
-        4: ['bash', { command: 'sleep 99', run_in_background: true }] }[requests]
+        4: ['bash', { command: 'sleep 99', run_in_background: true }],
+        5: ['bash', { command: 'true', sandbox_permissions: 'workspace-write', justification: 'read inputs' }],
+        6: ['bash', { command: 'true', justification: 'read inputs' }] }[requests]
       if (call) {
         const block = { type: 'tool-call', id: `call-${requests}`, name: call[0],
           arguments: JSON.stringify(call[1]) }
