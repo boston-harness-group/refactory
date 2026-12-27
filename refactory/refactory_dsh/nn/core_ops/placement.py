@@ -4,6 +4,7 @@ import re
 from typing import Any, Mapping, Sequence
 
 from refactory_dsh.nn.graph import Graph, Node
+from refactory_dsh.nn.validate import FILE_LINE
 
 from ._common import _IN_PROPOSAL, _Refused, _edits
 from .state import _available, _consumed, _downstream, _fresh, _knob_owners, _task_knob
@@ -377,8 +378,8 @@ def _file_line(state: Mapping[str, Any], reader: str, name: str,
     if node is None:
         return []
     steps = ", ".join(f"`{step}`" for step in writer)
-    line = (f"Read the file `{name}`, written by "
-            + ("the step " if len(writer) == 1 else "one of the steps ") + f"{steps}.")
+    line = FILE_LINE.format(name=name, who=("the step " if len(writer) == 1
+                                            else "one of the steps ") + steps)
     knob: str | None = None
     if node.kind == "agent":
         knob = _task_knob(node)

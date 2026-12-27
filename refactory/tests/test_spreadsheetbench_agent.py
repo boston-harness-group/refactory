@@ -743,6 +743,66 @@ def test_a_file_named_by_a_step_that_takes_over_outputs_reaches_the_next_step_on
     _the_taken_and_the_named_files_arrived(tmp_path / "spine")
 
 
+
+_FIRST, _SECOND = b"FIRST \x00 by look\n", b"SECOND \xff by peek\n"
+_TWO_WRITE = ("if [ -e look_own_notes.md ]; then cp look_own_notes.md seen.bin; "
+              "printf 'SECOND \\xff by peek\\n' > notes.md\n"
+              "elif [ ! -e notes.md ]; then printf 'FIRST \\x00 by look\\n' > notes.md; fi\n"
+              "cat > solution.py <<'EOF'\n" + SOLUTION.format(n=7) + "EOF")
+
+
+def _with_a_step_whose_file_was_taken_over() -> tuple[agent_mode.Agent, dict[str, Any]]:
+    """As above, then ``peek`` after ``look`` takes over ``look``'s ``notes.md``: ``look``
+    still writes the file under that name, kept as ``look_own_notes.md``."""
+    from refactory_dsh.nn import edits as nn_edits
+
+    _, state = _with_a_step_that_names_its_file()
+    state = nn_edits.apply({"op": "insert", "after": "look", "id": "peek", "kind": "agent",
+                            "text": "Look again.", "tools": ["Bash"],
+                            "takes_over": ["look", "notes.md"]}, state)
+    assert state["graph"]["nodes"]["look"]["renames"] == {"files": {"notes.md": "look_own_notes.md"}}
+    return agent_mode.Agent(state=state), state
+
+
+def _both_versions_arrived(work: Path) -> None:
+    """The file the first step wrote under its old name is kept under its new one, and the
+    step that took it over was handed it; the taken name holds that step's version."""
+    [item] = sorted(work.glob("passes/*/*/"))
+    assert (item / "look_own_notes.md").read_bytes() == _FIRST
+    assert (item / "notes.md").read_bytes() == _SECOND
+    seen = [path.read_bytes() for path in item.glob(".refactory/workspaces/peek/*/seen.bin")]
+    assert seen == [_FIRST], seen
+
+
+@needs_adapter
+def test_a_file_written_under_a_name_another_step_took_over_is_kept_on_the_walker(
+        tmp_path, sealed_sdk, monkeypatch):
+    """Walker, real adapter and seal: the step writes the old name, and it is collected
+    under the name the take-over gave it."""
+    monkeypatch.setenv("FAKE_AGENT_WRITE", _TWO_WRITE)
+    mode, state = _with_a_step_whose_file_was_taken_over()
+    work = tmp_path / "walk"
+    task_module.make_manifest(work, **{f"{p}_ids": ids for p, ids in PARTS.items()
+                                       if p != "train"}, train_ids=["t1"])
+    task_module.write_subset(work, "val", 0.0)
+    result = WalkerEvaluator(model=_claude(tmp_path), project=Path("."), max_steps=400) \
+        .evaluate(mode, state, work)
+    assert result.exit_ok, result.error
+    _both_versions_arrived(work)
+
+
+@needs_spine
+@needs_adapter
+def test_a_file_written_under_a_name_another_step_took_over_is_kept_on_the_spine(
+        tmp_path, sealed_sdk, monkeypatch):
+    """Spine: the same; the worker's spec carries the names (`workers.lower_workflow`)."""
+    monkeypatch.setenv("FAKE_AGENT_WRITE", _TWO_WRITE)
+    made = _with_a_step_whose_file_was_taken_over()
+    monkeypatch.setattr(sys.modules[__name__], "_agent_state", lambda **knobs: made)
+    _drain(tmp_path, _claude(tmp_path))
+    _both_versions_arrived(tmp_path / "spine")
+
+
 # ── the outer loop on it: SkillOpt's strategy and the default loop ───────────
 
 class LoopStub(AgentStub):

@@ -275,6 +275,7 @@ The validator: what makes architecture-in-the-state safe.
 | function | `overwritten_write_issues` | `(graph: 'Graph') -> 'list[Issue]'` |
 | function | `produced_on_path` | `(graph: 'Graph') -> 'set[str]'` |
 | function | `quote_issues` | `(graph: 'Graph', knob_values: 'Mapping[str, Any]') -> 'list[Issue]'` |
+| function | `quoted_files` | `(graph: 'Graph', knob_values: 'Mapping[str, Any]', node_id: 'str') -> 'list[tuple[str, str, str, bool]]'` |
 | function | `read_issues` | `(graph: 'Graph') -> 'list[Issue]'` |
 | function | `required_read_issues` | `(graph: 'Graph', knobs: 'Mapping[str, Any] \| None' = None) -> 'list[Issue]'` |
 | function | `required_slots` | `(template: 'str') -> 'set[str]'` |
@@ -319,6 +320,7 @@ The validator: what makes architecture-in-the-state safe.
 - **`overwritten_write_issues`** — V19: a step whose every write is overwritten before anything reads it.
 - **`produced_on_path`** — Every write and fact produced by a node on a ``start -> terminal`` path.
 - **`quote_issues`** — What a prompt that quotes a knob's text (``{{knob | filled}}``) needs to be sent
+- **`quoted_files`** — The files a step with a sealed workspace is shown the name of in a prompt it quotes
 - **`read_issues`** — V6: every read is produced by a node on a path the run can take.
 - **`required_read_issues`** — V15 for ops and gates: each of a node's ``required_reads`` is written upstream on
 - **`required_slots`** — The ``{{name}}`` slots a template needs filled: all of them, except a slot inside

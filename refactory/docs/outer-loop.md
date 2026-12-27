@@ -3090,7 +3090,15 @@ a `collect` step in front of it (so a missing or binary file is said, not a cras
 code step gets both in `inp`. An agent's reply that is also its fact is handed over once,
 as the fact. A new step that declares the files it writes and no fact makes no fact: the
 step that receives its work reads each file and its prompt names it in one generated
-line ("Read the file `<file>`, written by the step `<id>`."). The files a new agent step
+line ("Read the file `<file>`, written by the step `<id>`."). A step with a sealed
+workspace that quotes that prompt is shown the line too, so it gets the file as well when
+every path writes it before the step runs (`catalog._with_quoted_files`, which also
+hands a step an operator adds every file its quote names); when it runs
+before the file is written the edit stands as it is, the quote being what the other step
+received. The candidate's notes say which (`<step> now gets the file ... too`, or
+`<step> quotes what <other> was asked to do, which names the file ...; <step> does not
+get that file`). A file the quoted prompt names in any other text is still required of
+the quoting step (V15, `validate.quote_issues`). The files a new agent step
 with tools names in `writes` are files it writes itself: its reply keeps a file of its
 own, `<id>.txt`, first in the node's writes as when it names none (`build._step_nodes`,
 for every operator that makes a step), and is handed on like the files beside it; the

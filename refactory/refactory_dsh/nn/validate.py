@@ -736,39 +736,73 @@ def filled_texts(template: str, knob_values: Mapping[str, Any]) -> dict[str, str
             if isinstance(knob_values.get(name), str)}
 
 
+#: The line a step's prompt gets for a file another step's edit handed it
+#: (`core_ops.placement._file_line`): generated, never the proposer's text.
+FILE_LINE = "Read the file `{name}`, written by {who}."
+FILE_LINES = re.compile(r"^Read the file `([^`\n]+)`, written by [^\n]*\.$", re.MULTILINE)
+
+
+def quoted_files(graph: Graph, knob_values: Mapping[str, Any],
+                 node_id: str) -> list[tuple[str, str, str, bool]]:
+    """The files a step with a sealed workspace is shown the name of in a prompt it quotes
+    and does not have: ``(owner, knob, path, generated)`` for each file the quoted step
+    ``owner`` reads that the text of its ``knob`` names; ``generated`` when only a
+    generated line names it (`FILE_LINES`)."""
+    from refactory_dsh.workspace import is_sealed
+
+    node = graph.nodes[node_id]
+    if node.kind != "agent" or not is_sealed(node):
+        return []
+    owners = graph.knob_consumers(quotes=False)
+    has = {PurePosixPath(path).name for path in (*node.reads, *node.writes)}
+    found = []
+    for knob in node.quoted_knobs(knob_values):
+        text = knob_values.get(knob)
+        if not isinstance(text, str):
+            continue
+        named = set(re.findall(r"[\w-]+\.\w{1,5}\b", text)) - has
+        written = set(re.findall(r"[\w-]+\.\w{1,5}\b", FILE_LINES.sub("", text)))
+        for owner in owners.get(knob, ()):
+            if owner != node_id:
+                found += [(owner, knob, path, PurePosixPath(path).name not in written)
+                          for path in sorted(graph.nodes[owner].reads)
+                          if PurePosixPath(path).name in named]
+    return found
+
+
 def quote_issues(graph: Graph, knob_values: Mapping[str, Any]) -> list[Issue]:
     """What a prompt that quotes a knob's text (``{{knob | filled}}``) needs to be sent
     as it says. V7: the knob is a text knob the run declares; one that is not would reach
     the model as the slot itself. V15: a step whose tools work in a sealed workspace has
-    there each file the quoted prompt names that the quoted step reads; the quote says
-    what that step received, and the step reading it would look for the file."""
-    from refactory_dsh.workspace import is_sealed
-
+    there each file the quoted prompt names that the quoted step reads (`quoted_files`);
+    the quote says what that step received, and the step reading it would look for the
+    file. An operator hands a step it adds those files, and a step that was there the
+    file of a line it generates, where they are written by then
+    (`core_ops.catalog._with_quoted_files`). A file named only by a generated line is no
+    issue where it is not: the quote says whom the line was for
+    (`core_ops.catalog.quoted_file_notes`)."""
     issues = []
-    owners = graph.knob_consumers(quotes=False)
     for node_id in sorted(graph.nodes):
         node = graph.nodes[node_id]
         for name in node.quoted_knobs(knob_values):
-            text = knob_values.get(name)
-            if not isinstance(text, str):
+            if not isinstance(knob_values.get(name), str):
                 issues.append(Issue(
                     "V7", f"its prompt quotes the text of knob {name!r} "
                     f"('{{{{{name} | filled}}}}'), which is no text knob of this run, so the "
                     "slot would reach the model unfilled; write the text itself", node=node_id,
                     knob=name))
-                continue
-            if not is_sealed(node):
-                continue
-            has = {PurePosixPath(path).name for path in (*node.reads, *node.writes)}
-            named = set(re.findall(r"[\w-]+\.\w{1,5}\b", text))
-            for owner in owners.get(name, ()):
-                lacks = sorted(path for path in graph.nodes[owner].reads
-                               if PurePosixPath(path).name in named - has)
-                if owner != node_id and lacks:
-                    issues.append(Issue(
-                        "V15", f"its prompt quotes what {owner!r} was asked to do, which names "
-                        f"file(s) {', '.join(repr(f) for f in lacks)} that {owner!r} reads and "
-                        "this step does not; add them to its 'sees'", node=node_id))
+        lacks: dict[str, list[str]] = {}
+        for owner, _knob, path, generated in quoted_files(graph, knob_values, node_id):
+            if not generated and path not in lacks.setdefault(owner, []):
+                lacks[owner].append(path)
+        for owner, paths in lacks.items():
+            if paths:
+                issues.append(Issue(
+                    "V15", f"its prompt quotes what {owner!r} was asked to do, which names "
+                    f"file(s) {', '.join(repr(f) for f in paths)} that {owner!r} reads and "
+                    "this step does not; rewire this step with a 'sees' that lists "
+                    "them with everything else it should see (the list replaces the "
+                    "one it has)", node=node_id))
     return issues
 
 

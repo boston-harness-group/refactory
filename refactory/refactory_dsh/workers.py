@@ -1026,6 +1026,12 @@ def lower_workflow(workflow: Any, workdir: Path, model_context: dict[str, Any] |
         if optional_reads:
             # Reads it runs without when absent (`workspace.optional_reads`).
             payload['optional_reads'] = list(optional_reads)
+        write_renames = (declarations or {}).get(name, {}).get('write_renames')
+        if write_renames:
+            # The name the step writes each file under and the name it is collected as
+            # (a step whose output another took over, `Node.renames`), as the walker
+            # hands them to the delivery (`worker_node.execute`).
+            payload['write_renames'] = dict(write_renames)
         retry = getattr(node, 'retry', None)
         if retry and int(retry.get('times', 0)) <= 0:
             retry = None

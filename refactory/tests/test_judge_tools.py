@@ -1424,8 +1424,56 @@ def test_a_sealed_step_has_the_files_the_prompt_it_quotes_names():
     refused = _then(one, [{"op": "rewire", "step": "review", "sees": ["task", "plan"]}])
     assert isinstance(refused, list) and any(
         r.startswith("V15 [review]: its prompt quotes what 'plan' was asked to do, which names "
-                     "file(s) 'inspect_notes.md' that 'plan' reads and this step does not")
+                     "file(s) 'inspect_notes.md' that 'plan' reads and this step does not; "
+                     "rewire this step with a 'sees' that lists them with everything else")
         for r in refused), refused
+
+
+def test_a_file_a_generated_line_names_in_a_quoted_prompt_is_handed_on_or_said_not_to_be():
+    """An edit hands a step a new file and its prompt gets the line naming it. A sealed
+    step that quotes that prompt did not ask for the line: when the file is written
+    before it runs it gets the file too; when it runs before the file is written the
+    edit is accepted as it is. The candidate's note says which, either way."""
+    from refactory_dsh.nn.graph import knob_values
+
+    tools = {"kind": "agent", "tools": ["bash"]}
+    judged = _then(_seed_with(["Bash"]), [{"op": "loop", "step": "implement", "judge": "agent",
+                                           "text": "Check it.", "tools": ["bash"]}])
+    judge = _nodes(judged)["implement_check_judge"]
+    assert "implement__task" in Graph.from_state(judged.state["graph"]).nodes[
+        "implement_check_judge"].quoted_knobs(knob_values(judged.state))
+    assert "notes.md" not in judge["reads"]
+    after = _then(judged, [{"op": "insert", "after": "plan", "id": "n1", **tools,
+                            "text": "Write your notes.", "writes": ["notes.md"]}])
+    assert isinstance(after, Candidate), after
+    assert "Read the file `notes.md`, written by the step `n1`." in \
+        knob_values(after.state)["implement__task"]
+    assert {"n1.txt", "notes.md"} <= set(_nodes(after)["implement_check_judge"]["reads"])
+    assert ("implement_check_judge now gets the file `notes.md` too: it quotes what implement "
+            "was asked to do, which names it") in after.notes, after.notes
+    # A step put in before `verify` quotes `verify`; the file is written after it runs.
+    early = _then(_seed_with(["Bash"]), [{"op": "insert", "before": "verify", "id": "n1",
+                                          **tools, "text": "Look first."}])
+    later = _then(early, [{"op": "insert", "after": "n1", "id": "n2", **tools,
+                           "text": "Write your notes.", "writes": ["notes.md"]}])
+    assert isinstance(later, Candidate), later
+    assert "notes.md" in _nodes(later)["verify"]["reads"]
+    assert "notes.md" not in _nodes(later)["n1"]["reads"]
+    assert ("n1 quotes what verify was asked to do, which names the file `notes.md`; n1 does "
+            "not get that file") in later.notes, later.notes
+
+
+def test_a_sealed_step_an_operator_adds_has_the_files_of_a_quote_inside_its_quote():
+    """A step without tools quotes ``plan`` and gets its files in a fact. A fallback for it
+    with tools quotes that step, and so ``plan`` inside it: the operator wrote both
+    quotes, and hands the new step the file ``plan``'s prompt names."""
+    one = _then(_seed_with(["Bash"]), [{"op": "insert", "after": "plan", "id": "n1",
+                                        "kind": "agent", "text": "Review the plan."}])
+    assert not _nodes(one)["n1"]["reads"]
+    two = _then(one, [{"op": "fallback", "step": "n1", "kind": "agent", "id": "n2",
+                       "text": "A simpler way.", "tools": ["bash"]}])
+    assert isinstance(two, Candidate), two
+    assert "inspect_notes.md" in _nodes(two)["n2"]["reads"], _nodes(two)["n2"]["reads"]
 
 
 def test_steps_on_different_backends_are_not_merged_and_a_merge_keeps_both_tool_lists():

@@ -50,8 +50,47 @@ def _guarded_expand(expand):
         finally:
             _DEFAULT_WIRED.reset(token)
         steps = steps + _settle_optional(state, steps)
-        return steps + _with_item_files(state, steps, wired)
+        steps = steps + _with_item_files(state, steps, wired)
+        return steps + _with_quoted_files(state, steps)
     return run
+
+
+def _with_quoted_files(state: Mapping[str, Any], steps: Sequence[dict]) -> list[dict]:
+    """The steps that hand a step with a sealed workspace the files a prompt it quotes
+    names (`validate.quoted_files`), each where every path writes it before the step
+    runs: every such file for a step the operator added (the operator wrote its quote),
+    and for a step that was there the file of a line this operator generated in the
+    quoted prompt (`placement._file_line`). A step that was there keeps what a rewire
+    left it otherwise; a file not written by then is not handed on (`quote_issues`,
+    `quoted_file_notes`)."""
+    from refactory_dsh.nn.validate import FILE_LINES, quoted_files
+
+    from .build import _Steps, _respec
+
+    def values(of: Mapping[str, Any]) -> dict[str, Any]:
+        return {name: entry["value"] for name, entry in (of.get("knobs") or {}).items()
+                if isinstance(entry, Mapping) and "value" in entry}
+
+    build = _Steps(state)
+    build.add(steps)
+    was, old = _edits()._graph(state), values(state)
+    for node_id in sorted(build.graph.nodes):
+        graph, now = build.graph, values(build.state)
+        lacks = quoted_files(graph, now, node_id)
+        if not lacks:
+            continue
+        have = _available(graph, knobs=now).get(node_id, set())
+        more: list[str] = []
+        for _owner, knob, path, generated in lacks:
+            fresh = generated and path not in FILE_LINES.findall(str(old.get(knob) or ""))
+            if ("file", path) in have and path not in more and (node_id not in was.nodes or fresh):
+                more.append(path)
+        if more:
+            node = graph.nodes[node_id]
+            new_state = node.to_state()
+            new_state["reads"] = [*node.reads, *more]
+            build.add(_respec(build.state, node_id, new_state))
+    return build.steps[len(steps):]
 
 
 def item_files_before(graph: Graph, state: Mapping[str, Any], node_id: str) -> list[str]:
@@ -1109,6 +1148,50 @@ def leaves_note(node: Any, read: Collection[tuple[str, str]] | None = None,
         text += ("; any other file it writes stays in its workspace" if files else
                  "; it declares no other file, so any file it writes stays in its workspace")
     return text
+
+
+def quoted_file_notes(parent: Mapping[str, Any], final: Mapping[str, Any]) -> list[str]:
+    """What the candidate says of a sealed step that quotes another step's prompt when
+    that prompt has a generated line naming a file (`validate.FILE_LINES`): that the
+    quoting step now gets the file too (`_with_quoted_files`), or that it does
+    not get it. Said when it was not so in ``parent``. Facts, never refusals."""
+    from refactory_dsh.nn.validate import FILE_LINES
+    from refactory_dsh.workspace import is_sealed
+
+    def pairs(state: Mapping[str, Any]) -> dict[tuple[str, str, str], bool]:
+        try:
+            graph = _edits()._graph(state)
+        except Exception:  # noqa: BLE001 - a note, never a refusal
+            return {}
+        values = {name: entry.get("value") for name, entry in (state.get("knobs") or {}).items()
+                  if isinstance(entry, Mapping)}
+        owners = graph.knob_consumers(quotes=False)
+        found: dict[tuple[str, str, str], bool] = {}
+        for node in graph.nodes.values():
+            if node.kind != "agent" or not is_sealed(node):
+                continue
+            for knob in node.quoted_knobs(values):
+                for owner in owners.get(knob, ()):
+                    for name in FILE_LINES.findall(str(values.get(knob) or "")):
+                        if owner != node.id and name not in node.writes:
+                            found[(node.id, owner, name)] = name in node.reads
+        return found
+
+    try:
+        was, old = pairs(parent), set(_edits()._graph(parent).nodes)
+    except Exception:  # noqa: BLE001
+        return []
+    notes = []
+    for (node_id, owner, name), has in sorted(pairs(final).items()):
+        if was.get((node_id, owner, name)) == has:
+            continue
+        if has and node_id in old:
+            notes.append(f"{node_id} now gets the file `{name}` too: it quotes what {owner} "
+                         "was asked to do, which names it")
+        elif not has:
+            notes.append(f"{node_id} quotes what {owner} was asked to do, which names the "
+                         f"file `{name}`; {node_id} does not get that file")
+    return notes
 
 
 def item_input_notes(parent: Mapping[str, Any], final: Mapping[str, Any],

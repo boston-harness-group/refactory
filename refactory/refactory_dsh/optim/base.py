@@ -1004,6 +1004,7 @@ class Optimizer:
         # candidate, after every edit.
         wired_notes += core_ops.item_input_notes(
             parent.state, state, sight=bool(getattr(self, "new_step_tools", True)))
+        wired_notes += core_ops.quoted_file_notes(parent.state, state)
         candidate.repairs, candidate.notes = list(repairs), [*wired_notes, *notes]
         if repairs and record:
             self.record_call(kind="repair", how="deterministic", candidate=candidate.id,
