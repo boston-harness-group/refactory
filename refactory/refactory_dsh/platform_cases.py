@@ -81,8 +81,8 @@ KNOB = "platform_cases"
 #: Overrides where the cases' runs go (`cases_root`): a folder outside the run directory.
 CASES_ROOT_ENV = "REFACTORY_CASES_ROOT"
 
-CRASH, NOISY, HOLDS, NOISY_HOLDS = ("crash", "noisy_baseline", "already_holds",
-                                    "noisy_already_holds")
+CRASH, NOISY, HOLDS, NOISY_HOLDS, LONG_TEXT = ("crash", "noisy_baseline", "already_holds",
+                                               "noisy_already_holds", "long_text")
 #: The families that start with the smoke, and those that need its change.
 FIRST = (CRASH, NOISY)
 AFTER_SMOKE = (HOLDS, NOISY_HOLDS)
@@ -97,12 +97,17 @@ WHY = {
            "must change nothing and report nothing to do",
     NOISY_HOLDS: "the tool's own change is already made and an unrelated test fails: the "
                  "failing test must not make it change anything",
+    LONG_TEXT: "an input is set to long multi-line text (a line exceeding the file "
+              "system's NAME_MAX): a crash is a defect, a clean refusal or a result is fine",
 }
 
 #: How many times the mode's measured sample run one platform case may take, and the
 #: least a case may be bounded to when the sample's time is not known yet.
 SAMPLE_MULTIPLE = 5
 MIN_CASE_TIMEOUT_S = 300
+
+#: At most this many long-text cases run per check (one per text input).
+_MAX_LONG_TEXT_CASES = 5
 
 
 def case_timeout(sample_elapsed_s: Any, limit: int) -> int:
@@ -209,7 +214,7 @@ def declared(root: Path) -> dict[str, str]:
         loaded = json.loads((Path(root) / DECLARATION).read_text())
     except (OSError, ValueError):
         return {}
-    families = (CRASH, NOISY, HOLDS, NOISY_HOLDS)
+    families = (CRASH, NOISY, HOLDS, NOISY_HOLDS, LONG_TEXT)
     return {str(k): str(v).strip() for k, v in (loaded.items() if isinstance(loaded, dict) else ())
             if k in families and str(v).strip()}
 
@@ -609,6 +614,111 @@ def holds_verdict(*, changed: list[str], ok: bool, timed_out: bool, error: str,
     return "pass", "the mode changed nothing on its own result"
 
 
+# ── long-text case ───────────────────────────────────────────────────────────────────
+
+#: A multi-line text value with a line exceeding the file system's NAME_MAX (255 bytes).
+#: ``Path(value).is_file()`` raises ``OSError: [Errno 36] File name too long`` on this
+#: instead of returning False.
+_LONG_TEXT_VALUE = ("input text for long-text check " + "x" * 230 + "\n"
+                    "second line of long-text check\n"
+                    "third line\n")
+
+
+def long_text_inputs(ctx: Any, described: dict[str, Any] | None) -> list[str]:
+    """The person's inputs that are text settings (knobs of kind ``str``): those the brief
+    declares and, optional ones too, those the package names in ``INPUTS``
+    (`run_inputs.declared`). Their code must handle a value that is not a valid file path
+    without crashing. The platform's own text settings (prompts, commands) are not inputs.
+    Declared inputs come first, so the case cap never drops one for an optional one."""
+    if not described:
+        return []
+    from refactory_dsh import create_ops
+
+    brief = ctx.read_json("brief.json", {}) or {}
+    declared = set(brief.get("requires_input")
+                   or create_ops.declared_inputs(ctx.knob("requires_input", "")))
+    package = set(described.get("inputs") or ())
+    text = set(described.get("str_knobs") or ()) & set(described.get("knobs") or ())
+    return sorted(text & declared) + sorted((text & package) - declared)
+
+
+#: A Python exception line at the end of a traceback, optionally prefixed by pytest's
+#: ``E   `` or an exception group's ``  | ``, or the walker's ``node_id: ``.
+#: Group 1: the class name without module.
+_PY_EXCEPTION_LINE = re.compile(
+    r"^(?:E\s+|\s*\|\s*)?(?:\w+:\s+)?(?:[\w.]+\.)?(\w+(?:Error|Exception)):\s*(.+)",
+    re.MULTILINE)
+
+#: Python OSError family: the exception types that ARE an uncaught OS error.
+_OSERROR_FAMILY = frozenset({
+    "OSError", "IOError", "EnvironmentError",
+    "FileNotFoundError", "PermissionError", "IsADirectoryError",
+    "NotADirectoryError", "FileExistsError", "InterruptedError",
+    "ProcessLookupError", "TimeoutError", "ChildProcessError",
+    "ConnectionError", "BlockingIOError", "BrokenPipeError",
+    "ConnectionAbortedError", "ConnectionRefusedError", "ConnectionResetError",
+})
+
+#: Name-too-long markers (case-insensitive): errno 36, the POSIX name, the message.
+_NAME_TOO_LONG_MARKERS = re.compile(
+    r"\[Errno\s+(?:36|ENAMETOOLONG)\]|\bENAMETOOLONG\b|\bfile\s+name\s+too\s+long\b",
+    re.IGNORECASE)
+
+
+def _uncaught_name_too_long(error: str, stderr: str) -> bool:
+    """Whether the last uncaught exception is a name-too-long OS error.
+
+    Judges the last exception line in the output (a chained traceback ends with the
+    exception the mode raised itself).  Only OSError-family types
+    (``OSError``, ``IOError``, ``FileNotFoundError``, ...) whose message carries
+    errno 36 or "File name too long" are a finding.  A mode's own refusal
+    (``ValueError``, ``InputRefusedError``, ...) that quotes the errno in its
+    message is not.
+
+    Every mode step is Python (`lowering.py` runs each op as
+    ``python -m refactory_dsh.run``), so the run's uncaught failure is always
+    a Python exception — cross-language patterns are not needed."""
+    # dsh reports a failed step as "… <node> exited with code N: <Type>: <message>".
+    error = re.split(r"exited with code \d+:\s*", error)[-1]
+    exc_match = None
+    for m in _PY_EXCEPTION_LINE.finditer(f"{error}\n{stderr}"):
+        exc_match = m
+    if exc_match:
+        exc_type, message = exc_match.group(1), exc_match.group(2)
+        if exc_type in _OSERROR_FAMILY:
+            return bool(_NAME_TOO_LONG_MARKERS.search(message))
+    return False
+
+
+def long_text_verdict(*, ok: bool, timed_out: bool, error: str,
+                      returncode: int | None = None,
+                      stderr: str = "") -> tuple[str, str]:
+    """``(status, reason)`` for the long-text case: an uncaught name-too-long Python
+    OS error is a finding; a refusal the mode raised itself (even one quoting the errno)
+    or a result is a pass.
+
+    The verdict judges only the LAST Python exception line in the output (``error``
+    after its last ``exited with code N:``, then stderr).  A mode that catches
+    ``OSError`` and raises ``ValueError`` passes, because the last exception is the
+    mode's own refusal.  Every mode step is Python, so the run's uncaught failure is a
+    Python exception; a tool in another language counts only when its Python wrapper
+    lets the ``OSError`` escape, and a custom ``OSError`` subclass outside
+    ``_OSERROR_FAMILY`` is not recognised (it reads like the mode's own refusal)."""
+    unjudged = _unjudged(ok=ok, timed_out=timed_out, error=error, returncode=returncode)
+    if unjudged[0]:
+        return unjudged
+    if ok:
+        return "pass", "the mode handled long multi-line text without crashing"
+    if _uncaught_name_too_long(error, stderr):
+        return "finding", (
+            "with an input set to long multi-line text (a line exceeding "
+            f"the file system's NAME_MAX), the mode crashed: {error}. "
+            "Code that receives a value as a file path or inline text must catch "
+            "OSError from Path operations on names that exceed the file system's "
+            "limit (or check the length first)")
+    return "pass", f"the mode refused long text input: {error or '(no message)'}"
+
+
 # ── running them ──────────────────────────────────────────────────────────────────────
 
 
@@ -751,9 +861,14 @@ def run(ctx: Any, *, project: Path | None, guard: Path, identifier: str, describ
     samples = create_ops._smoke_samples(ctx)
     families, skipped_first = first_plan(samples)
     families = [family for family in families if family not in said]
+    lt_inputs = long_text_inputs(ctx, described)
+    lt_cases = ([{**_case(LONG_TEXT), "knobs": {name: _LONG_TEXT_VALUE},
+                  "name": f"long text ({name})"}
+                 for name in lt_inputs[:_MAX_LONG_TEXT_CASES]]
+                if lt_inputs and LONG_TEXT not in said else [])
     with ThreadPoolExecutor(max_workers=1) as pool:
         first = pool.submit(contextvars.copy_context().run, safe_group,
-                            [_case(family) for family in families], WINDOWS[0])
+                            [_case(family) for family in families] + lt_cases, WINDOWS[0])
         holds: dict[str, Any] | None = None
         holds_reached: list[str] = []
         holds_exc: BaseException | None = None
@@ -772,12 +887,20 @@ def run(ctx: Any, *, project: Path | None, guard: Path, identifier: str, describ
                  for family in pair], WINDOWS[1])
         first_ran, first_reached, first_exc = first.result()
         reached = [*first_reached, *holds_reached]
+        # Without the mode's description its text inputs are unknown: the case could not
+        # run, which is not the same as having no input to run it on.
+        unknown = not described or not {"str_knobs", "inputs"} <= set(described)
+        lt_skip = ({} if lt_inputs or LONG_TEXT in said or unknown
+                   else {LONG_TEXT: "no input the mode takes is a text setting"})
+        lt_unrun = ({LONG_TEXT: "the mode could not be described up front, so its text "
+                                "inputs are unknown"}
+                    if unknown and not lt_inputs and LONG_TEXT not in said else {})
         ran = {"token": markers.joined, "markers": markers, "root": str(root),
                "first": first_ran, "holds": holds,
                "own": written_lines(patch.read_text(errors="replace")) if patch else {},
                "declared": said, "timeout_s": bound, "sample_elapsed_s": measured,
-               "reached": reached,
-               "skipped": {**skipped_first,
+               "reached": reached, "unrun": lt_unrun,
+               "skipped": {**skipped_first, **lt_skip,
                            **({HOLDS: skipped, NOISY_HOLDS: skipped} if skipped else {})}}
         if reached:
             # Record the cases' verdicts beside the reach, so a false success on the same
@@ -794,12 +917,12 @@ WINDOWS = ("platform", "platform-holds")
 
 def judge(ctx: Any, ran: dict[str, Any] | None, *, smoke_score: Any,
           reached: list[str] | None = None) -> dict[str, Any]:
-    """The verdicts on `run`'s cases, advisory: writes `RECEIPT`, warns of a finding and of
-    an inconclusive case, never fails the check. A case that timed out is a finding, and
-    the receipt says the bound and the sample run's time. ``reached`` (a reach finding on
-    the same runs) is kept in the receipt beside them, so a false success is still a second
-    finding. Removes the attempt's case folder once recorded. ``{}`` when nothing ran."""
-    from refactory_dsh import create_ops, target_guard
+    """The verdicts on `run`'s cases, advisory: writes `RECEIPT`, never fails the check.
+    A case that timed out is a finding, and the receipt says the bound and the sample
+    run's time. ``reached`` (a reach finding on the same runs) is kept in the receipt
+    beside them, so a false success is still a second finding. Removes the attempt's case
+    folder once recorded. ``{}`` when nothing ran."""
+    from refactory_dsh import create_ops
 
     if ran is None:
         if not enabled(ctx):
@@ -843,6 +966,9 @@ def judge(ctx: Any, ran: dict[str, Any] | None, *, smoke_score: Any,
                 status, reason = holds_verdict(changed=changed, claim=claim_verdict(workdir),
                                                claim_driven=claim_driven, **common)
                 clean = status
+            elif family == LONG_TEXT:
+                status, reason = long_text_verdict(
+                    stderr=result.stderr or result.stdout or "", **common)
             else:
                 if sentinel and sentinel_state(workdir, sentinel, markers) == "kept":
                     changed = [path for path in changed if path != sentinel]
@@ -856,16 +982,18 @@ def judge(ctx: Any, ran: dict[str, Any] | None, *, smoke_score: Any,
                 # A mode that runs past a bound relative to its own sample run is looping or
                 # hunting on a broken input, not stopping: a finding, not a pass.
                 status, reason = "finding", timeout_message(bound, measured)
-            cases.append({**entry, "family": family, "status": status, "reason": reason,
+            case_name = plan["case"].get("name") or family.replace("_", " ")
+            cases.append({**entry, "family": family, "name": case_name,
+                          "status": status, "reason": reason,
                           "exit_ok": ok, "score": score, "changed": changed,
                           "timed_out": bool(result.timed_out),
                           **({"injected": len(plan["injected"])} if "injected" in plan else {}),
                           **({"sentinel": sentinel} if sentinel else {})})
-            if status in ("inconclusive", "finding"):
-                target_guard.warn(f"a platform case ({family}) was {status}: {reason}")
     cases += [{"family": family, "name": family.replace("_", " "), "status": "not_applicable",
                "reason": why, "ran": False} for family, why in (ran.get("skipped") or {}).items()
               if family not in (ran.get("declared") or {})]
+    cases += [{"family": family, "name": family.replace("_", " "), "status": "inconclusive",
+               "reason": why, "ran": False} for family, why in (ran.get("unrun") or {}).items()]
     cases += [{"family": family, "name": family.replace("_", " "),
                "status": "declared_not_applicable", "reason": why, "ran": False}
               for family, why in (ran.get("declared") or {}).items()]
@@ -880,7 +1008,8 @@ def judge(ctx: Any, ran: dict[str, Any] | None, *, smoke_score: Any,
                        message=timeout_message(bound, measured))
     findings = [case for case in cases if case["status"] == "finding"]
     if findings:
-        receipt["reason"] = "; ".join(f"{case['family'].replace('_', ' ')}: {case['reason']}"
+        receipt["reason"] = "; ".join(f"{case.get('name') or case['family'].replace('_', ' ')}: "
+                                      f"{case['reason']}"
                                       for case in findings)
     if reached:
         # The reach takes precedence in the stage's status, but the cases' verdicts stay
@@ -913,15 +1042,15 @@ def carry(ctx: Any, earlier: dict[str, Any] | None, attempt: str) -> None:
 
 
 def findings(receipt: dict[str, Any]) -> list[dict[str, Any]]:
-    """Every finding a platform receipt holds, each family once: this check's, then the
-    self-check's on the same commit (`carry`) that this check did not find, each with
-    ``found_in`` saying which check found it."""
+    """Every finding a platform receipt holds, each case once (by name): this check's,
+    then the self-check's on the same commit (`carry`) that this check did not find,
+    each with ``found_in`` saying which check found it."""
     found: list[dict[str, Any]] = []
     for rows, where in ((receipt.get("cases"), "the check beside the reviews"),
                         ((receipt.get(SELF_CHECK) or {}).get("cases"), "the self-check")):
         for row in rows or ():
             if (isinstance(row, dict) and row.get("status") == "finding"
-                    and row.get("family") not in {item.get("family") for item in found}):
+                    and row.get("name") not in {item.get("name") for item in found}):
                 found.append({**row, "found_in": where})
     return found
 
@@ -937,13 +1066,36 @@ def open_findings(workdir: Path) -> list[dict[str, Any]]:
     return findings(receipt) if isinstance(receipt, dict) else []
 
 
+def could_not_run_line(workdir: Path) -> str:
+    """"N platform case(s) could not run", or "" when every case ran: said in an ending
+    so that it never claims "all checks passed" over cases that did not run."""
+    count = inconclusive_count(workdir)
+    if not count:
+        return ""
+    return f"{count} platform case{'s' if count != 1 else ''} could not run"
+
+
+def inconclusive_count(workdir: Path) -> int:
+    """How many platform cases in the run's last receipt have status ``inconclusive``:
+    cases the platform could not run (timeout before they started, platform failure).
+    Used by the ending to avoid a false "all checks passed"."""
+    try:
+        receipt = json.loads((Path(workdir) / RECEIPT).read_text())
+    except (OSError, ValueError):
+        return 0
+    if not isinstance(receipt, dict):
+        return 0
+    return sum(1 for row in (receipt.get("cases") or ())
+               if isinstance(row, dict) and row.get("status") == "inconclusive")
+
+
 def open_line(workdir: Path, found: list[dict[str, Any]]) -> str:
     """How open findings are said where "all checks passed" would be: ``an open
-    platform-case finding: crash, see <receipt>``."""
-    families = ", ".join(str(row.get("family") or row.get("name") or "?").replace("_", " ")
-                         for row in found)
+    platform-case finding: long text (bug), see <receipt>``."""
+    names = ", ".join(str(row.get("name") or row.get("family") or "?").replace("_", " ")
+                      for row in found)
     said = "open platform-case findings" if len(found) > 1 else "an open platform-case finding"
-    return f"{said}: {families}, see {Path(workdir) / RECEIPT}"
+    return f"{said}: {names}, see {Path(workdir) / RECEIPT}"
 
 
 def advisory_section(ctx: Any) -> str:

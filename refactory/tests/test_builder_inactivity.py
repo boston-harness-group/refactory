@@ -25,6 +25,7 @@ from refactory_dsh.design import BUILDER_RETRY, BUILDER_TIMEOUT_S, DesignMode
 from refactory_dsh.model import (DEFAULT_BACKSTOP_S, DEFAULT_INACTIVITY_S, NODE_DISPATCH_OVERHEAD_S, CompletionTimeout,
                                  DeclaredTimeout, DshModelClient)
 from refactory_dsh.node_retry import RETRY_EVENT, deliver, node_allowance_s
+from test_sandbox import _running
 
 #: What the scripted session does, by the first word of its prompt.
 FAKE_DSH = '''import os, pathlib, subprocess, sys, time
@@ -159,13 +160,10 @@ def _guard(tmp_path: Path, script: str, window: float = 1) -> tuple[float, subpr
 
 
 def _gone(pid: int) -> bool:
-    """Whether ``pid`` has ended (a zombie waiting for its reaper counts as ended)."""
+    """Whether ``pid`` has ended within 5 s (a zombie waiting for its reaper counts as
+    ended, where /proc says so: `test_sandbox._running`)."""
     for _ in range(50):
-        try:
-            os.kill(pid, 0)
-            if Path(f"/proc/{pid}/stat").read_text().split(") ")[-1].startswith("Z"):
-                return True
-        except (ProcessLookupError, FileNotFoundError):
+        if not _running(pid):
             return True
         time.sleep(0.1)
     return False
@@ -240,17 +238,9 @@ def test_a_background_process_holding_the_output_gets_the_exit_grace_and_is_left
     try:
         assert (done.returncode, done.stdout) == (0, "hi\n") and "stopped" not in done.stderr
         assert quiet_guard.EXIT_GRACE_S <= elapsed < 10
-        assert not _gone_now(pid), "the guard killed a background process the command left"
+        assert _running(pid), "the guard killed a background process the command left"
     finally:
         os.kill(pid, signal.SIGKILL)
-
-
-def _gone_now(pid: int) -> bool:
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return True
-    return Path(f"/proc/{pid}/stat").read_text().split(") ")[-1].startswith("Z")
 
 
 def test_a_command_that_closes_its_output_and_goes_quiet_is_still_stopped(tmp_path):
@@ -320,7 +310,12 @@ def test_only_a_search_of_a_whole_home_folder_or_root_is_wide(command, wide, mon
     assert quiet_guard.wide_search(command) == wide
 
 
-@pytest.mark.parametrize("cwd, wide", [("/", "/"), ("/home", "/home"), (None, "")])
+#: The folder of the home folders: macOS's /home is an empty automount (its cwd reads
+#: /System/Volumes/Data/home), and its home folders are under /Users.
+_HOMES = "/Users" if sys.platform == "darwin" else "/home"
+
+
+@pytest.mark.parametrize("cwd, wide", [("/", "/"), (_HOMES, _HOMES), (None, "")])
 def test_a_relative_search_is_judged_from_the_folder_the_command_runs_in(cwd, wide, monkeypatch,
                                                                         tmp_path):
     monkeypatch.chdir(cwd or tmp_path)

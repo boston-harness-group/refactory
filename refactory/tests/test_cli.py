@@ -926,6 +926,87 @@ def test_steer_shows_verdict_scope(tmp_path):
     assert "scoped to" in result.stdout
 
 
+def _gate_run(tmp_path: Path, *, due: list[str]) -> Path:
+    """A run whose `gate_strategy` reads `design.md` and has visited it once."""
+    from refactory_dsh.steering import Ledger
+
+    run_dir = tmp_path / "gate_run"
+    (run_dir / ".refactory").mkdir(parents=True)
+    (run_dir / ".refactory" / "spine-status.json").write_text(json.dumps(
+        {"status": "waiting_user" if due else "executing", "nodes": due}))
+    (run_dir / "design.md").write_text("# design\n")
+    Ledger.seed(run_dir, "a tool").visit("gate_strategy", ["design.md"])
+    return run_dir
+
+
+def _steer(*argv: str) -> tuple[int, dict]:
+    buf = _io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        code = _console_mod.main(["steer", *argv])
+    return code, json.loads(buf.getvalue())
+
+
+def test_steer_honours_an_explicit_info_note_with_a_verdict(tmp_path):
+    """F35: `--kind info` given with `--verdict ...=proceed` was read as "no kind named" and
+    recorded as a correction, which a passed gate then forced into a send-back. A named kind
+    is recorded as named; with no kind, a proceed's note is still a correction."""
+    from refactory_dsh.steering import Ledger
+
+    run_dir = _gate_run(tmp_path, due=["gate_strategy"])
+    code, said = _steer("--run", str(run_dir), "--verdict", "gate_strategy=proceed",
+                        "--kind", "info", "--note", "approved as designed; measured kr=0")
+    assert code == 0, said
+    assert said["recorded_kind"] == "info"
+    assert [e["kind"] for e in Ledger(run_dir).entries()][-1] == "info"
+
+    run_dir = _gate_run(tmp_path / "unnamed", due=["gate_strategy"])
+    code, said = _steer("--run", str(run_dir), "--verdict", "gate_strategy=proceed",
+                        "--note", "use a smaller grid")
+    assert code == 0, said
+    assert said["recorded_kind"] == "correction"
+
+
+def test_steer_says_when_a_verdict_is_for_a_gate_that_already_passed(tmp_path):
+    """F35: the finish's approval gate had skipped itself, and the person's later
+    `--verdict gate_strategy=proceed` was kept as a pending answer with nothing said. It is
+    still kept (a gate that asks again takes it), and the output says the gate passed; a
+    gate that is due, visited since, or showing new inputs gets no such line."""
+    from refactory_dsh import readable
+    from refactory_dsh.steering import Ledger
+
+    run_dir = _gate_run(tmp_path, due=[])
+    ledger = Ledger(run_dir)
+    ledger.verdict("gate_strategy", "proceed", answered=True, reason="every item is concrete")
+    code, said = _steer("--run", str(run_dir), "--verdict", "gate_strategy=proceed",
+                        "--kind", "info", "--note", "approved as designed")
+    assert code == 0, said
+    took = said["passed_gates"]["gate_strategy"]
+    assert took["verdict"] == "proceed" and took["reason"] == "every item is concrete"
+    assert (f"gate_strategy had already passed for what it shows (it took proceed at {took['at']}, "
+            "every item is concrete): this answer is used only if it asks again.") in said["text"]
+    assert said["recorded_kind"] == "info"
+
+    # Due again (the spine is waiting there), visited again, or new inputs: no notice.
+    (run_dir / ".refactory" / "spine-status.json").write_text(json.dumps(
+        {"status": "waiting_user", "nodes": ["gate_strategy"]}))
+    ledger.verdict("gate_strategy", "proceed", answered=True)
+    assert _steer("--run", str(run_dir), "--verdict", "gate_strategy=reloop")[1]["passed_gates"] == {}
+    (run_dir / ".refactory" / "spine-status.json").write_text(json.dumps({"nodes": []}))
+    ledger.verdict("gate_strategy", "proceed", answered=True)
+    assert ledger.answered("gate_strategy") is not None
+    ledger.path.write_text(ledger.path.read_text() + "\n## [2026-12-25T00:00:00Z] gate-visit\n"
+                           "gate: gate_strategy\nreads: [\"design.md\"]\n")
+    assert ledger.answered("gate_strategy") is None
+    ledger.verdict("gate_strategy", "proceed", answered=True)
+    (run_dir / "design.md").write_text("# design, revised\n")
+    assert ledger.answered("gate_strategy") is None
+    assert _steer("--run", str(run_dir), "--verdict", "gate_strategy=proceed")[1]["passed_gates"] == {}
+    # Standing upfront approval answers no visit.
+    ledger.verdict("gate_strategy", "proceed", approval=True)
+    assert ledger.answered("gate_strategy") is None
+    assert "already passed" not in readable.format_steer({"recorded_verdicts": ["gate_strategy=proceed"]})
+
+
 def test_graph_control_is_readable_by_default_and_json_behind_flag(tmp_path):
     """graph-control prints readable text by default; --json gives JSON unchanged."""
     run_dir = tmp_path / "gc_run"

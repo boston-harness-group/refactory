@@ -321,7 +321,7 @@ You are writing a package for the refactory mode library. The API is:
 
     PACKAGE = nn.Package(name="my_pkg", description="...", modes=(MyMode,),
                          ops=("refactory_packages.my_pkg.ops",))
-    INPUTS = ()        # the knobs that name the person's input files or folders, e.g. ("data_dir",)
+    INPUTS = ()        # the knobs for the person's inputs, optional ones too, e.g. ("data_dir",)
 
 For required deliverables that score() does not measure, protect their actual
 producer in invariants(), e.g. nn.artifact_produced("solution.md", by="explain").
@@ -331,8 +331,8 @@ quality: run checks must still reject absent or placeholder content, and reviews
 must inspect the actual delivered output. Invariants are code outside the optimizer's state;
 notes and optimization intent alone are not enforceable constraints.
 
-Declare INPUTS beside PACKAGE: the knobs whose values are the person's own files or
-folders. A run points the knob at a writable copy inside the run, so an op
+Declare INPUTS beside PACKAGE: every knob for the person's own input, optional ones too: a
+file, a folder, or text given as a path or inline (inline text is left as it is). A run points the knob at a writable copy inside the run, so an op
 never sees the person's original; a repo_change mode's `target` points at the run's
 snapshot or clone. Never construct a path to input-copies/ or read a path the person named
 by any other route.

@@ -893,6 +893,10 @@ def test_research_director_footprint_instruction_clauses():
     # What counts as a new item
     assert ("a module, class, graph node, edge, node field, record or data shape, knob, "
             "entry point, wiring helper, or any new non-test source file") in prompt
+    # A constant beside the function it serves is that function's change (findings #22: a
+    # one-function fix that added a module-level regex was sized full for "adds new items")
+    assert ("A constant or pattern added to a file for a function this change modifies there is "
+            "part of that function's change, not a new item.") in prompt
     # The instruction works for any target: it names no file of this repository
     section = prompt[prompt.index("## Footprint"):prompt.index("## What was wrong with the last plan")]
     assert "refactory" not in section

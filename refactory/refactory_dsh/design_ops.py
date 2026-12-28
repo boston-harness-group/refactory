@@ -2732,10 +2732,13 @@ def _full_check(ctx: Any, command: str, check_timeout: int, prev_record: dict[st
                     f"the base check could not run: {filtered.base_environment_failure}",
                 )
 
-        # Diagnose unbuilt packages from the worktree's own manifests.
+        # Diagnose unbuilt packages from the worktree's own manifests, when a failure
+        # points at one: otherwise the diagnosis leads with a cause that is not it.
         wt_path = Path(found.path)
         unbuilt = unbuilt_check.scan_unbuilt_packages(wt_path, found.base, found.head)
-        unbuilt_msg = unbuilt_check.format_unbuilt_diagnosis(unbuilt) if unbuilt else ""
+        linked = unbuilt_check.failures_linked_to_unbuilt(
+            detail + "\n" + (filtered.inherited_detail or ""), unbuilt)
+        unbuilt_msg = unbuilt_check.format_unbuilt_diagnosis(unbuilt) if linked else ""
 
         if filtered.all_excused:
             inherited_detail = filtered.inherited_detail
@@ -5139,7 +5142,7 @@ def _platform_case_findings(ctx: Any) -> list[dict[str, str]]:
     rows = platform_cases.findings(receipt) if isinstance(receipt, dict) else []
     return [{"id": f"P{number}", "source": "platform_cases",
              "text": (f"BLOCKING: {platform_cases.RECEIPT}: the platform's "
-                      f"{str(row.get('family') or '?').replace('_', ' ')} case found the mode "
+                      f"{str(row.get('name') or row.get('family') or '?').replace('_', ' ')} case found the mode "
                       f"wrong in {row['found_in']}: "
                       f"{qa_cases.brief(row.get('reason') or 'no reason given', ctx.workdir)}")}
             for number, row in enumerate(rows, 1)]
@@ -5180,8 +5183,8 @@ def _rule_disputes(ctx: Any, ow: Any) -> tuple[list[dict[str, str]], list[dict[s
     disputes = [item for item in _round_findings(ctx) if item.get("case")]
     if not disputes:
         return [], []
-    kept = {str(item.get("finding_id") or "").strip(): item
-            for item in (ow.must_fix if ow is not None else ()) if judges.blocks(item)}
+    kept = {fid: item for item in (ow.must_fix if ow is not None else ())
+            if judges.blocks(item) for fid in judges.finding_ids(item)}
     set_aside = {str(item.get("finding_id") or "").strip(): item
                  for item in (ow.dismissed if ow is not None else ())
                  if judges.sets_aside(item)}
@@ -5662,9 +5665,8 @@ def gate_judges(ctx: Any) -> Any:
         # Set delta-round facts so reviewers get their prior findings by ID.
         _set_delta_facts_full(ctx, blocking)
         from refactory_dsh import repair_budget as _rb
-        fids = [str(item.get("finding_id")
-                    or f"jdg:{_rb.content_id(str(item.get('where', '')) + ':' + str(item.get('what', '')))}")
-                for item in blocking]
+        fids = [fid for item in blocking for fid in (judges.finding_ids(item) or [
+            f"jdg:{_rb.content_id(str(item.get('where', '')) + ':' + str(item.get('what', '')))}"])]
         routed = _send_back(ctx, "reviews/qa-gate.txt", "qa_gate", reason,
                             finding_ids=fids)
         if str(routed) != "reloop":

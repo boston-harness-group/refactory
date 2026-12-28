@@ -1419,18 +1419,30 @@ def test_a_smoke_whose_op_goes_quiet_is_stopped_and_leaves_no_op_running(
 
     def working_there() -> list[int]:
         """The processes of this user working in the run folder. The pid the op wrote is
-        its own namespace's when it ran behind the shield, so it names nothing here."""
-        found = []
-        for entry in Path("/proc").iterdir():
-            if not entry.name.isdigit() or int(entry.name) == os.getpid():
-                continue
-            try:
-                where = Path(os.readlink(entry / "cwd"))
-            except OSError:
-                continue
-            if where == run or run in where.parents:
-                found.append(int(entry.name))
-        return found
+        its own namespace's when it ran behind the shield, so it names nothing here. Each
+        cwd is read from /proc, or with lsof where there is none (macOS)."""
+        if Path("/proc").is_dir():
+            cwds = []
+            for entry in Path("/proc").iterdir():
+                if not entry.name.isdigit():
+                    continue
+                try:
+                    cwds.append((int(entry.name), Path(os.readlink(entry / "cwd"))))
+                except OSError:
+                    continue
+        else:
+            import subprocess
+
+            listed = subprocess.run(["lsof", "-a", "-d", "cwd", "-u", str(os.getuid()), "-n", "-P",
+                                     "-Fpn"], capture_output=True, text=True, timeout=30).stdout
+            cwds, pid = [], 0
+            for line in listed.splitlines():
+                if line.startswith("p"):
+                    pid = int(line[1:])
+                elif line.startswith("n"):
+                    cwds.append((pid, Path(line[1:])))
+        return [pid for pid, where in cwds
+                if pid != os.getpid() and (where == run or run in where.parents)]
 
     assert (run / "op.pid").is_file(), "the op never started"
     try:

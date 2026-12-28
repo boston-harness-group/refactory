@@ -31,7 +31,7 @@ from pathlib import Path
 
 import pytest
 
-from refactory_dsh import lowering, seal, seal_cgroup, seal_reaper, workers, workspace
+from refactory_dsh import lowering, run_state, seal, seal_cgroup, seal_reaper, workers, workspace
 from refactory_dsh.model import DshModelClient
 from refactory_dsh.nn import Graph, Node
 from refactory_dsh.nn.executor import Executor, RunContext
@@ -97,9 +97,12 @@ class FakeCgroups:
 
     def procs(self, cgroup: Path) -> list[str]:
         """The live processes listed in ``cgroup`` (a runner that wrote itself in and has
-        since exited is gone, as the kernel would have it)."""
+        since exited is gone, as the kernel would have it). Read from ``/proc`` where there
+        is one, where a zombie counts as gone; elsewhere (macOS) `run_state.is_alive`
+        answers, so the tests not marked `LINUX` run there too."""
+        alive = seal_reaper._alive if Path("/proc").is_dir() else run_state.is_alive  # noqa: SLF001
         return [pid for pid in (cgroup / "cgroup.procs").read_text().split()
-                if seal_reaper._alive(int(pid))]  # noqa: SLF001
+                if alive(int(pid))]
 
     def _enabled(self, cgroup: Path) -> bool:
         return "memory" in (cgroup / "cgroup.subtree_control").read_text().split()
@@ -283,7 +286,7 @@ def test_where_no_delegated_cgroup_can_cap_a_step_it_says_why(tmp_path, monkeypa
         seal_cgroup.make(tmp_path)
     assert fake.steps() == []
     if case == "a process forking as it moves":
-        assert "Device or resource busy" in str(_unavailable(tmp_path))
+        assert os.strerror(errno.EBUSY) in str(_unavailable(tmp_path))
 
 
 def _unavailable(ws: Path) -> seal_cgroup.Unavailable:
@@ -358,7 +361,7 @@ def test_a_step_without_the_cap_runs_with_per_process_limits_and_its_record_says
     record = json.loads((place.root / "dispatch.json").read_text())
     assert record["whole_step_cap"] is False and "cgroup" not in record, record
     assert "no delegated cgroup either" in record["cap"]
-    assert ("Delegate=yes" if case == "not delegated" else "Device or resource busy") in record["cap"]
+    assert ("Delegate=yes" if case == "not delegated" else os.strerror(errno.EBUSY)) in record["cap"]
     assert record["cap"].endswith(f"per-process limits only ({seal.LINUX_LIMITS_UNSCOPED})")
     assert seal_reaper.CGROUP_FLAG not in place.runner
     assert f"{seal.LIMITS} {seal.LINUX_LIMITS_UNSCOPED}" in place.runner
