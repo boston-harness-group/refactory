@@ -1855,10 +1855,25 @@ journaled too, with the calls it paid. An analysis is journaled again for its st
 when the earlier one was incomplete (a failed batch or merge, or stopped by the budget)
 and this one differs from it.
 
+**Steps with tools.** An item's record holds each step's prompt and closing reply, not
+what the step did in between. With the analysts on, each train item is read with its
+model steps' tool calls and their results too, after its steps: the visits the item's
+pass kept (`step_visits.json`, the file a session of the agentic proposer finds in the
+item's `files/`), as that JSON, and for a step that did not finish (it ran out of time)
+every tool call its transcript holds until it stopped (`items.step_visits`). They are
+taken from the item's folder in the edited candidate's own train run, by the train
+records' ids: no val or test item's folder is opened. Tool outputs count toward the
+call's room like every other text, so batches of long items close earlier (more calls,
+none cut). An item longer than the room on its own has its tool calls' inputs and
+outputs clipped first, head and tail, each cut marked with its size, then as before;
+the findings' section says how many items were clipped and how many characters were
+left out. An item whose steps made no tool call reads as it did.
+
 **With the agentic proposer** the same stage (the same code, on the proposer's model
 without tools) runs before the round's first session and its ranked findings are a file
 of the session's workspace, `analysts.md`; the README says what it is (how many
-analysts read how many failed and passed training items) and nothing about its use.
+analysts read how many failed and passed training items, and what of each: the steps'
+prompts and replies and a tool step's calls and results) and nothing about its use.
 The analysis is the round's: every session on the same parent in the epoch has the same
 file (its key leaves the generation out), a session after a stop reuses it, and it is
 journaled once. A stage with a failed call fails the round as a fault of the platform

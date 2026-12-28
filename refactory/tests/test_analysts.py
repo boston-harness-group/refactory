@@ -1467,3 +1467,129 @@ def test_an_analysts_round_keeps_what_its_renderings_read_again(monkeypatch):
     monkeypatch.setattr(analysts, "analyst_batch", recording)
     AutoresearchOptimizer(Client()).propose(_ctx([_rec("t1", False), _rec("t2", True)]), 1, [])
     assert depths and all(depth > 0 for depth in depths), depths
+
+
+# ── what a step with tools did: its tool calls and their results ─────────────
+
+def _with_tools(record: dict[str, Any], output: str = "ROWS 1-9") -> dict[str, Any]:
+    return {**record, "step_visits": [{"step": "draft", "visit": 1, "status": "delivered", "tool_calls": [
+        {"tool": "Bash", "input": f"view {record['id']}", "is_error": False,
+         "output": f"TOOLOUT {record['id']} {output}"}]}]}
+
+
+def test_an_item_shows_its_steps_tool_calls_and_one_without_reads_as_before():
+    """An item whose steps made tool calls shows them after its steps, as the pass keeps
+    them (`step_visits.json`); an item without is the text it was, to the byte."""
+    plain = _rec("t1", False)
+    text = analysts.item_text(_with_tools(plain))
+    assert text.startswith(analysts.item_text(plain) + "\n" + analysts.TOOL_CALLS)
+    shown = json.loads(text.split(analysts.TOOL_CALLS)[1].split("```")[1])
+    assert shown == _with_tools(plain)["step_visits"]
+    assert "Tool calls" not in analysts.item_text(plain)
+    assert analysts.item_text({**plain, "step_visits": []}) == analysts.item_text(plain)
+
+
+def test_tool_outputs_close_a_batch_early_and_an_item_too_long_alone_says_what_was_cut():
+    """Tool outputs count toward the call's room: a batch closes before the item that
+    would not fit whole. An item longer than the room on its own has its tool calls'
+    texts cut first, each cut marked with its size; its prompts and replies stay
+    whole, the count is recorded, and the findings' text says how much was left out."""
+    records = [_with_tools(_rec(f"t{i}", False), "x" * 30000) for i in range(1, 5)]
+    ctx = _ctx(records)
+    pipeline = analysts.pipeline_text(ctx)
+    frame = sum(map(len, analysts._analyst_frame(ctx, "failure", 4, 4, 4, pipeline))) + len(analysts.FAILURE_SYSTEM)
+    one = len(analysts.item_text(records[0]))
+    room = frame + 2 * one + 200  # two items whole, not three
+    plan, left = analysts.batches(records, [], group_size=8, max_batches=0,
+                                  fits=analysts.packer(ctx, pipeline, records, [], room=room))
+    assert [len(group) for _kind, _index, group in plan] == [2, 2] and not any(left.values())
+    prompt, clip = analysts.analyst_batch(ctx, "failure", 1, 2, plan[0][2], pipeline, room=room)
+    assert clip == {"items": 0, "chars": 0} and prompt.count("x" * 30000) == 2
+    # Alone and still too long: the room of half an item.
+    prompt, clip = analysts.analyst_batch(ctx, "failure", 1, 1, records[:1], pipeline,
+                                          room=frame + one // 2)
+    assert clip["items"] == 1 and clip["chars"] > 10000 and "x" * 30000 not in prompt
+    assert "chars omitted]" in prompt and "clipped head and tail to fit" in prompt
+    assert "DRAFT-OUT t1" in prompt and "FINAL-OUT t1" in prompt, "its replies are whole"
+    said = "\n".join(analysts.section_lines({"batches": [{
+        "kind": "failure", "index": 1, "items": ["t1"], "clipped": 1, "clipped_chars": clip["chars"]}],
+        "group_size": 8, "findings": []}))
+    assert f"1 item(s) did not fit an analyst's call whole and were clipped: {clip['chars']:,} characters" in said
+    assert "clipped" not in "\n".join(analysts.section_lines({"batches": [{
+        "kind": "failure", "index": 1, "items": ["t1"], "clipped": 0}], "group_size": 8, "findings": []}))
+
+
+def test_a_pass_gives_its_kept_visits_and_what_an_unfinished_step_did_until_it_stopped(tmp_path):
+    """`items.step_visits`: the visits the pass kept, then each session that did not
+    finish (a step that timed out) with every tool call of its transcript and each
+    call's result; a call still running when it stopped has none. A finished session's
+    transcript is not read again."""
+    from refactory_dsh import items
+
+    kept = [{"step": "inspect", "visit": 1, "status": "delivered",
+             "tool_calls": [{"tool": "Bash", "input": "ls", "is_error": False, "output": "a"}]}]
+    (tmp_path / items.AGENT_VISITS).write_text(json.dumps(kept))
+    workers = tmp_path / ".refactory" / "workers"
+    workers.mkdir(parents=True)
+
+    def worker(name: str, node: str, state: str, lines: list[Any]) -> None:
+        (workers / f"worker-{name}.json").write_text(json.dumps({"node_id": node, "state": state}))
+        (workers / f"worker-{name}.transcript.jsonl").write_text(
+            "\n".join(line if isinstance(line, str) else json.dumps(line) for line in lines))
+
+    def use(call: str, tool_input: dict[str, Any]) -> dict[str, Any]:
+        return {"type": "assistant", "message": {"content": [
+            {"type": "tool_use", "id": call, "name": "Bash", "input": tool_input}]}}
+
+    worker("a", "inspect", "completed", [use("c0", {"command": "ls"})])
+    worker("b", "plan", "timed_out", [
+        use("c1", {"command": "view sheet"}), "torn line",
+        {"type": "user", "message": {"content": [
+            {"type": "tool_result", "tool_use_id": "c1", "content": [{"type": "text", "text": "ROW 1"}]}]}},
+        use("c2", {"command": "run", "timeout": 5})])
+    assert items.step_visits(tmp_path) == [*kept, {
+        "step": "plan", "status": "timed_out", "unreadable_lines": 1, "tool_calls": [
+            {"tool": "Bash", "input": "view sheet", "is_error": False, "output": "ROW 1"},
+            {"tool": "Bash", "input": '{"command": "run", "timeout": 5}'}]}]
+    assert items._last_tool_calls(workers / "worker-b.transcript.jsonl") == (
+        [{"name": "Bash", "args": '{"command": "view sheet"}'},
+         {"name": "Bash", "args": '{"command": "run", "timeout": 5}'}],
+        "1 transcript line(s) unreadable and left out")
+    assert items.step_visits(tmp_path / "none") == []
+
+
+def test_the_loop_gives_the_analysts_the_tool_calls_of_train_items_only(tmp_path, monkeypatch):
+    """With the analysts on, each train item of the edited candidate is read with its
+    steps' tool calls, taken from that item's folder in the candidate's own train run.
+    No folder of a val or test item is opened, and no tool output of one is in any
+    analyst or merge call. Off, no folder is opened at all."""
+    from refactory_dsh import items
+    from refactory_dsh.items import PASS_MARKER
+
+    def item_of(folder: Path) -> str:
+        return str(json.loads((Path(folder) / PASS_MARKER).read_text())["item"])
+
+    opened: list[str] = []
+
+    def visits(folder: Path) -> list[dict[str, Any]]:
+        opened.append(item_of(folder))
+        return _with_tools({"id": item_of(folder)})["step_visits"]
+
+    monkeypatch.setattr(items, "step_visits", visits)
+    client = Client()
+    loop = _loop_run(tmp_path, monkeypatch, client)
+    held = {item_of(marker.parent.parent) for marker in loop.root.rglob(PASS_MARKER)}
+    assert held & set(VAL_IDS), "setup: the run holds val items' folders too"
+    assert opened and set(opened) == {f"t{i}" for i in range(1, 9)}
+    prompts = client.of(ANALYST_SYSTEMS)
+    assert {item for prompt in prompts for item in _items(prompt)} == set(opened)
+    for prompt in prompts:
+        assert all(f"TOOLOUT {item} " in prompt for item in _items(prompt))
+    for prompt in client.of(ANALYST_SYSTEMS + MERGE_SYSTEMS):
+        for item in (*VAL_IDS, *TEST_IDS):
+            assert f"TOOLOUT {item} " not in prompt and f"view {item}" not in prompt, item
+    opened.clear()
+    off = Client()
+    _loop_run(tmp_path / "off", monkeypatch, off, analysts=False)
+    assert opened == [] and not off.of(ANALYST_SYSTEMS)
+    assert not any("TOOLOUT" in prompt for _system, prompt in off.calls)

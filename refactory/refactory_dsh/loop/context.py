@@ -122,9 +122,9 @@ class _ContextMixin:
             # Read now, not at construction: the point of steering a search is that a
             # note added while it runs reaches the next proposal.
             steering=self._steering_block(),
-            item_records=self._with_step_sources(self._with_item_history(
+            item_records=self._with_step_visits(self._with_step_sources(self._with_item_history(
                 self._with_item_meta(self._parent_train_records(board))),
-                self._train_records_owner(board)[0]),
+                self._train_records_owner(board)[0]), self._train_records_owner(board)[0]),
             parent_item_records=self._with_step_sources(self._with_item_history(
                 self._with_item_meta(self._parent_train_records(board))),
                 self._train_records_owner(board)[0]),
@@ -1069,6 +1069,29 @@ class _ContextMixin:
         if self._item_meta_reader() is None and self._item_context_reader() is None:
             return records
         return [self._declared(record) for record in records]
+
+    def _with_step_visits(self, records: list[dict[str, Any]],
+                          candidate: str | None) -> list[dict[str, Any]]:
+        """With the analysts on, each of ``candidate``'s train records with what its
+        model steps did with their tools (``step_visits``: `items.step_visits` of the
+        item's folder in the candidate's own train run, the visits that made a tool
+        call), which the analysts read under the item. Train items only: the folders
+        are looked up by the records' own ids. Unchanged with the analysts off, and for
+        an item whose steps made no tool call."""
+        if not self.config.analysts or not candidate or not records:
+            return records
+        from refactory_dsh.items import step_visits
+        from refactory_dsh.loop.workbench import item_folders
+
+        folders = item_folders(self.root / "runs" / candidate,
+                               [str(record.get("id")) for record in records])
+        out = []
+        for record in records:
+            folder = folders.get(str(record.get("id")))
+            visits = [visit for visit in (step_visits(folder) if folder else ())
+                      if visit.get("tool_calls")]
+            out.append({**record, "step_visits": visits} if visits else record)
+        return out
 
     def _with_step_sources(self, records: Iterable[Mapping[str, Any]],
                            candidate: Candidate | str | None) -> list[dict[str, Any]]:

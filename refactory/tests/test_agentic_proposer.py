@@ -2608,6 +2608,7 @@ def test_the_round_s_analysts_run_once_and_each_session_holds_their_findings(
     assert (f"({entry['failed_items']} failed and {entry['passed_items']} passed items in all)"
             in line), line
     assert not re.search(r"\b(should|must|first|start|use it|read it)\b", line), line
+    assert "its tool calls and their results as `files/step_visits.json`" in line and "in full" not in line
     assert entry["calls"] == len(calls) and not entry.get("error")
     assert entry["failed_items"] + entry["passed_items"] == len(TRAIN)
 

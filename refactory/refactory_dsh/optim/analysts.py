@@ -228,8 +228,31 @@ def shown_settled(pipeline: str, records: Sequence[Mapping[str, Any]]) -> frozen
                        records)
 
 
+#: What an item says before its steps' tool calls (`tool_calls_text`).
+TOOL_CALLS = ("Tool calls of its model steps (`step_visits.json`: each visit that made one, "
+              "in run order, with each call's input and output as the run recorded them; a "
+              "step that did not finish, until it stopped):")
+
+
+def tool_calls_text(record: Mapping[str, Any], chars: int | None = None) -> str:
+    """What the item's model steps did with their tools (``record["step_visits"]``, set
+    by the loop from `items.step_visits`), as the pass keeps it: the visits as JSON.
+    ``chars`` clips each call's input and output head and tail, the cut marked with its
+    size. Empty for an item whose steps made no tool call."""
+    visits = record.get("step_visits")
+    if not visits:
+        return ""
+    if chars is not None:
+        visits = [{**visit, "tool_calls": [
+            {key: evidence.clip(value, chars) if key in ("input", "output") else value
+             for key, value in call.items()} for call in visit.get("tool_calls") or ()]}
+            for visit in visits]
+    return "\n".join([TOOL_CALLS, *evidence.fenced(json.dumps(visits, indent=2, default=str))])
+
+
 def item_text(record: dict[str, Any], input_chars: int | None = None,
-              output_chars: int | None = None, **shown: Any) -> str:
+              output_chars: int | None = None, tool_chars: int | None = None,
+              **shown: Any) -> str:
     """One train item's trace (`optim.evidence.render_item`): the input once, each step's
     own instructions (what its prompt took from the input or earlier replies said by
     name) and its reply in the order they ran, the expected answer, the prediction, the
@@ -244,12 +267,13 @@ def item_text(record: dict[str, Any], input_chars: int | None = None,
                f"{NO_ANSWER_CAUSES.get(str(info.get('cause')), info.get('cause'))}"
                for step, info in sorted((record.get("missing_steps") or {}).items())
                if isinstance(info, dict)]
+    tools = tool_calls_text(record, tool_chars)
     return evidence.render_item(
         record, input_keys=TRAJECTORY_INPUT_KEYS, outcome=_outcome(record),
         expected=_expected(record), expected_label=shown_label(record),
         metadata=metadata_text(record), choices=_choice_lines(meta.get("choices")), prompts=True,
         prompt_chars=input_chars or big, reply_chars=output_chars or big, missing=missing,
-        **shown)
+        **shown) + (f"\n{tools}" if tools else "")
 
 
 #: The most characters one declared metadata value shows in an item's header.
@@ -300,6 +324,12 @@ def fit_item(record: dict[str, Any], budget: int, room_name: str = "the analyst'
                 high = middle - 1
         return low
 
+    if record.get("step_visits"):
+        # The tool calls' inputs and outputs first, each to the largest length that fits.
+        tools = largest(lambda n: item_text(record, tool_chars=n, **shown), TEXT_FLOOR)
+        if tools is not None:
+            return item_text(record, tool_chars=tools, **shown) + "\n" + clipped
+        shown = {**shown, "tool_chars": TEXT_FLOOR}
     inputs = largest(lambda n: item_text(record, n, None, **shown), INPUT_FLOOR)
     if inputs is not None:
         return item_text(record, inputs, None, **shown) + "\n" + clipped
@@ -943,6 +973,12 @@ def section_lines(analysis: Mapping[str, Any] | None,
                          f"{', '.join(batch.get('items') or ())} -- could not be analysed: "
                          f"{_clip(batch['error'], 300)}; those items are in the evidence "
                          "below.)")
+    cut = [b for b in done if b.get("clipped")]
+    if cut:
+        lines.append(f"({sum(int(b['clipped']) for b in cut)} item(s) did not fit an analyst's "
+                     f"call whole and were clipped: "
+                     f"{sum(int(b.get('clipped_chars') or 0) for b in cut):,} characters left "
+                     "out, each cut marked where it was.)")
     left = analysis.get("not_analysed") or {}
     if any(left.values()):
         lines.append(f"({left.get('failure', 0)} failed and {left.get('success', 0)} passed "

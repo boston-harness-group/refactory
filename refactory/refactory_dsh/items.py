@@ -418,6 +418,32 @@ def agent_visits(pass_dir: Path) -> list[dict[str, Any]]:
     return visits
 
 
+def step_visits(pass_dir: Path) -> list[dict[str, Any]]:
+    """What a reader of an item is given of its model steps' work: the visits its pass
+    kept (`AGENT_VISITS`), and after them each session that did not finish (a worker
+    record whose ``state`` is not ``completed``: a step that ran out of time), with the
+    tool calls its transcript holds until then (`transcript_tool_calls`)."""
+    pass_dir = Path(pass_dir)
+    try:
+        visits = [v for v in json.loads((pass_dir / AGENT_VISITS).read_text()) if isinstance(v, dict)]
+    except (OSError, ValueError):
+        visits = []
+    workers = pass_dir / ".refactory" / "workers"
+    for path in sorted(workers.glob("worker-*.json")) if workers.is_dir() else ():
+        try:
+            record = json.loads(path.read_text())
+            if not isinstance(record, dict) or record.get("state") == "completed":
+                continue
+            calls, torn = transcript_tool_calls(path.with_name(path.stem + ".transcript.jsonl"))
+        except (OSError, ValueError):
+            continue
+        visits.append({"step": str(record.get("node_id")), "status": str(record.get("state")),
+                       "tool_calls": [{k: v for k, v in call.items() if k != "args"}
+                                      for call in calls],
+                       **({"unreadable_lines": torn} if torn else {})})
+    return visits
+
+
 def unchanged_outputs(pass_dir: Path | None) -> list[dict[str, Any]]:
     """The visits of an item's pass that left a file of the step's previous visit as it
     was (`agent_visits`), for the item's record: the step, the visit, and each such file
@@ -1425,17 +1451,15 @@ def _step_worker(step: str, workers: Path) -> tuple[Path | None, dict[str, Any],
     return path, record, ""
 
 
-def _last_tool_calls(transcript: Path) -> tuple[list[dict[str, str]] | str, str]:
-    """The last `TIMEOUT_TOOL_CALLS` tool calls of a worker's plain transcript, each
-    ``{"name", "args"}`` (the input cut to `TIMEOUT_TOOL_CALL_CHARS`), or why there are
-    none; and a note of the transcript lines that could not be read, or empty."""
-    try:
-        lines = transcript.read_text().splitlines()
-    except OSError as exc:
-        return f"unavailable: transcript {transcript.name} unreadable ({exc})", ""
-    calls: list[dict[str, str]] = []
+def transcript_tool_calls(transcript: Path) -> tuple[list[dict[str, Any]], int]:
+    """Every tool call of a worker's plain transcript, in order, as a step's session log
+    holds one (``tool``, ``input``, and once it was answered ``is_error`` and ``output``;
+    the call's whole input object under ``args``), and how many of the transcript's
+    lines could not be read. Raises ``OSError`` when the transcript cannot be."""
+    calls: list[dict[str, Any]] = []
+    asked: dict[Any, dict[str, Any]] = {}
     torn = 0
-    for line in lines:
+    for line in transcript.read_text().splitlines():
         try:
             event = json.loads(line)
         except ValueError:
@@ -1443,12 +1467,38 @@ def _last_tool_calls(transcript: Path) -> tuple[list[dict[str, str]] | str, str]
             continue
         message = event.get("message") if isinstance(event, dict) else None
         content = message.get("content") if isinstance(message, dict) else None
-        if not isinstance(event, dict) or event.get("type") != "assistant" \
-                or not isinstance(content, list):
-            continue
-        calls += [{"name": str(part.get("name", "?")),
-                   "args": json.dumps(part.get("input"), default=str)[:TIMEOUT_TOOL_CALL_CHARS]}
-                  for part in content if isinstance(part, dict) and part.get("type") == "tool_use"]
+        for part in content if isinstance(content, list) else ():
+            if not isinstance(part, dict):
+                continue
+            if part.get("type") == "tool_use" and event.get("type") == "assistant":
+                given = part.get("input")
+                only = list(given.values()) if isinstance(given, dict) else []
+                call = {"tool": str(part.get("name", "?")), "args": given,
+                        "input": only[0] if len(only) == 1 and isinstance(only[0], str)
+                        else json.dumps(given, default=str)}
+                calls.append(call)
+                asked[part.get("id")] = call
+            elif part.get("type") == "tool_result" and part.get("tool_use_id") in asked:
+                said = part.get("content")
+                if isinstance(said, list):
+                    said = "\n".join(str(p.get("text", "")) if isinstance(p, dict) else str(p)
+                                     for p in said)
+                asked[part["tool_use_id"]].update(is_error=bool(part.get("is_error")),
+                                                  output="" if said is None else str(said))
+    return calls, torn
+
+
+def _last_tool_calls(transcript: Path) -> tuple[list[dict[str, str]] | str, str]:
+    """The last `TIMEOUT_TOOL_CALLS` tool calls of a worker's plain transcript, each
+    ``{"name", "args"}`` (the input cut to `TIMEOUT_TOOL_CALL_CHARS`), or why there are
+    none; and a note of the transcript lines that could not be read, or empty."""
+    try:
+        made, torn = transcript_tool_calls(transcript)
+    except OSError as exc:
+        return f"unavailable: transcript {transcript.name} unreadable ({exc})", ""
+    calls = [{"name": call["tool"],
+              "args": json.dumps(call["args"], default=str)[:TIMEOUT_TOOL_CALL_CHARS]}
+             for call in made]
     note = f"{torn} transcript line(s) unreadable and left out" if torn else ""
     if not calls:
         return f"unavailable: transcript {transcript.name} holds no tool call", note

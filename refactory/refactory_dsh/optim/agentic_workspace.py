@@ -433,9 +433,12 @@ class Session:
             read = {kind: sum(len(b["items"]) for b in self.analysis.get("batches") or ()
                               if b.get("kind") == kind) for kind in ("failure", "success")}
             earlier += f"""- `{ANALYSTS}`: what analysts found in the parent's results on the training items.
-  Before this session, {len(self.analysis.get("batches") or ())} analyst(s) each read a batch of those items in full
-  ({read["failure"]} failed and {read["success"]} passed items in all); their findings were merged into one
-  ranked list. Each finding says what happens, where in the pipeline and on which items.
+  Before this session, {len(self.analysis.get("batches") or ())} analyst(s) each read a batch of those items
+  ({read["failure"]} failed and {read["success"]} passed items in all): each step's prompt and reply and,
+  for a step with tools, its tool calls and their results as `files/step_visits.json`
+  holds them. What did not fit a call is said in the file, with its size. Their
+  findings were merged into one ranked list; each says what happens, where in the
+  pipeline and on which items.
 """
         field, learned = "", ""
         if self.memory:
