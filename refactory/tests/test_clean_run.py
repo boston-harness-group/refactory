@@ -826,12 +826,14 @@ def test_a_start_that_fails_on_every_item_stops_the_run(world, tmp_path):
     assert not (root / "round-1" / clean_run.RESULT).exists()
 
 
-def test_branches_side_by_side_give_what_one_after_the_other_gives(structure, tuning, world, tmp_path):
+def _in_sequence_gives_the_same(arm, run, world, tmp_path):
     """The fixtures ran four branches at once (the frozen default), killed and resumed.
-    One branch after the other, in one go, gives the same rounds."""
+    One branch after the other, in one go, gives the same first round (what a round
+    gives does not depend on how many follow; the opt-in run on the real package
+    compares both rounds)."""
     def told(root):
         out = []
-        for number in (1, 2):
+        for number in (1,):
             result = json.loads((root / f"round-{number}" / clean_run.RESULT).read_text())
             out.append({
                 "winner": result["winner"], "kept": result["kept"], "carried": result["carried"],
@@ -840,16 +842,23 @@ def test_branches_side_by_side_give_what_one_after_the_other_gives(structure, tu
                              for name, b in result["branches"].items()}})
         return out
 
-    for arm, run in (("structure", structure), ("tuning", tuning)):
-        assert json.loads((run["root"] / clean_run.SETTINGS).read_text())["asked"]["at_once"] == 4
-        assert run["harness"].most == 4
-        root, harness = tmp_path / arm, Harness()
-        assert clean_run.main([*argv(root, world, arm), "--at-once", "1"], harness) == 0
-        assert harness.most == 1
-        assert told(root) == told(run["root"])
-        # What is run at once is frozen with the run.
-        with pytest.raises(SystemExit, match="froze other settings \\(at_once\\)"):
-            clean_run.main([*argv(root, world, arm), "--at-once", "2"], harness)
+    assert json.loads((run["root"] / clean_run.SETTINGS).read_text())["asked"]["at_once"] == 4
+    assert run["harness"].most == 4
+    root, harness = tmp_path / arm, Harness()
+    assert clean_run.main([*argv(root, world, arm, rounds=1), "--at-once", "1"], harness) == 0
+    assert harness.most == 1
+    assert told(root) == told(run["root"])
+    # What is run at once is frozen with the run.
+    with pytest.raises(SystemExit, match="froze other settings \\(at_once\\)"):
+        clean_run.main([*argv(root, world, arm, rounds=1), "--at-once", "2"], harness)
+
+
+def test_structure_branches_side_by_side_give_what_one_after_the_other_gives(structure, world, tmp_path):
+    _in_sequence_gives_the_same("structure", structure, world, tmp_path)
+
+
+def test_tuning_branches_side_by_side_give_what_one_after_the_other_gives(tuning, world, tmp_path):
+    _in_sequence_gives_the_same("tuning", tuning, world, tmp_path)
 
 
 def test_a_kill_while_four_branches_run_leaves_the_run_to_go_on(tuning, world, tmp_path):

@@ -730,8 +730,9 @@ def test_mutation_lowering_without_the_fork_rules_is_caught(monkeypatch):
 
 def test_mutation_walker_without_the_data_pass_rules_is_caught(monkeypatch):
     monkeypatch.setattr(validate_mod, "_data_pass_issues", lambda graph, data: [])
-    _finds("walker", seeds=("fuzz_dataflow", "fuzz_data_pass", "fuzz_gate_loop"), walker=True,
-           edits=4000)
+    # From the graph that has a data pass: the fault is in its rules, and edits of the
+    # graphs without one only come between (found after 50 s with them, 7 s without).
+    _finds("walker", seeds=("fuzz_data_pass",), walker=True, edits=4000)
 
 
 @pytest.mark.structure_fuzz_long
