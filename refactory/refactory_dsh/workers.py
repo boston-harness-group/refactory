@@ -1195,7 +1195,7 @@ def run_graph_command(argv: list[str], *, workdir: Path, context: dict[str, Any]
     import subprocess
     import time
     from refactory_dsh.budgets import RunBudget
-    from refactory_dsh.owned_process import _termination_as_exit, shutdown, STOP_CONDITION_GRACE_S
+    from refactory_dsh.owned_process import _termination_as_exit, end_owned, shutdown, STOP_CONDITION_GRACE_S
 
     environment_values = {**os.environ, **(env or {})}
     ledger = context.get('budget_ledger') or environment_values.get('REFACTORY_BUDGET_LEDGER')
@@ -1258,7 +1258,7 @@ def run_graph_command(argv: list[str], *, workdir: Path, context: dict[str, Any]
                 except subprocess.TimeoutExpired:
                     continue
         except BaseException as error:
-            shutdown(process, label='graph runtime')
+            end_owned(process, error, label='graph runtime')
             state = 'timed_out' if isinstance(error, subprocess.TimeoutExpired) else (
                 'budget_exhausted' if type(error).__name__ == 'BudgetExhausted' else 'cancelled')
             telemetry.finish(state, str(error))
