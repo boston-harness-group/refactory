@@ -17,7 +17,8 @@ from refactory_dsh import cli, paths, playbook_render
 from refactory_dsh.playbook_anchors import resolve
 from refactory_dsh.playbook_items import LessonError, find_root, parse_lesson
 from refactory_dsh.playbook_query import format_result, match, query
-from refactory_dsh.playbook_verify import L0_MAX_BYTES, verify
+from refactory_dsh.playbook_verify import GUIDE as PLAYBOOK_GUIDE
+from refactory_dsh.playbook_verify import L0_MAX_BYTES, format_report, verify
 
 REPO = Path(__file__).resolve().parents[2]
 
@@ -218,6 +219,30 @@ def test_verify_fails_broken_anchor(tmp_path):
     failures = verify(repo).failures
     assert any("lesson forget-in-finally: anchor no longer resolves: pkg/core.py::Store.forget" in line
                for line in failures), failures
+
+
+def test_report_says_how_to_fix(tmp_path):
+    repo, _ = make_repo(tmp_path)
+    assert "How to fix" not in format_report(verify(repo)), "a clean report adds nothing"
+    write(repo, "pkg/core.py", CORE.replace("    def forget(self):", "    def renamed(self):"))
+    (repo / ".claude/rules/pkg.md").write_text("hand edit\n")
+    report = format_report(verify(repo))
+    steps = report.split(f"How to fix (see {PLAYBOOK_GUIDE}):\n", 1)[1].splitlines()
+    assert [step.split(":", 1)[0] for step in steps] == [
+        "- A lesson (playbook/lessons/<id>.json)", "- A rule copy", "- A guide or skill",
+        "- A stale or unverifiable lesson", "- Then run uv run refactory playbook verify again."]
+    assert "deprecated" in steps[0] and "playbook render" in steps[1] and "--stamp <id>" in steps[3]
+
+
+def test_report_says_how_to_handle_stale(tmp_path):
+    repo, _ = make_repo(tmp_path)
+    write(repo, "pkg/core.py", CORE.replace("            return 1\n        finally",
+                                            "            return 10\n        finally"))
+    commit(repo, "Change forget (#3)")
+    report = format_report(verify(repo))
+    assert report.startswith("Playbook:") and "OK (1 stale" in report
+    assert "- A stale or unverifiable lesson:" in report and "--stamp <id>" in report
+    assert "- A lesson (" not in report and "- A rule copy" not in report
 
 
 def test_verify_skips_deprecated_anchor(tmp_path):

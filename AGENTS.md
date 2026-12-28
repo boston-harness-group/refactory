@@ -20,5 +20,6 @@ Guidance for coding agents working in this repository.
   ([what not to do](refactory/docs/contributing.md#what-not-to-do)).
 - `v1/` is legacy ([v1/AGENTS.md](v1/AGENTS.md)).
 - Before changing an area, run `uv run refactory playbook query <paths> --phase <phase>`
-  for its guide and lessons. A change that breaks a lesson's anchor fixes the lesson
-  (`uv run refactory playbook verify`).
+  for its guide and lessons. A change that breaks a lesson fixes it in the same change
+  (`uv run refactory playbook verify` says how). A rule your change taught that the code
+  does not show goes in a lesson ([how](refactory/docs/contributing.md#add-a-lesson)).

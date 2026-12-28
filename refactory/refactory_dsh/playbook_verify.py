@@ -36,6 +36,8 @@ from refactory_dsh.playbook_items import (
 
 #: The root guide's size bound: the size it had when the playbook began. Curate, do not grow.
 L0_MAX_BYTES = 2078
+#: Where a person or an agent reads how the playbook works and how to change it.
+GUIDE = "refactory/docs/contributing.md#the-agent-guide-the-playbook"
 LEGACY_OPEN = "<!-- playbook:legacy-header -->"
 LEGACY_CLOSE = "<!-- /playbook:legacy-header -->"
 _LINK = re.compile(r"\]\(([^)\s]+)\)")
@@ -329,4 +331,36 @@ def format_report(report: VerifyReport) -> str:
     else:
         lines.append("OK" + (f" ({len(report.stale)} stale, {len(report.unverifiable)} unverifiable "
                              "to re-read)" if report.stale or report.unverifiable else ""))
+    lines += fix_steps(report)
     return "\n".join(lines) + "\n"
+
+
+def fix_steps(report: VerifyReport) -> list[str]:
+    """How to fix what *report* found, one step per kind of problem; empty when clean.
+
+    Written for whoever reads the CI log, a person or the agent session behind the pull
+    request, so the next action is in the report and not only in the guide.
+    """
+    rules = [problem for problem in report.failures if playbook_render.RULES_DIR in problem]
+    lessons = [problem for problem in report.failures if problem not in rules
+               and (problem.startswith("lesson ") or problem.startswith(BANK_DIR))]
+    others = [problem for problem in report.failures if problem not in rules and problem not in lessons]
+    steps = []
+    if lessons:
+        steps.append(f"A lesson ({BANK_DIR}/<id>.json): point its anchors at where the code now "
+                     "lives (path::symbol); make each evidence a merged `PR #N`, a `commit <sha>` "
+                     "on main or a `doc.md#heading`; or set \"status\": \"deprecated\" when the "
+                     "rule no longer holds.")
+    if rules:
+        steps.append("A rule copy: edit its source AGENTS.md, then run uv run refactory playbook "
+                     "render (never edit .claude/rules by hand).")
+    if others:
+        steps.append("A guide or skill: fix the link, anchor or frontmatter in the file named.")
+    if report.stale or report.unverifiable:
+        steps.append("A stale or unverifiable lesson: re-read its claim against the code; if it "
+                     "still holds, run uv run refactory playbook verify --stamp <id>; if not, fix "
+                     "or deprecate it.")
+    if not steps:
+        return []
+    return [f"How to fix (see {GUIDE}):", *(f"- {step}" for step in steps),
+            "- Then run uv run refactory playbook verify again."]

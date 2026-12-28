@@ -474,5 +474,10 @@ def test_ci_runs_playbook_verify():
     workflow = (REPO / ".github/workflows/ci.yml").read_text()
     job = re.search(r"(?ms)^  fast-checks:\n(.*?)(?=^  [a-z][a-z0-9-]*:\n)", workflow)
     assert job, "the fast-checks job is gone"
-    assert re.search(r"(?m)^\s+run: uv run refactory playbook verify\s*$", job.group(1))
+    step = re.search(r"(?ms)^      - name: Playbook \(.*?(?=^      - name: )", job.group(1))
+    assert step, "the playbook step is gone"
+    text = step.group(0)
+    assert re.search(r"(?m)^\s+report=\$\(uv run refactory playbook verify\) \|\| status=\$\?$", text)
+    assert '>> "$GITHUB_STEP_SUMMARY"' in text and "Add a lesson" in text
+    assert text.rstrip().endswith('exit "$status"'), "the step still fails when verify fails"
     assert "fetch-depth: 0" in job.group(1), "verify resolves PR evidence from the full history"

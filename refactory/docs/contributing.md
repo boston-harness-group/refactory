@@ -31,6 +31,27 @@ never put agent guidance anywhere else.
   deprecations the merged change implies, as a diff for a pull request. Guides and lessons
   change only by pull request, reviewed by a person.
 
+CI puts the report on the run's summary page; when something fails or is stale, the report
+ends with how to fix it.
+
+### Add a lesson
+
+A lesson holds one rule an agent cannot infer from the code, learned from a real failure or
+review. Overviews and anything the code already shows do not belong in it.
+
+1. Copy a file in `playbook/lessons/` to `<id>.json`, where `id` is the file name in
+   lower-case words joined by `-`.
+2. Fill in `scope` (the path globs and phases it applies to), `claim` (one imperative
+   sentence), `why` (what went wrong without it), `anchors` (`path::symbol` for the code it
+   is about) and `evidence`. Evidence must resolve offline: a merged `PR #N`, a
+   `commit <sha>` on main, or a `doc.md#heading`. Set `helpful` and `harmful` to 0 and
+   `status` to `active`.
+3. Run `uv run refactory playbook verify --stamp <id>` to set `last_verified_sha`, then
+   `uv run refactory playbook verify`.
+
+A lesson that only this pull request teaches cannot cite it until it is merged. After the
+merge, `uv run refactory playbook propose <merge sha> --add` drafts one that cites it.
+
 See [the command reference](cli.md#playbook).
 
 ## The commands

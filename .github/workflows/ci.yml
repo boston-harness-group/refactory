@@ -120,9 +120,24 @@ jobs:
           refactory/tests/test_boundary.py refactory/tests/test_registry.py
           "refactory/tests/test_cli.py::test_the_command_reference_matches_the_command_line"
       # A pull request that breaks a lesson's anchor, a guide's link or a generated rule
-      # copy fixes it in the same change (refactory_dsh/playbook_verify.py).
+      # copy fixes it in the same change (refactory_dsh/playbook_verify.py). The report says
+      # how; it also goes to the run's summary page with how to add a lesson, so a stale
+      # lesson (reported, not failed) is seen without opening the log.
       - name: Playbook (lesson anchors, guide links, generated rules)
-        run: uv run refactory playbook verify
+        env:
+          GUIDE: ${{ github.server_url }}/${{ github.repository }}/blob/${{ github.event.pull_request.head.sha || github.sha }}/refactory/docs/contributing.md#the-agent-guide-the-playbook
+        run: |
+          status=0
+          report=$(uv run refactory playbook verify) || status=$?
+          printf '%s\n' "$report"
+          {
+            echo '### Playbook'
+            echo '```text'
+            printf '%s\n' "$report"
+            echo '```'
+            echo "Did this change teach a rule an agent cannot infer from the code? Add a lesson: [the agent guide]($GUIDE)."
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
       - name: V1 release tag versions
         run: uv run --project v1 python -m pytest -q v1/tests/test_build_version.py
       # The shards' environment (code-node sandbox allowed), so the collection checked
