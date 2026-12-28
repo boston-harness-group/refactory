@@ -2363,6 +2363,60 @@ through `FinalEvaluation` as SkillOpt is (`eval_test`, on by default). The repor
   decision. The strategy state is saved at the top of each iteration, so a resumed run
   continues GEPA's random draws where they stopped.
 
+## A clean run of several rounds (`scripts/clean_run.py`)
+
+`scripts/clean_run.py` runs one whole search of several rounds as one experiment, in one
+folder that holds everything of that run and nothing of any other:
+
+```
+python refactory/scripts/clean_run.py run --root R --arm structure --seed 1 \
+    --mode PKG/NAME --profile BASE --from-project DIR --rounds 2
+python refactory/scripts/clean_run.py run --root R      # goes on where it stopped
+python refactory/scripts/clean_run.py test --root R     # once, after the last round
+```
+
+- **A round.** A `structure_step` search proposes up to `--changes` changes (3). The
+  round's start and each change are tuned by one knob-only search with identical
+  settings, and each tuned winner is scored 3 times on val. The change that gains most
+  over the tuned start, when its gain is more than 1.5 times the noise of the gain, is
+  scored 3 more times, as is the tuned start; when it is above the bar on those too it
+  is kept, and, tuned, it is the next round's start. Otherwise the start stays.
+- **`--arm tuning`** is the baseline with the same start and budget: each round tunes
+  the unedited start as many times as the other arm tunes pipelines (4), each with its
+  own seed, with the same scorings, winner, confirm and keep rule; the first plays the
+  start's role. `report.json` holds, per round and phase, the rollouts and model calls
+  really used; the propose search is what the structure arm has beyond the baseline.
+- **Frozen.** `R/settings.json` is written before the first round: the code's commit,
+  the original mode, the two search profiles, the parts, rounds, keep rule and seed.
+  Every later step compares with it and refuses a difference. It holds no address, key
+  or value of the inherited environment.
+- **A model per role.** `settings.json` names the model of the pipelines' steps, of the
+  tuner and of the proposer (`models`): the base profile's, or `--model-steps`,
+  `--model-tuner`, `--model-proposer`. The steps run on the run's route; the tuner and
+  the proposer are the optimizer role (`role_routes`) of their own searches, and the
+  check compares what each search ran with.
+- **Proposals are never edited.** The edits of each submitted change, and the graph and
+  knob values they give, are hashed when the propose search ends; the pipeline is
+  checked against them before tuning and before every scoring.
+- **Clean.** After every search `scripts/clean_run_check.py` runs on the config that
+  search wrote and in its environment: nothing of another run (memory, saved scores,
+  profiles, packages, refactory's home and model scratch, worker settings from the
+  environment), the frozen commit and no other code, test never scored by a search.
+- **Void is final.** A broken rule writes `R/VOID.json` with the reason; nothing runs in
+  that folder again.
+- **Test** is scored by its own command, once: the original start and the final
+  pipeline, once each (once in all when no round kept a change).
+- **Seeds.** `--seed` reaches every search; a model's own sampling is not seeded.
+
+The next round's proposer is told what became of each change of the earlier rounds of
+the same run, and of no other run: the driver writes `round_result.json` beside the
+propose search's journal, and the memory of that search (`memory_from`) adds it to each
+change's line as facts: each scoring of the tuned change and of the tuned start, the net
+items and the noise the keep rule used, whether it was kept, how many val items went up
+and down (never which), the train items fixed and broken, and per added step that
+answers a verdict how many visits answered each. What the propose search itself saw of
+the change is then labelled `Untuned, in its own round`.
+
 ## Structure edits: what an accepted edit guarantees
 
 A structure edit reaches the search only through `Optimizer.attempt` (which `Run.attempt`

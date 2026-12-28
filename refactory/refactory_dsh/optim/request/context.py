@@ -1248,9 +1248,15 @@ def _structural_memory_lines(entries: Sequence[Mapping[str, Any]]) -> list[str]:
         effect = entry.get("per_item_effect")
         if effect is None:
             status.append("not scored (trial run only)" if trial else "not scored")
-        line += f" Status: {'; '.join(status)}."
+        tuned = entry.get("tuned")
+        # With a tuned result beside it, what the round itself saw is said to be untuned.
+        line += f" {'Untuned, in its own round' if tuned else 'Status'}: {'; '.join(status)}."
         if effect is not None:
             line += " " + _effect_text(effect)
+        if tuned:
+            from ..structure_memory import tuned_text
+
+            line += " " + tuned_text(tuned)
         lines.append(line)
     return lines
 

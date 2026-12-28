@@ -27,6 +27,13 @@ APPLIED_BY_GATE = "applied by the val gate"
 #: The per-item comparisons of an effect that are not by pass flag (`per_item_effect`).
 _BY = ("by_score", "by_mean")
 
+#: Beside a run's journal: what the rounds' driver measured of that run's changes after
+#: tuning each and its start alike (``scripts/clean_run.py``), by candidate id under
+#: ``changes``. Read by `tuned_results`; a run without the file has no such results.
+ROUND_RESULT = "round_result.json"
+#: A tuned result's lists of train item ids (`key_val_items` keys the others).
+_TUNED_ITEMS = ("train_fixed", "train_broken")
+
 #: The edit ops that remove a step, with the field naming it.
 _REMOVALS = {"remove": "step", "remove_node": "id"}
 
@@ -157,8 +164,78 @@ def key_val_items(entries: Sequence[Mapping[str, Any]], key: Callable[[str], str
             for by in _BY:
                 if by in effect:
                     effect[by] = {name: shown(items) for name, items in effect[by].items()}
-        keyed.append({**entry, "per_item_effect": effect} if effect is not None else dict(entry))
+        shown_entry = {**entry, "per_item_effect": effect} if effect is not None else dict(entry)
+        tuned = entry.get("tuned")
+        if isinstance(tuned, Mapping) and train is not None and entry.get("run"):
+            # Its train items were the earlier run's: one that is no train item here is keyed.
+            shown_entry["tuned"] = {**tuned, **{
+                name: [item if item in train else key(item) for item in tuned.get(name) or ()]
+                for name in _TUNED_ITEMS if name in tuned}}
+        keyed.append(shown_entry)
     return keyed
+
+
+def names_items(entries: Sequence[Mapping[str, Any]]) -> bool:
+    """Whether any entry names items `key_val_items` may have to key: a per-item effect,
+    or a tuned result (its train items were its own run's)."""
+    return any(entry.get("per_item_effect") or entry.get("tuned") for entry in entries)
+
+
+def tuned_results(folder: Any) -> dict[str, dict[str, Any]]:
+    """What a run's `ROUND_RESULT` says of each of its changes, by candidate id; empty
+    when the run has none or it cannot be read as one. Each is facts only: the ``round``,
+    the change's ``scores`` and the start's ``start_scores`` (val items passed, one number
+    per scoring, both tuned the same way), ``items`` (val items in each scoring),
+    ``net_items``, ``noise_items``, the ``bar`` and ``above_noise`` of the keep rule,
+    ``confirm`` (the same for the fresh scorings of a change that won, else None),
+    ``kept``, ``val_higher`` and ``val_lower`` (counts, never ids), ``train_compared``,
+    ``train_fixed`` and ``train_broken`` (train item ids), and ``checkers`` (per step the
+    change added that answers a verdict: how many visits answered each)."""
+    import json
+    from pathlib import Path
+
+    try:
+        held = json.loads((Path(folder) / ROUND_RESULT).read_text())
+    except (OSError, ValueError):
+        return {}
+    changes = held.get("changes") if isinstance(held, Mapping) else None
+    if not isinstance(changes, Mapping):
+        return {}
+    return {str(cid): dict(result) for cid, result in changes.items()
+            if isinstance(result, Mapping)}
+
+
+def tuned_text(tuned: Mapping[str, Any]) -> str:
+    """A change's tuned result (`tuned_results`) in words: numbers and whether it was
+    kept, nothing else."""
+    def each(values: Any) -> str:
+        return ", ".join(f"{value:g}" for value in values or ()) or "none"
+
+    def rule(result: Mapping[str, Any]) -> str:
+        noise = result.get("noise_items")
+        return (f"net {result.get('net_items'):g} items, noise "
+                + ("not measured" if noise is None else f"{noise:g}")
+                + f" (above the keep rule's {tuned.get('bar'):g} x noise: "
+                + ("yes" if result.get("above_noise") else "no") + ")")
+
+    said = [f"Tuned, round {tuned.get('round')} (it and its start tuned the same way, each "
+            f"winner scored {len(tuned.get('scores') or ())} times on the {tuned.get('items')} "
+            f"val items): it passed {each(tuned.get('scores'))}; the start "
+            f"{each(tuned.get('start_scores'))}; {rule(tuned)}"]
+    confirm = tuned.get("confirm")
+    if isinstance(confirm, Mapping):
+        said.append(f"fresh scorings to confirm: it passed {each(confirm.get('scores'))}; the "
+                    f"start {each(confirm.get('start_scores'))}; {rule(confirm)}")
+    said.append("kept as the next round's start" if tuned.get("kept") else "not kept")
+    said.append(f"val items higher {tuned.get('val_higher', 0)}, lower {tuned.get('val_lower', 0)}")
+    if tuned.get("train_compared"):
+        said.append(f"on the {tuned['train_compared']} train items both tuned pipelines were "
+                    f"scored on: fixed {', '.join(tuned.get('train_fixed') or ()) or 'none'}; "
+                    f"broken {', '.join(tuned.get('train_broken') or ()) or 'none'}")
+    for step, verdicts in sorted((tuned.get("checkers") or {}).items()):
+        counts = ", ".join(f"{name} {count}" for name, count in sorted(verdicts.items()))
+        said.append(f"step `{step}` answered: {counts or 'no visit'}")
+    return "; ".join(said) + "."
 
 
 def _nodes(state: Any) -> Mapping[str, Any] | None:

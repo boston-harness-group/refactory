@@ -286,7 +286,9 @@ def structural_history_from_paths(paths: Sequence[str | Path], *,
                                   every: bool = False) -> list[dict[str, Any]]:
     """The structural changes earlier runs tried, from explicit run folders
     (``memory_from``): `optim.structure_memory.structural_entries` of each folder's
-    ``journal.jsonl``, each entry naming its folder under ``run`` (item ids as
+    ``journal.jsonl``, each entry naming its folder under ``run`` and, where the folder
+    holds the result of tuning its changes (`structure_memory.tuned_results`), that
+    result under ``tuned`` (item ids as
     journaled: `structure_memory.key_val_items` before a proposer sees them). A missing folder or
     journal (`memory_paths`) and a journal line that is not a JSON object
     (``ValueError``, with its line number) are errors, never skipped. ``every`` is
@@ -348,11 +350,15 @@ def _structural_entries_from_journal(journal_path: Path, *,
                 strategy = str((record.get("config") or {}).get("strategy") or "")
             elif event == "checkpoint" and record.get("applied"):
                 applied.add(str(record["applied"]))
-    return structure_memory.structural_entries(
+    entries = structure_memory.structural_entries(
         list(candidates.values()), rejections, train_records, part_results, trials,
         applied=applied, every=every,
         kept=(structure_memory.KEPT_BY_STRUCTURE_STEP if strategy == "structure_step"
               else structure_memory.IN_POPULATION))
+    # What its changes scored once each and its start were tuned (`ROUND_RESULT`).
+    tuned = structure_memory.tuned_results(journal_path.parent)
+    return [{**entry, "tuned": tuned[entry["candidate"]]}
+            if entry.get("candidate") in tuned else entry for entry in entries]
 
 
 def _number(value: Any) -> float | None:

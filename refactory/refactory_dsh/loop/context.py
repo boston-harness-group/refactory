@@ -1238,7 +1238,7 @@ class _ContextMixin:
             entries += structural_history_from_paths(self._memory_from, every=True)
         elif not every:
             entries += getattr(self, "_memory_entries", ())
-        if not any(entry.get("per_item_effect") for entry in entries):
+        if not structure_memory.names_items(entries):
             return entries  # no item to key: the run's secret is not made for nothing
         secret = self.item_key_secret
         # An earlier run's items are judged by this run's split, not the one it had.
