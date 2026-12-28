@@ -918,9 +918,12 @@ def _mark_targeted(findings: list[dict[str, Any]],
 
 
 def section_lines(analysis: Mapping[str, Any] | None,
-                  proposal_targets: Sequence[Mapping[str, Any]] = ()) -> list[str]:
+                  proposal_targets: Sequence[Mapping[str, Any]] = (), *,
+                  before: str = "this request",
+                  items_at: str = "in the evidence below") -> list[str]:
     """"What the analysts found, ranked", for the proposal request; nothing without an
-    analysis."""
+    analysis. A reader that is not that request says what the analysts ran ``before``
+    and where its items are (``items_at``)."""
     if not analysis:
         return []
     done = [b for b in analysis.get("batches") or () if not b.get("error")]
@@ -935,8 +938,9 @@ def section_lines(analysis: Mapping[str, Any] | None,
                  "in a contrast batch (same item, passing vs failing run)")
     lines = [
         "## What the analysts found, ranked",
-        f"Before this request, analysts read the train items of the candidate being edited "
-        f"in full (each step's input and output, the answer and the grader's feedback): "
+        f"Before {before}, analysts read the train items of the candidate being edited "
+        f"{'in full ' if not any(b.get('clipped') for b in done) else ''}"
+        f"(each step's input and output, the answer and the grader's feedback): "
         f"{desc}. Their "
         "findings were merged and ordered by how many items each covers, then its impact; "
         "every finding is shown. Each says what happens, where in the pipeline, on which items, "
@@ -950,8 +954,7 @@ def section_lines(analysis: Mapping[str, Any] | None,
             label = "failed" if batch.get("kind") == "failure" else "passed"
             lines.append(f"(Batch {batch.get('index')} of the {label} items -- items "
                          f"{', '.join(batch.get('items') or ())} -- could not be analysed: "
-                         f"{_clip(batch['error'], 300)}; those items are in the evidence "
-                         "below.)")
+                         f"{_clip(batch['error'], 300)}; those items are {items_at}.)")
     cut = [b for b in done if b.get("clipped")]
     if cut:
         lines.append(f"({sum(int(b['clipped']) for b in cut)} item(s) did not fit an analyst's "

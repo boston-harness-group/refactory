@@ -2614,6 +2614,21 @@ def test_the_round_s_analysts_run_once_and_each_session_holds_their_findings(
     assert "its tool calls and their results as `files/step_visits.json`" in line and "in full" not in line
     assert entry["calls"] == len(calls) and not entry.get("error")
     assert entry["failed_items"] + entry["passed_items"] == len(TRAIN)
+    # The file is true where it is read: a session, with the items' files under parent/.
+    assert "Before this session, analysts read" in text and "this request" not in text
+    assert "evidence below" not in text
+    assert ("An item's files are `parent/<item>/record.json` and `parent/<item>/files/`"
+            in text) and text.count("parent/<item>/record.json") == 1
+    # Every finding lists all its item ids.
+    for found_ in entry["findings"]:
+        listed = f"{len(found_['items'])} item(s): {', '.join(found_['items'])}"
+        assert found_["items"] and listed in text, listed
+    # The session prompt names the file as it names earlier.md, with no advice on it.
+    said = agentic.ANALYSED.format(analysts=agentic_workspace.ANALYSTS)
+    for seen in model.sessions:
+        assert seen["prompt"].count(said) == 1
+    assert "every finding, with how\nmany items it covers and which" in said
+    assert not re.search(r"\b(should|must|fix|change|pick|most)\b", said), said
 
 
 def test_without_analysts_a_session_has_no_such_file_and_no_call_is_made(tmp_path, monkeypatch):
@@ -2622,6 +2637,12 @@ def test_without_analysts_a_session_has_no_such_file_and_no_call_is_made(tmp_pat
     _session_ok(model)
     assert len(found) == 2 and calls == [] and _journal(loop, "analyst_findings") == []
     assert all(f["file"] is None and agentic_workspace.ANALYSTS not in f["readme"] for f in found)
+    # The prompt is what it was: it differs from an analysed round's by that sentence only.
+    (tmp_path / "with").mkdir()
+    with_loop = _analysed_round(tmp_path / "with", monkeypatch, lambda shell: "")[1]
+    said = agentic.ANALYSED.format(analysts=agentic_workspace.ANALYSTS)
+    assert "analysts" not in model.sessions[0]["prompt"]
+    assert with_loop.sessions[0]["prompt"].replace(said, "") == model.sessions[0]["prompt"]
 
 
 def test_a_failed_analyst_stage_is_a_fault_and_no_session_runs(tmp_path, monkeypatch):

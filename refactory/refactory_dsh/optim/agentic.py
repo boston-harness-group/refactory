@@ -60,8 +60,8 @@ from refactory_dsh.budgets import BudgetExhausted
 
 from . import session_memory
 from .agentic_workspace import (
-    EDITS, GRAPH_OP, REFERENCE, REFUSED_CHANGE, RESET, RUN_STEP, SUBMISSION, SUBMIT, TRY, Session,
-    SubmissionError)
+    ANALYSTS, EDITS, GRAPH_OP, REFERENCE, REFUSED_CHANGE, RESET, RUN_STEP, SUBMISSION, SUBMIT, TRY,
+    Session, SubmissionError)
 from .base import Optimizer
 from .request.context import ProposalContext
 from .types import Candidate, Proposal
@@ -145,6 +145,10 @@ with one short line saying what you submitted.{learned}
 #: own notes for the ones after it (``session_memory``).
 EARLIER = (" `{summary}` there is what the\nsessions before this one tried, what the run made "
            "of it, and their own notes: read it\nbefore you choose what to work on.")
+#: Said when the round has an analysis (`Session.analysis`).
+ANALYSED = (" `{analysts}` there is what\nanalysts found in the parent's results on the "
+            "training items: every finding, with how\nmany items it covers and which: "
+            "read it before you choose what to work on.")
 LEARNED = """
 
 Whatever you submit, and also when you submit no change, fill the submission's
@@ -676,7 +680,9 @@ class AgenticOptimizer(Optimizer):
             mode=ctx.mode_name, reference=REFERENCE, graph_op=GRAPH_OP, try_=TRY,
             run_step=RUN_STEP_OFFER.format(run_step=RUN_STEP) if session.step_records() else "",
             reset=RESET,
-            earlier=(EARLIER.format(summary=session_memory.SUMMARY) if session.earlier else ""),
+            earlier=((EARLIER.format(summary=session_memory.SUMMARY) if session.earlier else "")
+                     + (ANALYSED.format(analysts=ANALYSTS) if session.analysis is not None
+                        else "")),
             learned=((LEARNED.format(field=session_memory.LEARNED) if session.memory else "")
                      + (NO_CHANGE if session.no_change else "")),
             submission=SUBMISSION, submit=SUBMIT, minutes=max(1, round(think_s / 60)),

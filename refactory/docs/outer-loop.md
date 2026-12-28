@@ -1870,6 +1870,10 @@ without tools) runs before the round's first session and its ranked findings are
 of the session's workspace, `analysts.md`; the README says what it is (how many
 analysts read how many failed and passed training items, and what of each: the steps'
 prompts and replies and a tool step's calls and results) and nothing about its use.
+The file lists every finding whole, each with all its item ids, and says once where an
+item's files are (`parent/<item>/record.json`, `parent/<item>/files/`). The session's
+prompt names the file beside `earlier.md`: what it is, and to read it before choosing
+what to work on; nothing about which finding or what kind of change.
 The analysis is the round's: every session on the same parent in the epoch has the same
 file (its key leaves the generation out), a session after a stop reuses it, and it is
 journaled once. A stage with a failed call fails the round as a fault of the platform

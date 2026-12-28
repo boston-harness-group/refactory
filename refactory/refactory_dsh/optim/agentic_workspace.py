@@ -309,7 +309,12 @@ class Session:
             self.files.write(REFERENCE, self.reference)
         if self.analysis is not None:
             from .analysts import section_lines
-            self.files.write(ANALYSTS, "\n".join(section_lines(self.analysis)) + "\n")
+            lines = section_lines(self.analysis, before="this session",
+                                  items_at="under `parent/`")
+            # Where the files behind a finding's items are, said once.
+            lines.insert(2, "An item's files are `parent/<item>/record.json` and "
+                            "`parent/<item>/files/` (`items.json` names each item's folder).")
+            self.files.write(ANALYSTS, "\n".join(lines) + "\n")
         self.files.write("README.md", self._readme())
 
     @property
