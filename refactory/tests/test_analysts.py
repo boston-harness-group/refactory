@@ -911,10 +911,10 @@ def _whole(record: dict, ctx, pipeline: str | None = None) -> str:
 
 
 def test_a_small_batch_of_long_traces_is_not_clipped():
-    """Three four-step items of about 120000 characters each: 360000 together fit the
+    """Three four-step items of about 75000 characters each: 225000 together fit the
     call's room, so none is clipped (an equal fixed share per item would have cut them)."""
-    assert analysts.ANALYST_ROOM == 400000
-    group = [_long(f"f{i}", 120000) for i in range(3)]
+    assert analysts.ANALYST_ROOM == 250000
+    group = [_long(f"f{i}", 75000) for i in range(3)]
     ctx = _ctx(group)
     prompt, clip = analysts.analyst_batch(ctx, "failure", 1, 1, group, "PIPE")
     assert clip == {"items": 0, "chars": 0}
@@ -1602,3 +1602,22 @@ def test_the_loop_gives_the_analysts_the_tool_calls_of_train_items_only(tmp_path
     _loop_run(tmp_path / "off", monkeypatch, off, analysts=False)
     assert opened == [] and not off.of(ANALYST_SYSTEMS)
     assert not any("TOOLOUT" in prompt for _system, prompt in off.calls)
+
+
+def test_a_batch_the_packer_closed_as_fitting_is_not_clipped():
+    """`packer` counts a batch as the request joins it (a line an earlier item showed is
+    said once). At a room that holds exactly that, the batch is sent whole, though its
+    items' own lengths add up to more."""
+    from refactory_dsh.optim.evidence import dedup
+
+    records = [_long(f"f{i}", 20000) for i in range(4)]
+    ctx = _ctx(records)
+    wholes = [analysts.item_text(r, settled=analysts.shown_settled("PIPE", records)) for r in records]
+    joined = len("\n\n".join(dedup(wholes)))
+    assert joined < len("\n\n".join(wholes)), "the fixture repeats a line across items"
+    frame = sum(map(len, analysts._analyst_frame(ctx, "failure", 1, 1, 4, "PIPE")))
+    room = len(analysts.FAILURE_SYSTEM) + frame + joined
+    assert analysts.packer(ctx, "PIPE", records, [], room=room)("failure", records)
+    prompt, clip = analysts.analyst_batch(ctx, "failure", 1, 1, records, "PIPE", room=room)
+    assert clip == {"items": 0, "chars": 0} and "chars omitted" not in prompt
+    assert len(analysts.FAILURE_SYSTEM) + len(prompt) == room

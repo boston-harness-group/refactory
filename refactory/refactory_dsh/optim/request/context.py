@@ -19,9 +19,10 @@ TRAJECTORY_BUDGET = 120000
 
 
 #: The whole proposal request's room in characters, tied to the optimizer model's context
-#: as ``analysts.ANALYST_ROOM`` is (same size, same reasoning: Opus 4.6 reads 200k
+#: as ``analysts.ANALYST_ROOM`` is (which is smaller, sized from the measured density
+#: of what analysts read: Opus 4.6 reads 200k
 #: tokens, Claude Code's own system prompt and the reserved reply take 30-40k, and traces
-#: run 2.5-3.5 characters a token). Only the items' texts give way to it, whatever their
+#: are taken to run 2.5-3.5 characters a token here). Only the items' texts give way to it, whatever their
 #: sizes (`ProposalContext.render`): "Some items in full" and the blocks of "What the last
 #: edit changed" share what the rest of the request leaves, items whole while they fit
 #: and in rank order, the rest named; an item or block that alone passes its share has

@@ -956,7 +956,7 @@ items are shown, picked or analysed does not change.
   an item in full before any has a second; then failures and passes alternating. These
   are chosen by rule, not size, as long as the whole request fits the optimizer
   model's context. The proposal request has a room of 400000 characters
-  (`PROPOSAL_ROOM`, the analysts' `ANALYST_ROOM`: Opus 4.6's 200k tokens less Claude
+  (`PROPOSAL_ROOM`: Opus 4.6's 200k tokens less Claude
   Code's system prompt and the reply), the system prompt and closing line included.
   A request that would pass it is made again with only the items' texts giving way,
   whatever their sizes: the items in full have what the rest of the request leaves,
@@ -1766,10 +1766,13 @@ paired with a parent picker), on the train records the request carries:
   `Task.item_meta`; LiveMath shows `task_type` exactly as SkillOpt's analysts see it,
   rollout.py:132: the item's first theorem type, else `math_mcq`), never a
   field the Task names in `grader_fields`. A call's prompt has
-  400000 characters of room (`ANALYST_ROOM`): the optimizer model (Opus 4.6) reads 200k
+  250000 characters of room (`ANALYST_ROOM`): the optimizer model (Opus 4.6) reads 200k
   tokens, of which Claude Code's own system prompt and the reserved reply take about
-  30-40k, and traces dense in notation run 2.5-3.5 characters a token, so 400000
-  characters is about 115-160k tokens. The room counts the whole request: the system
+  30-40k. Measured on the recorded usage of 243 tool-using step sessions over
+  spreadsheet contents, such text runs 2.03 characters a token (1.67 at the densest
+  tenth), so 250000 characters is about 123k tokens, 150k at the densest: a call is not
+  refused and retried at half its length, which would clip its items. On a model that
+  declares a smaller window the room is that window's, at 1.67 characters a token. The room counts the whole request: the system
   prompt, the frame with the pipeline, and the items. Items are never cut to fit it:
   walking the shuffled items in order, a batch is closed early, before 8, when the next
   item whole would take its request past the room, and that item starts the next
@@ -2007,8 +2010,8 @@ optimizer's model writes ONE memory note (`optim/memory.py`), as SkillOpt's meta
   answers and grader reasons, its declared metadata and both full traces (every step's
   input and output, as the analysts render them) -- then stable successes without
   traces, as SkillOpt shows them. SkillOpt never clips, and neither does this pass.
-  When the whole request, system prompt included, fits 400000 characters (the
-  analysts' room, the setting tied to the model's context), it is one call, exactly
+  When the whole request, system prompt included, fits 400000 characters
+  (`MEMORY_ROOM`, the setting tied to the model's context), it is one call, exactly
   SkillOpt's. When it does not (20 items with both full traces often pass 1M
   characters), the evidence is split, not cut:
   - **Comparison calls.** The items in the comparison's order (regressions, persistent

@@ -72,7 +72,7 @@ from typing import Any, Mapping, Sequence
 
 from . import evidence
 from .evidence import exact_block
-from .analysts import ANALYST_ROOM, TEXT_FLOOR, fit_item, item_cap, item_text
+from .analysts import TEXT_FLOOR, fit_item, item_cap, item_text
 from .base import TRAJECTORY_INPUT_KEYS, _by_item, _clip, _clip_middle, _table, fmt_score
 
 #: SkillOpt's ``slow_update_samples`` (``_base_/default.yaml:99``): the train items the
@@ -81,8 +81,9 @@ MEMORY_SAMPLES = 20
 #: The most characters of the note kept and shown. SkillOpt sets no length; its real
 #: runs' meta skills were 3.4-5.8k characters.
 MEMORY_CHARS = 6000
-#: The memory call's whole prompt, system prompt included (the analysts' room).
-MEMORY_ROOM = ANALYST_ROOM
+#: The memory call's whole prompt, system prompt included (its own setting: the
+#: analysts' room is sized apart, from what was measured on their prompts).
+MEMORY_ROOM = 400000
 #: The categories in the order SkillOpt lists them (slow_update.py:308-313), whether
 #: each shows the two traces, and its heading.
 CATEGORIES = (

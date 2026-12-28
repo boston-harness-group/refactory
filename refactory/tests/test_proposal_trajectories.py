@@ -774,11 +774,26 @@ def test_the_room_is_not_the_reader_findings_room():
     assert _full(text) == ["w20", "w23", "w24", "p09"]
 
 
-def test_the_proposal_room_is_the_analysts_room():
-    """Both are the whole request's size for the same optimizer model's context."""
-    from refactory_dsh.optim import analysts
+def test_the_analysts_room_is_its_own_and_leaves_the_other_rooms_as_they_were():
+    """The analysts' room is sized from the measured density of what they read; the
+    proposal's and the memory pass's rooms are their own settings and did not move."""
+    from refactory_dsh.optim import analysts, memory
 
-    assert base.PROPOSAL_ROOM == analysts.ANALYST_ROOM
+    assert analysts.ANALYST_ROOM == 250000
+    assert base.PROPOSAL_ROOM == memory.MEMORY_ROOM == 400000
+
+    class Known:
+        def context_window(self) -> int:
+            return 65536
+
+        def output_limit(self) -> int:
+            return 32000
+
+    # A smaller window lowers the analysts' room at the measured ratio; other calls keep theirs.
+    tokens = 65536 - 32000 - analysts.FRAMING_TOKENS
+    assert AutoresearchOptimizer(Known())._room(  # noqa: SLF001
+        analysts.ANALYST_ROOM, analysts.ANALYST_CHARS_PER_TOKEN) == int(tokens * 1.67)
+    assert AutoresearchOptimizer(Known())._room(base.PROPOSAL_ROOM) == tokens * 3  # noqa: SLF001
 
 
 def _before(text: str, heading: str = "### Every item") -> str:

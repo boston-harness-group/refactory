@@ -63,11 +63,17 @@ FINDINGS_PER_ANALYST = 4
 #: closed when the next item would pass it (`packer`), so a larger room makes fewer
 #: calls and a smaller one more, with every item whole. The optimizer model (Opus 4.6) reads
 #: 200k tokens, of which Claude Code's own system prompt and the reserved reply take
-#: about 30-40k. Traces dense in notation run 2.5-3.5 characters a token, so 400000
-#: characters is about 115-160k tokens: inside the rest at all but the densest. A call
-#: the provider still refuses as too long is retried once at half its length
+#: about 30-40k. Measured on the recorded usage of 243 tool-using step sessions over
+#: spreadsheet contents (1,491 turns: the input tokens a turn added against the
+#: characters added), such text runs 2.03 characters a token, 1.67 at the densest tenth
+#: (`ANALYST_CHARS_PER_TOKEN`), so 250000 characters is about 123k tokens, 150k at the
+#: densest: inside the rest, so that a call is not refused and its items read clipped.
+#: A call the provider still refuses as too long is retried once at half its length
 #: (`context_overflow`, ``AutoresearchOptimizer._ask``).
-ANALYST_ROOM = 400000
+ANALYST_ROOM = 250000
+#: Characters a token an analyst call is sized with on a model whose window is known
+#: (`window_room`): the densest tenth measured, as above.
+ANALYST_CHARS_PER_TOKEN = 1.67
 #: The least an item is cut to when a batch does not fit, however many items it holds.
 ITEM_FLOOR = 4000
 #: A step input is clipped to no less than this before any output is clipped.
@@ -98,10 +104,10 @@ CHARS_PER_TOKEN = 3
 FRAMING_TOKENS = 4000
 
 
-def window_room(client: Any) -> int | None:
+def window_room(client: Any, chars_per_token: float = CHARS_PER_TOKEN) -> int | None:
     """A call's room in characters on ``client``'s model, when its window is known
     (``context_window``): the window, less the answer's room (the model's output limit,
-    at most half the window) and the framing, at `CHARS_PER_TOKEN`. None when the model
+    at most half the window) and the framing, at ``chars_per_token`` (`CHARS_PER_TOKEN`). None when the model
     declares no window: the fixed rooms (`ANALYST_ROOM`, ``PROPOSAL_ROOM``) apply.
     DeepSeek V4.1-Flash (65,536 tokens, 32,000 for output) gets about 89,000 characters;
     a 200k-token model keeps more than the fixed rooms give."""
@@ -112,7 +118,7 @@ def window_room(client: Any) -> int | None:
     limit_of = getattr(client, "output_limit", None)
     output = limit_of() if callable(limit_of) else None
     answer = min(output or window // 2, window // 2)
-    return max(8000, (window - answer - FRAMING_TOKENS) * CHARS_PER_TOKEN)
+    return max(8000, int((window - answer - FRAMING_TOKENS) * chars_per_token))
 
 
 def context_overflow(error: str) -> bool:
@@ -532,15 +538,18 @@ def analyst_batch(ctx: Any, kind: str, index: int, total: int,
     head, tail = _analyst_frame(ctx, kind, index, total, len(group), pipeline)
     settled = shown_settled(pipeline, ctx.item_records)
     wholes = [item_text(record, settled=settled) for record in group]
+    from .evidence import dedup
+
     separators = 2 * max(0, len(group) - 1)
-    cap = item_cap([len(text) for text in wholes],
-                   room - len(system(kind)) - len(head) - len(tail) - separators)
+    left = room - len(system(kind)) - len(head) - len(tail)
+    # A batch `packer` closed fits as the request joins it (a repeated instruction said
+    # once): it is whole, though its items' own lengths add up to more.
+    cap = (None if len("\n\n".join(dedup(wholes))) <= left
+           else item_cap([len(text) for text in wholes], left - separators))
     # `fit_item` keeps an item no longer than the cap whole.
     marks: list[dict[str, Any]] = []
     blocks = [text if cap is None else fit_item(record, cap, settled=settled, omissions=marks)
               for record, text in zip(group, wholes)]
-    from .evidence import dedup
-
     # A clipped batch (the fallback path) keeps its items at the one length `item_cap`
     # chose; a whole batch says each repeated instruction once.
     return head + "\n\n".join(blocks if cap is not None else dedup(blocks)) + tail, {

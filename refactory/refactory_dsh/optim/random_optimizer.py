@@ -841,13 +841,15 @@ class AutoresearchOptimizer(Optimizer):
 
         return run
 
-    def _room(self, fixed: int) -> int:
+    def _room(self, fixed: int, chars_per_token: float | None = None) -> int:
         """``fixed`` (a call's room on a large-window model), capped by this optimizer's
-        model's own window (`analysts.window_room`): a request sized to fit it, not to
-        fill it, so a small-window model gets room to answer."""
+        model's own window (`analysts.window_room`, at ``chars_per_token`` when given):
+        a request sized to fit it, not to fill it, so a small-window model gets room to
+        answer."""
         from . import analysts
 
-        room = analysts.window_room(self._client)
+        room = (analysts.window_room(self._client) if chars_per_token is None
+                else analysts.window_room(self._client, chars_per_token))
         return min(fixed, room) if room else fixed
 
     # What its renderings read again is kept for the round only (`evidence.keeping`).
@@ -915,7 +917,7 @@ class AutoresearchOptimizer(Optimizer):
         if not failures and not successes:
             return None
         pipeline = analysts.pipeline_text(ctx)
-        analyst_room = self._room(analysts.ANALYST_ROOM)
+        analyst_room = self._room(analysts.ANALYST_ROOM, analysts.ANALYST_CHARS_PER_TOKEN)
         # Batches of up to group_size, each closed early rather than cut when the next
         # item whole would not fit the call's room: every item whole, in one batch.
         plan, left = analysts.batches(failures, successes, group_size=conf["group_size"],
