@@ -419,7 +419,7 @@ OTHER_USES = {
     ("refactory_dsh/optim/memory.py", "traces"): 12,
     # The analysts' summary and contrast batch: "with quotes from the traces",
     # "full traces", "passing and failing traces", "need_traces".
-    ("refactory_dsh/optim/analysts.py", "traces"): 5,
+    ("refactory_dsh/optim/analysts.py", "traces"): 6,
     ("refactory_dsh/tools/gen_tutorial.py", "traces"): 2,
     ("refactory_packages/java_build_pack/mode.py", "item.json"): 2,
     ("refactory_packages/java_build_pack/ops.py", "item.json"): 1,
