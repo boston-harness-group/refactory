@@ -325,6 +325,10 @@ class Workbench:
     def relative(self, path: Path) -> str:
         return str(self._loop._relative(Path(path)))  # noqa: SLF001
 
+    def session_file(self, session: str, name: str) -> Path:
+        """The file ``name`` the run kept of ``session`` (its folder as `relative` gave it)."""
+        return self._loop.root / session / name
+
     def journal(self, event: str, **fields: Any) -> None:
         """One event of the run's journal, with the epoch it belongs to."""
         self._loop._journal(event, epoch=self._loop.epoch, **fields)  # noqa: SLF001

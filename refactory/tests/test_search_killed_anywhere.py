@@ -133,7 +133,7 @@ def child() -> None:
 
 
 @pytest.mark.parametrize("part", range(SLICES))
-@pytest.mark.parametrize("kind", ["tune"])
+@pytest.mark.parametrize("kind", ["propose", "tune", "sessions"])
 def test_a_search_killed_after_any_event_resumes_to_the_same_search(searches, tmp_path, monkeypatch,
                                                                     kind, part):
     args, reference, root = searches[kind]

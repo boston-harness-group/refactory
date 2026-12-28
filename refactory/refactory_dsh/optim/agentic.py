@@ -54,7 +54,7 @@ import shutil
 import threading
 import time
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any, Mapping, Sequence
 
 from refactory_dsh.budgets import BudgetExhausted
 
@@ -320,6 +320,29 @@ class AgenticOptimizer(Optimizer):
         # ``None``: the session answered that no change is worth judging.
         return [answer] if answer is not None else []
 
+    def ended_round(self, events: Sequence[Mapping[str, Any]],
+                    parent: Candidate) -> tuple[list[Proposal], str] | None:
+        """The answer of the round's session, when the journal holds it as ended: the
+        change it submitted (read again from what the run kept of it), none when it
+        answered that no change is worth judging, or the failure it ended on. A session
+        the stop itself cut off wrote no record, and one the run's budget or a person's
+        stop ended is not its answer: ``None``, the session is run again."""
+        from .agentic_workspace import SubmissionError, submitted
+
+        record = next((event for event in events if event.get("event") == SESSION_EVENT
+                       and not event.get("reopened")), None)
+        if record is None or record.get("cut_off") or self.workbench is None:
+            return None
+        if record.get("outcome") == "proposal":
+            kept = self.workbench.session_file(str(record.get("session")), SUBMISSION)
+            try:
+                return [submitted(kept.read_text(), parent.id)], ""
+            except (OSError, SubmissionError):
+                return None
+        if record.get("outcome") == "no_change":
+            return [], ""
+        return ([], str(record["failed_as"])) if record.get("failed_as") else None
+
     def repair(self, ctx: ProposalContext, proposal: Proposal, reasons: Sequence[str],
                parent: Candidate) -> Proposal | None:
         """A refused change goes back to the proposer: a reopened session, shorter than a
@@ -357,10 +380,16 @@ class AgenticOptimizer(Optimizer):
             return self._session(ctx, parent, folder, record, reopened)
         except SessionFailed as exc:
             record["reason"] = str(exc)
+            # What the round is recorded as (`ended_round`, for a run that goes on).
+            record["failed_as"] = f"{type(exc).__name__}: {exc}"
             raise
         except BaseException as exc:
             record.setdefault("ended", "failed")
             record["reason"] = f"{type(exc).__name__}: {exc}"
+            if isinstance(exc, Exception) and not isinstance(exc, BudgetExhausted):
+                record["failed_as"] = record["reason"]
+            else:  # the run's budget or a stop ended it: not its answer
+                record["cut_off"] = True
             raise
         finally:
             self.last_session = record

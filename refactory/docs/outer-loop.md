@@ -2425,7 +2425,9 @@ python refactory/scripts/clean_run.py test --root R     # once, after the last r
   its first candidate starts again (what it left is set aside as `<name>-not-begun-N`).
   Later, the loop takes up where the journal ends: a proposal round the stop cut off
   is made again and what it had left unscored is withdrawn (`round_withdrawn`); the
-  last batch is gated even when the stop fell between its train scores and its gate.
+  last batch is gated even when the stop fell between its train scores and its gate;
+  and a structure step asks each of its slots once, counting the sessions the journal
+  holds as ended.
 - **Each kind of search has its own proposer.** Both use the base profile's optimizer
   unless `run` names another for the propose search (`--proposer NAME`, and
   `--proposer-option K=V` with a JSON value, repeatable); the tuning searches keep the

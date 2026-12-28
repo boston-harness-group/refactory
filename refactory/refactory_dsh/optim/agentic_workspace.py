@@ -990,28 +990,13 @@ propose nothing.{learned}
     def submission(self) -> Proposal:
         """The change the agent wrote to `SUBMISSION`, as a proposal for the parent; raises
         `SubmissionError` when the file is missing or does not hold one."""
-        from .random_optimizer import _confidence, _proposal_edits
-
         try:
             text = self.files.read(SUBMISSION)
         except FileNotFoundError:
             raise SubmissionError(f"it wrote no {SUBMISSION}") from None
         except (OSError, ValueError) as exc:
             raise SubmissionError(f"its {SUBMISSION} cannot be read: {exc}") from None
-        try:
-            raw = json.loads(text)
-        except json.JSONDecodeError as exc:
-            raise SubmissionError(f"its {SUBMISSION} is not JSON: {exc}") from None
-        steps, why = _proposal_edits(raw)
-        if not steps:
-            raise SubmissionError(f"its {SUBMISSION} holds no change: {why}")
-        return Proposal(
-            edits=tuple(steps), parent=self.parent.id,
-            rationale=str(raw.get("rationale", "") or ""),
-            prediction=str(raw.get("prediction", "") or ""),
-            confidence=_confidence(raw.get("confidence")),
-            addresses=str(raw.get("addresses", "") or ""),
-            flow_change=str(raw.get("flow_change", "") or ""))
+        return submitted(text, self.parent.id)
 
     def learned(self) -> str:
         """The session's own notes for later sessions: the ``learned`` field of
@@ -1314,3 +1299,24 @@ def _write_item(files: _Beneath, folder: str, record: dict[str, Any],
             total += info.st_size
     if omitted:
         files.write(f"{folder}/omitted.json", _json(omitted))
+
+
+def submitted(text: str, parent: str) -> Proposal:
+    """The change a `SUBMISSION` file's ``text`` holds, as a proposal for ``parent``;
+    raises `SubmissionError` when it holds none."""
+    from .random_optimizer import _confidence, _proposal_edits
+
+    try:
+        raw = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise SubmissionError(f"its {SUBMISSION} is not JSON: {exc}") from None
+    steps, why = _proposal_edits(raw)
+    if not steps:
+        raise SubmissionError(f"its {SUBMISSION} holds no change: {why}")
+    return Proposal(
+        edits=tuple(steps), parent=parent,
+        rationale=str(raw.get("rationale", "") or ""),
+        prediction=str(raw.get("prediction", "") or ""),
+        confidence=_confidence(raw.get("confidence")),
+        addresses=str(raw.get("addresses", "") or ""),
+        flow_change=str(raw.get("flow_change", "") or ""))

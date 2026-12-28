@@ -989,6 +989,21 @@ class StructureStep(Loop):
         places: list[dict[str, Any]] = []
         asked = 0
         neutral = self.neutral_rules and phase == "addition"
+
+        def keep(candidate: Candidate) -> None:
+            kept.append(candidate)
+            kept_kinds.add(candidate_kind(candidate.own_edits(), seed.state,
+                                          candidate.state)[1])
+            places.append({**change_place(candidate.own_edits(), seed.state, candidate.state),
+                           "candidate": candidate.id})
+
+        # The slots a run that was stopped had already asked: each is asked once,
+        # whatever it gave (`_slots`).
+        for slot in [slot for slot in self._slots if slot["phase"] == phase]:
+            asked += 1
+            candidate = run.candidate(str(slot.get("candidate") or ""))
+            if candidate is not None:
+                keep(candidate)
         while asked < wanted and run.budget_left() > 0:
             asked += 1
             self.kept_kinds = kept_kinds if phase == "addition" and not neutral else None
@@ -1003,18 +1018,78 @@ class StructureStep(Loop):
                 self.strategy_decision["kept so far in this round"] = self._kept_said(places)
             self._editing_parent = seed.id
             before = len(self.rejections)
-            got = self.install(run, self.propose(run, [seed], 1), [seed])
+            rounds, failed = self.optimizer.proposal_rounds, len(self.optimizer.proposal_failures)
+            # A slot the stopped run was in: the candidate it had kept, or what its
+            # proposer had answered before the stop, is taken; nothing is asked twice.
+            orphan, answered = self._cut_off.pop("candidate", None), self._cut_off.pop("answer", None)
+            if orphan is not None:
+                got = [orphan]
+                self.optimizer.proposal_rounds += 1
+            elif answered is not None:
+                proposals, failure = answered
+                self.optimizer.proposal_rounds += 1
+                if failure:
+                    self.optimizer.proposal_failures.append(failure)
+                got = self.install(run, proposals, [seed])
+            else:
+                got = self.install(run, self.propose(run, [seed], 1), [seed])
             record_refusals(self, before)
-            if not got:
-                continue  # an empty slot: the phase goes on with the next one
-            candidate = got[0]
-            kept.append(candidate)
-            kept_kinds.add(candidate_kind(candidate.own_edits(), seed.state,
-                                          candidate.state)[1])
-            places.append({**change_place(candidate.own_edits(), seed.state, candidate.state),
-                           "candidate": candidate.id})
-            run.keep(candidate)
+            if got:
+                keep(got[0])
+                if orphan is None:
+                    run.keep(got[0])
+            # Saved slot by slot, so a run that is stopped goes on with the next one.
+            self._slots.append({
+                "phase": phase, "candidate": got[0].id if got else None,
+                "rounds": self.optimizer.proposal_rounds - rounds,
+                "failures": list(self.optimizer.proposal_failures[failed:])})
+            self._strategy_state = {"slots": list(self._slots)}
+            run.save_strategy_state()
         return kept
+
+    def _restore_slots(self, seed: Candidate) -> None:
+        """Going on after a stop: the slots the run had asked (the strategy state it
+        saved after each), with what their proposer calls were counted as; and of the
+        slot it was in, the candidate it had already kept, or else what the proposer
+        had answered (`Optimizer.ended_round`). A slot whose proposer was cut off by
+        the stop left neither, and is asked again."""
+        from refactory_dsh.loop.config import JOURNAL
+
+        self._slots = [dict(slot) for slot in getattr(self, "_strategy_state", {}).get("slots") or ()]
+        self._cut_off: dict[str, Any] = {}
+        for slot in self._slots:
+            self.optimizer.proposal_rounds += int(slot.get("rounds") or 0)
+            self.optimizer.proposal_failures.extend(slot.get("failures") or ())
+        path = self.root / JOURNAL
+        events: list[dict[str, Any]] = []
+        # The proposal stream before the slot it was in, and whether that slot moved it.
+        before: dict[str, Any] = {}
+        stepped: dict[str, Any] | None = None
+        for line in path.read_text().splitlines() if path.is_file() else ():
+            try:
+                event = json.loads(line)
+            except json.JSONDecodeError:
+                break
+            events.append(event)
+            if event.get("event") == "strategy_state" and "slots" in (event.get("state") or {}):
+                events = []  # what follows the last saved slot is the slot it was in
+                before, stepped = stepped or before, None
+            elif event.get("event") == "step":
+                stepped = event
+        held = {slot.get("candidate") for slot in self._slots}
+        orphan = next((c for c in self.population
+                       if c.parent == seed.id and c.id not in held), None)
+        if orphan is not None:
+            self._cut_off["candidate"] = orphan
+            return
+        if stepped is not None:
+            # The slot is made again from where it began: its step is not one more.
+            self.generation = int(before.get("generation") or 0)
+            self._refusal_pressure = float(before.get("refusal_pressure") or 0.0)
+        ended = getattr(self.optimizer, "ended_round", None)
+        answer = ended(events, seed) if callable(ended) else None
+        if answer is not None:
+            self._cut_off["answer"] = answer
 
     def strategy(self, run: Run) -> None:
         from refactory_dsh.optim.structure_check import candidate_kind
@@ -1023,6 +1098,7 @@ class StructureStep(Loop):
         if not seed.evaluated and run.budget_left() > 0:
             run.evaluate(seed)  # train records, so a repair has evidence
 
+        self._restore_slots(seed)
         additions_wanted = self._variants - self._removals
         kinds: set[str] = set()
         additions = self._fill(run, seed, "addition", additions_wanted, kinds)
@@ -1054,6 +1130,7 @@ class StructureStep(Loop):
                                             f"{reach['left_out']}"}
                             if reach.get("left_out") else {})})
         self._strategy_state = {
+            "slots": list(self._slots),
             "kept": kept,
             "no_legal_removal": no_legal_removal,
             "additions_wanted": additions_wanted,

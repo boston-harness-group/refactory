@@ -1656,6 +1656,7 @@ def test_a_turn_the_provider_ended_is_a_fault_not_a_session_that_submitted_nothi
     assert len(model.sessions) == (1 if turn == "first" else 2)
     session = _no_proposal(loop, "SessionFailed")
     assert session["ended"] == "failed" and _FAULTS[fault] in session["reason"]
+    assert session["failed_as"] == f"SessionFailed: {session['reason']}"
 
 
 @pytest.mark.parametrize("said", [
@@ -2536,9 +2537,10 @@ def test_the_trial_leaves_the_added_item_out_when_no_rollout_is_left_for_it(tmp_
 
 
 def test_a_resumed_run_s_trial_adds_the_item_its_own_session_tried(tmp_path, monkeypatch):
-    """Killed as the trial was about to run, after a session that tried t5 and t4. The
-    resumed run's session tries the same change on t3 only: its try takes the place of
-    the earlier one (same candidate, try 1), and the trial adds t3."""
+    """Killed as the trial was about to run, after a session that tried t5 and t4 and
+    ended with its submission. The resumed run takes that session's change (the journal
+    holds it as ended, the run kept its submission): no session runs again, and the
+    trial adds the item its tries reached, as the unkilled run's does."""
     check = Loop._smoke_check
 
     def killed(self, *args, **kwargs):  # type: ignore[no-untyped-def]
@@ -2548,7 +2550,12 @@ def test_a_resumed_run_s_trial_adds_the_item_its_own_session_tried(tmp_path, mon
     with pytest.raises(KeyboardInterrupt):
         _structure(tmp_path, _adds_and_tries("t5", "t4"))
     monkeypatch.setattr(Loop, "_smoke_check", check)
-    loop, smoke = _structure(tmp_path, _adds_and_tries("t3"), resume=True)
-    assert smoke["reach"] == {"item": "t3", "steps": 2, "of": 2}
-    assert smoke["items"][-1] == "t3" and "t4" not in smoke["items"]
+    def again(shell: Shell) -> str:
+        raise AssertionError("a session ran again")
+
+    loop, smoke = _structure(tmp_path, again, resume=True)
+    assert len(_journal(loop, "agentic_session")) == 1
+    assert smoke["reach"] == {"item": "t4", "steps": 2, "of": 2}
+    assert smoke["items"][-1] == "t4"
     assert loop.strategy_state_dict()["additions_kept"] == 1
+    assert loop.optimizer.proposal_rounds == 1 and loop.optimizer.proposal_failures == []

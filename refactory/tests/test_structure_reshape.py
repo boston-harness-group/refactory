@@ -462,9 +462,9 @@ def test_the_option_is_a_switch_that_needs_the_neutral_rules(tmp_path):
 
 
 def test_a_resumed_run_keeps_what_it_kept_and_goes_on(tmp_path, monkeypatch):
-    """Killed as the second slot's trial was about to run. The resumed run asks its
-    slots again, as it does for additions: it keeps a split, the merge and the rewire,
-    each audited, and the split kept before the kill stays in the run, tried once."""
+    """Killed as the second slot's trial was about to run. The resumed run has the split
+    its first slot kept, tried once, and asks the slots that are left, the one the kill
+    cut off among them: the round has as many slots as it has unkilled."""
     check = Loop._smoke_check
     calls: list[str] = []
 
@@ -478,18 +478,20 @@ def test_a_resumed_run_keeps_what_it_kept_and_goes_on(tmp_path, monkeypatch):
     with pytest.raises(KeyboardInterrupt):
         _chain_loop(tmp_path, StructureModel(CHAIN), reshape=True)
     monkeypatch.setattr(Loop, "_smoke_check", check)
-    model = StructureModel([[CHAIN_SPLIT_AGAIN], [CHAIN_MERGE], [CHAIN_REWIRE]])
+    model = StructureModel([[CHAIN_MERGE], [CHAIN_REWIRE], [CHAIN_SPLIT_AGAIN]])
     loop = _chain_loop(tmp_path, model, resume=True, reshape=True)
     state = loop.strategy_state_dict()
-    assert [(k["anchor"], k["kind"]) for k in state["kept"]] == [
+    assert len(state["slots"]) == 4, "the three slots that were left, and no more"
+    # One request a slot, and one more for the last, whose second split is refused.
+    assert len(model.requests) == 4 and _events(loop, "repair_calls")[-1]["calls"] == 1
+    assert [(k["anchor"], k["kind"]) for k in state["kept"]][:3] == [
         ("split", "agent"), ("merge", "agent"), ("rewire", "rewire")]
     kept = [k["candidate"] for k in state["kept"]]
     audits = {a["id"]: (a["steps"], a["verdict"]) for a in _events(loop, "trial_audit")}
-    assert [audits[cid] for cid in kept] == [
-        (["e1"], "passed"), (["nd"], "passed"), (["solve"], "passed")]
-    # The split kept before the kill is still a candidate of the run: nothing is lost.
+    assert [audits[cid] for cid in kept][:3] == [
+        (["d1", "d2"], "passed"), (["nd"], "passed"), (["solve"], "passed")]
     first = calls[0]
-    assert first in [c.id for c in loop.population] and audits[first] == (["d1", "d2"], "passed")
+    assert kept[0] == first and [slot["candidate"] for slot in state["slots"]][:3] == kept[:3]
     assert len([s for s in _events(loop, "smoke") if s["id"] == first]) == 1, "not tried again"
 
 

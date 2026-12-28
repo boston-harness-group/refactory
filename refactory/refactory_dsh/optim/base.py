@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import replace
-from typing import Any, Sequence
+from typing import Any, Mapping, Sequence
 
 from refactory_dsh.nn import edits as nn_edits
 from refactory_dsh.nn import validate_state
@@ -594,6 +594,15 @@ class Optimizer:
         """A fixed version of a proposal refused for its mechanics, or ``None``. The
         default makes none: an optimizer that asks a model overrides it with the slim
         repair call (`AutoresearchOptimizer.repair`)."""
+        return None
+
+    def ended_round(self, events: Sequence[Mapping[str, Any]],
+                    parent: Candidate) -> tuple[list[Proposal], str] | None:
+        """For a run that goes on after a stop: what this proposer had answered in the
+        proposal round the stop cut off, read from that round's journal ``events``: its
+        proposals (none, when it gave none) and the failure the round was recorded as
+        ("" for none). ``None`` when the journal does not hold its answer: the round is
+        asked again. The default holds none."""
         return None
 
     def repair_refused(self, ctx: ProposalContext, proposal: Proposal, reasons: Sequence[str],
