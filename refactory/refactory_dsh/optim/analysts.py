@@ -422,7 +422,6 @@ FAILURE_ANSWER = f"""Write one JSON object and nothing else:
  "findings": [{{"finding": "<what goes wrong, in one or two sentences>",
                {_WHERE},
                {_STEPS},
-               "can_step_fix_it": "<can the step showing the symptom fix it? e.g. a verification step that has no access to the correct answer cannot detect a plausible wrong value; short>",
                "items": ["<item id>", ...],
                "impact": "high|medium|low",
                "evidence": ["<a short verbatim quote from a trace>", ...]}}]}}
@@ -433,8 +432,6 @@ Rules:
 - Every finding names the items it covers (ids from this batch) and quotes them.
 - "steps" is optional: give the parts the items show, with step ids from the pipeline;
   leave out any part that does not apply or cannot be told from them.
-- "can_step_fix_it": whether the step where the symptom shows could fix the problem on
-  its own, or whether the fix must come from elsewhere.
 - "impact": how much of the score it costs.
 """
 
@@ -685,10 +682,8 @@ def finding(raw: Any, kind: str, items: set[str]) -> dict[str, Any] | None:
     except (TypeError, ValueError):
         merged_from = 1
     kept = [i for i in cited if i in items]
-    can_fix = str(raw.get("can_step_fix_it") or "").strip()
     return {"source": source, "finding": text, "where": _where(raw.get("where")),
             "steps": _steps(raw.get("steps")),
-            **({"can_step_fix_it": can_fix} if can_fix else {}),
             "items": kept, "not_in_batch": [i for i in cited if i not in items],
             "support": len(kept), "impact": impact if impact in IMPACTS else "",
             "batches": merged_from, "evidence": _strings(raw.get("evidence"))[:EVIDENCE_PER_FINDING]}
@@ -854,13 +849,11 @@ def finding_line(rank: int, entry: Mapping[str, Any]) -> str:
         head.append(f"from {entry['batches']} findings")
     roles = steps_text(entry.get("steps")) if entry.get("source", "failure") == "failure" else ""
     action = f" -- steps: {roles}" if roles else ""
-    can_fix = entry.get("can_step_fix_it")
-    fix_note = f" -- can the step fix it: {_cut(can_fix)}" if can_fix else ""
     targeted = entry.get("already_targeted")
     target_note = f" -- ALREADY TARGETED in {targeted}" if targeted else ""
     quotes = [f'"{_cut(q)}"' for q in entry.get("evidence") or ()]
     return (f"{rank}. [{'; '.join(head)}] {_cut(entry.get('finding'))} "
-            f"-- where: {_where_text(entry.get('where') or {})}{action}{fix_note}"
+            f"-- where: {_where_text(entry.get('where') or {})}{action}"
             f"{target_note}"
             + (" -- evidence: " + " | ".join(quotes) if quotes else ""))
 

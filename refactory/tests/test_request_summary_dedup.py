@@ -207,33 +207,24 @@ def test_section_lines_empty_without_data():
 # ── B: Sharper analyst findings ──────────────────────────────────────────
 
 
-def test_finding_captures_can_step_fix_it_when_present():
+def test_no_answer_form_asks_where_a_fix_must_come_from_and_a_reply_that_says_is_dropped():
+    """An analyst says what happens, where and on which items. No answer form or merge
+    asks whether a step could fix a problem or where a fix must come from; a reply
+    that says so anyway keeps its finding and loses that field, in what a merge reads
+    and in the line the proposer reads."""
+    for text in (analysts.FAILURE_ANSWER, analysts.SUCCESS_ANSWER, analysts.CONTRAST_ANSWER,
+                 analysts.MERGE_ANSWER, analysts.FAILURE_SYSTEM, analysts.SUCCESS_SYSTEM,
+                 analysts.CONTRAST_SYSTEM, analysts.MERGE_FAILURE_SYSTEM,
+                 analysts.MERGE_SUCCESS_SYSTEM, analysts.MERGE_FINAL_SYSTEM):
+        assert "can_step_fix_it" not in text and "fix" not in text.lower()
     raw = {"finding": "step draft fails at X", "where": {"nodes": ["draft"]},
            "items": ["t1"], "impact": "high",
            "can_step_fix_it": "no, needs info from earlier step"}
     result = analysts.finding(raw, "failure", {"t1"})
-    assert result is not None
-    assert result["can_step_fix_it"] == "no, needs info from earlier step"
-
-
-def test_finding_omits_can_step_fix_it_when_absent():
-    raw = {"finding": "step draft fails at X", "where": {"nodes": ["draft"]},
-           "items": ["t1"], "impact": "high"}
-    result = analysts.finding(raw, "failure", {"t1"})
-    assert result is not None
+    assert result is not None and result["finding"] == "step draft fails at X"
     assert "can_step_fix_it" not in result
-
-
-def test_finding_omits_can_step_fix_it_when_empty():
-    raw = {"finding": "step draft fails at X", "where": {"nodes": ["draft"]},
-           "items": ["t1"], "impact": "high", "can_step_fix_it": ""}
-    result = analysts.finding(raw, "failure", {"t1"})
-    assert result is not None
-    assert "can_step_fix_it" not in result
-
-
-def test_failure_answer_format_includes_can_step_fix_it():
-    assert "can_step_fix_it" in analysts.FAILURE_ANSWER
+    line = analysts.finding_line(1, {**result, "can_step_fix_it": "no, needs external info"})
+    assert "fix" not in line and "needs external info" not in line
 
 
 def test_success_answer_format_includes_also_in_failures():
@@ -337,15 +328,6 @@ def test_finding_line_shows_already_targeted():
     assert "ALREADY TARGETED" in text
     assert "round 2" in text
     assert "+0.05" in text
-
-
-def test_finding_line_shows_can_step_fix_it():
-    entry = {"source": "failure", "finding": "draft step fails",
-             "where": {"nodes": ["draft"]}, "items": ["t1"], "impact": "high",
-             "can_step_fix_it": "no, needs external info"}
-    text = analysts.finding_line(1, entry)
-    assert "can the step fix it" in text
-    assert "no, needs external info" in text
 
 
 def test_section_lines_mentions_contrast_batch():
@@ -469,17 +451,6 @@ def test_already_targeted_label_appears_in_finding_line():
     assert "ALREADY TARGETED" in line, "reverting finding_line removes the annotation"
     assert "round 3" in line
 
-
-def test_can_step_fix_it_in_finding_round_trips():
-    raw = {"finding": "fail", "where": {}, "items": ["t1"], "impact": "high",
-           "can_step_fix_it": "yes"}
-    parsed = analysts.finding(raw, "failure", {"t1"})
-    assert parsed["can_step_fix_it"] == "yes", "reverting finding() drops can_step_fix_it"
-    line = analysts.finding_line(1, parsed)
-    assert "can the step fix it" in line, "reverting finding_line drops it"
-
-
-# ── need_traces follow-up, end to end through AutoresearchOptimizer.propose ──
 
 
 def _traces_client(second_reply: dict):
