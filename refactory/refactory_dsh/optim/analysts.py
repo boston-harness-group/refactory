@@ -234,17 +234,19 @@ TOOL_CALLS = ("Tool calls of its model steps (`step_visits.json`: each visit tha
               "step that did not finish, until it stopped):")
 
 
-def tool_calls_text(record: Mapping[str, Any], chars: int | None = None) -> str:
+def tool_calls_text(record: Mapping[str, Any], chars: int | None = None,
+                    omissions: list[dict[str, Any]] | None = None) -> str:
     """What the item's model steps did with their tools (``record["step_visits"]``, set
     by the loop from `items.step_visits`), as the pass keeps it: the visits as JSON.
     ``chars`` clips each call's input and output head and tail, the cut marked with its
-    size. Empty for an item whose steps made no tool call."""
+    size (and added to ``omissions``). Empty for an item whose steps made no tool call."""
     visits = record.get("step_visits")
     if not visits:
         return ""
     if chars is not None:
         visits = [{**visit, "tool_calls": [
-            {key: evidence.clip(value, chars) if key in ("input", "output") else value
+            {key: evidence.clip(value, chars, omissions=omissions)
+             if key in ("input", "output") else value
              for key, value in call.items()} for call in visit.get("tool_calls") or ()]}
             for visit in visits]
     return "\n".join([TOOL_CALLS, *evidence.fenced(json.dumps(visits, indent=2, default=str))])
@@ -252,12 +254,12 @@ def tool_calls_text(record: Mapping[str, Any], chars: int | None = None) -> str:
 
 def item_text(record: dict[str, Any], input_chars: int | None = None,
               output_chars: int | None = None, tool_chars: int | None = None,
-              **shown: Any) -> str:
+              omissions: list[dict[str, Any]] | None = None, **shown: Any) -> str:
     """One train item's trace (`optim.evidence.render_item`): the input once, each step's
     own instructions (what its prompt took from the input or earlier replies said by
     name) and its reply in the order they ran, the expected answer, the prediction, the
     score and the grader's feedback. ``input_chars``/``output_chars`` clip a step's own
-    instructions/replies head and tail; ``shown`` passes ``label``, ``show_input``,
+    instructions/replies head and tail (each cut added to ``omissions``); ``shown`` passes ``label``, ``show_input``,
     ``show_expected`` and ``settled`` (`shown_settled`) on (`evidence.render_item`)."""
     from . import evidence
 
@@ -267,13 +269,13 @@ def item_text(record: dict[str, Any], input_chars: int | None = None,
                f"{NO_ANSWER_CAUSES.get(str(info.get('cause')), info.get('cause'))}"
                for step, info in sorted((record.get("missing_steps") or {}).items())
                if isinstance(info, dict)]
-    tools = tool_calls_text(record, tool_chars)
+    tools = tool_calls_text(record, tool_chars, omissions)
     return evidence.render_item(
         record, input_keys=TRAJECTORY_INPUT_KEYS, outcome=_outcome(record),
         expected=_expected(record), expected_label=shown_label(record),
         metadata=metadata_text(record), choices=_choice_lines(meta.get("choices")), prompts=True,
         prompt_chars=input_chars or big, reply_chars=output_chars or big, missing=missing,
-        **shown) + (f"\n{tools}" if tools else "")
+        omissions=omissions, **shown) + (f"\n{tools}" if tools else "")
 
 
 #: The most characters one declared metadata value shows in an item's header.
@@ -302,10 +304,11 @@ _CLIPPED = "(This item's texts are clipped head and tail to fit {room}.)"
 
 
 def fit_item(record: dict[str, Any], budget: int, room_name: str = "the analyst's room",
-             **shown: Any) -> str:
+             omissions: list[dict[str, Any]] | None = None, **shown: Any) -> str:
     """``item_text`` whole when it fits ``budget``; else step inputs are clipped first
     (down to ``INPUT_FLOOR``), then outputs, each to the largest limit that fits. The
-    cut is said, naming ``room_name``: the request it was clipped to fit."""
+    cut is said, naming ``room_name``: the request it was clipped to fit. Each cut made,
+    with the size its mark states, is added to ``omissions``."""
     whole = item_text(record, **shown)
     if len(whole) <= budget:
         return whole
@@ -324,21 +327,24 @@ def fit_item(record: dict[str, Any], budget: int, room_name: str = "the analyst'
                 high = middle - 1
         return low
 
+    def final(*limits: Any, **more: Any) -> str:
+        return item_text(record, *limits, omissions=omissions, **{**shown, **more}) + "\n" + clipped
+
     if record.get("step_visits"):
         # The tool calls' inputs and outputs first, each to the largest length that fits.
         tools = largest(lambda n: item_text(record, tool_chars=n, **shown), TEXT_FLOOR)
         if tools is not None:
-            return item_text(record, tool_chars=tools, **shown) + "\n" + clipped
+            return final(tool_chars=tools)
         shown = {**shown, "tool_chars": TEXT_FLOOR}
     inputs = largest(lambda n: item_text(record, n, None, **shown), INPUT_FLOOR)
     if inputs is not None:
-        return item_text(record, inputs, None, **shown) + "\n" + clipped
+        return final(inputs, None)
     # Limits stay at TEXT_FLOOR or more (`_clip_middle` keeps head and tail halves).
     outputs = largest(lambda n: item_text(record, INPUT_FLOOR, n, **shown), TEXT_FLOOR)
     if outputs is not None:
-        return item_text(record, INPUT_FLOOR, outputs, **shown) + "\n" + clipped
+        return final(INPUT_FLOOR, outputs)
     both = largest(lambda n: item_text(record, n, n, **shown), TEXT_FLOOR) or TEXT_FLOOR
-    return item_text(record, both, both, **shown) + "\n" + clipped
+    return final(both, both)
 
 
 def pipeline_text(ctx: Any, text_chars: int = PIPELINE_TEXT_CHARS) -> str:
@@ -522,7 +528,7 @@ def analyst_batch(ctx: Any, kind: str, index: int, total: int,
     only an item longer than the room on its own (alone in its batch), or a call retried
     within half its length after the provider refused it as too long, is cut: the
     longest items to one length (`item_cap`), step inputs first (`fit_item`), the cut
-    counted. SkillOpt never clips."""
+    counted as the sum of the sizes its marks state. SkillOpt never clips."""
     head, tail = _analyst_frame(ctx, kind, index, total, len(group), pipeline)
     settled = shown_settled(pipeline, ctx.item_records)
     wholes = [item_text(record, settled=settled) for record in group]
@@ -530,16 +536,16 @@ def analyst_batch(ctx: Any, kind: str, index: int, total: int,
     cap = item_cap([len(text) for text in wholes],
                    room - len(system(kind)) - len(head) - len(tail) - separators)
     # `fit_item` keeps an item no longer than the cap whole.
-    blocks = [text if cap is None else fit_item(record, cap, settled=settled)
+    marks: list[dict[str, Any]] = []
+    blocks = [text if cap is None else fit_item(record, cap, settled=settled, omissions=marks)
               for record, text in zip(group, wholes)]
-    clipped = [(whole, block) for whole, block in zip(wholes, blocks) if block != whole]
     from .evidence import dedup
 
     # A clipped batch (the fallback path) keeps its items at the one length `item_cap`
     # chose; a whole batch says each repeated instruction once.
     return head + "\n\n".join(blocks if cap is not None else dedup(blocks)) + tail, {
-        "items": len(clipped),
-        "chars": sum(max(0, len(whole) - len(block)) for whole, block in clipped)}
+        "items": sum(block != whole for whole, block in zip(wholes, blocks)),
+        "chars": sum(int(mark["chars"]) for mark in marks)}
 
 
 def _analyst_frame(ctx: Any, kind: str, index: int, total: int, count: int,

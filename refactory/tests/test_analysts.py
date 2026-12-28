@@ -20,6 +20,7 @@ Each test fails when the behaviour it names is reverted.
 from __future__ import annotations
 
 import json
+import re
 import threading
 from dataclasses import replace
 from pathlib import Path
@@ -945,7 +946,10 @@ def test_a_batch_over_the_room_has_its_longest_items_clipped_to_one_length():
                                               .split("\n\n### Item ")[0]
                                               .split("\n\n## Answer")[0]) + len(f"### Item {i} ")
                                           for i in ("f6", "f7"))
-    assert abs(clip["chars"] - left_out) <= 4
+    # What is stated is the sum of the cuts as their marks state them: more than the
+    # prompt's net shrink, since each mark and the clipped notice take room themselves.
+    marks = [int(n.replace(",", "")) for n in re.findall(r"([\d,]+) chars omitted\]", prompt)]
+    assert clip["chars"] == sum(marks) > left_out + 100
 
 
 def test_the_item_cap_fills_the_room_and_keeps_its_floor():
@@ -1511,6 +1515,11 @@ def test_tool_outputs_close_a_batch_early_and_an_item_too_long_alone_says_what_w
     assert clip["items"] == 1 and clip["chars"] > 10000 and "x" * 30000 not in prompt
     assert "chars omitted]" in prompt and "clipped head and tail to fit" in prompt
     assert "DRAFT-OUT t1" in prompt and "FINAL-OUT t1" in prompt, "its replies are whole"
+    # The size stated is what the marks in the prompt add up to, not the prompt's net
+    # shrink (a mark and the clipped notice take room themselves).
+    marks = [int(n.replace(",", "")) for n in re.findall(r"([\d,]+) chars omitted\]", prompt)]
+    assert marks and clip["chars"] == sum(marks)
+    assert clip["chars"] > one - len(analysts.fit_item(records[0], frame + one // 2 - frame))
     said = "\n".join(analysts.section_lines({"batches": [{
         "kind": "failure", "index": 1, "items": ["t1"], "clipped": 1, "clipped_chars": clip["chars"]}],
         "group_size": 8, "findings": []}))
