@@ -1340,19 +1340,47 @@ class SlowModel(AgentModel):
         return super().complete(prompt, system=system, **kwargs)
 
 
+class _Clock:
+    """The session's clock, driven by the test: real time plus what the test moved it on
+    by (`on`). Everything else is the real ``time`` module's."""
+
+    def __init__(self) -> None:
+        self.moved = 0.0
+
+    def monotonic(self) -> float:
+        return time.monotonic() + self.moved
+
+    def on(self, seconds: float) -> None:
+        self.moved += seconds
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(time, name)
+
+
 def test_the_time_a_try_takes_is_not_the_sessions_working_time(tmp_path, monkeypatch):
     """Four tries take longer than the session's whole working time; the session still
-    works on after them, submits, and ends by itself: only its own time is counted."""
-    real = Workbench.try_items
+    works on after them, submits, and ends by itself: only its own time is counted.
+
+    The session's clock is the test's (`_Clock`): a try moves it on by 160 seconds and
+    takes no real time, and the working time is 600 seconds, so how fast the machine is
+    decides nothing here. What is asserted is what the session recorded."""
+    clock = _Clock()
+    monkeypatch.setattr(agentic, "time", clock)
+    monkeypatch.setattr(agentic_workspace, "time", clock)
+    think, a_try, item = 600.0, 160.0, 10.0
+    real, build = Workbench.try_items, agentic_workspace.Session.build
 
     def slow(self, candidate, parent, items, until=None):  # type: ignore[no-untyped-def]
-        # Four of these outlast the working time (4.4 s of 4.0 s) and, with the tries
-        # themselves, leave a third of the 12 s wall over the whole session free: at
-        # 1.5 s the session took 9.4 to 10.2 s of it here, and a slow runner the rest.
-        time.sleep(1.1)
+        clock.on(a_try)
         return real(self, candidate, parent, items, until=until)
 
+    def built(self) -> None:  # type: ignore[no-untyped-def]
+        # The parent's items took 10 seconds each on this clock: the tries' share of the wall.
+        build(self)
+        self.durations = {name: item for name in self.durations}
+
     monkeypatch.setattr(Workbench, "try_items", slow)
+    monkeypatch.setattr(agentic_workspace.Session, "build", built)
 
     def tries_then_submits(shell: Shell) -> str:
         assert shell.run(GRAPH_OP, MODE, "set_knob", "--args", json.dumps(FIX)).returncode == OK
@@ -1364,20 +1392,21 @@ def test_the_time_a_try_takes_is_not_the_sessions_working_time(tmp_path, monkeyp
         assert checked.returncode == OK, checked.stderr
         return "submitted"
 
-    loop, model = _loop(tmp_path, tries_then_submits, model_class=SlowModel,
-                        options={"session_s": 4.0})
+    loop, model = _loop(tmp_path, tries_then_submits, options={"session_s": think})
     _session_ok(model)
     (session,) = _journal(loop, "agentic_session")
-    assert session["waited_s"] >= 4 * 1.1 > session["budgets"]["session_s"]
+    # The tries' time is in what the session waited, and that alone outlasts its working time.
+    assert session["waited_s"] >= 4 * a_try > session["budgets"]["session_s"] == think
     assert session["ended"] == "done" and session["budget_hit"] == [] and session["tries"] == 4
     assert session["outcome"] == "proposal" and session["submission_checks"] == 1
+    # What is left of its seconds is its working time: none of a try's time is in it.
+    assert 0 <= session["seconds"] - session["waited_s"] < a_try
     # The wall over the whole session: its working time and its tries at the parent's pace.
-    slowest = max(r["duration_s"] for r in loop._train_item_records[loop.population[0].id])
-    assert slowest >= SlowModel.STEP_S
     # The toy pipeline works on one item at a time, so a try of four takes four rounds.
     assert loop.optimizer.workbench.items_at_once(loop.population[0]) == 1
-    assert 4.0 + agentic.MAX_TRIES * agentic.TRY_ITEMS * 2 * slowest > 3 * 4.0
-    assert session["budgets"]["wall_s"] == pytest.approx(3 * 4.0)  # capped at three times
+    wall = think + agentic.MAX_TRIES * agentic.TRY_ITEMS * 2 * item
+    assert session["budgets"]["wall_s"] == pytest.approx(wall) and wall < 3 * think
+    assert session["seconds"] < wall
     assert "minutes of working time; the time a try or a step run takes" in model.sessions[0]["prompt"]
 
 
