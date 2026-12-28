@@ -1121,7 +1121,7 @@ def test_settings_are_frozen(world, tmp_path, monkeypatch):
     assert frozen["code"]["commit"] and frozen["keep_rule"] == {"scorings": 3, "confirm": 3, "bar": 1.5}
     assert frozen["parts"]["val"]["items"] == 4 and frozen["seed"] == 1 and frozen["model"]["model"] == "m"
     assert frozen["models"] == {"steps": "m", "proposer": "m", "tuner": "m"}  # the base profile's
-    assert set(frozen["env"]) == {"set", "pythonpath", "dropped", "package_reads", "inherited_names",
+    assert set(frozen["env"]) == {"set", "pythonpath", "dropped", "package_reads", "python", "inherited_names",
                                   "inherited_hashes"}
     assert all(len(value) == 12 for value in frozen["env"]["inherited_hashes"].values())
     assert "proxy.internal" not in settings.read_text()
@@ -1359,7 +1359,7 @@ def test_what_the_package_reads_of_the_environment_is_frozen(world, tmp_path, mo
     shutil.copytree(world, src)
     ops = src / "dry_pack" / "ops.py"
     ops.write_text(ops.read_text() + "\nimport os\nDATA_ENV = 'DRY_DATA'\n"
-                   "WHERE = os.environ.get(DATA_ENV)\nKEY = os.getenv('DRY_API_KEY')\n"
+                   "WHERE = os.environ.get(DATA_ENV)\nKEY = os.getenv('DRY_API_KEY')\nBINS = os.environ['PATH']\n"
                    "GRADER = os.environ['DRY_GRADER'] if 'DRY_GRADER' in os.environ else None\n")
     monkeypatch.setenv("DRY_DATA", "/data/one")
     monkeypatch.setenv("DRY_API_KEY", "sk-secret-1")
@@ -1370,8 +1370,9 @@ def test_what_the_package_reads_of_the_environment_is_frozen(world, tmp_path, mo
         clean_run.main(args, harness)
     text = (root / clean_run.SETTINGS).read_text()
     frozen = json.loads(text)["env"]
-    assert frozen["package_reads"] == ["DRY_API_KEY", "DRY_DATA", "DRY_GRADER"]
-    assert {"DRY_DATA", "HOME", "PATH"} <= set(frozen["inherited_hashes"])
+    assert frozen["package_reads"] == ["DRY_API_KEY", "DRY_DATA", "DRY_GRADER", "PATH"]
+    assert {"DRY_DATA", "HOME"} <= set(frozen["inherited_hashes"]) and "PATH" not in frozen["inherited_hashes"]
+    assert frozen["python"] == str(Path(sys.executable).resolve())
     assert "DRY_API_KEY" in frozen["inherited_names"] and "DRY_API_KEY" not in frozen["inherited_hashes"]
     assert "sk-secret-1" not in text and "/data/one" not in text
     assert clean_run.digest("sk-secret-1")[:12] not in text
@@ -1385,11 +1386,16 @@ def test_what_the_package_reads_of_the_environment_is_frozen(world, tmp_path, mo
     refused("DRY_DATA", "/data/two")
     refused("DRY_GRADER", "/graders/new")   # one that was not set is set now
     refused("HOME", str(tmp_path / "other-home"))
-    refused("PATH", f"{tmp_path}:{os.environ['PATH']}")
+    with monkeypatch.context() as patch:  # another Python is not the frozen one
+        patch.setattr(sys, "executable", str(tmp_path / "python"))
+        with pytest.raises(SystemExit, match="the run was frozen on .*start it with that Python"):
+            clean_run.main(args, harness)
     refused("DRY_API_KEY", None)
     assert not harness.log and not (root / clean_run.VOID).exists()
-    # Another key under the same name is not seen, and not looked at.
+    # Another key under the same name is not seen, and not looked at; nor is another
+    # PATH, which a new login shell has (the package reading PATH changes nothing).
     monkeypatch.setenv("DRY_API_KEY", "sk-secret-2")
+    monkeypatch.setenv("PATH", f"{tmp_path}:{os.environ['PATH']}")
     harness.kills = [("again", is_cmd("optimize"), "before")]
     with pytest.raises(Killed):
         clean_run.main(args, harness)

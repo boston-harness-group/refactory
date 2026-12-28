@@ -2415,11 +2415,12 @@ python refactory/scripts/clean_run.py test --root R     # once, after the last r
 - **Before every step** the driver compares with what it froze: the settings, the parts
   (`parts.json`, by hash), the code (the frozen commit, nothing uncommitted), the
   original package, and the environment. Of the environment it holds a short hash of
-  `HOME`, `PATH` and every name the original mode's package reads (where its data, its
+  `HOME` and every name the original mode's package reads (where its data, its
   grader and its interpreters are: `clean_run_check.env_reads` finds the names in the
-  package's code), and for a name that can hold a key only whether it is set. A
-  difference in parts, code or package voids the run; another environment stops the
-  driver until it is set back.
+  package's code), and for a name that can hold a key only whether it is set. `PATH`
+  is not frozen (a new login shell has another); the Python that runs the driver is,
+  by its resolved path. A difference in parts, code or package voids the run; another
+  environment or another Python stops the driver until it is set back.
 - **Each kind of search has its own proposer.** Both use the base profile's optimizer
   unless `run` names another for the propose search (`--proposer NAME`, and
   `--proposer-option K=V` with a JSON value, repeatable); the tuning searches keep the

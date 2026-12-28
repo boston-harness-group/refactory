@@ -132,10 +132,14 @@ ENV_SET = {"REFACTORY_HOME": "home", "REFACTORY_MEMORY_HOME": "home/memory",
 #: Every other inherited ``REFACTORY_*`` name is dropped from a command's environment.
 ENV_NAMED = ("DSH_", "ANTHROPIC_")
 ENV_DIGESTED = (*clean_run_check.ENV_KEPT, "NODE_OPTIONS", "CLAUDE_CONFIG_DIR", "DSH_HOME")
-#: Where a command finds what is not in the run's root: the user's folder and the
-#: programs on the path. Frozen by a short hash, like every name the original mode's
-#: package reads (`clean_run_check.env_reads`: its data, its grader, its interpreters).
-ENV_PLACES = ("HOME", "PATH")
+#: Where a command finds what is not in the run's root: the user's folder, frozen by a
+#: short hash, like every name the original mode's package reads
+#: (`clean_run_check.env_reads`: its data, its grader, its interpreters). ``PATH`` is not
+#: frozen, whoever reads it: a new login shell has another, and a resume from one is
+#: sound. What is frozen in its place is the Python that runs the driver, by its
+#: resolved path (``python`` in the settings).
+ENV_PLACES = ("HOME",)
+ENV_LOOSE = ("PATH",)
 
 Runner = Callable[[Sequence[str], Mapping[str, str], Path], str]
 
@@ -224,6 +228,11 @@ def reworked(propose: Path) -> dict[str, dict[str, Any]]:
 
 def seed_id(run: Path) -> str:
     return next(cid for cid, event in candidates(run).items() if not event.get("parent"))
+
+
+def interpreter() -> str:
+    """The Python that runs this driver, by its resolved path."""
+    return str(Path(sys.executable).resolve())
 
 
 def search_ended(run: Path) -> bool:
@@ -547,6 +556,7 @@ class Driver:
                 for kind, name in PROFILES.items()},
             "env": {"set": dict(ENV_SET), "pythonpath": "checkout/refactory",
                     "dropped": "every other REFACTORY_* name", "package_reads": reads,
+                    "python": interpreter(),
                     **self.inherited(reads)}}
         path.write_text(json.dumps(self.s, indent=2, sort_keys=True))
 
@@ -564,7 +574,8 @@ class Driver:
         hash for the names that hold neither an address to hide nor a key."""
         reads = list(self.s["env"]["package_reads"] if reads is None else reads)
         keys = [k for k in reads if clean_run_check.KEY_LIKE.search(k)]
-        hashed = (*ENV_DIGESTED, *ENV_PLACES, *(k for k in reads if k not in keys))
+        hashed = (*ENV_DIGESTED, *ENV_PLACES,
+                  *(k for k in reads if k not in keys and k not in ENV_LOOSE))
         return {"inherited_names": sorted(k for k in self.environ
                                           if (k.startswith(ENV_NAMED) or k in keys)
                                           and k not in hashed),
@@ -594,6 +605,10 @@ class Driver:
         if differ:
             raise SystemExit("the environment is not the one the run was frozen with; set it "
                              f"back and run again (nothing ran): {', '.join(differ)}")
+        python = self.s["env"].get("python")
+        if python is not None and python != interpreter():
+            raise SystemExit(f"this driver runs on {interpreter()}, and the run was frozen on "
+                             f"{python}; start it with that Python (nothing ran)")
         if self.s.get("package"):
             folder = self.project / ".factory" / "packages" / self.s["package"]["name"]
             if self.files_hash(folder) != self.s["package"]["files"]:
