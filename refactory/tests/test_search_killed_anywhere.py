@@ -40,7 +40,8 @@ def searches(world, tmp_path_factory):  # noqa: F811
     """The searches that are killed, each with its command, its folder as it ended
     unkilled, and the root of its run: the propose search and a tuning search of a
     run on the base profile's proposer, and the propose search of a run whose proposer
-    is agentic and whose first session ends without a change."""
+    is agentic and whose first session ends without a change, and of one that also has
+    the analysts on."""
     found = {}
     root = tmp_path_factory.mktemp("ref") / "R"
     log = begun(world, root)
@@ -55,6 +56,12 @@ def searches(world, tmp_path_factory):  # noqa: F811
     found["sessions"] = (args, root / "round-1/propose", root)
     sessions = [e for e in clean_run.journal(root / "round-1/propose") if e["event"] == "agentic_session"]
     assert [s["outcome"] for s in sessions] == ["none", "proposal", "proposal"]
+    root = tmp_path_factory.mktemp("analysed") / "R"
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(dry.Model, "proposer_ends", "first nothing")
+        log = begun(world, root, "--proposer", "agentic", "--analysts")
+    [args] = [a for a in log if a[0] == "optimize" and str(root / "round-1/propose") in a]
+    found["analysed"] = (args, root / "round-1/propose", root)
     return found
 
 
@@ -64,6 +71,7 @@ KEPT = {"candidate": ("id", "parent"), "score": ("id", "score", "exit_ok"),
         "part_result": ("id", "part", "seed", "score"),
         "checkpoint": ("epoch", "parent", "applied", "not_applied", "val", "new_best", "best", "best_val"),
         "proposal": ("id", "epoch"), "agentic_session": ("outcome", "ended"), "epoch_end": ("epoch",),
+        "analyst_findings": ("failed_items", "passed_items"),
         "final_evaluation": None, "holdout": None}
 #: Of these it holds exactly as many, too: what was rolled out and scored. (A proposal
 #: round the kill cut off is made again, and a record written just before the kill, whose
@@ -86,6 +94,8 @@ def told(run: Path) -> dict[str, Any]:
     bounds = [e.get("bound") for e in events if e.get("event") == "bound"]
     states = [e["state"] for e in events if e.get("event") == "strategy_state"]
     return {"events": counts, "bound": bounds[-1],
+            # The analysts' calls that were paid: none twice after a stop.
+            "analyst_calls": clean_run.used(run)["analyst_model_calls"],
             # How far the proposal stream got: a round made again is not a round more.
             "generation": max((e["generation"] for e in events if e.get("event") == "step"),
                               default=None),
@@ -133,11 +143,11 @@ def child() -> None:
 
 
 @pytest.mark.parametrize("part", range(SLICES))
-@pytest.mark.parametrize("kind", ["propose", "tune", "sessions"])
+@pytest.mark.parametrize("kind", ["propose", "tune", "sessions", "analysed"])
 def test_a_search_killed_after_any_event_resumes_to_the_same_search(searches, tmp_path, monkeypatch,
                                                                     kind, part):
     args, reference, root = searches[kind]
-    if kind == "sessions":
+    if kind in ("sessions", "analysed"):
         monkeypatch.setattr(dry.Model, "proposer_ends", "first nothing")
     harness = dry.Harness()
     driver = clean_run.Driver(root, harness)  # the commands' environment, as the run sets it
@@ -171,3 +181,23 @@ def test_a_search_killed_after_any_event_resumes_to_the_same_search(searches, tm
                     for name in KEPT if got["events"][name] != expected["events"][name]}
                 for key in got if got[key] != expected[key]}
     assert not differ, json.dumps(differ, indent=1, default=str)[:6000]
+
+
+def test_the_analysts_of_a_propose_search_read_its_train_items_and_no_other(searches):
+    """With `--analysts` the stage ran once before the first session of the propose
+    search, for its three sessions: every train item, no val or test item in any analyst
+    or merge call, and its calls are what result.json counts. Without it, none."""
+    _args, run, _root = searches["analysed"]
+    calls = [call for call in map(json.loads, (run / "optimizer_trace.jsonl").read_text().splitlines())
+             if str(call.get("kind")).startswith("analyst_")]
+    read = sorted(item for call in calls if call["kind"] in ("analyst_failure", "analyst_success")
+                  for item in call["items"])
+    assert read == sorted(dry.PARTS["train"])
+    for call in calls:
+        for part in ("val", "test"):
+            for item in dry.PARTS[part]:
+                assert f"Item {item}" not in call["prompt"] and f'"{item}"' not in call["prompt"], item
+    (stage,) = [e for e in clean_run.journal(run) if e["event"] == "analyst_findings"]
+    assert clean_run.used(run)["analyst_model_calls"] == len(calls) == stage["calls"] > 0
+    assert len([e for e in clean_run.journal(run) if e["event"] == "agentic_session"]) == 3
+    assert clean_run.used(searches["sessions"][1])["analyst_model_calls"] == 0

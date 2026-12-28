@@ -2559,3 +2559,110 @@ def test_a_resumed_run_s_trial_adds_the_item_its_own_session_tried(tmp_path, mon
     assert smoke["items"][-1] == "t4"
     assert loop.strategy_state_dict()["additions_kept"] == 1
     assert loop.optimizer.proposal_rounds == 1 and loop.optimizer.proposal_failures == []
+
+
+# ── the analyst stage before the round's first session (`analysts` on) ────────
+
+def _analysed_round(tmp_path, monkeypatch, script, **overrides):
+    """A structure step of two slots with the analysts on; the analyst and merge calls
+    the scripted model answered, and what each session found in its workspace."""
+    from test_analysts import _answering_analysts
+
+    calls = _answering_analysts(monkeypatch)
+    found: list[dict[str, Any]] = []
+
+    def session(shell: Shell) -> str:
+        path = shell.cwd / agentic_workspace.ANALYSTS
+        found.append({"file": path.read_text() if path.exists() else None,
+                      "readme": (shell.cwd / "README.md").read_text(), "calls": len(calls)})
+        return script(shell)
+
+    settings = {"analysts": True, "parts_manifest": _parts(tmp_path), **overrides}
+    loop, model = _loop(tmp_path, session, strategy="structure_step", batch_size=4,
+                        strategy_options={"variants": 2, "removals": 0}, **settings)
+    return loop, model, calls, found
+
+
+def test_the_round_s_analysts_run_once_and_each_session_holds_their_findings(
+        tmp_path, monkeypatch):
+    """The analyst stage runs before the round's first session, on the parent's train
+    items only, and is journaled once. Both sessions of the round find the same ranked
+    findings as a file, and the README says what the file is: who read what, no advice."""
+    from test_analysts import ANALYST_SYSTEMS, _items
+
+    loop, model, calls, found = _analysed_round(tmp_path, monkeypatch, lambda shell: "")
+    _session_ok(model)
+    assert len(found) == 2 and found[0]["calls"] == found[1]["calls"] == len(calls) > 0
+    assert found[0]["file"] == found[1]["file"]
+    read = [item for system, prompt in calls if system in ANALYST_SYSTEMS
+            for item in _items(prompt)]
+    assert sorted(read) == sorted(TRAIN), "every train item once, and none other"
+    for _system, prompt in calls:
+        for item in (*VAL, *TEST):
+            assert f"Item {item}" not in prompt and f'"{item}"' not in prompt, item
+    text = found[0]["file"]
+    assert text.startswith("## What the analysts found, ranked\n") and "FAILURE over" in text
+    assert "none says what to change" in text
+    line = found[0]["readme"].split(f"- `{agentic_workspace.ANALYSTS}`: ")[1].split("\n- ")[0]
+    (entry,) = _journal(loop, "analyst_findings")
+    assert (f"({entry['failed_items']} failed and {entry['passed_items']} passed items in all)"
+            in line), line
+    assert not re.search(r"\b(should|must|first|start|use it|read it)\b", line), line
+    assert entry["calls"] == len(calls) and not entry.get("error")
+    assert entry["failed_items"] + entry["passed_items"] == len(TRAIN)
+
+
+def test_without_analysts_a_session_has_no_such_file_and_no_call_is_made(tmp_path, monkeypatch):
+    loop, model, calls, found = _analysed_round(tmp_path, monkeypatch, lambda shell: "",
+                                                analysts=False)
+    _session_ok(model)
+    assert len(found) == 2 and calls == [] and _journal(loop, "analyst_findings") == []
+    assert all(f["file"] is None and agentic_workspace.ANALYSTS not in f["readme"] for f in found)
+
+
+def test_a_failed_analyst_stage_is_a_fault_and_no_session_runs(tmp_path, monkeypatch):
+    """An analyst call that fails every attempt: the round fails as a fault of the
+    platform (never "submitted nothing"), no session runs on fewer findings, and the
+    journal holds the stage with its error."""
+    from test_analysts import ANALYST_SYSTEMS
+
+    original = ComboModel.complete
+
+    def refused(self, prompt, *, system="", **kwargs):  # type: ignore[no-untyped-def]
+        if system in ANALYST_SYSTEMS:
+            raise RuntimeError("API Error: 529 overloaded")
+        return original(self, prompt, system=system, **kwargs)
+
+    monkeypatch.setattr(ComboModel, "complete", refused)
+    monkeypatch.setattr(AutoresearchOptimizer, "_wait", lambda self, seconds: None)
+
+    def never(shell: Shell) -> str:
+        raise AssertionError("a session ran")
+
+    loop, model = _loop(tmp_path, never, strategy="structure_step", batch_size=4,
+                        strategy_options={"variants": 1, "removals": 0}, analysts=True)
+    assert model.sessions == [] and _journal(loop, "agentic_session") == []
+    (failure,) = loop.optimizer.proposal_failures
+    assert failure.startswith("SessionFailed: the analyst stage failed") and "529" in failure
+    assert any(b.get("error") for e in _journal(loop, "analyst_findings") for b in e["batches"])
+
+
+def test_a_resumed_round_reuses_its_analysis(tmp_path, monkeypatch):
+    """Killed inside the round's first session. The resumed run's session has the same
+    findings, no analyst is asked again, and the stage is in the journal once."""
+    def killed(shell: Shell) -> str:
+        raise KeyboardInterrupt("killed")
+
+    with pytest.raises(KeyboardInterrupt):
+        _analysed_round(tmp_path, monkeypatch, killed)
+    first = (tmp_path / "run").rglob("journal.jsonl").__next__().read_text()
+    paid = sum(json.loads(line).get("calls", 0) for line in first.splitlines()
+               if '"analyst_findings"' in line)
+    assert paid > 0
+    with monkeypatch.context() as patch:
+        loop, model, calls, found = _analysed_round(tmp_path, patch, lambda shell: "",
+                                                    resume=True)
+    _session_ok(model)
+    assert calls == [], "answered from what the run kept"
+    assert len(found) == 2 and found[0]["file"] and found[0]["file"] == found[1]["file"]
+    assert [e["calls"] for e in _journal(loop, "analyst_findings")] == [paid]

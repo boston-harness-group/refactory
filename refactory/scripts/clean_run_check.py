@@ -201,6 +201,10 @@ def problems(config: Path, root: Path, project: Path, original: str, checkout: P
             bad.append(f"the {kind} search ran with the proposer {runs['name']} "
                        f"({json.dumps(runs['options'], sort_keys=True)}), not the frozen "
                        f"{proposer.get('name')} ({json.dumps(proposer.get('options'), sort_keys=True)})")
+        analysts = (frozen.get("analysts") or {}).get(kind)
+        if analysts is not None and bool(c.get("analysts")) != analysts:
+            bad.append(f"the {kind} search ran with analysts "
+                       f"{'on' if c.get('analysts') else 'off'}, not as the run froze them")
         efforts = frozen.get("efforts")
         for role, runs in (("steps", role_effort(c, None)), (
                 "proposer" if kind == "propose" else "tuner", role_effort(c, "optimizer"))):

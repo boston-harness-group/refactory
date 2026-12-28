@@ -269,10 +269,47 @@ class AgenticOptimizer(Optimizer):
         self.last_session: dict[str, Any] = {}
         #: The request context of the last session on each parent, for a reopened one.
         self._contexts: dict[str, ProposalContext] = {}
+        #: The round's analysis (``ProposalContext.analysts`` on; `_analysed`), for the
+        #: loop to journal; ``None`` when no analyst ran.
+        self.last_analysis: dict[str, Any] | None = None
+        self._workdir: Any = None
 
     def bind_model(self, model: Any, *, workdir: Any = None) -> None:
         """The run's optimizer route, with tools: the session is an agent's."""
-        self._client = model
+        self._client, self._workdir = model, workdir
+        self.__dict__.pop("_analyst_stage", None)
+
+    def _analysed(self, ctx: ProposalContext) -> ProposalContext:
+        """``ctx`` with the round's analysis, when the run has analysts on: the stage
+        the autoresearch proposer runs before its request (its own code, on this
+        optimizer's model without tools), over the parent's train records. Made once
+        for all sessions of the round on a parent (keyed without the generation, which
+        each session moves) and kept in the run's folder, so a session after a stop
+        reuses it. A stage with a failed call is a failed round, not fewer findings."""
+        from dataclasses import replace
+
+        from .random_optimizer import AutoresearchOptimizer
+
+        self.last_analysis = None
+        if not (ctx.analysts and ctx.item_records):
+            return ctx
+        stage = self.__dict__.get("_analyst_stage")
+        if stage is None:
+            stage = self._analyst_stage = AutoresearchOptimizer(self._client)
+            stage.bind_model(self._client, workdir=self._workdir)
+        stage.trace_path, stage.last_analysis = self.trace_path, None
+        try:
+            analysis = stage._round_analysis(replace(ctx, generation=0))
+        finally:
+            # What a stopped stage had made and paid, for the loop to journal.
+            self.last_analysis = stage.last_analysis
+        self.last_analysis = analysis
+        failed = [str(part["error"]) for name in ("batches", "merges")
+                  for part in (analysis or {}).get(name) or () if part.get("error")]
+        if failed:
+            raise SessionFailed(f"the analyst stage failed ({len(failed)} call(s)), so no "
+                                f"session ran: {failed[0]}")
+        return replace(ctx, analysis=analysis)
 
     @staticmethod
     def _sealed(client: Any) -> tuple[Any, tuple[str, ...]]:
@@ -315,6 +352,7 @@ class AgenticOptimizer(Optimizer):
         if not parents:
             return []
         parent = next((p for p in parents if p.id == ctx.parent), parents[0])
+        ctx = self._analysed(ctx)
         self._contexts = {**dict(list(self._contexts.items())[-7:]), parent.id: ctx}
         answer = self._run(ctx, parent)
         # ``None``: the session answered that no change is worth judging.
@@ -618,7 +656,7 @@ class AgenticOptimizer(Optimizer):
             max_tries=max_tries, try_items=self.try_items,
             at_once=self.workbench.items_at_once(parent), memory=self.session_memory,
             no_change=self.workbench.accepts_no_change(),
-            think_s=think_s, grace_s=GRACE_S)
+            think_s=think_s, grace_s=GRACE_S, analysis=ctx.analysis)
         session.build()
         start = ""
         if reopened is not None:

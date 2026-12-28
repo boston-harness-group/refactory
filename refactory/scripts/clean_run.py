@@ -4,7 +4,7 @@
     clean_run.py run  --root R --arm structure|tuning --seed N --mode PKG/NAME \\
                       --profile BASE --from-project DIR [--rounds 2] [--changes 3] \\
                       [--tune-epochs 1] [--at-once 4] [--package DIR]
-                      [--proposer NAME] [--proposer-option K=V ...]
+                      [--proposer NAME] [--proposer-option K=V ...] [--analysts]
     clean_run.py run  --root R          # goes on where the run stopped
     clean_run.py test --root R          # once, after the last round
 
@@ -272,10 +272,14 @@ def used(run: Path) -> dict[str, Any]:
         except (OSError, ValueError):
             pass
     trace = Path(run) / "optimizer_trace.jsonl"
-    proposer = len(trace.read_text().splitlines()) if trace.is_file() else 0
+    calls = trace.read_text().splitlines() if trace.is_file() else []
+    proposer = len(calls)
     return {"search_rollouts": search, "scoring_rollouts": scorings,
             "step_model_calls": step_calls, "proposer_model_calls": proposer,
-            "proposer_sessions": sessions}
+            "proposer_sessions": sessions,
+            # The analyst stage's calls (`analysts` on), which are among the proposer's:
+            # each attempt the trace holds, so one paid before a stop is counted.
+            "analyst_model_calls": sum(1 for line in calls if '"kind": "analyst_' in line)}
 
 
 def scorings(run: Path, candidate: str, part: str, items: Collection[str] | None = None,
@@ -510,6 +514,9 @@ class Driver:
                         "optimizer": proposers["propose"]["name"],
                         "optimizer_options": proposers["propose"]["options"],
                         "role_routes": optimizer(asked.get("model_proposer")),
+                        # The analyst stage before the proposer, when asked for; the
+                        # tuning searches keep the base's in both arms.
+                        **({"analysts": True} if asked.get("analysts") else {}),
                         "strategy_options": {"variants": asked["changes"], "removals": 0}},
             "tune": {**common, "strategy": "default", "allowed_ops": ["set_knob"],
                      "role_routes": optimizer(asked.get("model_tuner")),
@@ -548,6 +555,7 @@ class Driver:
                         "proposer": clean_run_check.role_effort(searches["propose"], "optimizer"),
                         "tuner": clean_run_check.role_effort(searches["tune"], "optimizer")},
             "proposers": proposers,
+            "analysts": {kind: bool(held.get("analysts")) for kind, held in searches.items()},
             "parts": self.parts_frozen(parts),
             "package": package,
             "searches": {kind: shown(settings) for kind, settings in searches.items()},
@@ -988,7 +996,8 @@ class Driver:
                 "propose": {"rollouts": propose.get("search_rollouts", 0),
                             "step_model_calls": propose.get("step_model_calls", 0),
                             "proposer_model_calls": propose.get("proposer_model_calls", 0),
-                            "proposer_sessions": propose.get("proposer_sessions", 0)},
+                            "proposer_sessions": propose.get("proposer_sessions", 0),
+                            "analyst_model_calls": propose.get("analyst_model_calls", 0)},
                 "tune": {"searches": len(tune),
                          "rollouts": sum(u["search_rollouts"] for u in tune),
                          "proposer_model_calls": sum(u["proposer_model_calls"] for u in tune)},
@@ -1068,6 +1077,9 @@ def main(argv: list[str] | None = None, runner: Runner | None = None) -> int:
                              "optimizer; the tuning searches always keep the base's)")
     parser.add_argument("--proposer-option", dest="proposer_option", action="append", metavar="K=V",
                         help="an option of that proposer, its value as JSON (repeatable)")
+    parser.add_argument("--analysts", action="store_true", default=None,
+                        help="run the analyst stage before the propose search's proposer "
+                             "(default: as the base profile; the tuning searches keep the base's)")
     parser.add_argument("--at-once", dest="at_once", type=int,
                         help=f"how many branches of a round run side by side (default {AT_ONCE}; "
                              "1: one after the other)")

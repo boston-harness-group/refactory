@@ -1855,6 +1855,16 @@ journaled too, with the calls it paid. An analysis is journaled again for its st
 when the earlier one was incomplete (a failed batch or merge, or stopped by the budget)
 and this one differs from it.
 
+**With the agentic proposer** the same stage (the same code, on the proposer's model
+without tools) runs before the round's first session and its ranked findings are a file
+of the session's workspace, `analysts.md`; the README says what it is (how many
+analysts read how many failed and passed training items) and nothing about its use.
+The analysis is the round's: every session on the same parent in the epoch has the same
+file (its key leaves the generation out), a session after a stop reuses it, and it is
+journaled once. A stage with a failed call fails the round as a fault of the platform
+(`SessionFailed`); no session runs on fewer findings. Off, a session's workspace and
+request are as they were.
+
 Every call is recorded in `optimizer_trace.jsonl` (kinds `analyst_failure`,
 `analyst_success`, `analyst_merge_failure`, `analyst_merge_success`,
 `analyst_merge_final`) with its parsed findings, and cached by the optimizer's model and
@@ -2434,6 +2444,11 @@ python refactory/scripts/clean_run.py test --root R     # once, after the last r
   base's in both arms. `settings.json` names the proposer and its options per kind
   (`proposers`), the check compares each search with them, and an unknown name or
   option is refused before anything runs.
+- **Analysts for the propose search.** `run --analysts` turns the analyst stage on in the
+  propose profile alone (default: as the base profile); the tuning searches keep the
+  base's in both arms. `settings.json` holds it per kind (`analysts`), the check
+  compares each search with it, and a round's totals count the stage's model calls
+  (`analyst_model_calls`, from the optimizer trace, among `proposer_model_calls`).
 - **One driver on a root.** `run` and `test` lock the root; a second one says so and
   ends. A killed driver holds nothing.
 - **A proposer that submits nothing.** When every session of the proposer ran to its

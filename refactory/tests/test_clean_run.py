@@ -97,6 +97,7 @@ class Model:
     search's seed, so searches that differ in nothing else find different winners."""
 
     requests: list[str] = []
+    analyst_calls: list[str] = []
     die_in: int | None = None
     seed = 0
     blind = False  # every answer is wrong, whatever the pipeline (a bad draw of a scoring)
@@ -137,6 +138,11 @@ class Model:
         return {"worker_backend": "dsh", "provider": "fake", "model": "m"}
 
     def complete(self, prompt, *, system="", **more):
+        from test_analysts import ANALYST_SYSTEMS, MERGE_SYSTEMS, Client
+
+        if system in ANALYST_SYSTEMS + MERGE_SYSTEMS:  # the analyst stage (`--analysts`)
+            Model.analyst_calls.append(prompt)
+            return Client().complete(prompt, system=system)
         if Model.die_in is not None:
             Model.die_in -= 1
             if Model.die_in <= 0:
@@ -1100,6 +1106,12 @@ def test_the_propose_search_takes_the_proposer_asked_for_and_tuning_keeps_the_ba
     assert held["tune"] == base["tune"] and held["tune"]["optimizer"] == "autoresearch"
     assert {k: v for k, v in held["propose"].items() if k not in ("optimizer", "optimizer_options")} == {
         k: v for k, v in base["propose"].items() if k not in ("optimizer", "optimizer_options")}
+    # `--analysts` too: on for the propose search, the tuning searches as the base.
+    on, analysed = frozen("analysed", "--analysts")
+    assert plain["analysts"] == asked["analysts"] == {"propose": False, "tune": False}
+    assert on["analysts"] == {"propose": True, "tune": False}
+    assert analysed["tune"] == base["tune"] and not base["propose"].get("analysts")
+    assert analysed["propose"] == {**base["propose"], "analysts": True}
 
 
 @pytest.mark.parametrize("more, why", [
@@ -1166,6 +1178,8 @@ LEAKS = {
                          "search ran with the proposer agentic ({}), not the frozen autoresearch ({})"),
     "another proposer option": (lambda c, x: c.update(optimizer_options={"session_s": 9}),
                                 'search ran with the proposer autoresearch ({"session_s": 9}), not the frozen'),
+    "analysts turned on": (lambda c, x: c.update(analysts=True),
+                           "search ran with analysts on, not as the run froze them"),
     "steps on another effort": (lambda c, x: c.update(effort="low"),
                                 "the steps ran on the effort low, not the frozen unset"),
     "memory of another run": (lambda c, x: c["strategy_options"].update(memory_from=str(x / "old")),

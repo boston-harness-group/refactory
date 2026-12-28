@@ -109,6 +109,8 @@ NO_CHANGE_CHARS = 400
 REFUSED_CHANGE = "refused.json"
 #: The file that holds the edit language, in the one-call request's own lines.
 REFERENCE = "reference.md"
+#: What the round's analysts found (`optim.analysts`), when the run has them on.
+ANALYSTS = "analysts.md"
 
 #: Where a command leaves its request and finds its answer.
 BOX = ".commands"
@@ -256,6 +258,8 @@ class Session:
     #: answered only after the turn had ended (``settled``, `settle`). `unread_try` says
     #: whether that answer ever reached the agent.
     answered: dict[str, Any] | None = None
+    #: The round's analysis (`AgenticOptimizer._analysed`), written to `ANALYSTS`.
+    analysis: dict[str, Any] | None = None
 
     # ── filling the folder ─────────────────────────────────────────────────
     def build(self) -> None:
@@ -303,6 +307,9 @@ class Session:
             self.earlier = len(entries) + len(left_out)
         if self.reference:
             self.files.write(REFERENCE, self.reference)
+        if self.analysis is not None:
+            from .analysts import section_lines
+            self.files.write(ANALYSTS, "\n".join(section_lines(self.analysis)) + "\n")
         self.files.write("README.md", self._readme())
 
     @property
@@ -422,6 +429,14 @@ class Session:
   from the records: notes are an opinion and can be wrong. At most
   {session_memory.SUMMARY_CHARS} characters; `{session_memory.FOLDER}/` holds every session in full.
 """ if self.earlier else ""
+        if self.analysis is not None:
+            read = {kind: sum(len(b["items"]) for b in self.analysis.get("batches") or ()
+                              if b.get("kind") == kind) for kind in ("failure", "success")}
+            earlier += f"""- `{ANALYSTS}`: what analysts found in the parent's results on the training items.
+  Before this session, {len(self.analysis.get("batches") or ())} analyst(s) each read a batch of those items in full
+  ({read["failure"]} failed and {read["success"]} passed items in all); their findings were merged into one
+  ranked list. Each finding says what happens, where in the pipeline and on which items.
+"""
         field, learned = "", ""
         if self.memory:
             field = f',\n     "{session_memory.LEARNED}": "..."'
