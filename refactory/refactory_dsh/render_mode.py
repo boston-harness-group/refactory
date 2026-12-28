@@ -787,6 +787,8 @@ def _knob_parts(spec: dict[str, Any], value: Any) -> list[str]:
         parts.append(f"description={_wrap_string(desc)}")
     if spec.get("required"):
         parts.append("required=True")
+    if spec.get("platform"):
+        parts.append("platform=True")
     return parts
 
 

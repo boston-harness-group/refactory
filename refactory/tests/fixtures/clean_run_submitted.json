@@ -1,0 +1,38 @@
+{
+ "d3c8fdcf9c4e": [
+  {
+   "op": "loop",
+   "step": "implement",
+   "judge": "agent",
+   "text": "You are checking whether the output.xlsx was implemented correctly. Use bash tools to:\n1. Run LibreOffice to recalculate: cp output.xlsx /tmp/check.xlsx && soffice --headless --calc --convert-to xlsx /tmp/check.xlsx --outdir /tmp/recalc/\n2. Use python3 with openpyxl to compare input.xlsx and output.xlsx cell by cell\n3. For cells that were empty in input.xlsx but filled in output.xlsx, verify the formula is reasonable by checking it references the correct source cells\n4. For cells that had values in input.xlsx, verify they are unchanged in output.xlsx\n5. Check that all totals equal the sum of their components\n\nIf any cell has an incorrect formula, wrong reference, or unexpected value, respond with reloop and explain exactly which cells are wrong and what the correct formula should be.\nIf everything checks out, respond with proceed.",
+   "max_iterations": 1,
+   "tools": [
+    "bash"
+   ]
+  }
+ ],
+ "9339cb3e0a6b": [
+  {
+   "op": "loop",
+   "step": "verify",
+   "judge": "agent",
+   "text": "You must programmatically verify the output spreadsheet. Do NOT simply trust that it looks correct. Run Python scripts to check these things:\n\n1. REGRESSION CHECK: Load input.xlsx and output.xlsx with openpyxl (data_only=False). For every cell that has a non-None, non-formula value in input.xlsx, check if output.xlsx has the same value. List any differences - these are likely regressions.\n\n2. FORMULA ERROR CHECK: Copy output.xlsx to /tmp/, recalculate with soffice --headless --calc --convert-to xlsx, then load with data_only=True. Check for any cell values starting with # (like #REF!, #VALUE!, #NAME?, #DIV/0!).\n\n3. PLAN CONSISTENCY CHECK: Read plan.md. For each cell the plan says to modify, verify the formula or value in output.xlsx matches what the plan prescribed. If the plan says to put a SUM formula in a cell, verify the cell actually has a SUM formula.\n\n4. INTERNAL CONSISTENCY: For cells that should sum to a total, verify the total formula actually equals the sum of its parts by comparing the data_only values.\n\nBe SKEPTICAL. If you find ANY issue in checks 1-4, respond with reloop and explain exactly what is wrong and how to fix it. Only respond with proceed if ALL checks pass with no issues.",
+   "tools": [
+    "bash"
+   ],
+   "max_iterations": 1
+  }
+ ],
+ "a36611812feb": [
+  {
+   "op": "insert",
+   "after": "plan",
+   "kind": "agent",
+   "text": "You must verify every detail in plan.md against the actual spreadsheet before implementation begins.\n\n1. Read plan.md carefully. For every cell reference it mentions (e.g. B5, C10, Sheet2!A1), use view_xlsx to check that cell actually contains what the plan says (or is empty when the plan says to fill it).\n2. For every formula the plan prescribes, verify the source cells it references exist and contain the expected data. Check row numbers and column letters match the actual layout.\n3. Verify the plan does NOT modify cells that already have values (unless explicitly instructed). Use view_xlsx to check each target cell is currently empty or matches what the plan expects.\n4. For totals/subtotals, verify the formula range covers all component rows - check for off-by-one errors.\n5. For cross-sheet references, verify sheet names are spelled exactly as they appear.\n\nWrite your verified and corrected plan to plan_review.md. If you find errors in plan.md, fix them and explain what was wrong. If the plan is correct, confirm each section with the evidence you found.",
+   "tools": [
+    "bash"
+   ],
+   "id": "plan_review"
+  }
+ ]
+}

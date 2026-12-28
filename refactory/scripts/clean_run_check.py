@@ -195,7 +195,28 @@ def problems(config: Path, root: Path, project: Path, original: str, checkout: P
                 role_model(c, "optimizer"))):
             if runs != said:
                 bad.append(f"the {role} ran on the model {runs}, not the frozen {said}")
+        efforts = frozen.get("efforts")
+        for role, runs in (("steps", role_effort(c, None)), (
+                "proposer" if kind == "propose" else "tuner", role_effort(c, "optimizer"))):
+            if efforts is not None and runs != efforts.get(role):
+                bad.append(f"the {role} ran on the effort {runs or 'unset'}, not the frozen "
+                           f"{efforts.get(role) or 'unset'}")
     return bad
+
+
+def unsealed_tool_steps(state: Mapping[str, Any]) -> list[str]:
+    """The agent steps of a pipeline that can act outside a sealed workspace: neither
+    sealed (`workspace.is_sealed`) nor under a tool policy that leaves its model nothing
+    that outlives the session (`tool_policy.no_effect`). Such a step works in the run's
+    folder with the product's own tools and loads the agent guidance of the DSH home and
+    of the folders above it (`workers.py`, "a task step sees its task"): a way in."""
+    from refactory_dsh.tool_policy import no_effect
+    from refactory_dsh.workspace import is_sealed
+
+    nodes = ((state.get("graph") or {}).get("nodes") or {})
+    return sorted(str(name) for name, node in nodes.items()
+                  if isinstance(node, Mapping) and node.get("kind") == "agent"
+                  and not is_sealed(dict(node)) and not no_effect(node.get("tool_policy")))
 
 
 def role_model(settings: Mapping[str, Any], role: str | None) -> str:
@@ -204,6 +225,13 @@ def role_model(settings: Mapping[str, Any], role: str | None) -> str:
     route = (settings.get("role_routes") or {}).get(role) or {} if role else {}
     return str((route if isinstance(route, Mapping) else {}).get("model")
                or settings.get("model") or "")
+
+
+def role_effort(settings: Mapping[str, Any], role: str | None) -> str:
+    """The effort ``role`` runs on under ``settings``, read as `role_model` reads the model."""
+    route = (settings.get("role_routes") or {}).get(role) or {} if role else {}
+    return str((route if isinstance(route, Mapping) else {}).get("effort")
+               or settings.get("effort") or "")
 
 
 def code_problems(checkout: Path, commit: str) -> list[str]:

@@ -492,6 +492,24 @@ def checked_knob_value(state: Mapping[str, Any], edit: dict) -> Any:
     return out["knobs"][edit["name"]]["value"]
 
 
+_TEMPLATE_TAG = re.compile(r"\{\{.*?\}\}|\{%.*?%\}", re.S)
+
+
+def template_tags(text: Any) -> set[str]:
+    """The placeholders of a template text, each in one spelling: ``{{name}}``,
+    ``{{name | filter}}``, ``{% mark %}``."""
+    tags = set()
+    for tag in _TEMPLATE_TAG.findall(text if isinstance(text, str) else ""):
+        inner = " | ".join(part.strip() for part in tag[2:-2].split("|"))
+        tags.add("{{" + inner + "}}" if tag.startswith("{{") else "{% " + inner + " %}")
+    return tags
+
+
+def lost_tags(before: Any, after: Any) -> list[str]:
+    """The placeholders of ``before`` that ``after`` no longer holds (`template_tags`)."""
+    return sorted(template_tags(before) - template_tags(after))
+
+
 def _set_knob_checked(state: State, edit: dict) -> State:
     from .knob import Knob, KnobError
 

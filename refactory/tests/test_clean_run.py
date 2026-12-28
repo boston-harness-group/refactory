@@ -15,6 +15,8 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -98,9 +100,14 @@ class Model:
     die_in: int | None = None
     seed = 0
     blind = False  # every answer is wrong, whatever the pipeline (a bad draw of a scoring)
+    help_all: int | None = None  # every tuning search finds this many fixes, whatever its seed
+    idle_checker = False         # a checker never sends back: a change that changes nothing
+    tuned_knob = "solve__system_prompt"
 
     @classmethod
     def fixes(cls) -> int:
+        if cls.help_all is not None:
+            return cls.help_all
         return 4 - cls.seed % 4 if (cls.seed // 10000) % 2 == 0 else 1 + cls.seed % 4
 
     def __init__(self, **kw):
@@ -139,11 +146,12 @@ class Model:
                     {"edit": self.structure(prompt), "rationale": "r", "prediction": "p"}]})
             fix = "".join(f" fix:c{n}" for n in range(1, Model.fixes() + 1))
             return json.dumps({"diagnosis": "d", "proposals": [{"edit": {
-                "op": "set_knob", "name": "solve__system_prompt",
+                "op": "set_knob", "name": self.tuned_knob,
                 "patch": [{"kind": "append", "content": fix}]},
                 "rationale": "r", "prediction": "p"}]})
         if str(self.node or "").startswith("check"):
-            return "reloop\nREDO" if "WRONG:" in prompt and "REDO" not in prompt else "proceed\nfine"
+            return ("reloop\nREDO" if "WRONG:" in prompt and "REDO" not in prompt
+                    and not Model.idle_checker else "proceed\nfine")
         item = re.search(r"Item ([a-z])(\d+)", prompt)
         if not item:
             return "seen"
@@ -172,12 +180,28 @@ class Harness:
         self.kills: list[tuple[str, object, str]] = []
         self.fired: list[str] = []
         self.after = None
+        #: The driver runs branches side by side; here each command has the process (its
+        #: environment, its working folder, the scripted model) to itself.
+        self.one, self.turn = threading.RLock(), threading.Lock()
+        self.started: list[list[str]] = []
+        self.in_flight = self.most = 0  # commands the driver has out at once, and the most
 
     def count(self, *words):
         return sum(1 for args in self.log if all(word in args for word in words))
 
     def __call__(self, args, env, cwd):
-        args = list(args)
+        with self.turn:
+            self.started.append(list(args))
+            self.in_flight += 1
+            self.most = max(self.most, self.in_flight)
+        try:
+            with self.one:
+                return self.command(list(args), env, cwd)
+        finally:
+            with self.turn:
+                self.in_flight -= 1
+
+    def command(self, args, env, cwd):
         # Every matcher sees every command (some count them); the first that matches fires.
         for kill in [kill for kill in list(self.kills) if kill[1](args)][:1]:
             name, match, how = kill
@@ -204,6 +228,11 @@ class Harness:
         self.log.append(args)
         if "--seed" in args:
             Model.seed = int(args[args.index("--seed") + 1])
+        # A command is a process of its own: it loads its project's packages itself (each
+        # adopted copy registers the package's Task under the one name).
+        for name in [name for name, module in sys.modules.items()
+                     if "/.factory/packages/" in str(getattr(module, "__file__", None) or "")]:
+            del sys.modules[name]
         old, here = dict(os.environ), os.getcwd()
         os.environ.clear()
         os.environ.update(env)
@@ -354,7 +383,9 @@ def test_structure_arm_two_rounds_killed_in_every_phase(structure):
     report, harness, root = structure["report"], structure["harness"], structure["root"]
     assert structure["code"] == 0 and not harness.kills, (
         harness.kills, (root / clean_run.VOID).read_text() if (root / clean_run.VOID).exists() else "")
-    assert structure["kills"] == 9 and not (root / clean_run.VOID).exists()
+    # Each kill fired; two that hit branches running side by side end one start of the driver.
+    assert len(harness.fired) == 9 and 7 <= structure["kills"] <= 9
+    assert not (root / clean_run.VOID).exists()
     one, two = report["rounds"]
     # Round 1: three changes submitted, tuned like the start, each scored three times.
     assert one["changes_submitted"] == 3 and set(one["branches"]) > {"start"}
@@ -367,15 +398,19 @@ def test_structure_arm_two_rounds_killed_in_every_phase(structure):
     confirm = one["branches"][kept]["confirm"]
     assert confirm["scores"] == [4.0] * 3 and confirm["start_scores"] == [1.0] * 3
     assert [b["confirm"] for name, b in one["branches"].items() if name != kept] == [None] * 3
-    # Round 2 starts from what round 1 kept, and keeps nothing more.
-    assert two["start"] == one["next_start"] == "cr1_kept/dry"
-    assert two["kept"] is None and report["final_start"] == "cr1_kept/dry" and report["done"]
+    # Round 2 starts from what round 1 kept, and keeps nothing more: it carries on its
+    # tuned start, which is the run's final pipeline.
+    assert one["carried"] == kept and two["start"] == one["next_start"] == "cr1_next/dry"
+    assert two["kept"] is None and two["carried"] == "start" and two["next_start"] == "cr2_next/dry"
+    assert report["final_start"] == "cr2_next/dry" and report["done"]
+    assert report["final"] == {"run": two["branches"]["start"]["run"],
+                               "candidate": two["branches"]["start"]["tuned"]}
     # Finished work was not repeated: one search per folder beyond the kills in it, each
     # adoption once, each tuned winner scored three times, six with the confirm.
     for folder, killed in (("round-1/propose", 1), ("round-1/tune/start", 1),
                            ("round-2/propose", 1), (f"round-1/tune/{kept}", 0)):
         assert harness.count("optimize", str(root / folder)) == 1 + killed, folder
-    assert harness.count("adopt") == 3 + 1 + len(two["branches"]) - 1
+    assert harness.count("adopt") == 3 + 1 + len(two["branches"]) - 1 + 1
     for result in (one, two):
         for name, branch in result["branches"].items():
             confirmed = result["winner"] is not None and name in (result["winner"], "start")
@@ -412,7 +447,8 @@ def test_what_a_round_used_is_counted(structure, tuning):
 
 def test_tuning_arm_has_the_same_branches_and_scorings(structure, tuning):
     report, harness = tuning["report"], tuning["harness"]
-    assert tuning["code"] == 0 and not harness.kills and tuning["kills"] == 4
+    assert tuning["code"] == 0 and not harness.kills and len(harness.fired) == 4
+    assert 2 <= tuning["kills"] <= 4
     for result in report["rounds"]:
         # As many tuned branches as the structure arm is set to: the start and 3 more,
         # each the unedited start with its own seed.
@@ -432,8 +468,9 @@ def test_tuning_arm_has_the_same_branches_and_scorings(structure, tuning):
     one, two = report["rounds"]
     assert one["start_scores"] == [1.0] * 3 and one["winner"] == one["kept"] == "start-4"
     assert one["branches"]["start-4"]["confirm"]["scores"] == [4.0] * 3
-    assert two["start"] == one["next_start"] == "cr1_kept/dry" and two["kept"] is None
-    assert harness.count("adopt") == 1
+    assert two["start"] == one["next_start"] == "cr1_next/dry" and two["kept"] is None
+    assert two["carried"] == "start" and report["final_start"] == "cr2_next/dry"
+    assert harness.count("adopt") == 2
 
 
 def test_the_next_round_is_told_the_tuned_results(structure):
@@ -486,19 +523,29 @@ def test_the_next_round_is_told_the_tuned_results(structure):
 def test_test_is_scored_once_after_the_last_round(structure, tuning, world, tmp_path):
     for run in (structure, tuning):
         root, harness = run["root"], run["harness"]
-        before = harness.count("rescore", "test")
-        assert before == 0
+        assert harness.count("rescore", "test") == 0
+        # The first test scoring is cut off before it records a score: nobody saw a
+        # number, so the command finishes what is missing, and says what it started.
+        harness.kills = [("during the test scoring", is_cmd("rescore", "", "test"), "during")]
+        with pytest.raises(Killed):
+            clean_run.main(["test", "--root", str(root)], harness)
+        assert not (root / clean_run.TEST).exists() and not (root / clean_run.VOID).exists()
         assert clean_run.main(["test", "--root", str(root)], harness) == 0
         out = json.loads((root / clean_run.TEST).read_text())
-        assert harness.count("rescore", "test") == 2
-        assert out == {"original": {"mode": "dry_pack/dry", "score": 0.0, "items": 3},
-                       "final": {"pipeline": "cr1_kept/dry", "score": 1.0, "items": 3}}
+        assert harness.count("rescore", "test") == 3  # the cut-off one, and one per pipeline
+        assert out["original"] == {"mode": "dry_pack/dry", "score": 0.0, "items": 3}
+        assert out["final"] == {"pipeline": "cr2_next/dry", "score": 1.0, "items": 3}
+        assert out["difference"] == 1.0
+        started = json.loads((root / clean_run.TEST_STARTED).read_text())
+        assert [(s["pipeline"], s["start"]) for s in started] == [
+            ("original", 1), ("original", 2), ("final", 1)]
         with pytest.raises(SystemExit, match="it is scored once"):
             clean_run.main(["test", "--root", str(root)], harness)
-        (root / clean_run.TEST).unlink()  # even with its result gone: it was started
-        assert clean_run.main(["test", "--root", str(root)], harness) == 3
-        assert "second time" in json.loads((root / clean_run.VOID).read_text())["why"]
-        assert harness.count("rescore", "test") == 2
+        # Even with its result file gone, a pipeline that has its score is not scored again.
+        (root / clean_run.TEST).unlink()
+        assert clean_run.main(["test", "--root", str(root)], harness) == 0
+        assert harness.count("rescore", "test") == 3
+        assert json.loads((root / clean_run.TEST).read_text()) == out
     # Before the last round: refused.
     root, harness = tmp_path / "R", Harness()
     harness.kills = [("at once", is_cmd("optimize"), "before")]
@@ -507,16 +554,56 @@ def test_test_is_scored_once_after_the_last_round(structure, tuning, world, tmp_
     with pytest.raises(SystemExit, match="after the last round"):
         clean_run.main(["test", "--root", str(root)], harness)
     assert harness.log == []
-    # A run that kept nothing: its final pipeline is the original start, scored once.
-    root, harness = tmp_path / "same", Harness()
-    args = [*argv(root, world, "tuning", seed=2, rounds=1), "--changes", "1"]
-    assert clean_run.main(args, harness) == 0
+
+
+@pytest.fixture()
+def scripted():
+    """The scripted model's switches, put back after the test."""
+    yield Model
+    Model.help_all, Model.idle_checker, Model.blind = None, False, False
+
+
+@pytest.mark.parametrize("arm", ["structure", "tuning"])
+def test_tuning_that_helps_every_branch_alike_is_carried_on_in_both_arms(arm, scripted, world, tmp_path):
+    """Every tuning search finds the same two fixes and no change does anything: no branch
+    beats the tuned start, nothing is kept, and the round carries on the TUNED start in
+    both arms. The final pipeline is that one, not the original, and test says so."""
+    scripted.help_all, scripted.idle_checker = 2, True
+    root, harness = tmp_path / "R", Harness()
+    assert clean_run.main(argv(root, world, arm, rounds=2), harness) == 0
     report = json.loads((root / clean_run.REPORT).read_text())
-    assert report["rounds"][0]["kept"] is None and list(report["rounds"][0]["branches"]) == ["start", "start-2"]
+    for number, result in enumerate(report["rounds"], 1):
+        assert result["winner"] is None and result["kept"] is None and result["carried"] == "start"
+        assert {tuple(b["scores"]) for b in result["branches"].values()} == {(2.0, 2.0, 2.0)}
+        assert result["next_start"] == f"cr{number}_next/dry"
+        # Round 1's tuning changed its start; round 2's found nothing more.
+        assert result["tuned_start_differs_from_start"] is (number == 1)
+    one, two = report["rounds"]
+    assert two["start"] == "cr1_next/dry" and report["final_start"] == "cr2_next/dry"
+    carried = clean_run.candidates(Path(report["final"]["run"]))[report["final"]["candidate"]]
+    assert "fix:c1 fix:c2" in json.dumps(carried["state"]["knobs"])
+    if arm == "structure":  # its changes were made on the tuned start, and told as not kept
+        told = json.loads((root / "round-2/propose/round_result.json").read_text())["changes"]
+        assert told and not any(change["kept"] for change in told.values())
+    assert clean_run.main(["test", "--root", str(root)], harness) == 0
+    out = json.loads((root / clean_run.TEST).read_text())
+    assert out["original"]["score"] == 0.0 and out["final"]["score"] == round(2 / 3, 4)
+    assert "same_as_original" not in out["final"] and harness.count("rescore", "test") == 2
+
+
+def test_a_run_whose_tuning_found_nothing_scores_test_once(scripted, world, tmp_path):
+    """No search finds anything: the final pipeline is the original start, scored once."""
+    scripted.help_all, scripted.idle_checker = 0, True
+    root, harness = tmp_path / "R", Harness()
+    assert clean_run.main([*argv(root, world, "tuning", rounds=1), "--changes", "1"], harness) == 0
+    report = json.loads((root / clean_run.REPORT).read_text())
+    (result,) = report["rounds"]
+    assert list(result["branches"]) == ["start", "start-2"] and result["carried"] == "start"
+    assert result["tuned_start_differs_from_start"] is False
     assert clean_run.main(["test", "--root", str(root)], harness) == 0
     out = json.loads((root / clean_run.TEST).read_text())
     assert harness.count("rescore", "test") == 1 and out["final"]["same_as_original"]
-    assert out["final"]["score"] == out["original"]["score"] == 0.0 and "scored once" in out["final"]["note"]
+    assert out["final"]["score"] == out["original"]["score"] == 0.0 and out["difference"] == 0.0
 
 
 def _started(world, tmp_path, arm, stop):
@@ -545,9 +632,9 @@ def test_a_changed_submitted_file_voids_the_run(world, tmp_path):
     searched = harness.count("optimize")
     _void(root, harness, argv(root, world, "structure", rounds=1),
           "is not the pipeline that was submitted")
-    # Found when the tuning of that change ended, on what it started from: no other
-    # pipeline was tuned after it and nothing was scored.
-    assert harness.count("optimize") == searched + 1 and harness.count("rescore") == 0
+    # Found when that tuning search ended, on what it started from (the four run side by
+    # side: the others had begun or not): nothing was scored.
+    assert searched + 1 <= harness.count("optimize") <= searched + 4 and harness.count("rescore") == 0
 
 
 def test_changed_records_of_the_submission_void_the_run(world, tmp_path):
@@ -606,13 +693,278 @@ def test_a_winner_that_does_not_hold_on_fresh_scorings_is_not_kept(world, tmp_pa
     assert clean_run.main(argv(root, world, "tuning", rounds=1), harness) == 0
     result = json.loads((root / "round-1" / clean_run.RESULT).read_text())
     won = result["winner"]
-    assert won and won != "start" and result["kept"] is None and "next_start" not in result
+    assert won and won != "start" and result["kept"] is None and result["carried"] == "start"
+    assert result["next_start"] == "cr1_next/dry" and result["final"]["run"].endswith("tune/start")
     confirm = result["branches"][won]["confirm"]
     assert result["branches"][won]["above_noise"] is True and confirm["above_noise"] is False
     assert confirm["scores"] == [0.0] * 3 and len(confirm["start_scores"]) == 3
     assert sorted(seen.values()) == [3, 3, 6, 6]  # the winner and the start, three more each
     report = json.loads((root / clean_run.REPORT).read_text())
-    assert report["final_start"] == "dry_pack/dry"
+    assert report["final_start"] == "cr1_next/dry"
+
+
+def test_a_step_with_tools_outside_a_sealed_workspace_is_refused(world, tmp_path):
+    """Such a step works in the run's folder and loads guidance from outside the run.
+    The original mode is refused before anything is frozen; a submitted change voids."""
+    loose = tmp_path / "src"
+    shutil.copytree(world, loose)
+    mode = loose / "dry_pack" / "mode.py"
+    mode.write_text(mode.read_text().replace(', tool_policy="none"', ""))
+    harness = Harness()
+    with pytest.raises(SystemExit, match="outside a sealed workspace: solve"):
+        clean_run.main(argv(tmp_path / "refused", loose, "tuning", rounds=1), harness)
+    assert harness.log == [] and not (tmp_path / "refused").exists()
+    root, harness = tmp_path / "R", Harness()
+    harness.kills = [("after the propose search", is_cmd("optimize", "round-1/propose"), "after")]
+    with pytest.raises(Killed):
+        clean_run.main(argv(root, world, "structure", rounds=1), harness)
+    journal = root / "round-1" / "propose" / "journal.jsonl"
+    lines = journal.read_text().splitlines()
+    for number, line in enumerate(lines):
+        event = json.loads(line)
+        look = ((event.get("state") or {}).get("graph") or {}).get("nodes", {})
+        if event.get("event") == "candidate":
+            for name in [n for n in look if n.startswith("look") and look[n]["kind"] == "agent"]:
+                look[name]["tool_policy"] = None
+            lines[number] = json.dumps(event)
+    journal.write_text("\n".join(lines) + "\n")
+    _void(root, harness, argv(root, world, "structure", rounds=1), "outside a sealed workspace: look")
+    assert harness.count("adopt") == 0
+
+
+def test_a_scoring_without_a_score_for_every_item_is_done_again(world, tmp_path):
+    """A scoring counts when it ended well with a score for every val item. One that
+    lost an item to a fault is recorded and done again; it is no scoring of the run."""
+    root, harness = tmp_path / "R", Harness()
+    dropped = []
+
+    def fault(args):  # the first scoring comes back without one item's score
+        if args[0] == "rescore" and not dropped:
+            journal = Path(args[args.index("--run") + 1]) / "journal.jsonl"
+            lines = journal.read_text().splitlines()
+            at = max(n for n, line in enumerate(lines) if json.loads(line).get("event") == "part_result")
+            event = json.loads(lines[at])
+            assert event["result"]["rescore"] and len(event["result"]["item_scores"]) == 4
+            dropped.append(event["result"]["item_scores"].pop())
+            lines[at] = json.dumps(event)
+            journal.write_text("\n".join(lines) + "\n")
+    harness.after = fault
+    assert clean_run.main([*argv(root, world, "tuning", rounds=1), "--changes", "1"], harness) == 0
+    (file,) = (root / "round-1" / clean_run.NOT_ACCEPTED).iterdir()
+    (noted,) = [json.loads(line) for line in file.read_text().splitlines()]
+    assert noted["why"] == "1 item(s) have no score" and noted["part"] == "val"
+    result = json.loads((root / "round-1" / clean_run.RESULT).read_text())
+    assert all(len(b["scores"]) == 3 and b["items"] == 4 for name, b in result["branches"].items()
+               if name != "start")
+    # One scoring more than the run's own, and it is counted as used.
+    confirm = 3 if result["winner"] else 0
+    assert len(result["used"]["tune"][file.stem]["scoring_rollouts"]) == 3 + confirm + 1
+    assert harness.count("rescore") == 2 * (3 + confirm) + 1
+
+
+def test_which_scoring_counts():
+    whole = {"exit_ok": True, "item_scores": [["a", 1.0, 1], ["b", 0.0, 1]]}
+    assert clean_run.accepted(whole, ["a", "b"]) == "" and clean_run.accepted(whole) == ""
+    # A pipeline's own failure is a score of 0; an item a fault kept from an outcome has none.
+    assert clean_run.accepted({**whole, "item_scores": whole["item_scores"][:1],
+                               "harness_incidents": 1}, ["a", "b"]) == "1 item(s) have no score"
+    assert clean_run.accepted(whole, ["a"]) == "1 item(s) are not of the part"
+    assert clean_run.accepted({**whole, "exit_ok": False, "error": "val evaluation interrupted 3 times"},
+                              ["a", "b"]) == "val evaluation interrupted 3 times"
+    assert clean_run.accepted({**whole, "budget_stopped": True}, ["a", "b"]) == "a budget stopped it"
+    # Every item failed and none was interrupted: a finished scoring, all zeros.
+    zeros = {"exit_ok": False, "error": "data: all 2 items failed",
+             "item_scores": [["a", 0.0, 1], ["b", 0.0, 1]]}
+    assert clean_run.accepted(zeros, ["a", "b"]) == "" and clean_run.all_failed(zeros)
+    assert not clean_run.all_failed(whole)
+    assert clean_run.accepted({**zeros, "item_scores": zeros["item_scores"][:1]},
+                              ["a", "b"]) == "1 item(s) have no score"
+    interrupted = {**zeros, "error": "val evaluation interrupted 3 times; recorded as failed "
+                                     "(last: 2 of 2 item(s) died: transport 2)"}
+    assert clean_run.accepted(interrupted, ["a", "b"]) == interrupted["error"]
+    assert not clean_run.all_failed(interrupted)
+
+
+def _failing(harness, which):
+    """Every scoring of the branches ``which`` picks ends as the platform ends one whose
+    every item failed: badly, with a score of 0 for each item."""
+    run_command = harness.run
+
+    def run(args, env, cwd):
+        out = run_command(args, env, cwd)
+        if args[0] == "rescore" and which(args[args.index("--run") + 1]):
+            journal = Path(args[args.index("--run") + 1]) / "journal.jsonl"
+            lines = journal.read_text().splitlines()
+            at = max(n for n, line in enumerate(lines) if json.loads(line).get("event") == "part_result")
+            event = json.loads(lines[at])
+            scores = [[entry[0], 0.0, entry[2]] for entry in event["result"]["item_scores"]]
+            event["result"].update(exit_ok=False, score=None, item_scores=scores,
+                                   error=f"data: all {len(scores)} items failed")
+            lines[at] = json.dumps(event)
+            journal.write_text("\n".join(lines) + "\n")
+        return out
+    harness.run = run
+
+
+def test_a_change_that_fails_on_every_item_scores_zero_and_the_run_goes_on(world, tmp_path):
+    root, harness = tmp_path / "R", Harness()
+    _failing(harness, lambda run: not run.endswith("tune/start"))
+    assert clean_run.main([*argv(root, world, "tuning", rounds=1), "--changes", "1"], harness) == 0
+    result = json.loads((root / "round-1" / clean_run.RESULT).read_text())
+    assert result["branches"]["start-2"]["scores"] == [0, 0, 0] and result["winner"] is None
+    assert harness.count("rescore") == 6 and not (root / "round-1" / clean_run.NOT_ACCEPTED).exists()
+
+
+def test_a_start_that_fails_on_every_item_stops_the_run(world, tmp_path):
+    root, harness = tmp_path / "R", Harness()
+    _failing(harness, lambda run: run.endswith("tune/start"))
+    args = [*argv(root, world, "tuning", rounds=1), "--changes", "1"]
+    for _again in range(2):  # and it stays stopped: a person looks first
+        with pytest.raises(SystemExit, match="the round's start failed on every val item"):
+            clean_run.main(args, harness)
+    assert not (root / clean_run.VOID).exists()
+    assert not (root / "round-1" / clean_run.RESULT).exists()
+
+
+def test_branches_side_by_side_give_what_one_after_the_other_gives(structure, tuning, world, tmp_path):
+    """The fixtures ran four branches at once (the frozen default), killed and resumed.
+    One branch after the other, in one go, gives the same rounds."""
+    def told(root):
+        out = []
+        for number in (1, 2):
+            result = json.loads((root / f"round-{number}" / clean_run.RESULT).read_text())
+            out.append({
+                "winner": result["winner"], "kept": result["kept"], "carried": result["carried"],
+                "next": result["next_start_hash"],
+                "branches": {name: (b["tuned"], b["seed"], b["scores"], b["confirm"] and b["confirm"]["scores"])
+                             for name, b in result["branches"].items()}})
+        return out
+
+    for arm, run in (("structure", structure), ("tuning", tuning)):
+        assert json.loads((run["root"] / clean_run.SETTINGS).read_text())["asked"]["at_once"] == 4
+        assert run["harness"].most == 4
+        root, harness = tmp_path / arm, Harness()
+        assert clean_run.main([*argv(root, world, arm), "--at-once", "1"], harness) == 0
+        assert harness.most == 1
+        assert told(root) == told(run["root"])
+        # What is run at once is frozen with the run.
+        with pytest.raises(SystemExit, match="froze other settings \\(at_once\\)"):
+            clean_run.main([*argv(root, world, arm), "--at-once", "2"], harness)
+
+
+def test_a_kill_while_four_branches_run_leaves_the_run_to_go_on(tuning, world, tmp_path):
+    root, harness = tmp_path / "R", Harness()
+    harness.kills = [("during a tune search of four", is_cmd("optimize", "round-1/tune/start-3"), "during")]
+    with pytest.raises(Killed):
+        clean_run.main(argv(root, world, "tuning", rounds=1), harness)
+    assert harness.most == 4 and not (root / clean_run.VOID).exists()
+    # No branch started a step after the kill: the four searches are all that began.
+    assert [args[0] for args in harness.started] == ["optimize"] * 4
+    # A kill at the first scoring to begin: each other branch ends the scoring it has
+    # out, its first, and starts no second one.
+    harness.kills = [("at a scoring of four branches", is_cmd("rescore"), "before")]
+    with pytest.raises(Killed):
+        clean_run.main(argv(root, world, "tuning", rounds=1), harness)
+    assert sum(1 for args in harness.started if args[0] == "rescore") <= 4
+    assert harness.count("rescore") <= 3 and not (root / clean_run.VOID).exists()
+    assert clean_run.main(argv(root, world, "tuning", rounds=1), harness) == 0
+    mine = json.loads((root / "round-1" / clean_run.RESULT).read_text())
+    theirs = json.loads((tuning["root"] / "round-1" / clean_run.RESULT).read_text())
+    for name, branch in theirs["branches"].items():
+        assert (mine["branches"][name]["tuned"], mine["branches"][name]["scores"]) == (
+            branch["tuned"], branch["scores"])
+    assert (mine["winner"], mine["kept"]) == (theirs["winner"], theirs["kept"])
+
+
+def test_a_branch_never_reads_half_of_another_branchs_stamp(world, tmp_path, monkeypatch):
+    """Each branch checks every search's stamp before its own step, while other branches
+    write theirs. A stamp is put in place whole (`put`): however slowly one is written,
+    a reader meets the earlier one or the new one."""
+    plain = Path.write_text
+
+    def slowly(path, text, *args, **kwargs):
+        plain(path, "")
+        time.sleep(0.3)
+        return plain(path, text, *args, **kwargs)
+    stamp = tmp_path / clean_run.STAMP
+    stamp.write_text(json.dumps({"settings": "old"}))
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "write_text", slowly)
+        writer = threading.Thread(target=clean_run.put, args=(stamp, json.dumps({"settings": "new"})))
+        writer.start()
+        seen = set()
+        while writer.is_alive():
+            seen.add(json.loads(stamp.read_text())["settings"])
+        writer.join()
+    assert "old" in seen and seen <= {"old", "new"}
+    assert json.loads(stamp.read_text()) == {"settings": "new"}
+    assert sorted(path.name for path in tmp_path.iterdir()) == [clean_run.STAMP]
+    # The stamps of a round's searches, and a void, are written that way.
+    put, written = clean_run.put, []
+    monkeypatch.setattr(clean_run, "put", lambda path, text: (written.append(path.name), put(path, text)))
+    root, harness = tmp_path / "R", Harness()
+
+    def leak(args):
+        config = root / "round-1" / "tune" / "start" / "config.json"
+        if args[0] == "optimize" and config.is_file():
+            config.write_text(json.dumps({**json.loads(config.read_text()), "prior_runs": 3}))
+    harness.after = leak
+    _void(root, harness, argv(root, world, "tuning", rounds=1), "prior_runs is 3, not 0")
+    assert written.count(clean_run.VOID) == 1 and 1 <= written.count(clean_run.STAMP) <= 4
+    assert set(written) == {clean_run.VOID, clean_run.STAMP}
+
+
+def test_no_more_branches_run_at_once_than_were_frozen(world, tmp_path):
+    root, harness = tmp_path / "R", Harness()
+    harness.kills = [("at the first scoring", is_cmd("rescore"), "before")]
+    with pytest.raises(Killed):
+        clean_run.main([*argv(root, world, "tuning", rounds=1), "--at-once", "2"], harness)
+    assert harness.count("optimize") == 4 and harness.most == 2
+    assert json.loads((root / clean_run.SETTINGS).read_text())["asked"]["at_once"] == 2
+
+
+def test_no_search_scores_its_winner_again(world, tmp_path):
+    """Both frozen profiles hold `holdout` 0, whatever the base profile says."""
+    src = tmp_path / "src"
+    shutil.copytree(world, src)
+    base = profiles.load(src, "base")["settings"]
+    profiles.save(src, "base", {"settings": {**base, "holdout": 0.3,
+                                             "parts_manifest": str(src / "parts.json")}})
+    root, harness = tmp_path / "R", Harness()
+    harness.kills = [("at the first search", is_cmd("optimize"), "before")]
+    with pytest.raises(Killed):
+        clean_run.main(argv(root, src, "structure", rounds=1), harness)
+    for name in clean_run.PROFILES.values():
+        assert profiles.load(root / "project", name)["settings"]["holdout"] == 0.0
+
+
+def test_scorings_that_keep_failing_stop_the_driver_and_void_nothing(world, tmp_path):
+    root, harness = tmp_path / "R", Harness()
+    harness.kills = [("before the first scoring", is_cmd("rescore"), "before")]
+    with pytest.raises(Killed):
+        clean_run.main([*argv(root, world, "tuning", rounds=1), "--changes", "1", "--at-once", "1"], harness)
+    Model_blind = Model.blind
+    run_command = harness.run
+
+    def run(args, env, cwd):  # every item of every scoring fails with a fault of the platform
+        if args[0] != "rescore":
+            return run_command(args, env, cwd)
+        out = run_command(args, env, cwd)
+        journal = Path(args[args.index("--run") + 1]) / "journal.jsonl"
+        lines = journal.read_text().splitlines()
+        at = max(n for n, line in enumerate(lines) if json.loads(line).get("event") == "part_result")
+        event = json.loads(lines[at])
+        event["result"].update(exit_ok=False, error="val evaluation interrupted 3 times; recorded as failed")
+        lines[at] = json.dumps(event)
+        journal.write_text("\n".join(lines) + "\n")
+        return out
+    harness.run = run
+    with pytest.raises(SystemExit, match="3 scorings of .* in a row were not accepted .*interrupted 3 times.*run again"):
+        clean_run.main(["run", "--root", str(root)], harness)
+    assert harness.count("rescore") == 3 and not (root / clean_run.VOID).exists()
+    (file,) = (root / "round-1" / clean_run.NOT_ACCEPTED).iterdir()
+    assert len(file.read_text().splitlines()) == 3
+    assert Model.blind is Model_blind
 
 
 def test_a_leak_voids_the_run(world, tmp_path):
@@ -624,7 +976,8 @@ def test_a_leak_voids_the_run(world, tmp_path):
             config.write_text(json.dumps({**json.loads(config.read_text()), "prior_runs": 3}))
     harness.after = leak
     _void(root, harness, argv(root, world, "tuning", rounds=1), "prior_runs is 3, not 0")
-    assert harness.count("optimize") == 1 and harness.count("rescore") == 0
+    # Searches that were under way ended; no branch started a step after the void.
+    assert 1 <= harness.count("optimize") <= 4 and harness.count("rescore") == 0
 
 
 @pytest.mark.parametrize("arm", ["structure", "tuning"])
@@ -648,6 +1001,36 @@ def test_each_role_runs_on_the_model_the_settings_name(world, tmp_path, arm):
     for kind, model in ran.items():
         assert configs[kind]["model"] == "for-steps"
         assert configs[kind]["role_routes"]["optimizer"]["model"] == model
+
+
+@pytest.mark.parametrize("arm", ["structure", "tuning"])
+def test_the_optimizer_role_takes_its_effort_and_keeps_the_runs_model(world, tmp_path, arm):
+    """A base profile whose optimizer role names only an effort: the proposer and the
+    tuner get it with the run's backend, provider and model, the steps keep the run's."""
+    from refactory_dsh.workers import resolve_route
+
+    src = tmp_path / "src"
+    shutil.copytree(world, src)
+    base = profiles.load(src, "base")["settings"]
+    profiles.save(src, "base", {"settings": {
+        **base, "effort": "medium", "role_routes": {"optimizer": {"effort": "high"}},
+        "parts_manifest": str(src / "parts.json")}})
+    root, harness = tmp_path / "R", Harness()
+    harness.kills = [("stop", is_cmd("rescore"), "before")]
+    with pytest.raises(Killed):
+        clean_run.main(argv(root, src, arm, rounds=1), harness)
+    assert not (root / clean_run.VOID).exists()
+    frozen = json.loads((root / clean_run.SETTINGS).read_text())
+    assert frozen["efforts"] == {"steps": "medium", "proposer": "high", "tuner": "high"}
+    assert frozen["models"] == {"steps": "m", "proposer": "m", "tuner": "m"}
+    configs = [json.loads(path.read_text()) for path in root.glob("round-1/**/config.json")]
+    assert len(configs) == (5 if arm == "structure" else 4)
+    for config in configs:
+        run = {key: config[key] for key in ("worker_backend", "provider", "model", "effort")}
+        assert run["effort"] == "medium" and config["role_routes"] == {"optimizer": {"effort": "high"}}
+        assert resolve_route(run, role="optimizer", role_routes=config["role_routes"]) == {
+            **resolve_route(run), "effort": "high"}
+        assert resolve_route(run, node="solve", role_routes=config["role_routes"]) == resolve_route(run)
 
 
 def test_settings_are_frozen(world, tmp_path, monkeypatch):
@@ -693,6 +1076,10 @@ LEAKS = {
                                "the steps ran on the model other, not the frozen m"),
     "the proposer on another model": (lambda c, x: c.update(role_routes={"optimizer": {"model": "other"}}),
                                       "the proposer ran on the model other, not the frozen m"),
+    "the proposer on another effort": (lambda c, x: c.update(role_routes={"optimizer": {"effort": "low"}}),
+                                       "the proposer ran on the effort low, not the frozen unset"),
+    "steps on another effort": (lambda c, x: c.update(effort="low"),
+                                "the steps ran on the effort low, not the frozen unset"),
     "memory of another run": (lambda c, x: c["strategy_options"].update(memory_from=str(x / "old")),
                               "memory_from names another run"),
     "prior runs": (lambda c, x: c.update(prior_runs=3), "prior_runs is 3"),
@@ -802,7 +1189,7 @@ def test_the_check_finds_other_leaks(finished, tmp_path, monkeypatch):
     shutil.copytree(project, outside)
     assert any(f"the project {outside} is not under" in line for line in found(project=outside))
     # Its start was adopted by this run; a record naming another run's folder is a leak.
-    record = project / ".factory" / "packages" / "cr1_kept" / ".adopted.json"
+    record = project / ".factory" / "packages" / "cr1_next" / ".adopted.json"
     was = record.read_text()
     try:
         record.write_text(json.dumps({**json.loads(was), "run": str(tmp_path / "other-run")}))

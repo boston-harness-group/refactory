@@ -1043,6 +1043,13 @@ The edit layer enforces the same for every edit that adds a node (`add_node`,
   V7, and the same id can be added again. A declared knob that only the removed node
   read stays declared, so the validator refuses the state, and setting a knob no node
   reads is refused before evaluation (`E-knob`).
+- **Placeholders stay.** A proposal's `set_knob` keeps every placeholder the knob's text
+  holds (`{{name}}`, `{{name | filter}}`, `{% mark %}`): the ones the mode declared and the
+  ones an operator wired in (an added step's reply in the step that receives it, the quote
+  of a neighbour's task, the sentence naming a step's files). One that leaves any out is
+  refused, naming them (`E-knob`), for a step of the original and an added step alike;
+  an operator's own rewrite of a text (a `remove` taking a placeholder out) is no
+  proposal's edit.
 - **Duplicates.** `duplicate` gives the copy its own knob for every field the original
   binds, declared with the original knob's spec and current value.
 
@@ -2380,7 +2387,25 @@ python refactory/scripts/clean_run.py test --root R     # once, after the last r
   settings, and each tuned winner is scored 3 times on val. The change that gains most
   over the tuned start, when its gain is more than 1.5 times the noise of the gain, is
   scored 3 more times, as is the tuned start; when it is above the bar on those too it
-  is kept, and, tuned, it is the next round's start. Otherwise the start stays.
+  is kept. The next round starts from the kept change, tuned; with none kept, from the
+  tuned start (what its search selected: the start itself when tuning found nothing
+  better), in both arms alike. The run's final pipeline is what its last round carries on.
+- **A scoring counts** when it holds a score for every item of the part and was not
+  interrupted. An item its pipeline failed on has a score, 0; an item has none when it
+  was interrupted or a fault of the harness kept it from an outcome. A scoring in which
+  every item failed and none was interrupted counts, all zeros; when it is the round's
+  start that fails everywhere, the driver stops (no void): nothing can be compared with
+  it. A scoring that does not count is recorded
+  (`round-n/scorings-not-accepted/<branch>.jsonl`) and done again; after 3 in a row the
+  driver stops (run again to go on).
+- **Side by side.** The tuning searches of a round, and the scorings and confirm scorings
+  of different branches, run `--at-once` at a time (4; 1: one after the other), frozen
+  with the run and the same in both arms; a branch's own scorings run one after the
+  other. Each search and scoring writes in its own folder. When a branch fails or voids
+  the run, no branch starts another step, the steps in flight end, and the run stops
+  where a new start goes on (or void).
+- **No audit rollout.** Both frozen profiles hold `holdout` 0: a search does not roll its
+  winner out on val once more at its end, since the run scores every tuned winner itself.
 - **`--arm tuning`** is the baseline with the same start and budget: each round tunes
   the unedited start as many times as the other arm tunes pipelines (4), each with its
   own seed, with the same scorings, winner, confirm and keep rule; the first plays the
@@ -2402,10 +2427,16 @@ python refactory/scripts/clean_run.py test --root R     # once, after the last r
   search wrote and in its environment: nothing of another run (memory, saved scores,
   profiles, packages, refactory's home and model scratch, worker settings from the
   environment), the frozen commit and no other code, test never scored by a search.
+- **Sealed steps only.** A step with tools that is not sealed in a workspace
+  (`workspace.is_sealed`) works in the run's folder and loads guidance from outside the
+  run. An original mode with one is refused before anything is frozen, naming the step; a
+  submitted change with one voids the run.
 - **Void is final.** A broken rule writes `R/VOID.json` with the reason; nothing runs in
   that folder again.
 - **Test** is scored by its own command, once: the original start and the final
-  pipeline, once each (once in all when no round kept a change).
+  pipeline, once each (once in all when they are the same pipeline). A test scoring that
+  was cut off before it recorded a score is done again (`test-started.json` records each
+  start); a pipeline that has its score is never scored again.
 - **Seeds.** `--seed` reaches every search; a model's own sampling is not seeded.
 
 The next round's proposer is told what became of each change of the earlier rounds of

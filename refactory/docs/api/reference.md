@@ -213,12 +213,14 @@ The edit algebra: every structural change is typed data.
 | function | `core_wiring_notes` | `(edit: 'Any', before: 'Mapping[str, Any]', after: 'Mapping[str, Any]', final: 'Mapping[str, Any] \| None' = None) -> 'list[str]'` |
 | function | `enabled` | `(preset: 'str' = 'broad') -> 'list[str]'` |
 | function | `is_macro` | `(name: 'str') -> 'bool'` |
+| function | `lost_tags` | `(before: 'Any', after: 'Any') -> 'list[str]'` |
 | function | `names` | `() -> 'list[str]'` |
 | function | `precheck` | `(edit: 'dict', state: 'Mapping[str, Any]') -> 'str \| None'` |
 | function | `protected_violation` | `(before: 'Mapping[str, Any]', after: 'Mapping[str, Any]', protected: 'Iterable[str]') -> 'str \| None'` |
 | function | `random_edit` | `(state: 'Mapping[str, Any]', *, preset: 'str' = 'broad', insertable: 'Sequence[Any]' = (), rng: 'random.Random \| None' = None, operators: 'bool' = False) -> 'dict \| None'` |
 | function | `rebase` | `(edits: 'Sequence[dict]', onto: 'Mapping[str, Any]') -> 'State'` |
 | function | `removed` | `(op: 'object') -> 'str \| None'` |
+| function | `template_tags` | `(text: 'Any') -> 'set[str]'` |
 | function | `unknown` | `(op: 'object') -> 'str \| None'` |
 
 - **`EditError`** — An edit cannot be applied to this state. The state is left untouched.
@@ -230,11 +232,13 @@ The edit algebra: every structural change is typed data.
 - **`core_ops_calls`** — The plain ops a core operator's step may name by callable.
 - **`core_wiring_notes`** — What a core operator wired beside the steps it names (`core_ops.wiring_notes`).
 - **`enabled`** — The operations a preset allows. An unknown preset is an error.
+- **`lost_tags`** — The placeholders of ``before`` that ``after`` no longer holds (`template_tags`).
 - **`precheck`** — The reason ``edit`` cannot be applied, for the checks that need no state.
 - **`protected_violation`** — Why ``after`` removes, rewires or replaces a protected node of ``before``, or None.
 - **`random_edit`** — A random edit from the enabled set, or ``None`` if none can be built.
 - **`rebase`** — ``edits`` replayed onto ``onto``, in order: a seam for a GEPA-style structural merge,
 - **`removed`** — Where a folded-away operation went, or None for any other name.
+- **`template_tags`** — The placeholders of a template text, each in one spelling: ``{{name}}``,
 - **`unknown`** — The refusal for an op the catalogue does not have, or None when it does.
 
 

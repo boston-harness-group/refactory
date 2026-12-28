@@ -3,7 +3,7 @@
 
     clean_run.py run  --root R --arm structure|tuning --seed N --mode PKG/NAME \\
                       --profile BASE --from-project DIR [--rounds 2] [--changes 3] \\
-                      [--tune-epochs 1] [--package DIR]
+                      [--tune-epochs 1] [--at-once 4] [--package DIR]
     clean_run.py run  --root R          # goes on where the run stopped
     clean_run.py test --root R          # once, after the last round
 
@@ -20,8 +20,22 @@ A round, arm ``structure``:
 3. **Score.** Each tuned winner is scored `SCORINGS` times on val, fresh.
 4. **Keep.** The change that gains most over the tuned start, if its gain is above `BAR`
    times the noise of the gain (`gain`, `winner`), is scored `CONFIRM` more times, as is
-   the tuned start; it is kept when it is above the bar on those fresh scorings too. A
-   kept change, tuned, is the next round's start; otherwise the start stays.
+   the tuned start; it is kept when it is above the bar on those fresh scorings too.
+5. **Carry on.** The next round starts from the kept change, tuned; with none kept, from
+   the TUNED start (what its search selected: the start itself when tuning found nothing
+   better). So no arm drops what its tuning gained, and the run's final pipeline is what
+   its last round carries on.
+
+A scoring counts when it holds a score for every item of the part and was not
+interrupted (`accepted`); one in which every item failed counts, all zeros. One that
+does not count is recorded (``round-<n>/scorings-not-accepted/<branch>.jsonl``) and done
+again. When the round's START fails on every item, the driver stops (no void).
+
+**Side by side.** The tuning searches of a round, and the scorings of different branches,
+run ``--at-once`` at a time (frozen; 1: one after the other), each in its own folder; a
+branch's own scorings run in sequence. A failure or void in one branch lets no branch
+start another command. Both frozen profiles hold ``holdout`` 0: a search does not roll
+its winner out once more at its end, since the run scores every tuned winner itself.
 
 Arm ``tuning`` has the same search budget and the same chances to win: each round tunes
 the unedited start ``changes + 1`` times, each with its own seed, and the first plays the
@@ -50,8 +64,9 @@ wrote. A failure voids the run.
 of platform or settings means a new root.
 
 **Test, once.** ``test`` scores the original start and the run's final pipeline once each
-(once in all when they are the same pipeline) and refuses when test was scored, or was
-started, before.
+(once in all when they are the same pipeline) and refuses when test was scored before. A
+test scoring that was cut off before it recorded a score is done again (each start is
+recorded in ``test-started.json``); a pipeline that has its score is never scored again.
 
 **Seeds.** ``--seed`` reaches every search (what a search samples, the order of what it
 tries). A model's own sampling cannot be seeded: proposer sessions, tuning proposals,
@@ -67,12 +82,14 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import shutil
 import statistics
 import subprocess
 import sys
+import threading
 from pathlib import Path
-from typing import Any, Callable, Mapping, Sequence
+from typing import Any, Callable, Collection, Mapping, Sequence
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import clean_run_check  # noqa: E402
@@ -91,6 +108,15 @@ REPORT = "report.json"
 TEST = "test.json"
 STAMP = "clean_run.json"
 SUBMITTED = "submitted.json"
+TEST_STARTED = "test-started.json"
+#: Each scoring that was not accepted (`accepted`), one JSON line each.
+#: Per round, a folder with one file per branch: its scorings that did not count.
+NOT_ACCEPTED = "scorings-not-accepted"
+#: How many scorings in a row may be not accepted before the driver stops (run again
+#: to go on): a fault that stays is not paid for without end.
+SCORING_TRIES = 3
+#: How many branches of a round run side by side, unless the run was frozen with another.
+AT_ONCE = 4
 RESULT = "result.json"
 PROFILES = {"propose": "clean-run-propose", "tune": "clean-run-tune"}
 #: Environment the driver sets for every command, as paths under the root.
@@ -109,6 +135,10 @@ Runner = Callable[[Sequence[str], Mapping[str, str], Path], str]
 
 class Voided(SystemExit):
     """The run broke a rule it was frozen with: it is void, for good."""
+
+
+class Halted(SystemExit):
+    """A branch did not start its next step: another branch had stopped the run."""
 
 
 def gain(cand: Sequence[Mapping[str, float]], base: Sequence[Mapping[str, float]]
@@ -212,24 +242,59 @@ def used(run: Path) -> dict[str, Any]:
             "proposer_sessions": sessions}
 
 
-def scorings(run: Path, candidate: str, part: str, finished: bool = True
-             ) -> list[dict[str, Any]]:
-    """Each finished fresh scoring of ``candidate`` on ``part`` that ``run``'s journal
-    holds (``rescore``), in order; with ``finished`` False, those that failed too."""
+def scorings(run: Path, candidate: str, part: str, items: Collection[str] | None = None,
+             finished: bool = True) -> list[dict[str, Any]]:
+    """Each accepted fresh scoring of ``candidate`` on ``part`` that ``run``'s journal
+    holds (``rescore``), in order (`accepted`, of ``items`` when given); with
+    ``finished`` False, every one."""
     return [e["result"] for e in journal(run)
             if e.get("event") == "part_result" and str(e.get("id")) == candidate
             and (e.get("result") or {}).get("rescore")
             and (e["result"].get("part") or e.get("part")) == part
-            and (not finished or e["result"].get("exit_ok", True))]
+            and (not finished or not accepted(e["result"], items))]
 
 
-def checker_verdicts(run: Path, candidate: str, added: Sequence[str]) -> dict[str, dict[str, int]]:
+def accepted(result: Mapping[str, Any], items: Collection[str] | None = None) -> str:
+    """Why a scoring is not accepted, or "" when it is. It is when it ended well and,
+    with ``items`` (the part's items), holds a score for each of them and no other. An
+    item its pipeline failed on has a score, 0: the platform records a wrong answer and
+    a step that raised that way (`items.item_record`). An item has none when it was
+    interrupted (a process killed, the wire down: `items.INTERRUPTED_MARKERS`) or a fault
+    of the harness kept it from an outcome (``harness_incidents``): no evidence about
+    the pipeline. So a scoring in which every item failed and none was interrupted is a
+    finished one, all zeros (`all_failed`), though the platform ends it badly; any other
+    scoring that ended badly is not accepted."""
+    if result.get("budget_stopped"):
+        return "a budget stopped it"
+    if not result.get("exit_ok", True) and not all_failed(result):
+        return str(result.get("error") or "it did not end well")
+    if items is not None:
+        scored = {str(entry[0]) for entry in result.get("item_scores") or ()}
+        if scored != set(map(str, items)):
+            missing, extra = sorted(set(map(str, items)) - scored), sorted(scored - set(map(str, items)))
+            return (f"{len(missing)} item(s) have no score" if missing
+                    else f"{len(extra)} item(s) are not of the part")
+    return ""
+
+
+def all_failed(result: Mapping[str, Any]) -> bool:
+    """Whether a scoring ended with every item failed and none interrupted: the platform
+    ends it badly (``exit_ok`` false, "all N items failed": `items.AllItemsFailedError`)
+    with a score of 0 for each item. One whose items were interrupted never ends that
+    way: it is retried, stopped, or recorded with what interrupted it
+    (`loop.evaluate`, "interrupted N times")."""
+    return (not result.get("exit_ok", True)
+            and re.search(r": all \d+ items failed$", str(result.get("error") or "")) is not None)
+
+
+def checker_verdicts(run: Path, candidate: str, added: Sequence[str],
+                     items: Collection[str] | None = None) -> dict[str, dict[str, int]]:
     """Per step of ``added`` that answers a verdict: how many visits answered each, over
     the item passes of each finished scoring of ``candidate`` on val (`scorings`): never
     those of a scoring that was cut off, nor of the search's own evaluations."""
     counts: dict[str, dict[str, int]] = {}
     folder = Path(run) / "runs" / candidate / "occasions"
-    for path in (path for result in scorings(run, candidate, "val")
+    for path in (path for result in scorings(run, candidate, "val", items)
                  for path in sorted((folder / f"val_{result['occasion']}").rglob(".item_record.json"))):
         try:
             steps = json.loads(path.read_text()).get("steps") or ()
@@ -251,17 +316,31 @@ def cli_runner(args: Sequence[str], env: Mapping[str, str], cwd: Path) -> str:
     return done.stdout
 
 
+def put(path: Path, text: str) -> None:
+    """Write a file other branches read while they run (a search's stamp, the void
+    record) whole or not at all: a reader, or a kill, never meets half of it."""
+    pending = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    pending.write_text(text)
+    os.replace(pending, path)
+
+
 class Driver:
     def __init__(self, root: Path, runner: Runner | None = None) -> None:
         self.root = Path(root).resolve()
         self.project = self.root / "project"
         self.run_cli = runner or cli_runner
         self.s: dict[str, Any] = {}
+        #: The environment the driver was started in: what every command inherits from.
+        self.environ = dict(os.environ)
+        #: Set when a branch failed while others ran: no branch starts another step.
+        self.halt = threading.Event()
+        self.lock = threading.Lock()
 
     # ── void ───────────────────────────────────────────────────────────────
     def void(self, why: str) -> None:
-        if not (self.root / VOID).is_file():
-            (self.root / VOID).write_text(json.dumps({"void": True, "why": why}, indent=2))
+        with self.lock:  # of branches side by side, the first reason stands
+            if not (self.root / VOID).is_file():
+                put(self.root / VOID, json.dumps({"void": True, "why": why}, indent=2))
         raise Voided(f"VOID: {why}\nThis run is void for good ({self.root / VOID}); a new "
                      "run needs a new root.")
 
@@ -296,8 +375,11 @@ class Driver:
             raise SystemExit(f"a new run needs --{', --'.join(m.replace('_', '-') for m in missing)}")
         from refactory_dsh import profiles
 
-        asked = {"rounds": 2, "changes": 3, "tune_epochs": 1, **{k: v for k, v in asked.items()
-                                                                if v is not None}}
+        asked = {"rounds": 2, "changes": 3, "tune_epochs": 1, "at_once": AT_ONCE,
+                 **{k: v for k, v in asked.items()
+                    if v is not None}}
+        if int(asked["at_once"]) < 1:
+            raise SystemExit("--at-once is at least 1")
         checkout = Path(self.git(Path(__file__).resolve().parent, "rev-parse", "--show-toplevel"))
         commit = self.git(checkout, "rev-parse", "HEAD")
         dirty = clean_run_check.code_problems(checkout, commit)
@@ -329,8 +411,19 @@ class Driver:
             if model:
                 routes["optimizer"] = {**routes.get("optimizer", {}), "model": model}
             return routes
+        from refactory_dsh import registry
+
+        _package, original = registry.resolve(self.project, asked["mode"])
+        loose = clean_run_check.unsealed_tool_steps(original().state_dict())
+        if loose:
+            shutil.rmtree(self.root)
+            raise SystemExit(f"{asked['mode']} has step(s) with tools outside a sealed "
+                             f"workspace: {', '.join(loose)}; a clean run needs each sealed "
+                             "or without tools")
+        # No search scores its winner again at its end (`holdout` 0: the audit would roll
+        # it out on val once more, and the run scores every tuned winner fresh itself).
         common = {**base, "prior_runs": 0, "final_test": False, "seed_results": None, "max_rollouts": None,
-                  "parts_manifest": str(self.root / "parts.json")}
+                  "holdout": 0.0, "parts_manifest": str(self.root / "parts.json")}
         batch = int(common.get("batch_size", 4))
         searches = {
             "propose": {**common, "strategy": "structure_step", "epochs": 1,
@@ -369,6 +462,9 @@ class Driver:
             "models": {"steps": clean_run_check.role_model(base, None),
                        "proposer": clean_run_check.role_model(searches["propose"], "optimizer"),
                        "tuner": clean_run_check.role_model(searches["tune"], "optimizer")},
+            "efforts": {"steps": clean_run_check.role_effort(base, None),
+                        "proposer": clean_run_check.role_effort(searches["propose"], "optimizer"),
+                        "tuner": clean_run_check.role_effort(searches["tune"], "optimizer")},
             "parts": {name: {"items": len(parts.get(name) or ()),
                              "hash": digest(sorted(map(str, parts.get(name) or ())))}
                       for name in ("train", "val", "test")},
@@ -390,17 +486,16 @@ class Driver:
     def settings_hash(self) -> str:
         return hashlib.sha256((self.root / SETTINGS).read_bytes()).hexdigest()
 
-    @staticmethod
-    def inherited() -> dict[str, Any]:
+    def inherited(self) -> dict[str, Any]:
         """The inherited environment a command gets, without a value: names, and a short
         hash for the names that hold neither an address to hide nor a key."""
-        return {"inherited_names": sorted(k for k in os.environ if k.startswith(ENV_NAMED)
+        return {"inherited_names": sorted(k for k in self.environ if k.startswith(ENV_NAMED)
                                           and k not in ENV_DIGESTED),
-                "inherited_hashes": {k: digest(os.environ[k])[:12] for k in ENV_DIGESTED
-                                     if os.environ.get(k)}}
+                "inherited_hashes": {k: digest(self.environ[k])[:12] for k in ENV_DIGESTED
+                                     if self.environ.get(k)}}
 
     def env(self) -> dict[str, str]:
-        env = {k: v for k, v in os.environ.items()
+        env = {k: v for k, v in self.environ.items()
                if not k.startswith("REFACTORY_") or k in clean_run_check.ENV_KEPT}
         env.update({name: str(self.root / place) for name, place in self.s["env"]["set"].items()})
         env["PYTHONPATH"] = str(Path(self.s["code"]["checkout"]) / "refactory")
@@ -429,7 +524,37 @@ class Driver:
 
     # ── steps ──────────────────────────────────────────────────────────────
     def refactory(self, *args: str) -> str:
+        if self.halt.is_set():
+            raise Halted("another branch stopped the run")
         return self.run_cli(list(args), self.env(), self.project)
+
+    def side_by_side(self, steps: Mapping[str, Callable[[], Any]]) -> dict[str, Any]:
+        """Each branch's step, up to the frozen `at_once` of them at a time; their
+        results by branch. A branch runs its own commands one after the other. When one
+        fails, no branch starts another command, the commands in flight end, and the
+        failure is raised: a void before any other, else the first branch's in order.
+        What a branch finished is in its folder, so the run goes on from there."""
+        at_once = int(self.s["asked"].get("at_once") or 1)
+        if at_once == 1 or len(steps) < 2:
+            return {name: step() for name, step in steps.items()}
+        from concurrent.futures import ThreadPoolExecutor
+
+        def guarded(step: Callable[[], Any]) -> Any:
+            try:
+                return step()
+            except BaseException:
+                self.halt.set()
+                raise
+        try:
+            with ThreadPoolExecutor(max_workers=at_once) as pool:
+                futures = {name: pool.submit(guarded, step) for name, step in steps.items()}
+            failed = [f.exception() for f in futures.values() if f.exception() is not None]
+            real = [e for e in failed if not isinstance(e, Halted)]
+            for error in [e for e in real if isinstance(e, Voided)] + real + failed:
+                raise error
+            return {name: future.result() for name, future in futures.items()}
+        finally:
+            self.halt.clear()
 
     def search(self, kind: str, mode: str, run: Path, seed: int, *extra: str) -> Path:
         """Run a search to its end, or take one that ended; then the clean-run check on
@@ -437,7 +562,7 @@ class Driver:
         self.still_frozen()
         if not search_ended(run):
             run.mkdir(parents=True, exist_ok=True)
-            (run / STAMP).write_text(json.dumps({"settings": self.settings_hash(), "kind": kind,
+            put(run / STAMP, json.dumps({"settings": self.settings_hash(), "kind": kind,
                                                  "mode": mode, "seed": seed}))
             resume = ["--resume"] if (run / "journal.jsonl").is_file() else []
             self.refactory("optimize", mode, "--profile", PROFILES[kind], "--profile-version", "1",
@@ -489,24 +614,45 @@ class Driver:
         """The ``number``-th fresh scoring of ``candidate`` on ``part``, as ``run``'s
         journal holds it (so one that finished is never run again); the candidate is
         checked to be the submitted graph first."""
+        items = json.loads((self.root / "parts.json").read_text()).get(part) or ()
+
         def held() -> list[dict[str, Any]]:
-            return scorings(run, candidate, part)
+            return scorings(run, candidate, part, items)
 
         self.same_graph(run, candidate, expect)
+        tries = 0
         while len(held()) < number:
             self.still_frozen()
-            before = len(held())
+            before, ran = len(held()), len(scorings(run, candidate, part, finished=False))
             report = json.loads((run / "report.json").read_text())
             force = [] if ((report.get("run_record") or {}).get("git") or {}).get("commit") else ["--force"]
             self.refactory("rescore", "--run", str(run), "--candidate", candidate,
                            "--part", part, *force)
             if len(held()) != before + 1:
-                last = scorings(run, candidate, part, finished=False)[-1:]
-                why = str((last[0].get("error") if last else None) or "its journal holds none")
-                raise SystemExit(f"{run}: the scoring of {candidate} on {part} left no result "
-                                 f"({why}); run again to score it again")
+                # Not accepted: recorded, and scored again; it is no scoring of the run.
+                last = scorings(run, candidate, part, finished=False)[ran:]
+                why = accepted(last[-1], items) if last else "its journal holds no result"
+                noted = run.parent.parent / NOT_ACCEPTED / f"{run.name}.jsonl"
+                noted.parent.mkdir(exist_ok=True)
+                with noted.open("a") as record:
+                    record.write(json.dumps({
+                        "run": str(run), "candidate": candidate, "part": part, "why": why,
+                        "occasion": last[-1].get("occasion") if last else None}) + "\n")
+                tries += 1
+                if tries >= SCORING_TRIES:
+                    raise SystemExit(f"{run}: {tries} scorings of {candidate} on {part} in a "
+                                     f"row were not accepted ({why}); run again to go on")
         return {str(entry[0]): float(entry[1])
                 for entry in held()[number - 1].get("item_scores") or ()}
+
+    def start_ran(self, start: Mapping[str, Any]) -> None:
+        """Stop (no void) when the round's tuned start failed on every val item in a
+        scoring: nothing can be compared with a start that does not run."""
+        items = json.loads((self.root / "parts.json").read_text()).get("val") or ()
+        if any(all_failed(r) for r in scorings(start["run"], start["best"], "val", items)):
+            raise SystemExit(f"{start['run']}: the round's start failed on every val item in "
+                             "a scoring; nothing is compared with it. Look at its item "
+                             "records before running again")
 
     def same_graph(self, run: Path, candidate: str, expect: Mapping[str, str],
                    knobs: bool = False) -> None:
@@ -536,6 +682,11 @@ class Driver:
                    "edits": digest(found[str(kept["candidate"])].get("edits")),
                    **pipeline_hashes(found[str(kept["candidate"])].get("state") or {})}
                    for kept in state.get("kept") or ()}}
+        for cid in now["changes"]:
+            loose = clean_run_check.unsealed_tool_steps(found[cid].get("state") or {})
+            if loose:
+                self.void(f"the submitted change {cid} of {propose} has step(s) with tools "
+                          f"outside a sealed workspace: {', '.join(loose)}")
         path = rdir / SUBMITTED
         if not path.is_file():
             path.write_text(json.dumps(now, indent=2, sort_keys=True))
@@ -567,22 +718,34 @@ class Driver:
             for n in range(self.s["changes"] + 1):
                 branches["start" if n == 0 else f"start-{n + 1}"] = {
                     "mode": start, "expect": start_hash, "seed": self.seed(number, n)}
+        tuned = self.side_by_side({
+            name: (lambda name=name, branch=branch: self.search(
+                "tune", branch["mode"], rdir / "tune" / name, branch["seed"]))
+            for name, branch in branches.items()})
         for name, branch in branches.items():
-            run = self.search("tune", branch["mode"], rdir / "tune" / name, branch["seed"])
-            first = pipeline_hashes(candidates(run)[seed_id(run)].get("state") or {})
+            run = tuned[name]
             if branch["expect"] is None:  # round 1 of the tuning arm: the original, as found
-                branch["expect"] = branches["start"].get("expect") or first
+                branch["expect"] = branches["start"].get("expect") or pipeline_hashes(
+                    candidates(run)[seed_id(run)].get("state") or {})
             self.same_graph(run, seed_id(run), branch["expect"], knobs=True)
             branch.update(run=run, best=self.best(run))
-        val = {name: [self.scoring(b["run"], b["best"], n, b["expect"])
-                      for n in range(1, SCORINGS + 1)] for name, b in branches.items()}
+
+        def scored(names: Sequence[str], first: int, count: int) -> dict[str, list[dict[str, float]]]:
+            """``count`` scorings of each named branch from its ``first``-th: the
+            branches side by side, a branch's own scorings one after the other."""
+            return self.side_by_side({
+                name: (lambda b=branches[name]: [
+                    self.scoring(b["run"], b["best"], first + n, b["expect"])
+                    for n in range(count)]) for name in names})
+
+        val = scored(list(branches), 1, SCORINGS)
+        self.start_ran(branches["start"])
         gains = {name: gain(val[name], val["start"]) for name in branches if name != "start"}
         win = winner(gains)
         confirm = None
         if win:
-            fresh = {name: [self.scoring(branches[name]["run"], branches[name]["best"],
-                                         SCORINGS + n, branches[name]["expect"])
-                            for n in range(1, CONFIRM + 1)] for name in (win, "start")}
+            fresh = scored([win, "start"], SCORINGS + 1, CONFIRM)
+            self.start_ran(branches["start"])
             confirm = {"scores": [sum(s.values()) for s in fresh[win]],
                        "start_scores": [sum(s.values()) for s in fresh["start"]],
                        **gain(fresh[win], fresh["start"])}
@@ -596,12 +759,19 @@ class Driver:
                       for name, b in branches.items()},
             used={"propose": used(propose) if propose else None,
                   "tune": {name: used(b["run"]) for name, b in branches.items()}})
-        if kept:
-            run = branches[kept]["run"]
-            result["next_start"] = self.adopt(run, f"cr{number}_kept", None)
-            result["next_start_hash"] = pipeline_hashes(
-                candidates(run)[branches[kept]["best"]].get("state") or {})
-            result["final"] = {"run": str(run), "candidate": branches[kept]["best"]}
+        # What the next round starts from, in both arms alike: the confirmed winner, else
+        # the tuned start (what its search selected: the start itself when tuning found
+        # nothing better). Tuned, either way, so no arm drops what its tuning gained.
+        carried = branches[kept or "start"]
+        run = carried["run"]
+        result["carried"] = kept or "start"
+        result["next_start"] = self.adopt(run, f"cr{number}_next", None)
+        result["next_start_hash"] = pipeline_hashes(
+            candidates(run)[carried["best"]].get("state") or {})
+        result["final"] = {"run": str(run), "candidate": carried["best"]}
+        tuned_start = pipeline_hashes(candidates(branches["start"]["run"])[
+            branches["start"]["best"]].get("state") or {})
+        result["tuned_start_differs_from_start"] = tuned_start != dict(branches["start"]["expect"])
         if structure:
             self.remember(rdir, propose, result, branches, val)
         (rdir / RESULT).write_text(json.dumps(result, indent=2, default=str))
@@ -641,7 +811,9 @@ class Driver:
                 "val_higher": len(held["higher"]), "val_lower": len(held["lower"]),
                 "train_compared": effect["compared"], "train_fixed": effect["fixed"],
                 "train_broken": effect["broken"],
-                "checkers": checker_verdicts(branch["run"], branch["best"], added)}
+                "checkers": checker_verdicts(
+                    branch["run"], branch["best"], added,
+                    json.loads((self.root / "parts.json").read_text()).get("val"))}
         pending = propose / (sm.ROUND_RESULT + ".tmp")
         pending.write_text(json.dumps({"round": result["round"], "changes": changes}, indent=2))
         os.replace(pending, propose / sm.ROUND_RESULT)
@@ -655,13 +827,8 @@ class Driver:
         for number in range(1, int(self.s["rounds"]) + 1):
             result = self.round(number, start, start_hash, memory)
             report["rounds"].append(result)
-            if result.get("next_start"):
-                start, start_hash = result["next_start"], result["next_start_hash"]
-                report["final"] = result["final"]
-            else:
-                first = result["branches"]["start"]
-                start_hash = start_hash or pipeline_hashes(
-                    candidates(Path(first["run"]))[seed_id(Path(first["run"]))].get("state") or {})
+            start, start_hash = result["next_start"], result["next_start_hash"]
+            report["final"] = result["final"]
             if self.s["arm"] == "structure":
                 memory = [*memory, self.root / f"round-{number}" / "propose"]
             (self.root / REPORT).write_text(json.dumps(report, indent=2, default=str))
@@ -691,7 +858,11 @@ class Driver:
                 + sum(u["search_rollouts"] for u in tune) + sum(scored)}
 
     def test(self) -> dict[str, Any]:
-        """Test, once: the original start and the final pipeline, once each."""
+        """Test: the original start and the run's final pipeline (what its last round
+        carries on), one accepted scoring each; one in all when they are the same
+        pipeline. Each scoring it starts is recorded first (`TEST_STARTED`). One that was
+        cut off before a score was recorded is done again: nothing is selected on test and
+        no number was seen. A pipeline that has its score is never scored again."""
         self.refuse_void()
         self.still_frozen()
         path = self.root / REPORT
@@ -700,35 +871,41 @@ class Driver:
             raise SystemExit("the rounds are not finished: test is scored after the last round")
         if (self.root / TEST).is_file():
             raise SystemExit(f"test was scored for this run ({self.root / TEST}); it is scored once")
-        started = self.root / "test-started.json"
-        if started.is_file():
-            self.void("a test scoring was started before and did not finish; test is not "
-                      "scored a second time")
         first = Path(report["rounds"][0]["branches"]["start"]["run"])
-        original = {"run": first, "candidate": seed_id(first)}
-        final = report.get("final")
-        started.write_text(json.dumps({"original": str(first), "final": final}, default=str))
+        original = {"run": str(first), "candidate": seed_id(first)}
+        final = report["final"]
+        items = json.loads((self.root / "parts.json").read_text()).get("test") or ()
 
-        def score(which: Mapping[str, Any]) -> dict[str, float]:
+        def hashes(which: Mapping[str, Any]) -> dict[str, str]:
+            return pipeline_hashes(
+                candidates(Path(which["run"]))[str(which["candidate"])].get("state") or {})
+
+        def score(name: str, which: Mapping[str, Any]) -> dict[str, float]:
             run, cid = Path(which["run"]), str(which["candidate"])
-            expect = pipeline_hashes(candidates(run)[cid].get("state") or {})
-            return self.scoring(run, cid, 1, expect, part="test")
+            if not scorings(run, cid, "test", items):
+                started = self.root / TEST_STARTED
+                held = json.loads(started.read_text()) if started.is_file() else []
+                held.append({"pipeline": name, "run": str(run), "candidate": cid,
+                             "start": 1 + sum(1 for h in held if h["pipeline"] == name)})
+                started.write_text(json.dumps(held, indent=2))
+            return self.scoring(run, cid, 1, hashes(which), part="test")
 
-        def mean(items: Mapping[str, float]) -> float | None:
-            return round(statistics.fmean(items.values()), 4) if items else None
+        def mean(scores: Mapping[str, float]) -> float | None:
+            return round(statistics.fmean(scores.values()), 4) if scores else None
 
-        start_items = score(original)
-        out: dict[str, Any] = {"original": {"mode": self.s["original"], "score": mean(start_items),
-                                            "items": len(start_items)}}
-        if final:
-            final_items = score(final)
-            out["final"] = {"pipeline": report["final_start"], "score": mean(final_items),
-                            "items": len(final_items)}
-        else:
-            out["final"] = {"same_as_original": True, "score": mean(start_items),
-                            "items": len(start_items),
-                            "note": "no round kept a change: the final pipeline is the original "
-                                    "start, scored once"}
+        same = hashes(original) == hashes(final)
+        start_items = score("original", original)
+        final_items = start_items if same else score("final", final)
+        out: dict[str, Any] = {
+            "original": {"mode": self.s["original"], "score": mean(start_items),
+                         "items": len(start_items)},
+            "final": {"pipeline": report["final_start"], "score": mean(final_items),
+                      "items": len(final_items),
+                      **({"same_as_original": True,
+                          "note": "the final pipeline is the original start: scored once"}
+                         if same else {})},
+            "difference": (None if mean(start_items) is None or mean(final_items) is None
+                           else round(mean(final_items) - mean(start_items), 4))}
         (self.root / TEST).write_text(json.dumps(out, indent=2))
         return out
 
@@ -746,6 +923,9 @@ def main(argv: list[str] | None = None, runner: Runner | None = None) -> int:
     parser.add_argument("--changes", type=int)
     parser.add_argument("--tune-epochs", dest="tune_epochs", type=int)
     parser.add_argument("--package")
+    parser.add_argument("--at-once", dest="at_once", type=int,
+                        help=f"how many branches of a round run side by side (default {AT_ONCE}; "
+                             "1: one after the other)")
     for role in ("steps", "tuner", "proposer"):
         parser.add_argument(f"--model-{role}", dest=f"model_{role}",
                             help=f"the model of the {role} (default: the base profile's)")

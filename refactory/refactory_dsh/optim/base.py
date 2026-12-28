@@ -800,6 +800,7 @@ class Optimizer:
         # Each applied edit with the states before and after it, for what a core operator
         # wired (`core_ops.wiring_notes`), said once the whole proposal is applied.
         wired: list[tuple[dict[str, Any], dict[str, Any], dict[str, Any]]] = []
+        unwired = ""
         from refactory_dsh.nn import core_ops
 
         for index, edit in enumerate(steps):
@@ -843,6 +844,22 @@ class Optimizer:
             missed = _patch_targets_missing(edit, reports)
             if missed:
                 return [_at(missed, index, steps)]
+            if edit.get("op") == "set_knob":
+                # A proposal's new text keeps every placeholder the text holds: what an
+                # operator wired into it (an added step's reply, the quote of a
+                # neighbour's task, the sentence naming a step's files) is the change
+                # itself. An operator's own rewrite of a text is no proposal's edit. Said
+                # last, when no other rule refuses the proposal: each of those names its
+                # own cause (a placeholder put in its place that names nothing, a new
+                # step's only read removed).
+                knob = str(edit.get("name"))
+                lost = nn_edits.lost_tags(
+                    *(((s.get("knobs") or {}).get(knob) or {}).get("value")
+                      for s in (before_step, state)))
+                if lost and not unwired:
+                    unwired = _at(f"E-knob: knob {knob!r}: the new text leaves out "
+                                  f"{', '.join(lost)}, which the text holds; a new text keeps "
+                                  "each of them", index, steps)
             if len(steps) > 1 and candidate_id(state) == candidate_id(before_step):
                 # An edit of a bundle that changes nothing would be recorded as part of
                 # the idea while doing nothing; said back rather than kept.
@@ -1009,4 +1026,6 @@ class Optimizer:
         if repairs and record:
             self.record_call(kind="repair", how="deterministic", candidate=candidate.id,
                              parent=parent.id, fixes=repairs)
+        if unwired:
+            return [unwired]
         return candidate
