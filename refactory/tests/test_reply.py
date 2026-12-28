@@ -763,7 +763,7 @@ def test_stale_git_locks_kept_when_proc_missing(tmp_path, monkeypatch):
 
 
 def test_stale_git_locks_kept_when_git_cwd_in_clone(tmp_path, monkeypatch):
-    """A git process whose cwd is inside the clone keeps the locks."""
+    """A git process whose cwd is inside the clone keeps the locks (the /proc scan)."""
     from refactory_dsh import workspace as ws
 
     clone = tmp_path / "clone"
@@ -775,9 +775,63 @@ def test_stale_git_locks_kept_when_git_cwd_in_clone(tmp_path, monkeypatch):
     def fake_holds(r):
         return r == resolved
 
+    # The /proc scan is the detector stubbed here, so take its branch on every platform.
+    _orig_is_dir = Path.is_dir
+    monkeypatch.setattr(Path, "is_dir", lambda self: True if str(self) == "/proc" else _orig_is_dir(self))
     monkeypatch.setattr(ws, "_any_git_holds_path_linux", fake_holds)
     ws._clear_stale_git_locks(clone)
     assert (git_dir / "index.lock").exists()
+
+
+def test_stale_git_locks_kept_while_git_runs_inside_clone(tmp_path):
+    """A real git process working inside the clone, with no path in its args, keeps the
+    locks on whichever detector the platform uses (/proc, or ps and lsof)."""
+    import subprocess
+
+    from refactory_dsh.workspace import _clear_stale_git_locks
+
+    clone = tmp_path / "clone"
+    clone.mkdir()
+    subprocess.run(["git", "init", "-q"], cwd=clone, check=True)
+    (clone / ".git" / "index.lock").write_text("")
+    git = subprocess.Popen(["git", "hash-object", "--stdin"], cwd=clone,
+                           stdin=subprocess.PIPE, stdout=subprocess.DEVNULL)
+    try:
+        _clear_stale_git_locks(clone)
+        assert (clone / ".git" / "index.lock").exists()
+    finally:
+        git.communicate(b"", timeout=10)
+
+
+def test_stale_git_lock_fallback_reads_each_git_processes_cwd(tmp_path, monkeypatch):
+    """Without /proc, a git process whose args name no path is held by its cwd (lsof): at
+    or under the clone holds it, a sibling folder sharing its prefix does not, and no
+    lsof means the locks are kept."""
+    import subprocess
+
+    from refactory_dsh import workspace as ws
+
+    resolved = str(tmp_path / "clone")
+    cwd = {"value": resolved + "/src"}
+
+    def fake_run(argv, **_kw):
+        if argv[0] == "ps":
+            return subprocess.CompletedProcess(argv, 0, "  41 /usr/bin/git commit -q\n 42 /bin/zsh\n", "")
+        if argv[0] == "lsof":
+            assert argv[argv.index("-p") + 1] == "41"
+            if cwd["value"] is None:
+                raise OSError("no lsof")
+            return subprocess.CompletedProcess(argv, 1, f"p41\nfcwd\nn{cwd['value']}\n", "")
+        raise AssertionError(argv)
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    assert ws._any_git_holds_path_fallback(resolved) is True
+    cwd["value"] = resolved
+    assert ws._any_git_holds_path_fallback(resolved) is True
+    cwd["value"] = resolved + "2"
+    assert ws._any_git_holds_path_fallback(resolved) is False
+    cwd["value"] = None
+    assert ws._any_git_holds_path_fallback(resolved) is None
 
 
 def test_stale_git_locks_not_touched_for_worktree_gitfile(tmp_path):
