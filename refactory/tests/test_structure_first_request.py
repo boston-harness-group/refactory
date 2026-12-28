@@ -14,8 +14,7 @@ cost -- words our own request supplied. So the request now:
   model calls per item are not penalised);
 - says in plain words what the run has done with structure ("no structural change has
   been tried in this run yet"), not ``structural_yield: n/a``;
-- carries the analysts' optional step attribution (first went wrong / replaced good work
-  from an earlier step with worse / repeated other steps' output without adding to it) into a
+- carries the analysts' optional step attribution (where things first went wrong) into a
   per-step table, for any graph shape (tool-using agents, gates and loops, forks, code
   ops), tolerating findings without it and malformed ones.
 
@@ -56,7 +55,7 @@ KNOBS = [{"name": f"{n['id']}__task", "value": f"PROMPT-{n['id']} {{{{input}}}}"
 FINDINGS = [
     {"source": "failure", "finding": "F-UNDONE", "items": ["i1", "i2"],
      "where": {"nodes": ["finalize"], "edges": ["review -> finalize"]},
-     "steps": {"first_wrong": "review", "overrode": ["finalize"], "repeated": ["review"]}},
+     "steps": {"first_wrong": "review"}},
     {"source": "failure", "finding": "F-EARLY", "items": ["i2", "i3"],
      "where": {"nodes": ["draft"]}, "steps": {"first_wrong": "draft"}},
     {"source": "failure", "finding": "F-OLD", "items": ["i4"], "where": {"nodes": ["draft"]}},
@@ -273,18 +272,21 @@ def test_step_attribution_is_parsed_and_malformed_parts_are_ignored():
         {"finding": "C", "items": ["i1"], "steps": {"first_wrong": 7, "overrode": [None]}},
         {"finding": "D", "items": ["i1"]}]}
     found = analysts.parse_findings(payload, "failure", ["i1"])
-    assert found[0]["steps"] == {"first_wrong": "review", "overrode": ["finalize"],
-                                 "repeated": ["review"]}
+    # Only where things first went wrong is kept: a reply's other roles are dropped.
+    assert found[0]["steps"] == {"first_wrong": "review"}
     assert [f["steps"] for f in found[1:]] == [{}, {}, {}]
     # Merge input carries the attribution when there is one, and nothing when not.
     merged = analysts._for_merge(found)
-    assert merged[0]["steps"]["overrode"] == ["finalize"] and "steps" not in merged[3]
+    assert merged[0]["steps"] == {"first_wrong": "review"} and "steps" not in merged[3]
     assert "steps" in analysts.FAILURE_ANSWER and "steps" in analysts.MERGE_ANSWER
     assert "first went wrong" in analysts.FAILURE_SYSTEM
-    # Shape-free: loops, parallel branches and runs where it cannot be told are named.
-    assert "its own earlier attempt in a loop" in analysts.FAILURE_SYSTEM
-    assert "a parallel branch" in analysts.FAILURE_SYSTEM
-    assert "Leave out what the items cannot show" in analysts.FAILURE_SYSTEM
+    # Shape-free: loops and runs where it cannot be told are named.
+    assert "in a loop or a long multi-turn run" in analysts.FAILURE_SYSTEM
+    assert "when the items cannot show it" in analysts.FAILURE_SYSTEM
+    # No prompt names another role a step may have had.
+    for text in (analysts.FAILURE_SYSTEM, analysts.FAILURE_ANSWER, analysts.CONTRAST_ANSWER,
+                 analysts.MERGE_ANSWER):
+        assert "overrode" not in text and "repeated" not in text and "replaced" not in text
 
 
 def _kinds(*ids: str, gates: tuple[str, ...] = (), forks: tuple[str, ...] = (),
@@ -331,12 +333,12 @@ def test_the_attribution_survives_the_analyst_stage_into_the_request():
     records = [_rec(f"f{i}", False) for i in range(3)] + [_rec("s0", True)]
     optimizer = AutoresearchOptimizer(client)
     optimizer.propose(_ctx(records, group_size=2), 1, [])
-    assert all(f["steps"] == {"first_wrong": "final", "overrode": ["final"]}
+    assert all(f["steps"] == {"first_wrong": "final"}
                for f in optimizer.last_analysis["findings"] if f["source"] == "failure")
     request = client.proposal()
     section = _section(request, "What the analysts found, ranked")
-    assert ("steps: first went wrong at: `final`; replaced good work from an earlier step "
-            "with worse: `final`") in section
+    assert "-- steps: first went wrong at: `final`" in section
+    assert "replaced good work" not in section
     assert "-- change:" not in section and "-- keep:" not in section
 
 

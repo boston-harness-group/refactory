@@ -26,14 +26,6 @@ def test_the_analysts_propose_no_change_timeouts_included():
     assert "for retries, or for a change aimed at timeouts" not in flat
 
 
-def test_agreement_is_not_repetition_for_the_analysts():
-    flat = _flat(analysts.FAILURE_SYSTEM)
-    assert ("A check, verify or vote step confirming an answer, or parallel attempts "
-            "agreeing, is not repetition") in flat
-    assert "any step whose job was to produce something new" in flat
-    assert "not a check, vote or agreeing attempt" in analysts._STEPS
-
-
 def test_agreement_is_not_restating_for_the_step_review():
     sample = {"item": "i1", "input": "IN", "output": "OUT", "next_step": "", "next_output": ""}
     prompt = _flat(feedback.review_prompt({"step": "check", "candidate": "c", "kind": "loop/gate",

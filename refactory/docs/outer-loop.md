@@ -1797,19 +1797,15 @@ paired with a parent picker), on the train records the request carries:
   SkillOpt's (whose port in `refactory_packages/skillopt` keeps its own prompts), they
   are told "Do not propose changes: say what happens, not what to do", their answers have
   no field for a change or a thing to keep, and they are not shown the operations; the
-  proposer alone chooses the change. Optionally, how
-  the steps took part (`steps`), as far as the items show it: `first_wrong` (the step
-  where things first went wrong; in a loop or a long multi-turn run, the first step that
-  did), `overrode` (later steps whose output replaced good work from an earlier step
-  with worse) and `repeated` (steps meant to produce something new whose output
-  repeated another step's output without adding to it: an earlier step, a parallel
-  branch, or their own earlier attempt in a loop; a check, verify or vote step
-  confirming an answer, or parallel attempts agreeing, is not repetition). These describe what happened, not why. It assumes
-  no graph shape: any node id (an agent with or without tools, a code op, a gate, a
-  branch) may fill a role, and a part the items cannot show is left out. Only string
-  step ids are kept (backticks and spaces stripped); a missing or malformed `steps` is
-  `{}` and never fails the batch.
-  Merges carry it through (each part's union).
+  proposer alone chooses the change. Optionally, the
+  step where things first went wrong (`steps.first_wrong`), as far as the items show it;
+  in a loop or a long multi-turn run, the first step that did. It says what happened,
+  not why, and is the only role a step is given: any other part of a reply's `steps` is
+  dropped. It assumes no graph shape: any node id (an agent with or without tools, a
+  code op, a gate, a branch) may be named, and it is left out when the items cannot show
+  it. Only a string step id is kept (backticks and spaces stripped); a missing or
+  malformed `steps` is `{}` and never fails the batch.
+  Merges carry it through (the first when they differ).
 - **Success analysts.** The passed items likewise (seed + 1): what made them work and
   where it comes from.
 - **Merge and rank.** Failure findings merge level by level in batches of
@@ -1824,7 +1820,7 @@ paired with a parent picker), on the train records the request carries:
   none.
 - **The request** shows "What the analysts found, ranked" before the item results:
   every merged finding, whole, as SkillOpt shows its analysts' edits: its text, where
-  (a structure note too), how the steps took part, every item id and every evidence
+  (a structure note too), the step where it first went wrong, every item id and every evidence
   quote, line breaks kept. Its size is reported, never capped. An analyst's reply whose top-level JSON object does not parse is
   said to be invalid JSON, with the parser's message and where (`reply_object`); it is
   not repaired, and no object nested inside it is read as the answer. A fenced block
@@ -1926,7 +1922,7 @@ Task declares its solver was given that no model call of the record carries,
 `Task.item_context`: SpreadsheetBench's agent harness shows the workbook preview, as
 SkillOpt's analysts see it); and SkillOpt's analysts never
 see an errored item (it has no conversation to show), while here it is a failure shown
-with its error. A failure finding here may also say how the steps took part (`steps`),
+with its error. A failure finding here may also name the step where things first went wrong (`steps`),
 which SkillOpt's single-skill analysts have no use for; the SkillOpt strategy's own
 analyst prompts (`refactory_packages/skillopt`) are unchanged.
 

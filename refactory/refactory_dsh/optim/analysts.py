@@ -389,15 +389,9 @@ important COMMON failure patterns across the batch.
 3. For each, find where it starts: a step (node), the data passed along an edge, a
    setting, or the pipeline's structure (which steps run, in what order, what each one
    sees), and say what happens there.
-4. Say how the steps took part, as far as the items show it: the step where things
-   first went wrong for these items (in a loop or a long multi-turn run, the first step
-   that did), any later step whose output replaced good work from an earlier step with
-   worse, and any step whose job was to produce something new (an analysis, an
-   attempt, a revision) but whose output repeated another step's output -- an earlier
-   step, a parallel branch, or its own earlier attempt in a loop -- without adding to
-   it. A check, verify or vote step confirming an answer, or parallel attempts agreeing,
-   is not repetition: agreement is what such a step reports.
-   Leave out what the items cannot show.
+4. Say, as far as the items show it, the step where things first went wrong for these
+   items (in a loop or a long multi-turn run, the first step that did). Leave it out
+   when the items cannot show it.
 5. Report the COMMON patterns, not individual edge cases.
 6. Do not propose changes: say what happens, not what to do.
 
@@ -433,14 +427,9 @@ def system(kind: str) -> str:
     return FAILURE_SYSTEM if kind == "failure" else SUCCESS_SYSTEM
 
 
-#: How a failure finding says the steps took part (optional; `_steps`).
-STEP_ROLES = ("first_wrong", "overrode", "repeated")
+#: How a failure finding says where things first went wrong (optional; `_steps`).
 _STEPS = ('"steps": {"first_wrong": "<the step where things first went wrong for these '
-          'items>", "overrode": ["<a later step whose output replaced good work from an '
-          'earlier step with worse>", ...], "repeated": ["<a step meant to produce something '
-          'new whose output repeated another step\'s output (an earlier step, a parallel '
-          'branch, its own earlier attempt) without adding to it; not a check, vote or '
-          'agreeing attempt>", ...]}')
+          'items>"}')
 
 _WHERE = ('"where": {"nodes": ["<step id>", ...], "edges": ["<source> -> <target>", ...], '
           '"knobs": ["<setting name>", ...], "structure": "<what about the pipeline\'s '
@@ -460,8 +449,8 @@ Rules:
 - At most {{limit}} findings, the most important first; fewer if warranted, none if
   nothing is common.
 - Every finding names the items it covers (ids from this batch) and quotes them.
-- "steps" is optional: give the parts the items show, with step ids from the pipeline;
-  leave out any part that does not apply or cannot be told from them.
+- "steps" is optional: a step id from the pipeline; leave it out when it cannot be
+  told from the items.
 - "impact": how much of the score it costs.
 """
 
@@ -605,7 +594,7 @@ Rules:
 - At most {{limit}} findings, the most important first; fewer if warranted, none if
   nothing is common.
 - Every finding names the items it covers (ids from this batch) and quotes them.
-- "steps" is optional: give the parts the items show.
+- "steps" is optional: leave it out when the traces cannot show it.
 - "impact": how much of the score the contrast explains.
 """
 
@@ -678,20 +667,13 @@ def _step_ids(value: Any) -> list[str]:
 
 
 def _steps(value: Any) -> dict[str, Any]:
-    """A finding's step attribution normalised (`STEP_ROLES`): ``first_wrong`` one step
-    id, ``overrode`` and ``repeated`` lists of step ids, each only when given. Optional:
-    a finding without it, or with a malformed one, has ``{}`` (or the parts that read)."""
+    """A finding's step attribution normalised: ``first_wrong``, one step id, when given;
+    any other part of a reply is dropped. Optional: a finding without it, or with a
+    malformed one, has ``{}``."""
     if not isinstance(value, Mapping):
         return {}
-    out: dict[str, Any] = {}
     first = _step_ids(value.get("first_wrong"))
-    if first:
-        out["first_wrong"] = first[0]
-    for role in ("overrode", "repeated"):
-        ids = _step_ids(value.get(role))
-        if ids:
-            out[role] = ids
-    return out
+    return {"first_wrong": first[0]} if first else {}
 
 
 def finding(raw: Any, kind: str, items: set[str]) -> dict[str, Any] | None:
@@ -795,7 +777,7 @@ MERGE_ANSWER = f"""Write one JSON object and nothing else:
                "evidence": ["<a short verbatim quote>", ...]}}]}}
 
 The list is ordered by how many items a finding covers, then its impact. "steps" is optional: keep it
-from the findings merged (each part's union; the first "first_wrong" when they differ).
+from the findings merged (the first "first_wrong" when they differ).
 """
 
 
@@ -866,7 +848,7 @@ def _cut(text: Any) -> str:
 
 
 def finding_line(rank: int, entry: Mapping[str, Any]) -> str:
-    """One finding with every text whole -- the finding, where, how the steps took part,
+    """One finding with every text whole -- the finding, where, the step where it first went wrong,
     every item id and every evidence quote, line breaks kept (SkillOpt never cuts its
     analysts' edits)."""
     ids = list(entry.get("items") or ())
@@ -888,19 +870,10 @@ def finding_line(rank: int, entry: Mapping[str, Any]) -> str:
             + (" -- evidence: " + " | ".join(quotes) if quotes else ""))
 
 
-#: How `steps_text` and the step map name each role of `STEP_ROLES`.
-_ROLE_WORDS = {"first_wrong": "first went wrong at",
-               "overrode": "replaced good work from an earlier step with worse",
-               "repeated": "repeated other steps' output without adding to it"}
-
-
 def steps_text(steps: Any) -> str:
     """A finding's step attribution in words; empty without one."""
-    roles = _steps(steps)
-    parts = [f"{_ROLE_WORDS[role]}: "
-             + ", ".join(f"`{step}`" for step in _step_ids(roles[role]))
-             for role in STEP_ROLES if roles.get(role)]
-    return "; ".join(parts)
+    first = _steps(steps).get("first_wrong")
+    return f"first went wrong at: `{first}`" if first else ""
 
 
 def _mark_targeted(findings: list[dict[str, Any]],
