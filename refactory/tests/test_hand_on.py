@@ -612,6 +612,18 @@ def test_handing_on_never_fails_the_step(tmp_path, monkeypatch):
         _collect(place, work)
     assert workspaces.deliver_handed(work, "look") == {
         "step": "look", "wrote": ["a.md"], "not_handed": [{"name": "a.md", "why": workspaces.UNREADABLE}]}
+    # A file that cannot be opened and a folder that cannot be listed are in the record.
+    shut = _workspace(tmp_path, "look", _TO, {"a.md": b"x", "locked.md": b"x", "shut/in.md": b"x"})
+    (shut.path / "locked.md").chmod(0)
+    (shut.path / "shut").chmod(0)
+    try:
+        _collect(shut, work)
+    finally:
+        (shut.path / "shut").chmod(0o700)
+    assert workspaces.deliver_handed(work, "look") == {
+        "step": "look", "wrote": ["a.md", "locked.md", "shut"], "not_handed": [
+            {"name": "locked.md", "why": workspaces.UNREADABLE},
+            {"name": "shut", "why": workspaces.UNREADABLE}]}
     with monkeypatch.context() as patch:
         patch.setattr(workspaces.os, "walk", broken)
         _collect(_workspace(tmp_path, "look", _TO, {"a.md": b"x"}), work)
@@ -625,27 +637,6 @@ def test_handing_on_never_fails_the_step(tmp_path, monkeypatch):
     assert workspaces.handed_for(work, "next") == {"laid": [], "not": []}
     assert workspaces.with_handed("Do.", work, "next") == "Do."
     assert workspaces.handed_report(work) == []
-
-
-def test_a_handed_file_left_as_it_was_is_not_collected_as_an_output(tmp_path):
-    """Whatever name a step's output is looked for under, a file it was handed and did
-    not change is not its output; one it wrote over is."""
-    work = tmp_path / "pass"
-    work.mkdir()
-    place = _workspace(tmp_path, "next", None, {"mine.md": b"mine"},
-                       laid={"out.md": b"handed", "built.md": b"handed too", "read.md": b"read"})
-    place.handed = {"out.md", "built.md"}
-    writes = ["next.txt", "out.md", "renamed.md", "read.md", "mine.md"]
-    summary = workspaces.collect(place, work, writes, final_response="reply",
-                                 write_renames={"built.md": "renamed.md"})
-    assert summary["copied"] == ["read.md", "mine.md"]
-    assert not (work / "out.md").exists() and not (work / "renamed.md").exists()
-    (place.path / "out.md").write_bytes(b"its own now")
-    (place.path / "built.md").write_bytes(b"its own too")
-    summary = workspaces.collect(place, work, writes, final_response="reply",
-                                 write_renames={"built.md": "renamed.md"})
-    assert summary["copied"] == ["out.md", "renamed.md", "read.md", "mine.md"]
-    assert (work / "renamed.md").read_bytes() == b"its own too"
 
 
 def test_an_element_of_an_added_map_with_tools_is_marked():

@@ -283,8 +283,6 @@ class Workspace:
     hand_on: dict[str, Any] | None = None
     #: The files a sealed step's workspace was given (`_seal`), each with its digest.
     laid: dict[str, str] = field(default_factory=dict)
-    #: Those of them that another step left without declaring them (`handed_for`).
-    handed: set[str] = field(default_factory=set)
 
     def describe(self) -> dict[str, Any]:
         """The workspace as the execution contract and the receipt record it."""
@@ -659,7 +657,6 @@ def _seal(workspace: Workspace, workdir: Path, tools: tuple[str, ...], reads: An
     for writer, name, target in handed:
         try:
             copy_in(target, str(HANDED / _slug(writer) / "files" / name), required=False)
-            workspace.handed.add(str(PurePosixPath(target)))
         except (WorkspaceError, OSError) as error:
             _warn(f"agent node {workspace.node!r}: a file the step {writer!r} left for it "
                   f"could not be laid in its workspace ({type(error).__name__})")
@@ -1660,20 +1657,14 @@ def collect(workspace: Workspace, workdir: Path, writes: list[str], *,
                     raise WorkspaceError(f"agent node {workspace.node!r} left {name} in its workspace as a "
                                          "symlink, or under one; an output is a file or a directory of "
                                          "files") from None
-                found_as = None
                 if source is None and name in _built_as:
-                    built = found_as = _built_as[name]
+                    built = _built_as[name]
                     try:
                         source = _open_beneath(root, Path(built).parts)
                     except _Linked:
                         raise WorkspaceError(
                             f"agent node {workspace.node!r} left {built} (collected as "
                             f"{name}) as a symlink") from None
-                if source is not None and _handed_unchanged(
-                        workspace, source, name if found_as is None else found_as):
-                    # A file it was handed and left as it was is not its output.
-                    os.close(source)
-                    source = None
                 if source is None:
                     if name in left:
                         stale = _path(workdir, name)
@@ -1704,19 +1695,6 @@ def collect(workspace: Workspace, workdir: Path, writes: list[str], *,
         summary["copied"] = copied
     _write_json(workspace.root / "collected.json", summary)
     return summary
-
-
-def _handed_unchanged(workspace: Workspace, source: int, name: str) -> bool:
-    """Whether the open file ``source``, ``name`` in ``workspace``, is a file another
-    step left that was laid there (`_seal`) and still holds the bytes it was laid with."""
-    name = str(PurePosixPath(name))
-    if name not in workspace.handed or not stat.S_ISREG(os.fstat(source).st_mode):
-        return False
-    digest = hashlib.sha256()
-    while chunk := os.read(source, 1 << 20):
-        digest.update(chunk)
-    os.lseek(source, 0, os.SEEK_SET)
-    return digest.hexdigest() == workspace.laid.get(name)
 
 
 def _collect_session(source: Path, destination: Path) -> None:
@@ -1885,7 +1863,19 @@ def _undeclared(workspace: Workspace, workdir: Path, root: int, declared: Sequen
             os.path.lexists(workdir.joinpath(*parts[:n])) and not workdir.joinpath(*parts[:n]).is_dir()
             for n in range(1, len(parts)))
 
-    for folder, dirs, entries in os.walk(workspace.path, followlinks=False):
+    def unread(error: OSError) -> None:
+        # A folder that cannot be listed: recorded, as a file that cannot be opened is.
+        nonlocal unshown
+        try:
+            name = Path(os.fsdecode(error.filename)).relative_to(workspace.path).as_posix()
+        except (TypeError, ValueError):
+            return
+        if all(_shown(part) for part in PurePosixPath(name).parts):
+            left.append({"name": name, "why": UNREADABLE})
+        else:
+            unshown += 1
+
+    for folder, dirs, entries in os.walk(workspace.path, followlinks=False, onerror=unread):
         kept = [d for d in sorted(dirs) if not d.startswith(".") and d not in CACHE_FOLDERS]
         unshown += sum(1 for d in kept if not _shown(d))
         dirs[:] = [d for d in kept if _shown(d)]
@@ -1902,13 +1892,11 @@ def _undeclared(workspace: Workspace, workdir: Path, root: int, declared: Sequen
             name = str(relative / entry)
             if name in names or any(name.startswith(f"{d}/") for d in names):
                 continue
+            fd = None
             try:
                 fd = _open_beneath(root, PurePosixPath(name).parts)
-            except (_Linked, OSError):
-                continue
-            if fd is None:
-                continue
-            try:
+                if fd is None:
+                    continue
                 info = os.fstat(fd)
                 if not stat.S_ISREG(info.st_mode):
                     continue
@@ -1940,10 +1928,13 @@ def _undeclared(workspace: Workspace, workdir: Path, root: int, declared: Sequen
                     files.append({"name": name, "bytes": info.st_size, "to": to})
                     left += [{"name": name, "why": NAME_TAKEN, "to": step}
                              for step in receivers if step not in to]
-            except OSError:
+            except _Linked:
+                continue
+            except OSError:  # it cannot be opened, read or kept
                 left.append({"name": name, "why": UNREADABLE})
             finally:
-                os.close(fd)
+                if fd is not None:
+                    os.close(fd)
         if count > HANDED_MAX_FILES:
             # Too many to hand on: none is, and the walk stops here, so only that there
             # were more than the limit is known.

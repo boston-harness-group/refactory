@@ -3188,8 +3188,9 @@ receiver (the same name, or one under the other), each is laid as `<step>/<name>
 that is still in the way of another laid path is not laid. Where each file is laid is
 computed once (`handed_for`): the workspace is laid from it, the sentence says it and the
 records report it. Handing on never fails a step or an item: what cannot be kept or read
-is left out and recorded. A file a step was handed and left as it was is never collected
-as that step's output. A later visit's files take the place of the earlier visit's; a
+is left out and recorded (`could not be read`: a file that cannot be opened, a folder
+that cannot be listed). A handed file is never under a name the receiving step's
+outputs are collected from. A later visit's files take the place of the earlier visit's; a
 visit that failed or is retried hands on nothing, and a new attempt at an item (its pass
 begins again) starts with none. A handed file is never graded and is no output of the
 pass. The delivery receipt says what the visit wrote without declaring and what was not
