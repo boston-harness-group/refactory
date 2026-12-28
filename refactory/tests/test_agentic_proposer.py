@@ -418,11 +418,13 @@ def test_graph_op_refuses_as_the_loop_does_and_reset_returns_to_the_parent(tmp_p
 # ── budgets and failures: recorded with their reason ───────────────────────
 
 
-def _no_proposal(loop: Loop) -> dict[str, Any]:
+def _no_proposal(loop: Loop, how: str = "NothingSubmitted") -> dict[str, Any]:
+    """The one session of ``loop`` proposed nothing: by its own end (``NothingSubmitted``),
+    or cut off by a fault (``SessionFailed``); the records tell the two apart."""
     (session,) = _journal(loop, "agentic_session")
     assert session["outcome"] == "none" and "submitted" not in session
     assert len(loop.population) == 1
-    assert loop.optimizer.proposal_failures == [f"SessionFailed: {session['reason']}"]
+    assert loop.optimizer.proposal_failures == [f"{how}: {session['reason']}"]
     return session
 
 
@@ -545,7 +547,7 @@ def test_a_failed_session_proposes_nothing_and_says_why(tmp_path):
         raise RuntimeError("the worker died")
 
     loop, model = _loop(tmp_path, crashes)
-    session = _no_proposal(loop)
+    session = _no_proposal(loop, "SessionFailed")
     assert session["ended"] == "failed"
     assert session["reason"] == "the session failed: RuntimeError: the worker died"
 
@@ -2372,7 +2374,7 @@ def test_without_the_neutral_rules_no_change_is_a_round_that_proposed_nothing(tm
     assert "Propose exactly one structural addition: one new step" in seen["prompt"]
     (session,) = _journal(loop, "agentic_session")
     assert session["outcome"] == "none" and "no_change" not in session
-    assert loop.optimizer.proposal_failures == [f"SessionFailed: {session['reason']}"]
+    assert loop.optimizer.proposal_failures == [f"NothingSubmitted: {session['reason']}"]
 
 
 # ── the trial reaches what was added (the structure step's neutral rules) ──

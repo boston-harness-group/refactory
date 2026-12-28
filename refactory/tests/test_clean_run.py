@@ -29,7 +29,7 @@ import clean_run  # noqa: E402
 import clean_run_check  # noqa: E402
 
 CODE_PROBLEMS = clean_run_check.code_problems
-ENV_DIGESTED, ENV_NAMED = clean_run.ENV_DIGESTED, clean_run.ENV_NAMED
+ENV_DIGESTED, ENV_NAMED, ENV_PLACES = clean_run.ENV_DIGESTED, clean_run.ENV_NAMED, clean_run.ENV_PLACES
 
 PKG_INIT = '''from __future__ import annotations
 from refactory_dsh.nn import Package
@@ -101,6 +101,7 @@ class Model:
     seed = 0
     blind = False  # every answer is wrong, whatever the pipeline (a bad draw of a scoring)
     help_all: int | None = None  # every tuning search finds this many fixes, whatever its seed
+    proposer_ends = None         # "nothing": each session ends with no change; "fault": is cut off
     idle_checker = False         # a checker never sends back: a change that changes nothing
     tuned_knob = "solve__system_prompt"
 
@@ -141,6 +142,12 @@ class Model:
                 raise Killed()
         if prompt.startswith("# Update request"):
             if re.search(r"^- `insert` \(", prompt, re.M):
+                if Model.proposer_ends == "nothing":
+                    from refactory_dsh.optim.agentic import NothingSubmitted
+
+                    raise NothingSubmitted("the session ended and it submitted no change")
+                if Model.proposer_ends == "fault":
+                    raise RuntimeError("model completion failed on the wire")
                 Model.requests.append(prompt)
                 return json.dumps({"diagnosis": "d", "proposals": [
                     {"edit": self.structure(prompt), "rationale": "r", "prediction": "p"}]})
@@ -275,6 +282,7 @@ def patched(patch: pytest.MonkeyPatch) -> None:
     # the comparison with the frozen environment back.
     patch.setattr(clean_run, "ENV_DIGESTED", ())
     patch.setattr(clean_run, "ENV_NAMED", ("NO_SUCH_PREFIX_",))
+    patch.setattr(clean_run, "ENV_PLACES", ())  # each test has its own HOME and PATH too
 
 
 def argv(root: Path, src: Path, arm: str, seed: int = 1, rounds: int = 2) -> list[str]:
@@ -1070,7 +1078,8 @@ def test_settings_are_frozen(world, tmp_path, monkeypatch):
     assert frozen["code"]["commit"] and frozen["keep_rule"] == {"scorings": 3, "confirm": 3, "bar": 1.5}
     assert frozen["parts"]["val"]["items"] == 4 and frozen["seed"] == 1 and frozen["model"]["model"] == "m"
     assert frozen["models"] == {"steps": "m", "proposer": "m", "tuner": "m"}  # the base profile's
-    assert set(frozen["env"]) == {"set", "pythonpath", "dropped", "inherited_names", "inherited_hashes"}
+    assert set(frozen["env"]) == {"set", "pythonpath", "dropped", "package_reads", "inherited_names",
+                                  "inherited_hashes"}
     assert all(len(value) == 12 for value in frozen["env"]["inherited_hashes"].values())
     assert "proxy.internal" not in settings.read_text()
     assert set(frozen["searches"]["tune"]["provider_config"]) == {"hash"}
@@ -1235,6 +1244,208 @@ def test_the_check_finds_other_leaks(finished, tmp_path, monkeypatch):
     assert found(environ=env) == []
     (memory / "MEMORY.md").write_text("earlier")
     assert any("Claude Code holds a memory folder" in line for line in found(environ=env))
+    # Sessions kept in that project folder that worked elsewhere: a neighbour's, not a leak.
+    (memory.parent / "s.jsonl").write_text(json.dumps({"cwd": str(tmp_path / "elsewhere")}) + "\n")
+    assert found(environ=env) == []
+    (memory.parent / "s.jsonl").write_text(json.dumps({"cwd": str(root / "round-2" / "propose")}) + "\n")
+    assert any("Claude Code holds a memory folder" in line for line in found(environ=env))
+
+
+def test_a_proposer_that_submits_nothing_leaves_the_round_to_go_on(world, tmp_path, monkeypatch):
+    """Every session of the proposer ran to its end and submitted no change: the round
+    has no change, its start is tuned, scored and carried on as always."""
+    monkeypatch.setattr(Model, "proposer_ends", "nothing")
+    root, harness = tmp_path / "R", Harness()
+    assert clean_run.main(argv(root, world, "structure", rounds=1), harness) == 0
+    result = json.loads((root / "round-1" / clean_run.RESULT).read_text())
+    assert (result["changes_wanted"], result["changes_submitted"]) == (3, 0)
+    assert list(result["branches"]) == ["start"] and result["carried"] == "start"
+    assert result["winner"] is None and len(result["branches"]["start"]["scores"]) == 3
+    report = json.loads((root / "round-1" / "propose" / "report.json").read_text())
+    assert report["proposer"]["all_failed"] and not (root / clean_run.VOID).exists()
+    ran = len(harness.log)
+    assert clean_run.main(argv(root, world, "structure", rounds=1), harness) == 0 and len(harness.log) == ran
+
+
+def test_a_proposer_cut_off_by_a_fault_stops_the_run_which_searches_again(world, tmp_path, monkeypatch):
+    monkeypatch.setattr(Model, "proposer_ends", "fault")
+    root, harness = tmp_path / "R", Harness()
+    with pytest.raises(SystemExit, match="not each by its own end .*failed on the wire.*run again to search once more"):
+        clean_run.main(argv(root, world, "structure", rounds=1), harness)
+    assert not (root / clean_run.VOID).exists() and harness.count("rescore") == 0
+    assert sorted(p.name for p in (root / "round-1").iterdir()) == ["propose-failed-1"]
+    monkeypatch.setattr(Model, "proposer_ends", None)
+    assert clean_run.main(argv(root, world, "structure", rounds=1), harness) == 0
+    result = json.loads((root / "round-1" / clean_run.RESULT).read_text())
+    assert result["changes_submitted"] == 3 and harness.count("optimize", "clean-run-propose") == 2
+
+
+def test_a_change_the_proposer_reworked_is_named(tmp_path):
+    """A submitted change that came out of the proposer's repair of a refused one, or of
+    its answer to wiring warnings, says so: what was refused or warned of, and what was
+    submitted."""
+    events = [
+        {"event": "candidate", "id": "seed"},
+        {"event": "candidate", "id": "plain", "parent": "seed", "edits": [{"op": "insert", "id": "a"}]},
+        {"event": "candidate", "id": "mended", "parent": "seed", "edits": [{"op": "insert", "id": "b"}],
+         "repaired_from": ["V7: no such slot"]},
+        {"event": "candidate", "id": "first", "parent": "seed", "edits": [{"op": "loop", "id": "c"}]},
+        {"event": "wiring_review", "id": "first", "became": "second", "outcome": "fixed",
+         "warnings": ["W-unread: c"], "fixed_edits": [{"op": "loop", "id": "c", "reads": ["x"]}]},
+        {"event": "candidate", "id": "second", "parent": "seed", "edits": [{"op": "loop", "id": "c", "reads": ["x"]}]},
+        {"event": "wiring_review", "id": "plain", "became": None, "outcome": "kept", "warnings": ["W"]},
+    ]
+    (tmp_path / "journal.jsonl").write_text("".join(json.dumps(e) + "\n" for e in events))
+    assert clean_run.reworked(tmp_path) == {
+        "mended": {"repair": {"refused": ["V7: no such slot"],
+                              "edits_submitted": [{"op": "insert", "id": "b"}]}},
+        "second": {"wiring_review": {"from": "first", "warnings": ["W-unread: c"],
+                                     "edits_before": [{"op": "loop", "id": "c"}],
+                                     "edits_submitted": [{"op": "loop", "id": "c", "reads": ["x"]}]}}}
+
+
+def test_what_the_package_reads_of_the_environment_is_frozen(world, tmp_path, monkeypatch):
+    """Where the package finds its data, grader and interpreters, and HOME and PATH: by
+    a short hash, and by presence alone for a name that can hold a key."""
+    monkeypatch.setattr(clean_run, "ENV_PLACES", ENV_PLACES)
+    src = tmp_path / "src"
+    shutil.copytree(world, src)
+    ops = src / "dry_pack" / "ops.py"
+    ops.write_text(ops.read_text() + "\nimport os\nDATA_ENV = 'DRY_DATA'\n"
+                   "WHERE = os.environ.get(DATA_ENV)\nKEY = os.getenv('DRY_API_KEY')\n"
+                   "GRADER = os.environ['DRY_GRADER'] if 'DRY_GRADER' in os.environ else None\n")
+    monkeypatch.setenv("DRY_DATA", "/data/one")
+    monkeypatch.setenv("DRY_API_KEY", "sk-secret-1")
+    root, harness = tmp_path / "R", Harness()
+    harness.kills = [("at the first search", is_cmd("optimize"), "before")]
+    args = argv(root, src, "tuning", rounds=1)
+    with pytest.raises(Killed):
+        clean_run.main(args, harness)
+    text = (root / clean_run.SETTINGS).read_text()
+    frozen = json.loads(text)["env"]
+    assert frozen["package_reads"] == ["DRY_API_KEY", "DRY_DATA", "DRY_GRADER"]
+    assert {"DRY_DATA", "HOME", "PATH"} <= set(frozen["inherited_hashes"])
+    assert "DRY_API_KEY" in frozen["inherited_names"] and "DRY_API_KEY" not in frozen["inherited_hashes"]
+    assert "sk-secret-1" not in text and "/data/one" not in text
+    assert clean_run.digest("sk-secret-1")[:12] not in text
+
+    def refused(name, value):
+        with monkeypatch.context() as patch:
+            patch.setenv(name, value) if value is not None else patch.delenv(name)
+            with pytest.raises(SystemExit, match=f"frozen with.*: {name}$"):
+                clean_run.main(args, harness)
+
+    refused("DRY_DATA", "/data/two")
+    refused("DRY_GRADER", "/graders/new")   # one that was not set is set now
+    refused("HOME", str(tmp_path / "other-home"))
+    refused("PATH", f"{tmp_path}:{os.environ['PATH']}")
+    refused("DRY_API_KEY", None)
+    assert not harness.log and not (root / clean_run.VOID).exists()
+    # Another key under the same name is not seen, and not looked at.
+    monkeypatch.setenv("DRY_API_KEY", "sk-secret-2")
+    harness.kills = [("again", is_cmd("optimize"), "before")]
+    with pytest.raises(Killed):
+        clean_run.main(args, harness)
+
+
+def test_changed_parts_void_the_run(world, tmp_path):
+    root, harness = _started(world, tmp_path, "tuning", is_cmd("rescore"))
+    parts = json.loads((root / "parts.json").read_text())
+    (root / "parts.json").write_text(json.dumps({**parts, "val": parts["val"][:-1]}))
+    ran = len(harness.log)
+    _void(root, harness, argv(root, world, "tuning", rounds=1), "is not the parts the run froze")
+    assert len(harness.log) == ran
+
+
+def test_code_that_moved_voids_the_run_before_a_scoring_and_before_test(structure, world, tmp_path, monkeypatch):
+    """The code is compared with the frozen commit before every step, not only after a
+    search: at a scoring, and at `test`."""
+    root, harness = _started(world, tmp_path, "tuning", is_cmd("rescore"))
+    ran = len(harness.log)
+    with monkeypatch.context() as patch:
+        patch.setattr(clean_run_check, "code_problems", lambda checkout, commit: ["the code has uncommitted changes"])
+        _void(root, harness, argv(root, world, "tuning", rounds=1),
+              "the code is not the frozen commit: the code has uncommitted changes")
+    assert len(harness.log) == ran
+    done = tmp_path / "done"
+    shutil.copytree(structure["root"], done, symlinks=True)
+    for name in (clean_run.TEST, clean_run.TEST_STARTED):
+        (done / name).unlink(missing_ok=True)
+    monkeypatch.setattr(clean_run_check, "code_problems", lambda checkout, commit: ["code is at abc, not the frozen def"])
+    harness = Harness()
+    assert clean_run.main(["test", "--root", str(done)], harness) == 3 and not harness.log
+    assert "the code is not the frozen commit" in json.loads((done / clean_run.VOID).read_text())["why"]
+
+
+def test_one_driver_at_a_time_on_a_root(world, tmp_path):
+    import fcntl
+
+    root, harness = _started(world, tmp_path, "tuning", is_cmd("rescore"))
+    ran = len(harness.log)
+    held = os.open(root, os.O_RDONLY)
+    try:
+        fcntl.flock(held, fcntl.LOCK_EX)
+        for args in (argv(root, world, "tuning", rounds=1), ["test", "--root", str(root)]):
+            with pytest.raises(SystemExit, match="another clean_run.py is working on"):
+                clean_run.main(args, harness)
+    finally:
+        os.close(held)
+    assert len(harness.log) == ran and not (root / clean_run.VOID).exists()
+    # A driver that was killed holds nothing.
+    other = subprocess.Popen(
+        [sys.executable, "-c", "import fcntl, os, sys, time\n"
+         "fcntl.flock(os.open(sys.argv[1], os.O_RDONLY), fcntl.LOCK_EX)\n"
+         "print('held', flush=True)\ntime.sleep(600)", str(root)], stdout=subprocess.PIPE, text=True)
+    try:
+        assert other.stdout.readline().strip() == "held"
+        with pytest.raises(SystemExit, match="another clean_run.py"):
+            clean_run.main(argv(root, world, "tuning", rounds=1), harness)
+    finally:
+        other.kill()
+        other.wait()
+    harness.kills = [("stop again", is_cmd("rescore"), "before")]
+    with pytest.raises(Killed):
+        clean_run.main(argv(root, world, "tuning", rounds=1), harness)
+    assert sorted(p.name for p in root.iterdir() if "lock" in p.name) == []
+
+
+def test_a_neighbours_claude_memory_is_not_this_runs(tmp_path):
+    """Claude Code names a project by its folder with every other character as ``-``, so
+    a root's name can start a neighbour's (``v12``, ``v1-b``)."""
+    root = tmp_path / "t" / "v1"
+    (root / "round-2" / "propose").mkdir(parents=True)
+    slug = clean_run_check.claude_slug
+
+    def mine(path):
+        return clean_run_check.of_this_root(slug(path), root)
+    assert mine(root) and mine(root / "round-2") and mine(root / "round-2" / "propose")
+    assert not mine(tmp_path / "t" / "v12") and not mine(tmp_path / "t" / "v12" / "round-2")
+    assert not mine(tmp_path / "t") and not mine(tmp_path / "other")
+    # A neighbour whose name reads as a folder of this root: it is there, so it is its own.
+    (tmp_path / "t" / "v1-b" / "round-1").mkdir(parents=True)
+    assert not mine(tmp_path / "t" / "v1-b") and not mine(tmp_path / "t" / "v1-b" / "round-1")
+    # A folder of this root that is gone (no neighbour explains the name) counts as its.
+    assert mine(root / "scratch" / "gone")
+    # Through the check: only this root's memory is a leak.
+    home = tmp_path / "claude"
+    for path in (tmp_path / "t" / "v12", tmp_path / "t" / "v1-b"):
+        (home / "projects" / slug(path) / "memory").mkdir(parents=True)
+        (home / "projects" / slug(path) / "memory" / "MEMORY.md").write_text("theirs")
+    held = home / "projects"
+    assert [f.name for f in sorted(held.glob(f"{slug(root)}*")) if clean_run_check.of_this_root(f.name, root)] == []
+    (held / slug(root / "round-2" / "propose") / "memory").mkdir(parents=True)
+    assert [f.name for f in sorted(held.glob(f"{slug(root)}*")) if clean_run_check.of_this_root(f.name, root)] == [
+        slug(root / "round-2" / "propose")]
+    # A folder of this root with a neighbour's name: it is this root's, unless the
+    # sessions kept there say they worked elsewhere.
+    (root / "b").mkdir()
+    theirs = held / slug(tmp_path / "t" / "v1-b")
+    assert mine(root / "b") and not clean_run_check.sessions_elsewhere(theirs, root.resolve())
+    (theirs / "s.jsonl").write_text(json.dumps({"type": "summary"}) + "\n" + json.dumps(
+        {"cwd": str(tmp_path / "t" / "v1-b")}) + "\n")
+    assert clean_run_check.sessions_elsewhere(theirs, root.resolve())
+    (theirs / "s.jsonl").write_text(json.dumps({"cwd": str(root / "b")}) + "\n")
+    assert not clean_run_check.sessions_elsewhere(theirs, root.resolve())
 
 
 def test_the_check_reads_the_code(tmp_path, monkeypatch):

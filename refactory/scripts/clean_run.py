@@ -79,6 +79,8 @@ never repeated: each step is taken from its folder when it is there.
 from __future__ import annotations
 
 import argparse
+import contextlib
+import fcntl
 import hashlib
 import json
 import os
@@ -129,6 +131,10 @@ ENV_SET = {"REFACTORY_HOME": "home", "REFACTORY_MEMORY_HOME": "home/memory",
 #: Every other inherited ``REFACTORY_*`` name is dropped from a command's environment.
 ENV_NAMED = ("DSH_", "ANTHROPIC_")
 ENV_DIGESTED = (*clean_run_check.ENV_KEPT, "NODE_OPTIONS", "CLAUDE_CONFIG_DIR", "DSH_HOME")
+#: Where a command finds what is not in the run's root: the user's folder and the
+#: programs on the path. Frozen by a short hash, like every name the original mode's
+#: package reads (`clean_run_check.env_reads`: its data, its grader, its interpreters).
+ENV_PLACES = ("HOME", "PATH")
 
 Runner = Callable[[Sequence[str], Mapping[str, str], Path], str]
 
@@ -193,6 +199,26 @@ def candidates(run: Path) -> dict[str, dict[str, Any]]:
         if event.get("event") == "candidate" and event.get("id"):
             found.setdefault(str(event["id"]), event)
     return found
+
+
+def reworked(propose: Path) -> dict[str, dict[str, Any]]:
+    """The submitted changes of a propose search that are not the proposer's first
+    answer, by candidate: one its own repair gave after a refusal (``repair``: what was
+    refused, and the edits submitted), and one it changed when shown wiring warnings
+    (``wiring_review``: the candidate it came from, the warnings, the edits before and
+    after). For the round's result; nothing is decided by it."""
+    found, out = candidates(propose), {}
+    for event in journal(propose):
+        if event.get("event") == "wiring_review" and event.get("became"):  # it became another: fixed
+            out.setdefault(str(event["became"]), {})["wiring_review"] = {
+                "from": event.get("id"), "warnings": event.get("warnings"),
+                "edits_before": (found.get(str(event.get("id"))) or {}).get("edits"),
+                "edits_submitted": event.get("fixed_edits")}
+    for cid, event in found.items():
+        if event.get("repaired_from"):
+            out.setdefault(cid, {})["repair"] = {"refused": list(event["repaired_from"]),
+                                                 "edits_submitted": event.get("edits")}
+    return out
 
 
 def seed_id(run: Path) -> str:
@@ -324,6 +350,24 @@ def put(path: Path, text: str) -> None:
     os.replace(pending, path)
 
 
+@contextlib.contextmanager
+def only_driver(root: Path):
+    """One driver works on a root at a time: a second `run` or `test` would score what the
+    first is scoring. The root folder itself is locked, so nothing is left in it or beside
+    it, and a driver that was killed holds nothing (the lock goes with its process)."""
+    root.mkdir(parents=True, exist_ok=True)
+    held = os.open(root, os.O_RDONLY)
+    try:
+        try:
+            fcntl.flock(held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise SystemExit(f"another clean_run.py is working on {root}; wait for it to "
+                             "end (nothing was run or changed here)") from None
+        yield
+    finally:
+        os.close(held)
+
+
 class Driver:
     def __init__(self, root: Path, runner: Runner | None = None) -> None:
         self.root = Path(root).resolve()
@@ -414,6 +458,7 @@ class Driver:
         from refactory_dsh import registry
 
         _package, original = registry.resolve(self.project, asked["mode"])
+        reads = clean_run_check.env_reads(Path(sys.modules[original.__module__].__file__).parent)
         loose = clean_run_check.unsealed_tool_steps(original().state_dict())
         if loose:
             shutil.rmtree(self.root)
@@ -465,16 +510,15 @@ class Driver:
             "efforts": {"steps": clean_run_check.role_effort(base, None),
                         "proposer": clean_run_check.role_effort(searches["propose"], "optimizer"),
                         "tuner": clean_run_check.role_effort(searches["tune"], "optimizer")},
-            "parts": {name: {"items": len(parts.get(name) or ()),
-                             "hash": digest(sorted(map(str, parts.get(name) or ())))}
-                      for name in ("train", "val", "test")},
+            "parts": self.parts_frozen(parts),
             "package": package,
             "searches": {kind: shown(settings) for kind, settings in searches.items()},
             "profiles": {kind: {"name": name, "version": 1, "hash": clean_run_check.file_hash(
                 self.project / ".factory" / "profiles" / name / "1.json")}
                 for kind, name in PROFILES.items()},
             "env": {"set": dict(ENV_SET), "pythonpath": "checkout/refactory",
-                    "dropped": "every other REFACTORY_* name", **self.inherited()}}
+                    "dropped": "every other REFACTORY_* name", "package_reads": reads,
+                    **self.inherited(reads)}}
         path.write_text(json.dumps(self.s, indent=2, sort_keys=True))
 
     def files_hash(self, folder: Path) -> str:
@@ -486,12 +530,16 @@ class Driver:
     def settings_hash(self) -> str:
         return hashlib.sha256((self.root / SETTINGS).read_bytes()).hexdigest()
 
-    def inherited(self) -> dict[str, Any]:
+    def inherited(self, reads: Sequence[str] | None = None) -> dict[str, Any]:
         """The inherited environment a command gets, without a value: names, and a short
         hash for the names that hold neither an address to hide nor a key."""
-        return {"inherited_names": sorted(k for k in self.environ if k.startswith(ENV_NAMED)
-                                          and k not in ENV_DIGESTED),
-                "inherited_hashes": {k: digest(self.environ[k])[:12] for k in ENV_DIGESTED
+        reads = list(self.s["env"]["package_reads"] if reads is None else reads)
+        keys = [k for k in reads if clean_run_check.KEY_LIKE.search(k)]
+        hashed = (*ENV_DIGESTED, *ENV_PLACES, *(k for k in reads if k not in keys))
+        return {"inherited_names": sorted(k for k in self.environ
+                                          if (k.startswith(ENV_NAMED) or k in keys)
+                                          and k not in hashed),
+                "inherited_hashes": {k: digest(self.environ[k])[:12] for k in dict.fromkeys(hashed)
                                      if self.environ.get(k)}}
 
     def env(self) -> dict[str, str]:
@@ -512,8 +560,8 @@ class Driver:
         now_env = self.inherited()
         differ = sorted(
             set(now_env["inherited_names"]) ^ set(self.s["env"]["inherited_names"])
-            | {k for k in ENV_DIGESTED if now_env["inherited_hashes"].get(k)
-               != self.s["env"]["inherited_hashes"].get(k)})
+            | {k for k in set(now_env["inherited_hashes"]) | set(self.s["env"]["inherited_hashes"])
+               if now_env["inherited_hashes"].get(k) != self.s["env"]["inherited_hashes"].get(k)})
         if differ:
             raise SystemExit("the environment is not the one the run was frozen with; set it "
                              f"back and run again (nothing ran): {', '.join(differ)}")
@@ -521,6 +569,25 @@ class Driver:
             folder = self.project / ".factory" / "packages" / self.s["package"]["name"]
             if self.files_hash(folder) != self.s["package"]["files"]:
                 self.void(f"the original package {folder} was changed")
+        if self.parts_frozen(self.read_parts()) != self.s["parts"]:
+            self.void(f"{self.root / 'parts.json'} is not the parts the run froze")
+        moved = clean_run_check.code_problems(Path(self.s["code"]["checkout"]), self.s["code"]["commit"])
+        if moved:
+            self.void("the code is not the frozen commit: " + "; ".join(moved))
+
+    def read_parts(self) -> dict[str, Any]:
+        try:
+            parts = json.loads((self.root / "parts.json").read_text())
+        except (OSError, ValueError):
+            return {}
+        return parts if isinstance(parts, dict) else {}
+
+    @staticmethod
+    def parts_frozen(parts: Mapping[str, Any]) -> dict[str, Any]:
+        """What the settings hold of the parts: how many items each has, and their hash."""
+        return {name: {"items": len(parts.get(name) or ()),
+                       "hash": digest(sorted(map(str, parts.get(name) or ())))}
+                for name in ("train", "val", "test")}
 
     # ── steps ──────────────────────────────────────────────────────────────
     def refactory(self, *args: str) -> str:
@@ -565,14 +632,34 @@ class Driver:
             put(run / STAMP, json.dumps({"settings": self.settings_hash(), "kind": kind,
                                                  "mode": mode, "seed": seed}))
             resume = ["--resume"] if (run / "journal.jsonl").is_file() else []
-            self.refactory("optimize", mode, "--profile", PROFILES[kind], "--profile-version", "1",
-                           "--project", str(self.project), "--runs-root", str(run),
-                           "--seed", str(seed), *resume, *extra)
+            try:
+                self.refactory("optimize", mode, "--profile", PROFILES[kind], "--profile-version", "1",
+                               "--project", str(self.project), "--runs-root", str(run),
+                               "--seed", str(seed), *resume, *extra)
+            except SystemExit:
+                if not search_ended(run):  # one that ended says why in its report, below
+                    raise
             if not search_ended(run):
                 raise SystemExit(f"{run}: the search did not reach its end; run again to resume it")
         report = json.loads((run / "report.json").read_text())
         error = str(report.get("error") or "")
-        if not report.get("exit_ok") and not error.startswith("the winner overfit"):
+        proposer = report.get("proposer") or {}
+        if kind == "propose" and proposer.get("all_failed"):
+            # No session of the proposer gave a change. When each ran to its own end and
+            # submitted nothing, that is the round's answer: it goes on with no change.
+            # When a fault ended one, the search is no answer: it is set aside, and the
+            # next start of the driver searches again.
+            failures = [str(f) for f in proposer.get("failures") or ()]
+            if (len(failures) != int(proposer.get("failure_count") or 0)
+                    or not all(f.startswith("NothingSubmitted:") for f in failures)):
+                aside = next(path for n in range(1, 10_000)
+                             if not (path := run.with_name(f"{run.name}-failed-{n}")).exists())
+                os.rename(run, aside)
+                raise SystemExit(
+                    f"{run}: no session of the proposer gave a change, and not each by its "
+                    f"own end ({'; '.join(failures)[:600]}). The search is kept at {aside}; "
+                    "run again to search once more")
+        elif not report.get("exit_ok") and not error.startswith("the winner overfit"):
             raise SystemExit(f"{run} failed: {error or 'it reports exit_ok false'}")
         bad = self.check(run / "config.json")
         if bad:
@@ -673,7 +760,8 @@ class Driver:
     def submitted(self, rdir: Path, propose: Path) -> dict[str, Any]:
         """The changes a propose search submitted, with the hashes taken when it ended;
         on a later call the search's records must still give those hashes."""
-        state = [e for e in journal(propose) if e.get("event") == "strategy_state"][-1]["state"]
+        states = [e for e in journal(propose) if e.get("event") == "strategy_state"]
+        state = states[-1]["state"] if states else {}  # none: no session gave a change
         found = candidates(propose)
         now = {"start": pipeline_hashes(found[seed_id(propose)].get("state") or {}),
                "wanted": self.s["changes"],
@@ -714,6 +802,9 @@ class Driver:
                 branches[cid] = {"mode": self.adopt(propose, f"cr{number}_{cid}", cid),
                                  "expect": hashes, "seed": self.seed(number)}
             result["changes_wanted"], result["changes_submitted"] = sub["wanted"], len(sub["changes"])
+            made = {cid: how for cid, how in reworked(propose).items() if cid in sub["changes"]}
+            if made:  # a change that is not the proposer's first answer says so
+                result["changes_reworked"] = made
         else:
             for n in range(self.s["changes"] + 1):
                 branches["start" if n == 0 else f"start-{n + 1}"] = {
@@ -932,13 +1023,14 @@ def main(argv: list[str] | None = None, runner: Runner | None = None) -> int:
     args = parser.parse_args(argv)
     driver = Driver(args.root, runner)
     asked = {k: v for k, v in vars(args).items() if k not in ("command", "root")}
-    try:
-        driver.refuse_void()
-        driver.freeze(asked)
-        out = driver.run() if args.command == "run" else driver.test()
-    except Voided as exc:
-        print(exc, file=sys.stderr)
-        return 3
+    with only_driver(driver.root):
+        try:
+            driver.refuse_void()
+            driver.freeze(asked)
+            out = driver.run() if args.command == "run" else driver.test()
+        except Voided as exc:
+            print(exc, file=sys.stderr)
+            return 3
     print(json.dumps(out.get("used_per_round") or out, indent=2, default=str))
     return 0
 

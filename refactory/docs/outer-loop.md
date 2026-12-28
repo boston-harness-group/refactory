@@ -2412,6 +2412,24 @@ python refactory/scripts/clean_run.py test --root R     # once, after the last r
   it. A scoring that does not count is recorded
   (`round-n/scorings-not-accepted/<branch>.jsonl`) and done again; after 3 in a row the
   driver stops (run again to go on).
+- **Before every step** the driver compares with what it froze: the settings, the parts
+  (`parts.json`, by hash), the code (the frozen commit, nothing uncommitted), the
+  original package, and the environment. Of the environment it holds a short hash of
+  `HOME`, `PATH` and every name the original mode's package reads (where its data, its
+  grader and its interpreters are: `clean_run_check.env_reads` finds the names in the
+  package's code), and for a name that can hold a key only whether it is set. A
+  difference in parts, code or package voids the run; another environment stops the
+  driver until it is set back.
+- **One driver on a root.** `run` and `test` lock the root; a second one says so and
+  ends. A killed driver holds nothing.
+- **A proposer that submits nothing.** When every session of the proposer ran to its
+  own end and submitted no change, the round has no change: its start is tuned, scored
+  and carried on (`changes_submitted` 0). When a fault ended a session, the driver stops
+  (no void), keeps that search as `propose-failed-N`, and searches again at its next
+  start.
+- **A reworked change is named.** `result.json` says, per submitted change, when it came
+  out of the proposer's repair of a refused change or of its answer to wiring warnings
+  (`changes_reworked`: what was refused or warned of, and the edits submitted).
 - **Side by side.** The tuning searches of a round, and the scorings and confirm scorings
   of different branches, run `--at-once` at a time (4; 1: one after the other), frozen
   with the run and the same in both arms; a branch's own scorings run one after the

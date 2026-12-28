@@ -130,10 +130,10 @@ def problems(config: Path, root: Path, project: Path, original: str, checkout: P
     for where, route in routes:
         if str(route.get("setting_sources") or "none") != "none":
             bad.append(f"{where} loads Claude Code settings: {route['setting_sources']}")
-    slug = re.sub(r"[^a-zA-Z0-9]", "-", str(root))
     held = claude_config_dir(environ) / "projects"
-    for folder in sorted(held.glob(f"{slug}*")) if held.is_dir() else ():
-        if (folder / "memory").is_dir() and any((folder / "memory").iterdir()):
+    for folder in sorted(held.glob(f"{claude_slug(root)}*")) if held.is_dir() else ():
+        if (of_this_root(folder.name, root) and not sessions_elsewhere(folder, root)
+                and (folder / "memory").is_dir() and any((folder / "memory").iterdir())):
             bad.append(f"Claude Code holds a memory folder for a folder of this run: {folder.name}")
 
     mode, seen = c["mode"], set()
@@ -217,6 +217,140 @@ def unsealed_tool_steps(state: Mapping[str, Any]) -> list[str]:
     return sorted(str(name) for name, node in nodes.items()
                   if isinstance(node, Mapping) and node.get("kind") == "agent"
                   and not is_sealed(dict(node)) and not no_effect(node.get("tool_policy")))
+
+
+#: A name that reads like one of these can hold a key: its value is never hashed.
+KEY_LIKE = re.compile(r"KEY|TOKEN|SECRET|PASSW|CREDENTIAL|AUTH", re.I)
+
+
+def env_reads(package: Path) -> list[str]:
+    """The environment names the code of ``package`` reads (``os.environ[...]``,
+    ``os.environ.get``, ``os.getenv``, ``in os.environ``; the name written out, or held in
+    a constant of a module), in its own files and in every module they import from the
+    same top-level package (a package it is built on). Where a pipeline's data, grader
+    and interpreters are found is among them. ``REFACTORY_*`` names are left out: a clean
+    run sets or drops each (`ENV_INSIDE`). A name the code builds at run time is not seen."""
+    import ast
+
+    package = Path(package).resolve()
+    top = package
+    while (top.parent / "__init__.py").is_file():
+        top = top.parent
+    base = top.parent
+
+    def module_files(dotted: list[str]) -> list[Path]:
+        if not dotted or dotted[0] != top.name:
+            return []
+        target = base.joinpath(*dotted)
+        return [path for path in (target.with_suffix(".py"), target / "__init__.py") if path.is_file()]
+
+    constants: dict[str, set[str]] = {}
+    read: list[tuple[str, bool]] = []  # (a name or a constant's name, whether it is a constant)
+
+    def note(arg: Any) -> None:
+        if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
+            read.append((arg.value, False))
+        elif isinstance(arg, (ast.Name, ast.Attribute)):
+            read.append((arg.id if isinstance(arg, ast.Name) else arg.attr, True))
+
+    todo, seen = sorted(package.rglob("*.py")), set()
+    while todo:
+        path = todo.pop()
+        if path in seen or "__pycache__" in path.parts:
+            continue
+        seen.add(path)
+        try:
+            tree = ast.parse(path.read_text())
+        except (OSError, SyntaxError, UnicodeDecodeError):
+            continue
+        here = list(path.relative_to(base).with_suffix("").parts)[:-1]
+        for node in tree.body:  # a module's own constants
+            if isinstance(node, ast.Assign) and isinstance(node.value, ast.Constant) \
+                    and isinstance(node.value.value, str):
+                for target in node.targets:
+                    if isinstance(target, ast.Name):
+                        constants.setdefault(target.id, set()).add(node.value.value)
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    todo += module_files(alias.name.split("."))
+            elif isinstance(node, ast.ImportFrom):
+                stem = (here[:len(here) - node.level + 1] if node.level else []) + (
+                    node.module.split(".") if node.module else [])
+                todo += module_files(stem)
+                for alias in node.names:
+                    todo += module_files([*stem, alias.name])
+            elif isinstance(node, ast.Call) and node.args:
+                called = ast.unparse(node.func)
+                if called in ("os.getenv", "getenv") or called.endswith(("environ.get", "environ.pop",
+                                                                         "environ.setdefault")):
+                    note(node.args[0])
+            elif isinstance(node, ast.Subscript) and ast.unparse(node.value).endswith("environ"):
+                note(node.slice)
+            elif isinstance(node, ast.Compare) and len(node.comparators) == 1 \
+                    and ast.unparse(node.comparators[0]).endswith("environ"):
+                note(node.left)
+    names = {name for name, constant in read if not constant}
+    for name, constant in read:
+        if constant:
+            names |= constants.get(name, set())
+    return sorted(name for name in names if re.fullmatch(r"[A-Z_][A-Z0-9_]*", name)
+                  and not name.startswith("REFACTORY_"))
+
+
+def claude_slug(path: Path) -> str:
+    """The name Claude Code keeps a folder's project under: every character that is not a
+    letter or digit becomes ``-`` (so several folders can share one name)."""
+    return re.sub(r"[^a-zA-Z0-9]", "-", str(path))
+
+
+def of_this_root(name: str, root: Path) -> bool:
+    """Whether the Claude Code project ``name`` is of ``root`` or a folder in it, not of a
+    folder beside it whose name merely starts the same (``v12``, or ``v1-b``, beside
+    ``v1``). A name longer than the root's is this root's when a folder in the root has
+    it; else it is a neighbour's when a folder beside the root explains it; else (the
+    folder it was of is gone) it counts as this root's."""
+    slug = claude_slug(root)
+    if name == slug:
+        return True
+    if not name.startswith(slug + "-"):
+        return False
+    for folder, subfolders, _files in os.walk(root):
+        if any(claude_slug(Path(folder) / sub) == name for sub in subfolders):
+            return True
+        # Only folders that can still lead to the name are walked.
+        subfolders[:] = [sub for sub in subfolders
+                         if name.startswith(claude_slug(Path(folder) / sub) + "-")]
+    try:
+        beside = [entry for entry in root.parent.iterdir() if entry != root]
+    except OSError:
+        beside = []
+    return not any(name == claude_slug(entry) or name.startswith(claude_slug(entry) + "-")
+                   for entry in beside)
+
+
+def sessions_elsewhere(folder: Path, root: Path) -> bool:
+    """Whether the sessions Claude Code kept in its project ``folder`` say where they
+    worked (``cwd``) and none worked in ``root``: the project is of a folder beside the
+    root that shares its name. Without a session that says, nothing is known."""
+    seen = False
+    for log in sorted(folder.glob("*.jsonl")):
+        try:
+            with log.open() as lines:
+                for line in lines:
+                    try:
+                        cwd = json.loads(line).get("cwd")
+                    except (ValueError, AttributeError):
+                        continue
+                    if cwd:
+                        seen = True
+                        where = Path(str(cwd)).resolve()
+                        if where == root or root in where.parents:
+                            return False
+                        break
+        except OSError:
+            continue
+    return seen
 
 
 def role_model(settings: Mapping[str, Any], role: str | None) -> str:

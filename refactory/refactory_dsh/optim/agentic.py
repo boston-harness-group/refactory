@@ -222,6 +222,12 @@ class SessionFailed(RuntimeError):
     """A session that ended in no proposal; the message says why."""
 
 
+class NothingSubmitted(SessionFailed):
+    """A session that ran to its own end and left no change that can be read: the
+    proposer's answer, not a fault of the platform. A run's records name it by this
+    class (``proposal_failures``), so what reads them can tell the two apart."""
+
+
 class AgenticOptimizer(Optimizer):
     """Run one agent session in a sealed workspace and propose the change it submits.
 
@@ -698,7 +704,7 @@ class AgenticOptimizer(Optimizer):
         try:
             proposal = session.submission()
         except SubmissionError as exc:
-            raise SessionFailed(
+            raise NothingSubmitted(
                 f"{how} and {exc}{used}"
                 + ("; given a last turn to submit or withdraw, it submitted nothing"
                    if last is not None else "")) from None
