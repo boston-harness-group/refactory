@@ -469,6 +469,43 @@ def test_a_pause_waits_for_yes_and_then_asks_the_run_to_pause(tmp_path, judge, m
                          'stopped and their work is kept. Say "go on" to carry on.')
 
 
+
+def test_a_reopen_after_a_failed_step_does_not_wait_for_a_pause_nobody_applies(tmp_path, monkeypatch):
+    """F36: "give me what you have" after a failed gate deadlocked a live run. The failure
+    left the status `ready`, which `_reopen` did not count as stopped: it queued `pause-now`
+    and waited 300 s for the owner, which applies controls only at the CEO's next step, while
+    the CEO waited on this reply. A failure nobody retried runs nothing: the reopen and the
+    resume are queued at once. A `ready` run with no failure is still paused first."""
+    from refactory_dsh import graph_control, run_state
+
+    asked: list[str] = []
+    monkeypatch.setattr(graph_control, "request", lambda root, action, **_: asked.append(action) or {
+        "action": action, "status": "queued"})
+    monkeypatch.setattr(reply, "_owner_alive", lambda root: True)
+
+    def never(*_args, **_kwargs):
+        raise AssertionError("waited for a pause that nothing would apply")
+    monkeypatch.setattr(reply, "_wait_paused", never)
+    run = _working_run(tmp_path, status="ready", nodes=())
+    (run / "graphs").mkdir()
+    (run / "graphs/x.graph.json").write_text(json.dumps({"nodes": {"report": {}}, "edges": [
+        {"source": "gate_judges", "target": "report", "condition": "draft"}]}))
+    status = json.loads((run / ".refactory/spine-status.json").read_text())
+    status["last_failure"] = {"node": "gate_judges", "error": "validation unavailable"}
+    (run / ".refactory/spine-status.json").write_text(json.dumps(status))
+    assert run_state.unretried_failure(run) == {"node": "gate_judges", "error": "validation unavailable"}
+    done = reply._reopen(run, {"status": "ready", "walked": False}, "report", lambda: {})
+    assert asked == ["reopen", "resume"] and done["reopened"] == "report" and "paused" not in done
+
+    asked.clear()
+    del status["last_failure"]
+    (run / ".refactory/spine-status.json").write_text(json.dumps(status))
+    assert run_state.unretried_failure(run) is None
+    with pytest.raises(AssertionError, match="waited for a pause"):
+        reply._reopen(run, {"status": "ready", "walked": False}, "report", lambda: {})
+    assert asked == ["pause-now"]
+
+
 # ── the window: said after the design was written, before the question ───────
 
 
@@ -763,7 +800,7 @@ def test_stale_git_locks_kept_when_proc_missing(tmp_path, monkeypatch):
 
 
 def test_stale_git_locks_kept_when_git_cwd_in_clone(tmp_path, monkeypatch):
-    """A git process whose cwd is inside the clone keeps the locks."""
+    """A git process whose cwd is inside the clone keeps the locks (the /proc scan)."""
     from refactory_dsh import workspace as ws
 
     clone = tmp_path / "clone"
@@ -775,9 +812,63 @@ def test_stale_git_locks_kept_when_git_cwd_in_clone(tmp_path, monkeypatch):
     def fake_holds(r):
         return r == resolved
 
+    # The /proc scan is the detector stubbed here, so take its branch on every platform.
+    _orig_is_dir = Path.is_dir
+    monkeypatch.setattr(Path, "is_dir", lambda self: True if str(self) == "/proc" else _orig_is_dir(self))
     monkeypatch.setattr(ws, "_any_git_holds_path_linux", fake_holds)
     ws._clear_stale_git_locks(clone)
     assert (git_dir / "index.lock").exists()
+
+
+def test_stale_git_locks_kept_while_git_runs_inside_clone(tmp_path):
+    """A real git process working inside the clone, with no path in its args, keeps the
+    locks on whichever detector the platform uses (/proc, or ps and lsof)."""
+    import subprocess
+
+    from refactory_dsh.workspace import _clear_stale_git_locks
+
+    clone = tmp_path / "clone"
+    clone.mkdir()
+    subprocess.run(["git", "init", "-q"], cwd=clone, check=True)
+    (clone / ".git" / "index.lock").write_text("")
+    git = subprocess.Popen(["git", "hash-object", "--stdin"], cwd=clone,
+                           stdin=subprocess.PIPE, stdout=subprocess.DEVNULL)
+    try:
+        _clear_stale_git_locks(clone)
+        assert (clone / ".git" / "index.lock").exists()
+    finally:
+        git.communicate(b"", timeout=10)
+
+
+def test_stale_git_lock_fallback_reads_each_git_processes_cwd(tmp_path, monkeypatch):
+    """Without /proc, a git process whose args name no path is held by its cwd (lsof): at
+    or under the clone holds it, a sibling folder sharing its prefix does not, and no
+    lsof means the locks are kept."""
+    import subprocess
+
+    from refactory_dsh import workspace as ws
+
+    resolved = str(tmp_path / "clone")
+    cwd = {"value": resolved + "/src"}
+
+    def fake_run(argv, **_kw):
+        if argv[0] == "ps":
+            return subprocess.CompletedProcess(argv, 0, "  41 /usr/bin/git commit -q\n 42 /bin/zsh\n", "")
+        if argv[0] == "lsof":
+            assert argv[argv.index("-p") + 1] == "41"
+            if cwd["value"] is None:
+                raise OSError("no lsof")
+            return subprocess.CompletedProcess(argv, 1, f"p41\nfcwd\nn{cwd['value']}\n", "")
+        raise AssertionError(argv)
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    assert ws._any_git_holds_path_fallback(resolved) is True
+    cwd["value"] = resolved
+    assert ws._any_git_holds_path_fallback(resolved) is True
+    cwd["value"] = resolved + "2"
+    assert ws._any_git_holds_path_fallback(resolved) is False
+    cwd["value"] = None
+    assert ws._any_git_holds_path_fallback(resolved) is None
 
 
 def test_stale_git_locks_not_touched_for_worktree_gitfile(tmp_path):

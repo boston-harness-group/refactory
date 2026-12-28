@@ -265,6 +265,31 @@ class Ledger:
                 found[fields["gate"]] = fields["verdict"]
         return found
 
+    def answered(self, gate: str) -> dict[str, str] | None:
+        """The answer ``gate`` already took for what it reads now, or None.
+
+        Its latest answer, when that was used (the person's, or the run's own, as a
+        finish's skip of its approval gate) on the gate's current review inputs and the
+        gate has not been visited since. Another answer for those inputs would wait for a
+        visit that does not come. Standing upfront approval answers no visit: not returned.
+        """
+        reads = self.gate_reads(gate)
+        if reads is None:
+            return None
+        review = self.review(gate, reads)
+        entries = self.entries()
+        used = {self._fields(e).get("id") for e in entries if e["kind"] == "verdict-use"}
+        for entry in reversed(entries):
+            fields = self._fields(entry)
+            if fields.get("gate") != gate:
+                continue
+            if entry["kind"] == "gate-visit":
+                return None
+            if entry["kind"] == VERDICT_KIND:
+                took = fields.get("consumed") == "used" or fields.get("id") in used
+                return {**fields, "at": entry["at"]} if took and fields.get("scope") == review else None
+        return None
+
     def gate_reads(self, gate: str) -> list[str] | None:
         """Resolve steering from the actual latest visit, or a unique lowered gate."""
         # A real visit is authoritative even when an old lowered graph remains.

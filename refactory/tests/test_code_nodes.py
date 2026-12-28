@@ -1253,10 +1253,10 @@ def test_sealed_script_timeout_surfaces_as_explicit_error(tmp_path, monkeypatch)
 
 
 @needs_sandbox
-@linux_only
 def test_sealed_script_timeout_leaves_no_process_behind(tmp_path):
     """A sealed script that starts a sleeping child and then spins is killed at its wall
-    clock, and its child goes with it (PID namespace, process group)."""
+    clock, and its child goes with it: on Linux by its PID namespace, on macOS by reaping
+    the workspace's sealed processes (the timeout kills the reaper before it can)."""
     pass_dir = _sealed_pass(tmp_path)
     marker = _marker()
     code = ("import subprocess\n"

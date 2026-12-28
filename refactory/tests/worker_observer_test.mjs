@@ -13,8 +13,7 @@ try {
     usage: { status: 'unavailable', tokens: null } }))
   process.env.REFACTORY_WORKER_RECEIPT = path
   const events = new Map()
-  let providers = ['spawn', 'fork']
-  apply({ on: (name, callback) => events.set(name, callback), subagents: { list: () => providers } })
+  apply({ on: (name, callback) => events.set(name, callback), subagents: { getProvider: () => undefined } })
   const agent = { session: { id: 'dsh-parent' } }
   const request = events.get('agent/request')
   const stream = events.get('agent/assistant-stream')
@@ -41,16 +40,34 @@ try {
   const ledger = join(root, 'budget.json')
   writeFileSync(ledger, JSON.stringify({ limits: { max_tokens: 1000 } }))
   process.env.REFACTORY_BUDGET_LEDGER = ledger
-  providers = ['spawn', 'fork', 'external']
+  // That session's codex child ran outside the meter: under a limit, its next turn stops.
   let called = false
-  await assert.rejects(request({ agent }, async () => { called = true }), /unmetered providers/)
+  await assert.rejects(request({ agent }, async () => { called = true }), /unmetered providers: codex$/)
   assert.equal(called, false)
-  providers = ['spawn', 'fork']
-  await request({ agent }, async () => ({ provider: 'dsh-p', model: 'dsh-model' }))
+  // A fresh session reads DSH's registry (it lists nothing): a provider with
+  // `prepareContinuable` runs its children here and is metered; one that only starts them
+  // elsewhere is not, whether it registers after the observer (its event says so) or
+  // before it under a default name (looked up).
+  const registry = new Map([['spawn', { name: 'spawn', prepareContinuable() {} }],
+    ['codex', { name: 'codex', prepareContinuable() {} }]])
+  apply({ on: (name, callback) => events.set(name, callback), subagents: { getProvider: name => registry.get(name) } })
+  const limited = events.get('agent/request')
+  await limited({ agent }, async () => ({ provider: 'dsh-p', model: 'dsh-model' }))
+  events.get('subagent/provider-added')({ name: 'remote', start() {} })
+  events.get('subagent/provider-added')({ name: 'fork', prepareContinuable() {} })
+  called = false
+  await assert.rejects(limited({ agent }, async () => { called = true }), /unmetered providers: remote$/)
+  assert.equal(called, false)
+  events.get('subagent/provider-removed')('remote')
+  await limited({ agent }, async () => ({ provider: 'dsh-p', model: 'dsh-model' }))
+  registry.set('claude-code', { name: 'claude-code', start() {} })
+  await assert.rejects(limited({ agent }, async () => { called = true }), /unmetered providers: claude-code$/)
+  assert.equal(called, false)
+  registry.delete('claude-code')
   // A miscomposed external worker must fail before entering DSH transport.
   writeFileSync(path, JSON.stringify({ requested_route: { worker_backend: 'codex' }, worker_id: 'external', run_id: root,
     usage: { status: 'unavailable', tokens: null } }))
-  apply({ on: (name, callback) => events.set(name, callback), subagents: { list: () => [] } })
+  apply({ on: (name, callback) => events.set(name, callback), subagents: { getProvider: () => undefined } })
   let fallback = false
   await assert.rejects(events.get('agent/request')({ agent }, async () => { fallback = true }), /cannot dispatch a DSH model request/)
   assert.equal(fallback, false)
@@ -75,7 +92,7 @@ try {
       const deltaEvents = new Map()
       apply({
         on: (name, callback) => deltaEvents.set(name, callback),
-        subagents: { list: () => ['spawn', 'fork'] }
+        subagents: { getProvider: () => undefined }
       })
       const deltaAgent = { session: { id: 'delta-session' } }
       const deltaRequest = deltaEvents.get('agent/request')
@@ -134,7 +151,7 @@ try {
       const effortEvents = new Map()
       apply({
         on: (name, callback) => effortEvents.set(name, callback),
-        subagents: { list: () => ['spawn', 'fork'] }
+        subagents: { getProvider: () => undefined }
       })
       const effortRequest = effortEvents.get('agent/request')
 
@@ -156,7 +173,7 @@ try {
       }))
       process.env.REFACTORY_WORKER_RECEIPT = unselectedPath
       const unselectedEvents = new Map()
-      apply({ on: (name, callback) => unselectedEvents.set(name, callback), subagents: { list: () => ['spawn', 'fork'] } })
+      apply({ on: (name, callback) => unselectedEvents.set(name, callback), subagents: { getProvider: () => undefined } })
       const unselected = await unselectedEvents.get('agent/request')({ agent: { session: { id: 'bare-root' } } },
         async () => ({ provider: 'p', model: 'm' }))
       assert.equal(unselected.reasoningEffort, undefined, 'a request is never given an effort its selection lacks')
@@ -198,7 +215,7 @@ try {
         }))
         process.env.REFACTORY_WORKER_RECEIPT = capPath
         const capEvents = new Map()
-        apply({ on: (name, callback) => capEvents.set(name, callback), subagents: { list: () => ['spawn', 'fork'] } })
+        apply({ on: (name, callback) => capEvents.set(name, callback), subagents: { getProvider: () => undefined } })
         return { request: capEvents.get('agent/request'), path: capPath }
       }
 
@@ -242,7 +259,7 @@ try {
       const linearEvents = new Map()
       apply({
         on: (name, callback) => linearEvents.set(name, callback),
-        subagents: { list: () => ['spawn', 'fork'] }
+        subagents: { getProvider: () => undefined }
       })
       const agent = { session: { id: 'linear-session' } }
       const request = linearEvents.get('agent/request')
