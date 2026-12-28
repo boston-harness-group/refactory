@@ -207,4 +207,6 @@ Measured with DeepSeek v4-pro as both the task model and the optimizer. Each lin
 
 [Getting started](refactory/docs/getting-started.md) · [Concepts](refactory/docs/concepts.md) · [Tutorials](refactory/docs/tutorials/index.md) · [Contracts](refactory/docs/contracts.md) · [Chains (preview)](refactory/docs/chains.md) · [Known gaps](refactory/docs/known-gaps.md) · [Stability promise](refactory/docs/stability.md) · [Architecture](refactory/docs/architecture.md) · [Python API](refactory/docs/api/index.md) · [Contributing](refactory/docs/contributing.md) · [Changelog](CHANGELOG.md)
 
+**Working on Refactory with a coding agent:** the guidance agents follow is the playbook (`AGENTS.md`, the area guides, the skills and the checked lessons). It is the source of truth for how to change this repository, and CI keeps it true. [The agent guide](refactory/docs/contributing.md#the-agent-guide-the-playbook)
+
 **Acknowledgements:** the SkillOpt and GEPA strategies port their authors' methods, and the math discovery tasks derive from SkyDiscover (Apache-2.0).

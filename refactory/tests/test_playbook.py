@@ -1,7 +1,8 @@
 """The playbook: the lesson schema, anchors, the verifier and the query.
 
 Every test builds its own git repository under ``tmp_path``; only
-`test_real_playbook_verifies` and `test_l0_size_and_rule` read this checkout, read-only.
+`test_real_playbook_verifies`, `test_docs_name_the_playbook_as_the_source` and
+`test_l0_size_and_rule` read this checkout, read-only.
 No model, no network, no code graph.
 """
 from __future__ import annotations
@@ -511,6 +512,15 @@ def test_real_playbook_verifies():
     report = verify(REPO, staleness=False)
     assert report.failures == []
     assert report.checked["lessons"] >= 9
+
+
+def test_docs_name_the_playbook_as_the_source():
+    """The README and the contributor guide say where agent guidance lives (read-only)."""
+    readme = (REPO / "README.md").read_text()
+    guide = (REPO / "refactory/docs/contributing.md").read_text()
+    assert "(refactory/docs/contributing.md#the-agent-guide-the-playbook)" in readme
+    assert "## The agent guide (the playbook)" in guide
+    assert "never put agent guidance anywhere else" in guide
 
 
 def test_l0_size_and_rule():

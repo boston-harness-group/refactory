@@ -5,6 +5,34 @@ read [the architecture overview](architecture.md), and it is about the rules tha
 are not visible from the code alone: which invariants must hold, what will break
 if you move something, and how to check your work.
 
+## The agent guide (the playbook)
+
+The guidance a coding agent follows in this repository has one source, the playbook, and
+CI keeps it true:
+
+- the root [AGENTS.md](../../AGENTS.md), always loaded (`CLAUDE.md` only imports it);
+- an `AGENTS.md` per major area: [the core](../refactory_dsh/AGENTS.md),
+  [the packs](../refactory_packages/AGENTS.md), [the TypeScript workspace](../../packages/AGENTS.md)
+  and [v1, which is legacy](../../v1/AGENTS.md);
+- the procedure skills under `.agents/skills/`;
+- the lessons under `playbook/lessons/`, one JSON file each, every one anchored to the code it
+  is about and citing its evidence.
+
+Structure is never written down as prose: ask the code graph. The `.claude/rules/*.md` files
+are generated from the area guides (`uv run refactory playbook render`). Never edit them, and
+never put agent guidance anywhere else.
+
+- Before changing an area, `uv run refactory playbook query <paths> --phase <phase>` prints its
+  guides, the skills and the lessons that apply.
+- CI runs `uv run refactory playbook verify` on every pull request. A change that breaks a
+  lesson's anchor or evidence, a guide's link or a rule copy fixes it in the same pull request.
+  A lesson whose code changed is reported stale: re-read it, then `--stamp` it.
+- After a merge, `uv run refactory playbook propose <sha>` prints the lesson updates and
+  deprecations the merged change implies, as a diff for a pull request. Guides and lessons
+  change only by pull request, reviewed by a person.
+
+See [the command reference](cli.md#playbook).
+
 ## The commands
 
 Run from the repository root.
