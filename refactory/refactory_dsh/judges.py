@@ -290,6 +290,9 @@ def _must_fix(value: Any) -> dict[str, str]:
     defect through. What it breaks defaults to nothing."""
     item = _record(value, ("finding_id", "source", "where", "what", "why", "kind", "severity",
                            "breaks"), "what")
+    ids = value.get("finding_id") if isinstance(value, dict) else None
+    if isinstance(ids, list):
+        item["finding_id"] = ", ".join(_text(part) for part in ids if _text(part))
     kind = item["kind"].lower()
     item["kind"] = kind if kind in KINDS else "defect"
     severity = item["severity"].lower()
@@ -421,10 +424,16 @@ def sets_aside(item: dict[str, Any]) -> bool:
             and not item.get("demoted_to"))
 
 
+def finding_ids(item: dict[str, str]) -> list[str]:
+    """The finding ids a must-fix item accounts for. One defect that two reviewers reported
+    is one item naming both (``"R1, Q3"``), so the builder reads it once."""
+    return [part for part in re.split(r"[,\s]+", item.get("finding_id", "")) if part]
+
+
 def unaccounted(judgment: Judgment, ids: list[str]) -> list[str]:
     """The finding ids (``ids``, `design_ops.design_findings`) the verdict does not account
-    for (C62): a finding is accounted for when a must-fix item names it (``finding_id``)
-    and blocks (`blocks`), or a ``dismissed`` entry names it and sets it aside
+    for (C62): a finding is accounted for when a must-fix item names it (``finding_id``,
+    which may name several: `finding_ids`) and blocks (`blocks`), or a ``dismissed`` entry names it and sets it aside
     (`sets_aside`: not a finding, with the check the judge re-ran). A demotion agrees the
     finding is real and lowers it — it never accounts for a core finding.
 
@@ -433,13 +442,12 @@ def unaccounted(judgment: Judgment, ids: list[str]) -> list[str]:
     (non-blocking must_fix with any follow-up kind): visible in Known Issues, never
     silent.  ``P*`` (platform case) stays dismissable: the judge may re-run the platform
     case itself (`test_a_platform_case_failed_once_on_the_commit_goes_to_the_judge`)."""
-    kept = {item.get("finding_id", "").strip() for item in judgment.must_fix
-            if blocks(item)}
+    kept = {fid for item in judgment.must_fix if blocks(item) for fid in finding_ids(item)}
     set_aside = {item.get("finding_id", "").strip() for item in judgment.dismissed
                  if sets_aside(item)}
     receipt_ids = {fid for fid in ids if fid[:1] in ("L", "S", "E")}
-    demoted_smoke = {item.get("finding_id", "").strip() for item in judgment.must_fix
-                     if not blocks(item)} & {fid for fid in ids if fid[:1] == "S"}
+    demoted_smoke = {fid for item in judgment.must_fix if not blocks(item)
+                     for fid in finding_ids(item)} & {fid for fid in ids if fid[:1] == "S"}
     return [key for key in ids if key not in kept | (set_aside - receipt_ids) | demoted_smoke]
 
 
