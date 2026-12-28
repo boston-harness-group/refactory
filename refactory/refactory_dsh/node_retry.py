@@ -87,10 +87,12 @@ NO_TOOLS_NOTE = ("Note: your previous reply to this step was refused because it 
 
 #: What a retry after a timeout with ``keep_workspace`` adds to the node's prompt when its
 #: workspace was kept (`KEPT_SYNCS`): it holds the previous attempt's unfinished edits; the
-#: builder is told how to see them.
+#: builder is told how to see them, a stash an attempt stopped mid-way left included.
 KEEP_WORKSPACE_NOTE = ("Your workspace holds the previous attempt's unfinished edits. "
                        "Start with `git status` and `git diff --stat` against the base "
-                       "to see them, then continue from there.")
+                       "to see them, and `git stash list`: an attempt stopped while its "
+                       "edits were stashed left them there (`git stash pop` brings them "
+                       "back). Then continue from there.")
 
 #: How a workspace was synced (`workspace.Workspace.synced`) when it still holds the last
 #: attempt's work: a clone reset, re-cloned or made afresh does not.
