@@ -621,6 +621,20 @@ harness marker gave -- a command's own stderr, the last `worker:` line of a work
 died before its marker -- comes back as `unmarked: ...` (`items.UNMARKED`) and classifies
 nothing: no harness incident, no timeout.
 
+## A finished item gives up its steps' workspaces
+
+A sealed step works in a folder of its own under the item's pass
+(`.refactory/workspaces/<step>/scratch-N`), which stays there once its files are
+collected: the copies of what it read, its tool folders and caches. On a real search
+that was more than half of what the search held on disk. Nothing reads it once the item
+is done, so in an evaluation of the outer loop (a run it named a part for) the folders go
+when the item's record and `.done` are written (`items.mark_pass_complete`,
+`workspace.release_pass`). What stays: the pass's files, the item's record, each step's
+receipts, transcripts and session logs, earlier visits (`<step>/visit-N/`), handed
+files (`.refactory/handed`), and each step's dispatch record. An item the platform kept
+from an outcome (interrupted, a harness incident) keeps its workspaces, to be looked at.
+Other runs keep theirs until the run ends, as before. There is no setting.
+
 ## Train minibatches (`train_minibatch: N`)
 
 By default every candidate is scored on the whole train part. With

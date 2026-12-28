@@ -68,6 +68,11 @@ class Model(dry.Model):
     def complete(self, prompt, *, system="", cwd=None, seal=None, **more):
         if seal is None or prompt.startswith("# Update request"):
             return super().complete(prompt, system=system)
+        if dry.Model.die_in is not None:  # a kill in the middle of an item (`Harness`)
+            dry.Model.die_in -= 1
+            if dry.Model.die_in <= 0:
+                dry.Model.die_in = None
+                raise dry.Killed()
         def shell(command):
             return subprocess.run([*seal["runner"], "--", "/bin/bash", "-c", command],
                                   cwd=str(cwd), capture_output=True, text=True, timeout=120).stdout
@@ -93,6 +98,35 @@ class Model(dry.Model):
                     return {"op": "loop", "step": step, "judge": "agent", "id": name,
                             "text": "Is the work right?", "tools": ["bash"]}
         raise AssertionError("no free step id")
+
+
+def _disk(search: Path) -> dict[str, Any]:
+    """What one search holds on disk, by kind, in bytes."""
+    import hashlib
+
+    kinds: dict[str, int] = {}
+    sheets: dict[str, list[int]] = {}
+    for path in search.rglob("*"):
+        if not path.is_file() or path.is_symlink():
+            continue
+        parts, size = path.relative_to(search).parts, path.stat().st_size
+        inside = next((n for n in range(len(parts) - 2)
+                       if parts[n:n + 2] == (".refactory", "workspaces")), None)
+        if inside is not None and len(parts) > inside + 4:
+            kind = "step workspaces"
+        elif ".refactory" in parts and any(p in parts for p in ("workers", "agent-delivery")):
+            kind = "transcripts and receipts"
+        elif "passes" in parts:
+            kind = "pass files"
+            if path.suffix == ".xlsx":
+                sheets.setdefault(hashlib.sha256(path.read_bytes()).hexdigest(), []).append(size)
+        else:
+            kind = "search records"
+        kinds[kind] = kinds.get(kind, 0) + size
+    return {"bytes": kinds, "total": sum(kinds.values()),
+            "passes": sum(1 for _ in search.rglob(".item_record.json")),
+            "xlsx_in_pass_files": sum(map(sum, sheets.values())),
+            "xlsx_in_pass_files_beyond_one_copy_each": sum(sum(sizes[1:]) for sizes in sheets.values())}
 
 
 @pytest.fixture
@@ -133,7 +167,16 @@ def test_two_rounds_on_the_real_package(arm, release, sb2_env, office, tmp_path,
     at_once = os.environ.get("REFACTORY_CLEAN_RUN_REAL_AT_ONCE")
     if at_once:
         args += ["--at-once", at_once]
-    assert clean_run.main(args, harness) == 0
+    if os.environ.get("REFACTORY_CLEAN_RUN_REAL_KEEP_WORKSPACES"):  # to measure what they hold
+        from refactory_dsh import workspace
+
+        monkeypatch.setattr(workspace, "release_pass", lambda pass_dir: None)
+    # Killed in the middle of an item of a tuning search and of a scoring, and gone on.
+    harness.kills = [
+        ("during a tune search", dry.is_cmd("optimize", "round-1/tune/start"), "during"),
+        ("during a scoring", dry.nth(dry.is_cmd("rescore"), 2), "during")]
+    code, kills = dry.drive(args, harness)
+    assert code == 0 and not harness.kills and 1 <= kills <= 2
     assert clean_run.main(["test", "--root", str(root)], harness) == 0
     assert not (root / clean_run.VOID).exists()
     asked = json.loads((root / clean_run.SETTINGS).read_text())["asked"]["at_once"]
@@ -176,4 +219,5 @@ def test_two_rounds_on_the_real_package(arm, release, sb2_env, office, tmp_path,
                        | {"scores": {b: v.get("scores") for b, v in r["branches"].items()}}
                        for r in (first, second)],
             "at_once": asked, "most_commands_out_at_once": harness.most,
+            "disk_of_one_tuning_search": _disk(root / "round-1" / "tune" / "start"),
             "commands": {c: harness.count(c) for c in ("optimize", "rescore", "adopt")}}, indent=1))

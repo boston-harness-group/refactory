@@ -2371,6 +2371,44 @@ def sweep(workdir: Path) -> None:
         raise OSError("could not remove workspace(s): " + "; ".join(left))
 
 
+def release_pass(pass_dir: Path) -> None:
+    """Remove what the steps of a finished item's pass left in their workspaces: each
+    folder under the pass's own ``.refactory/workspaces/<step>/`` (a sealed step's
+    ``scratch-N.collected`` with its caches and tool folders). Each step's records there
+    (``dispatch.json``, ``collected.json``) stay, as does everything outside: the pass's
+    files, receipts, transcripts, session logs, earlier visits and handed files.
+
+    For a pass nothing reads a workspace of again: `items.mark_pass_complete` calls it
+    once the item's record and ``.done`` are written, for an outer-loop evaluation. Never
+    through a link, and a step folder another process holds is left. Nothing here fails
+    the item: what could not be removed is warned about.
+    """
+    pass_dir = Path(pass_dir)
+    base = pass_dir / ROOT
+    if any(part.is_symlink() for part in (pass_dir / ROOT.parts[0], base)) or not base.is_dir():
+        return
+    for entry in sorted(base.iterdir()):
+        if entry.is_symlink() or not entry.is_dir():
+            continue
+        try:
+            lock = open(entry / "lock", "a")
+        except OSError as exc:
+            _warn(f"{entry}: its workspace was left: {exc}")
+            continue
+        with lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                continue
+            _release_recorded(entry)
+            for left in sorted(entry.iterdir()):
+                if left.is_symlink() or not left.is_dir():
+                    continue
+                failures = _remove_tree(left)
+                if failures:
+                    _warn(f"{left}: its workspace was left: {failures[0]}")
+
+
 # ── helpers ───────────────────────────────────────────────────────────────────
 
 def _remove_tree(path: Path) -> list[str]:

@@ -390,7 +390,7 @@ needs_adapter = pytest.mark.skipif(not ADAPTER.exists() or NODE is None,
 _SEALED_SDK = r"""
 import { execSync } from 'node:child_process'
 import { mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 export function query({ prompt, options }) {
   const child = options.spawnClaudeCodeProcess({
     command: process.execPath, args: ['-e', 'setTimeout(() => {}, 60000)'],
@@ -497,6 +497,8 @@ export function query({ prompt, options }) {
           { type: 'tool_result', tool_use_id: 'toolu_unhooked', content: 'ran unconfined' }] } }
       }
       writeFileSync(process.env.FAKE_SDK_RECORD, JSON.stringify(record))
+      // And per step (the folder its workspace lies in): a finished pass keeps no workspace.
+      writeFileSync(`${process.env.FAKE_SDK_RECORD}.${basename(dirname(options.cwd))}`, JSON.stringify(record))
       const usage = { 'fake-claude': { inputTokens: 3, outputTokens: 1, cacheReadInputTokens: 0, cacheCreationInputTokens: 0 } }
       yield { type: 'result', subtype: 'success', is_error: false, result: 'solution.py was written.', modelUsage: usage }
     },
@@ -617,12 +619,23 @@ def test_the_adapter_runs_the_spines_solve_step_sealed(tmp_path, sealed_sdk):
     _adapter_sent(sealed_sdk)
 
 
+#: The last line of what a session runs: the bytes of its ``seen.bin`` in hex, on its
+#: output, which the faked SDK records per step (a finished pass keeps no workspace).
+_SAY_SEEN = "\nod -An -tx1 seen.bin 2>/dev/null | tr -d ' \\n'; true"
+
+
+def _seen(work: Path, step: str) -> bytes:
+    """What ``step``'s session found in its workspace (its ``seen.bin``)."""
+    record = json.loads((work.parent / f"sdk-query.json.{step}").read_text())
+    return bytes.fromhex(record["bash"]["write"].strip())
+
+
 #: What the (faked) session does in each sealed workspace: says what it finds of the
 #: step before it, then writes the solution and, where there is none yet, a file of bytes.
 NOTES = b"NOTES \x00\xff of the step itself\n"
 _NOTES_WRITE = ("cat notes.md look.txt > seen.bin 2>/dev/null\n"
                 "[ -e notes.md ] || printf 'NOTES \\x00\\xff of the step itself\\n' > notes.md\n"
-                "cat > solution.py <<'EOF'\n" + SOLUTION.format(n=7) + "EOF")
+                "cat > solution.py <<'EOF'\n" + SOLUTION.format(n=7) + "EOF" + _SAY_SEEN)
 
 
 def _with_a_step_that_names_its_file() -> tuple[agent_mode.Agent, dict[str, Any]]:
@@ -647,8 +660,7 @@ def _the_file_and_the_reply_arrived(work: Path) -> None:
     [item] = sorted(work.glob("passes/*/*/"))
     assert (item / "notes.md").read_bytes() == NOTES
     assert (item / "look.txt").read_text() == "solution.py was written.\n"
-    seen = [path.read_bytes() for path in item.glob(".refactory/workspaces/solve/*/seen.bin")]
-    assert seen == [NOTES + b"solution.py was written.\n"], seen
+    assert _seen(work, "solve") == NOTES + b"solution.py was written.\n"
 
 
 @needs_adapter
@@ -687,7 +699,7 @@ MORE = b"MORE \xfe of the step that took over\n"
 _BOTH_WRITE = ("cat notes.md more.md look.txt > seen.bin 2>/dev/null\n"
                "[ -e notes.md ] || { printf 'NOTES \\x00\\xff of the step itself\\n' > notes.md; "
                "printf 'MORE \\xfe of the step that took over\\n' > more.md; }\n"
-               "cat > solution.py <<'EOF'\n" + SOLUTION.format(n=7) + "EOF")
+               "cat > solution.py <<'EOF'\n" + SOLUTION.format(n=7) + "EOF" + _SAY_SEEN)
 
 
 def _with_a_step_that_takes_over_and_names_a_file() -> tuple[agent_mode.Agent, dict[str, Any]]:
@@ -709,8 +721,7 @@ def _the_taken_and_the_named_files_arrived(work: Path) -> None:
     assert (item / "notes.md").read_bytes() == NOTES
     assert (item / "more.md").read_bytes() == MORE
     assert (item / "look.txt").read_text() == "solution.py was written.\n"
-    seen = [path.read_bytes() for path in item.glob(".refactory/workspaces/solve/*/seen.bin")]
-    assert seen == [NOTES + MORE + b"solution.py was written.\n"], seen
+    assert _seen(work, "solve") == NOTES + MORE + b"solution.py was written.\n"
 
 
 @needs_adapter
@@ -748,7 +759,7 @@ _FIRST, _SECOND = b"FIRST \x00 by look\n", b"SECOND \xff by peek\n"
 _TWO_WRITE = ("if [ -e look_own_notes.md ]; then cp look_own_notes.md seen.bin; "
               "printf 'SECOND \\xff by peek\\n' > notes.md\n"
               "elif [ ! -e notes.md ]; then printf 'FIRST \\x00 by look\\n' > notes.md; fi\n"
-              "cat > solution.py <<'EOF'\n" + SOLUTION.format(n=7) + "EOF")
+              "cat > solution.py <<'EOF'\n" + SOLUTION.format(n=7) + "EOF" + _SAY_SEEN)
 
 
 def _with_a_step_whose_file_was_taken_over() -> tuple[agent_mode.Agent, dict[str, Any]]:
@@ -770,8 +781,7 @@ def _both_versions_arrived(work: Path) -> None:
     [item] = sorted(work.glob("passes/*/*/"))
     assert (item / "look_own_notes.md").read_bytes() == _FIRST
     assert (item / "notes.md").read_bytes() == _SECOND
-    seen = [path.read_bytes() for path in item.glob(".refactory/workspaces/peek/*/seen.bin")]
-    assert seen == [_FIRST], seen
+    assert _seen(work, "peek") == _FIRST
 
 
 @needs_adapter

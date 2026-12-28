@@ -452,6 +452,29 @@ def mark_pass_complete(pass_dir: Path, record: dict[str, Any] | None = None) -> 
         pending.write_text(json.dumps(record, indent=2, default=str))
         os.replace(pending, pass_dir / PASS_RECORD)
     (pass_dir / ".done").write_text("")
+    _release_workspaces(pass_dir, record)
+
+
+def _release_workspaces(pass_dir: Path, record: dict[str, Any] | None) -> None:
+    """A finished pass of an outer-loop evaluation gives up its steps' workspaces
+    (`workspace.release_pass`): hundreds of megabytes a search, read by nothing once the
+    item's record is written. Only where the outer loop named the part the run evaluates
+    (`task.write_subset`; a pass reads it through, `PASS_INFRA`), so every other run keeps
+    them until its own end (`workspace.sweep`). A pass without a record, or one the
+    platform kept from an outcome (`interrupted_item`, `harness_incident`), keeps them:
+    they are what there is to look at."""
+    from refactory_dsh.task import SUBSET
+
+    try:
+        if (record is None or not (Path(pass_dir) / SUBSET).exists()
+                or interrupted_item(record) or harness_incident(record)):
+            return
+        from refactory_dsh.workspace import release_pass
+
+        release_pass(pass_dir)
+    except Exception as exc:  # noqa: BLE001 - disk space, never the item's outcome
+        warnings.warn(f"could not remove the workspaces of {pass_dir}: {exc}",
+                      RuntimeWarning, stacklevel=2)
 
 
 def finished_pass_record(pass_dir: Path) -> dict[str, Any] | None:
