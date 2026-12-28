@@ -865,9 +865,9 @@ def split_to_manifest(
 def manifest_part_ids(manifest: Mapping[str, Any], part: str) -> list[str] | None:
     """The ids a parts manifest gives ``part``, or ``None`` when it gives it none.
 
-    The holdout audit's part is the manifest's ``val`` part (empty when it has
-    none): those items are not train, so the search never scored them, and they
-    are not test, which nothing but a strategy's own final evaluation may touch.
+    ``HOLDOUT`` resolves to the manifest's ``val`` part (empty when it has none),
+    items the search never scored on train. The holdout audit names its part
+    directly (``_audit_split``: test under val_gate with a test part, else val).
     Splitting off a fraction instead would draw the holdout from every item the
     Task has, test items included.
     """
