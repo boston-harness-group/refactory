@@ -140,6 +140,36 @@ def test_digest_from_node_test_runner():
     assert "should add" in node_runners[0].failures[0].test_id
 
 
+def test_a_quiet_pytest_run_digests_the_error_its_summary_line_gives():
+    """The self-check digest printed "(see raw output)" for a failing test (findings, B note):
+    with `-q`/`--tb=no` pytest prints no FAILURES block, only `FAILED id - error`, and the
+    digest dropped the error. A parametrised id keeps its ` - ` inside the brackets, a block's
+    own assertion still wins, and an id with no reason anywhere stays as it was."""
+    output = (
+        "FAILED tests/test_math.py::test_add - AssertionError: assert 3 == 4\n"
+        "FAILED tests/test_math.py::test_grid[a - b] - ValueError: bad cell 'x'\n"
+        "FAILED tests/test_math.py::test_bare\n"
+        "ERROR tests/test_io.py::test_read - FileNotFoundError: data.csv\n"
+        "3 failed, 1 error, 9 passed in 0.4s\n"
+    )
+    [runner] = [r for r in digest_check_output(output).runners if r.name == "pytest"]
+    said = {f.test_id: f.assertion for f in runner.failures}
+    assert said == {
+        "tests/test_math.py::test_add": "AssertionError: assert 3 == 4",
+        "tests/test_math.py::test_grid[a - b]": "ValueError: bad cell 'x'",
+        "tests/test_math.py::test_bare": "(see raw output)",
+        "tests/test_io.py::test_read": "FileNotFoundError: data.csv",
+    }
+    assert "AssertionError: assert 3 == 4" in format_digest(digest_check_output(output))
+    block = ("=================================== FAILURES ===================================\n"
+             "___________________________________ test_add ___________________________________\n"
+             "    def test_add():\n>       assert add(1, 2) == 4\nE       assert 3 == 4\n"
+             "=========================== short test summary info ============================\n"
+             "FAILED tests/test_math.py::test_add - summary reason\n")
+    [runner] = [r for r in digest_check_output(block).runners if r.name == "pytest"]
+    assert runner.failures[0].assertion.split() == [">", "assert", "add(1,", "2)", "==", "4"]
+
+
 def test_strip_ansi():
     """ANSI codes are stripped."""
     text = "\x1b[31mFAILED\x1b[0m tests/test_foo.py::test_bar"

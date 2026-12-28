@@ -91,7 +91,8 @@ def problems(root: Path, *, modes: dict[str, list[str]] | None, requires_input: 
     a new package, else a warning), naming no knob of its modes, or leaving out an input the
     brief declares."""
     hint = (f"declare {NAME} in __init__.py beside PACKAGE: a tuple of the knobs that name the "
-            f"person's inputs (files or folders it reads), e.g. {NAME} = (\"repo_path\",); "
+            f"person's inputs (files or folders it reads, optional ones and inline text too), "
+            f"e.g. {NAME} = (\"repo_path\",); "
             f"{NAME} = () for a mode that takes none. The run copies each into the run folder "
             "and points the knob at the copy, so the mode never touches the person's original")
     try:

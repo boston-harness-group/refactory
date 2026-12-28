@@ -1990,7 +1990,7 @@
         "panel": "Steering and user gate controls."
       },
       "purpose": "Read or append to the run\u2019s intent ledger. CLI/panel also expose gate answers and boundary controls; chat only exposes notes, constraints and seed. A stop ends the search and still runs the final test evaluation; abort stops without it.",
-      "reviewed_schema": "71782f54e6ed0d655cd6f3b65f7cd61c4c1e510f52ac019b86f01fb4fad5b376"
+      "reviewed_schema": "63b0eee29b0605bc9a6c9f2d34a8ac70a2295f6404c348212f24603c5a1ef7cc"
     },
     "stop": {
       "chat": {
