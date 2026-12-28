@@ -5139,7 +5139,7 @@ def _platform_case_findings(ctx: Any) -> list[dict[str, str]]:
     rows = platform_cases.findings(receipt) if isinstance(receipt, dict) else []
     return [{"id": f"P{number}", "source": "platform_cases",
              "text": (f"BLOCKING: {platform_cases.RECEIPT}: the platform's "
-                      f"{str(row.get('family') or '?').replace('_', ' ')} case found the mode "
+                      f"{str(row.get('name') or row.get('family') or '?').replace('_', ' ')} case found the mode "
                       f"wrong in {row['found_in']}: "
                       f"{qa_cases.brief(row.get('reason') or 'no reason given', ctx.workdir)}")}
             for number, row in enumerate(rows, 1)]
