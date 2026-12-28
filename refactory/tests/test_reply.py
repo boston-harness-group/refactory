@@ -469,6 +469,43 @@ def test_a_pause_waits_for_yes_and_then_asks_the_run_to_pause(tmp_path, judge, m
                          'stopped and their work is kept. Say "go on" to carry on.')
 
 
+
+def test_a_reopen_after_a_failed_step_does_not_wait_for_a_pause_nobody_applies(tmp_path, monkeypatch):
+    """F36: "give me what you have" after a failed gate deadlocked a live run. The failure
+    left the status `ready`, which `_reopen` did not count as stopped: it queued `pause-now`
+    and waited 300 s for the owner, which applies controls only at the CEO's next step, while
+    the CEO waited on this reply. A failure nobody retried runs nothing: the reopen and the
+    resume are queued at once. A `ready` run with no failure is still paused first."""
+    from refactory_dsh import graph_control, run_state
+
+    asked: list[str] = []
+    monkeypatch.setattr(graph_control, "request", lambda root, action, **_: asked.append(action) or {
+        "action": action, "status": "queued"})
+    monkeypatch.setattr(reply, "_owner_alive", lambda root: True)
+
+    def never(*_args, **_kwargs):
+        raise AssertionError("waited for a pause that nothing would apply")
+    monkeypatch.setattr(reply, "_wait_paused", never)
+    run = _working_run(tmp_path, status="ready", nodes=())
+    (run / "graphs").mkdir()
+    (run / "graphs/x.graph.json").write_text(json.dumps({"nodes": {"report": {}}, "edges": [
+        {"source": "gate_judges", "target": "report", "condition": "draft"}]}))
+    status = json.loads((run / ".refactory/spine-status.json").read_text())
+    status["last_failure"] = {"node": "gate_judges", "error": "validation unavailable"}
+    (run / ".refactory/spine-status.json").write_text(json.dumps(status))
+    assert run_state.unretried_failure(run) == {"node": "gate_judges", "error": "validation unavailable"}
+    done = reply._reopen(run, {"status": "ready", "walked": False}, "report", lambda: {})
+    assert asked == ["reopen", "resume"] and done["reopened"] == "report" and "paused" not in done
+
+    asked.clear()
+    del status["last_failure"]
+    (run / ".refactory/spine-status.json").write_text(json.dumps(status))
+    assert run_state.unretried_failure(run) is None
+    with pytest.raises(AssertionError, match="waited for a pause"):
+        reply._reopen(run, {"status": "ready", "walked": False}, "report", lambda: {})
+    assert asked == ["pause-now"]
+
+
 # ── the window: said after the design was written, before the question ───────
 
 

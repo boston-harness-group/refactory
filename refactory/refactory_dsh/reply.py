@@ -1070,9 +1070,12 @@ def _reopen(root: Path, place: dict[str, Any], target: str, prepare: Any) -> dic
     reopen and started again. A walked run: stopped, its progress record moved to
     ``target`` (and what follows it no longer counted done), and its resume command named.
     """
-    from refactory_dsh import graph_control
+    from refactory_dsh import graph_control, run_state
 
-    stopped = str(place.get("status") or "") in ("paused", "refused", "halted", "failed", "done")
+    # A node failure nobody has retried runs nothing; its owner applies controls only when
+    # the CEO next asks it to, and a pause would wait for a CEO that may be waiting on this.
+    stopped = (str(place.get("status") or "") in ("paused", "refused", "halted", "failed", "done")
+               or (not place.get("walked") and run_state.unretried_failure(root) is not None))
     if place.get("walked"):
         if _owner_alive(root) and not stopped:
             _pause(root, place)
