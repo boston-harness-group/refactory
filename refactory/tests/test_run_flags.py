@@ -355,3 +355,43 @@ def test_the_spine_launcher_takes_a_runs_flags_from_here(monkeypatch):
     assert seen["approve"] == ["g=proceed", "h=stop"] and seen["setting_sources"] == "project"
     assert seen["omit_steering"] is True and seen["resume"] is True
     assert seen["resource_limits"]["max_elapsed_s"] == 60
+
+
+def test_what_a_run_was_allowed_ends_with_the_run(monkeypatch):
+    """`--allow-secret` and `--network` hold for the run they are given to. The next run
+    in the same process, given neither, is not allowed the secret or the network: after
+    a run that ended, one that failed and one that was stopped alike. What the process
+    was started with is put back."""
+    import os
+
+    from refactory_dsh import secrets
+    from refactory_dsh.run_confine import NETWORK_ENV
+
+    for name in (NETWORK_ENV, secrets.ALLOW_SECRET_ENV):
+        monkeypatch.delenv(name, raising=False)
+    seen: list[tuple[bool, str | None]] = []
+    ends: list[BaseException | None] = []
+
+    def run(identifier: str, **kwargs: Any) -> int:
+        seen.append((secrets._allowed_by_env(("SLACK_TOKEN",)), os.environ.get(NETWORK_ENV)))
+        if ends[-1] is not None:
+            raise ends[-1]
+        return 0
+
+    monkeypatch.setattr(interactive, "run", run)
+    monkeypatch.setattr(interactive, "run_ending", lambda code, *args, **kwargs: code)
+    for end in (None, RuntimeError("failed"), KeyboardInterrupt("stopped")):
+        ends.append(end)
+        try:
+            interactive.main(["pkg/mode", "--allow-secret", "SLACK_TOKEN", "--network"])
+        except KeyboardInterrupt:
+            assert isinstance(end, KeyboardInterrupt)
+        assert seen[-1] == (True, "1"), "the run it was given to is allowed"
+        ends.append(None)
+        assert interactive.main(["pkg/mode"]) == 0
+        assert seen[-1] == (False, None), f"the next run, after one that ended with {end!r}"
+    # What the person set for the whole process stays theirs.
+    monkeypatch.setenv(secrets.ALLOW_SECRET_ENV, "OTHER")
+    monkeypatch.setenv(NETWORK_ENV, "1")
+    interactive.main(["pkg/mode", "--allow-secret", "SLACK_TOKEN"])
+    assert os.environ[secrets.ALLOW_SECRET_ENV] == "OTHER" and os.environ[NETWORK_ENV] == "1"

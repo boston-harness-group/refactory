@@ -1021,10 +1021,15 @@ def main(argv: list[str] | None = None) -> int:
 
     from refactory_dsh.model import ModelChoiceError
 
+    from refactory_dsh.run_confine import NETWORK_ENV
+    from refactory_dsh.secrets import ALLOW_SECRET_ENV
+
+    # What this run was allowed, for this run only: both are put back as they were when
+    # it ends, however it ends, so the next run in this process has to be allowed itself.
+    allowed = {name: os.environ.get(name) for name in (NETWORK_ENV, ALLOW_SECRET_ENV)}
     if getattr(args, "network", False):
-        os.environ["REFACTORY_RUN_NETWORK"] = "1"
+        os.environ[NETWORK_ENV] = "1"
     if getattr(args, "allow_secrets", []):
-        from refactory_dsh.secrets import ALLOW_SECRET_ENV
         os.environ[ALLOW_SECRET_ENV] = ":".join(args.allow_secrets)
     workdir = Path(args.workdir) if args.workdir else None
     try:
@@ -1055,6 +1060,12 @@ def main(argv: list[str] | None = None) -> int:
         # An exception with no message still says what failed: its kind.
         print(f"refactory: {str(exc).strip() or type(exc).__name__ + ' (no message)'}", file=sys.stderr)
         return 2
+    finally:
+        for name, before in allowed.items():
+            if before is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = before
     return code
 
 
