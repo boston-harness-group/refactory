@@ -195,6 +195,12 @@ def problems(config: Path, root: Path, project: Path, original: str, checkout: P
                 role_model(c, "optimizer"))):
             if runs != said:
                 bad.append(f"the {role} ran on the model {runs}, not the frozen {said}")
+        proposer = (frozen.get("proposers") or {}).get(kind)
+        runs = {"name": c.get("optimizer"), "options": c.get("optimizer_options") or {}}
+        if proposer is not None and runs != proposer:
+            bad.append(f"the {kind} search ran with the proposer {runs['name']} "
+                       f"({json.dumps(runs['options'], sort_keys=True)}), not the frozen "
+                       f"{proposer.get('name')} ({json.dumps(proposer.get('options'), sort_keys=True)})")
         efforts = frozen.get("efforts")
         for role, runs in (("steps", role_effort(c, None)), (
                 "proposer" if kind == "propose" else "tuner", role_effort(c, "optimizer"))):

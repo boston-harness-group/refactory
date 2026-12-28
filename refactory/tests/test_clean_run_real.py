@@ -53,6 +53,7 @@ class Model(dry.Model):
     never send back."""
 
     tuned_knob = "implement__system_prompt"
+    given: list[str] = []  # the step ids its sessions submitted
 
     def for_node(self, node_id, role=None):
         view = object.__new__(Model)
@@ -66,6 +67,17 @@ class Model(dry.Model):
         return {"worker_backend": "claude_code", "model": "m", "permission_mode": "skip"}
 
     def complete(self, prompt, *, system="", cwd=None, seal=None, **more):
+        if prompt.startswith("# Improve a pipeline"):
+            # A session of the agentic proposer: it submits one structure change, a step
+            # id that neither its workspace nor an earlier session of this run names.
+            held = prompt + "".join(
+                path.read_text(errors="replace") for path in sorted(Path(cwd).rglob("*"))
+                if path.is_file() and path.stat().st_size < 400_000 and "tool-bin" not in path.parts)
+            edit = self.structure(held + "".join(f"`{name}`" for name in Model.given))
+            Model.given.append(edit["id"])
+            (Path(cwd) / "submission.json").write_text(json.dumps(
+                {"edits": [edit], "rationale": "scripted"}))
+            return "submitted"
         if seal is None or prompt.startswith("# Update request"):
             return super().complete(prompt, system=system)
         if dry.Model.die_in is not None:  # a kill in the middle of an item (`Harness`)
@@ -153,6 +165,7 @@ def test_two_rounds_on_the_real_package(arm, release, sb2_env, office, tmp_path,
     monkeypatch.setattr(model_module, "DshModelClient", Model)
     monkeypatch.setattr(dry.Model, "help_all", 1)  # every tuning search finds the same fix
     monkeypatch.setattr(dry.Model, "requests", [])
+    monkeypatch.setattr(Model, "given", [])
     src = tmp_path / "src"
     src.mkdir()
     (src / "parts.json").write_text(json.dumps(release))
@@ -163,7 +176,10 @@ def test_two_rounds_on_the_real_package(arm, release, sb2_env, office, tmp_path,
     root, harness = tmp_path / "R", dry.Harness()
     args = ["run", "--root", str(root), "--arm", arm, "--seed", "1", "--mode",
             "spreadsheetbench_v2/steps", "--profile", "base", "--from-project", str(src),
-            "--rounds", "2"]
+            "--rounds", "2",
+            # The propose search has the agentic proposer; the tuning searches the base's.
+            "--proposer", "agentic", "--proposer-option", "session_s=5400",
+            "--proposer-option", "max_tries=4", "--proposer-option", "try_items=2"]
     at_once = os.environ.get("REFACTORY_CLEAN_RUN_REAL_AT_ONCE")
     if at_once:
         args += ["--at-once", at_once]
@@ -182,6 +198,21 @@ def test_two_rounds_on_the_real_package(arm, release, sb2_env, office, tmp_path,
     asked = json.loads((root / clean_run.SETTINGS).read_text())["asked"]["at_once"]
     assert asked == int(at_once or clean_run.AT_ONCE) and harness.most == min(asked, 4)
     report = json.loads((root / clean_run.REPORT).read_text())
+    # Sessions of the agentic proposer in every propose search, in no tuning search.
+    sessions = {str(path.parent.relative_to(root)): sum(
+        1 for event in clean_run.journal(path.parent) if event.get("event") == "agentic_session")
+        for path in root.glob("round-*/**/journal.jsonl")}
+    tunes = {name: n for name, n in sessions.items() if "/tune/" in name}
+    assert len(tunes) == 8 and not any(tunes.values()), tunes
+    proposes = {name: n for name, n in sessions.items() if name.endswith("/propose")}
+    assert proposes == ({"round-1/propose": 3, "round-2/propose": 3} if arm == "structure" else {})
+    frozen = json.loads((root / clean_run.SETTINGS).read_text())
+    assert frozen["proposers"]["tune"] == {"name": "autoresearch", "options": {}}
+    tuning = {key: value for key, value in profiles.load(
+        root / "project", "clean-run-tune")["settings"].items() if key != "parts_manifest"}
+    for path in root.glob("round-*/tune/*/config.json"):
+        config = json.loads(path.read_text())
+        assert (config["optimizer"], config["optimizer_options"]) == ("autoresearch", {})
     tested = json.loads((root / clean_run.TEST).read_text())
     first, second = (json.loads((root / f"round-{n}" / clean_run.RESULT).read_text()) for n in (1, 2))
     # Tuning fixes one val item of three in every branch alike: the tuned start differs
@@ -219,5 +250,6 @@ def test_two_rounds_on_the_real_package(arm, release, sb2_env, office, tmp_path,
                        | {"scores": {b: v.get("scores") for b, v in r["branches"].items()}}
                        for r in (first, second)],
             "at_once": asked, "most_commands_out_at_once": harness.most,
+            "agentic_sessions": sessions, "tuning_settings": tuning,
             "disk_of_one_tuning_search": _disk(root / "round-1" / "tune" / "start"),
             "commands": {c: harness.count(c) for c in ("optimize", "rescore", "adopt")}}, indent=1))

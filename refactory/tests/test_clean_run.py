@@ -1050,6 +1050,49 @@ def test_the_optimizer_role_takes_its_effort_and_keeps_the_runs_model(world, tmp
         assert resolve_route(run, node="solve", role_routes=config["role_routes"]) == resolve_route(run)
 
 
+@pytest.mark.parametrize("arm", ["structure", "tuning"])
+def test_the_propose_search_takes_the_proposer_asked_for_and_tuning_keeps_the_bases(world, tmp_path, arm):
+    """`--proposer` and its options go to the propose profile alone: the tuning profile
+    is the same with and without them, in both arms."""
+    def frozen(name, *more):
+        root, harness = tmp_path / name, Harness()
+        harness.kills = [("at the first search", is_cmd("optimize"), "before")]
+        with pytest.raises(Killed):
+            clean_run.main([*argv(root, world, arm, rounds=1), *more], harness)
+        held = {kind: profiles.load(root / "project", f"clean-run-{kind}")["settings"]
+                for kind in ("propose", "tune")}
+        for settings in held.values():
+            settings.pop("parts_manifest")  # under each root
+        return json.loads((root / clean_run.SETTINGS).read_text()), held
+
+    plain, base = frozen("plain")
+    assert plain["proposers"] == {"propose": {"name": "autoresearch", "options": {}},
+                                  "tune": {"name": "autoresearch", "options": {}}}
+    asked, held = frozen("asked", "--proposer", "agentic", "--proposer-option", "session_s=5400",
+                         "--proposer-option", "max_tries=4", "--proposer-option", "try_items=2")
+    options = {"session_s": 5400, "max_tries": 4, "try_items": 2}
+    assert asked["proposers"] == {"propose": {"name": "agentic", "options": options},
+                                  "tune": {"name": "autoresearch", "options": {}}}
+    assert (held["propose"]["optimizer"], held["propose"]["optimizer_options"]) == ("agentic", options)
+    assert held["tune"] == base["tune"] and held["tune"]["optimizer"] == "autoresearch"
+    assert {k: v for k, v in held["propose"].items() if k not in ("optimizer", "optimizer_options")} == {
+        k: v for k, v in base["propose"].items() if k not in ("optimizer", "optimizer_options")}
+
+
+@pytest.mark.parametrize("more, why", [
+    (["--proposer", "no_such"], "unknown optimizer 'no_such'"),
+    (["--proposer", "agentic", "--proposer-option", "sesion_s=9"], "the agentic optimizer has no option sesion_s"),
+    (["--proposer-option", "session_s=9"], "the autoresearch optimizer has no option session_s"),
+    (["--proposer", "agentic", "--proposer-option", "session_s=long"], "is not NAME=VALUE with a JSON value"),
+    (["--proposer", "agentic", "--proposer-option", "session_s"], "is not NAME=VALUE with a JSON value"),
+])
+def test_an_unknown_proposer_or_option_is_refused_before_anything_runs(world, tmp_path, more, why):
+    root, harness = tmp_path / "R", Harness()
+    with pytest.raises(SystemExit, match=f"the proposer cannot be frozen: .*{re.escape(why)}"):
+        clean_run.main([*argv(root, world, "structure", rounds=1), *more], harness)
+    assert not harness.log and not root.exists()
+
+
 def test_settings_are_frozen(world, tmp_path, monkeypatch):
     monkeypatch.setattr(clean_run, "ENV_DIGESTED", ENV_DIGESTED)
     monkeypatch.setattr(clean_run, "ENV_NAMED", ENV_NAMED)
@@ -1096,6 +1139,10 @@ LEAKS = {
                                       "the proposer ran on the model other, not the frozen m"),
     "the proposer on another effort": (lambda c, x: c.update(role_routes={"optimizer": {"effort": "low"}}),
                                        "the proposer ran on the effort low, not the frozen unset"),
+    "another proposer": (lambda c, x: c.update(optimizer="agentic"),
+                         "search ran with the proposer agentic ({}), not the frozen autoresearch ({})"),
+    "another proposer option": (lambda c, x: c.update(optimizer_options={"session_s": 9}),
+                                'search ran with the proposer autoresearch ({"session_s": 9}), not the frozen'),
     "steps on another effort": (lambda c, x: c.update(effort="low"),
                                 "the steps ran on the effort low, not the frozen unset"),
     "memory of another run": (lambda c, x: c["strategy_options"].update(memory_from=str(x / "old")),

@@ -4,6 +4,7 @@
     clean_run.py run  --root R --arm structure|tuning --seed N --mode PKG/NAME \\
                       --profile BASE --from-project DIR [--rounds 2] [--changes 3] \\
                       [--tune-epochs 1] [--at-once 4] [--package DIR]
+                      [--proposer NAME] [--proposer-option K=V ...]
     clean_run.py run  --root R          # goes on where the run stopped
     clean_run.py test --root R          # once, after the last round
 
@@ -455,8 +456,33 @@ class Driver:
             if model:
                 routes["optimizer"] = {**routes.get("optimizer", {}), "model": model}
             return routes
-        from refactory_dsh import registry
+        from refactory_dsh import optim, registry
+        from refactory_dsh.loop.config import LoopConfig
 
+        # The proposer of each kind of search: the base profile's for both, unless one is
+        # asked for the propose search (`--proposer`, `--proposer-option`). The tuning
+        # searches keep the base's in both arms.
+        def proposer(name: str | None, options: Sequence[str]) -> dict[str, Any]:
+            given = {}
+            for pair in options:
+                key, sep, value = str(pair).partition("=")
+                try:
+                    given[key] = json.loads(value)
+                except ValueError:
+                    sep = ""
+                if not sep or not key:
+                    raise ValueError(f"--proposer-option {pair!r} is not NAME=VALUE with a JSON value")
+            held = {"name": name or base.get("optimizer") or LoopConfig.optimizer,
+                    "options": given if name else {**(base.get("optimizer_options") or {}), **given}}
+            optim.resolve(held["name"], self.project)
+            optim.check_options(held["name"], held["options"], self.project)
+            return held
+        try:
+            proposers = {"propose": proposer(asked.get("proposer"), asked.get("proposer_option") or ()),
+                         "tune": proposer(None, ())}
+        except (ValueError, registry.PackageError) as exc:
+            shutil.rmtree(self.root)
+            raise SystemExit(f"the proposer cannot be frozen: {exc}") from None
         _package, original = registry.resolve(self.project, asked["mode"])
         reads = clean_run_check.env_reads(Path(sys.modules[original.__module__].__file__).parent)
         loose = clean_run_check.unsealed_tool_steps(original().state_dict())
@@ -472,6 +498,8 @@ class Driver:
         batch = int(common.get("batch_size", 4))
         searches = {
             "propose": {**common, "strategy": "structure_step", "epochs": 1,
+                        "optimizer": proposers["propose"]["name"],
+                        "optimizer_options": proposers["propose"]["options"],
                         "role_routes": optimizer(asked.get("model_proposer")),
                         "strategy_options": {"variants": asked["changes"], "removals": 0}},
             "tune": {**common, "strategy": "default", "allowed_ops": ["set_knob"],
@@ -510,6 +538,7 @@ class Driver:
             "efforts": {"steps": clean_run_check.role_effort(base, None),
                         "proposer": clean_run_check.role_effort(searches["propose"], "optimizer"),
                         "tuner": clean_run_check.role_effort(searches["tune"], "optimizer")},
+            "proposers": proposers,
             "parts": self.parts_frozen(parts),
             "package": package,
             "searches": {kind: shown(settings) for kind, settings in searches.items()},
@@ -1014,6 +1043,11 @@ def main(argv: list[str] | None = None, runner: Runner | None = None) -> int:
     parser.add_argument("--changes", type=int)
     parser.add_argument("--tune-epochs", dest="tune_epochs", type=int)
     parser.add_argument("--package")
+    parser.add_argument("--proposer",
+                        help="the proposer of the propose search (default: the base profile's "
+                             "optimizer; the tuning searches always keep the base's)")
+    parser.add_argument("--proposer-option", dest="proposer_option", action="append", metavar="K=V",
+                        help="an option of that proposer, its value as JSON (repeatable)")
     parser.add_argument("--at-once", dest="at_once", type=int,
                         help=f"how many branches of a round run side by side (default {AT_ONCE}; "
                              "1: one after the other)")

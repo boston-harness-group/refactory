@@ -2420,6 +2420,12 @@ python refactory/scripts/clean_run.py test --root R     # once, after the last r
   package's code), and for a name that can hold a key only whether it is set. A
   difference in parts, code or package voids the run; another environment stops the
   driver until it is set back.
+- **Each kind of search has its own proposer.** Both use the base profile's optimizer
+  unless `run` names another for the propose search (`--proposer NAME`, and
+  `--proposer-option K=V` with a JSON value, repeatable); the tuning searches keep the
+  base's in both arms. `settings.json` names the proposer and its options per kind
+  (`proposers`), the check compares each search with them, and an unknown name or
+  option is refused before anything runs.
 - **One driver on a root.** `run` and `test` lock the root; a second one says so and
   ends. A killed driver holds nothing.
 - **A proposer that submits nothing.** When every session of the proposer ran to its
