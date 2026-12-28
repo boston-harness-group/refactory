@@ -4,6 +4,7 @@ from __future__ import annotations
 import os
 import signal
 import subprocess
+import sys
 import threading
 import time
 from contextlib import contextmanager
@@ -119,18 +120,28 @@ def shutdown(proc: subprocess.Popen, *, label: str = 'model runtime') -> None:
         pass
     prev_cpu = _process_cpu(proc.pid)
     last_activity = time.monotonic()
-    while True:
+    try:
+        while True:
+            try:
+                proc.wait(timeout=1)
+                return
+            except subprocess.TimeoutExpired:
+                pass
+            cur_cpu = _process_cpu(proc.pid)
+            if cur_cpu is not None and prev_cpu is not None and cur_cpu != prev_cpu:
+                last_activity = time.monotonic()
+                prev_cpu = cur_cpu
+            if time.monotonic() - last_activity >= SHUTDOWN_GRACE_S:
+                break
+    except KeyboardInterrupt:
+        # A second interrupt while it shuts down: the person will not wait. Left running,
+        # the child -- in a session of its own -- outlived the owner.
+        proc.kill()
         try:
-            proc.wait(timeout=1)
-            return
+            proc.wait(timeout=5)
         except subprocess.TimeoutExpired:
             pass
-        cur_cpu = _process_cpu(proc.pid)
-        if cur_cpu is not None and prev_cpu is not None and cur_cpu != prev_cpu:
-            last_activity = time.monotonic()
-            prev_cpu = cur_cpu
-        if time.monotonic() - last_activity >= SHUTDOWN_GRACE_S:
-            break
+        raise
     proc.kill()
     try:
         proc.communicate(timeout=1)
@@ -144,6 +155,22 @@ def shutdown(proc: subprocess.Popen, *, label: str = 'model runtime') -> None:
         f'{label} did not finish shutdown within {SHUTDOWN_GRACE_S}s of '
         'inactivity; forced exit; child cleanup unconfirmed; not retried'
     )
+
+
+#: What a person reads when their Ctrl-C reaches an owner. The child runs in a session of
+#: its own, so the interrupt reaches the owner alone, which asks the child to shut down and
+#: waits; the child may print on while it finishes, and silence read as "ignored".
+STOPPING = ("\nrefactory: stopping -- the run was asked to shut down and is finishing what it "
+            "was doing; press Ctrl-C again to stop it now.\n")
+
+
+def end_owned(proc: subprocess.Popen, error: BaseException, *, label: str) -> None:
+    """End an owned child after ``error`` interrupted the wait for it (`shutdown`); a
+    person's Ctrl-C is told first that the run is stopping, not ignored (`STOPPING`)."""
+    if isinstance(error, KeyboardInterrupt):
+        sys.stderr.write(STOPPING)
+        sys.stderr.flush()
+    shutdown(proc, label=label)
 
 
 #: Grace period before ending a process whose stop condition holds.
@@ -176,8 +203,8 @@ def run_owned(argv: list[str], *, timeout: float | None = None,
                     proc, timeout=timeout, stop_condition=stop_condition, label=label)
             else:
                 stdout, stderr = proc.communicate(timeout=timeout)
-        except BaseException:
-            shutdown(proc, label=label)
+        except BaseException as error:
+            end_owned(proc, error, label=label)
             raise
     return subprocess.CompletedProcess(argv, proc.returncode, stdout, stderr)
 

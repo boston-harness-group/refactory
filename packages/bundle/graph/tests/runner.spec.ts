@@ -403,6 +403,33 @@ process.stdout.write(JSON.stringify({ run: 'x', reply }))
     expect(harness.exits).toEqual([0])
   })
 
+  it('writes a live run\'s report to the summary file and leaves the terminal to the person', async () => {
+    // A live run's stdout is the person's terminal -- the launcher leaves it alone so the
+    // CEO's messages and a gate's prompt are seen -- and the end-of-run JSON goes to
+    // `.refactory/run-summary.json`, where the launcher sends a headless run's stdout.
+    const dir = workdir({ '.refactory/run-summary.json': '{"ok": false}\n' })
+    const harness = await bench({
+      chat: true,
+      workdir: dir,
+      statuses: [{ status: 'done' }],
+      chatTurns: ['all done'],
+      events: [],
+      stdin: Readable.from(['/quit\n']),
+    })
+    expect(harness.exits).toEqual([0])
+    expect(harness.out()).toContain('all done')
+    expect(harness.out()).not.toContain('session-probe')
+    const report = JSON.parse(readFileSync(join(dir, '.refactory', 'run-summary.json'), 'utf8')) as Record<string, unknown>
+    expect(report).toMatchObject({ ok: true, status: 'done', session_id: 'session-probe' })
+  })
+
+  it('prints a headless run\'s report for the launcher to keep, writing no file of its own', async () => {
+    const dir = workdir()
+    const harness = await bench({ workdir: dir })
+    expect(JSON.parse(harness.out())).toMatchObject({ ok: true, session_id: 'session-probe' })
+    expect(existsSync(join(dir, '.refactory', 'run-summary.json'))).toBe(false)
+  })
+
   it('takes the mode\'s own state file first, then any other score it finds', async () => {
     // `gepa` names `gepa_state.json`; the file is absent, so the sweep falls back.
     const harness = await bench({

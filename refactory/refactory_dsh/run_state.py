@@ -111,6 +111,21 @@ def owner_pid(root: Path) -> int | None:
     return pid if isinstance(pid, int) and not isinstance(pid, bool) else None
 
 
+def owner_alive(root: Path) -> bool:
+    """Whether the process the status file names as the run's owner is running."""
+    pid = owner_pid(root)
+    return pid is not None and is_alive(pid)
+
+
+def asking(root: Path, status: str | None = None) -> bool:
+    """Whether the run is asking a person now: its live owner waits at a `user` gate and
+    reads an answer given from outside it (`steer --verdict`, words, the panel) by
+    itself, so there is nothing to resume. ``status`` is the caller's own reading of the
+    run's status, taken before it acted -- a live run moves on within a second of an
+    answer -- and the status file's when it has none."""
+    return (spine_status(root) if status is None else status) == 'waiting_user' and owner_alive(root)
+
+
 #: What a verification gate leaves when the verifier did not pass the run's result
 #: (`verification.gate_verification_generic`): the run is then done, unverified (C60).
 VERIFICATION_RESULT_FILE = 'reviews/verification-result.json'
@@ -190,6 +205,19 @@ def read_start_failure(root: Path) -> dict | None:
         return None
 
 
+def unretried_failure(root: Path) -> dict[str, Any] | None:
+    """The node failure the spine stopped at that nobody has retried yet (status ``ready``
+    with ``last_failure``), or None: no step runs until it is retried or redone."""
+    try:
+        data = json.loads((Path(root) / '.refactory/spine-status.json').read_text())
+    except (OSError, json.JSONDecodeError):
+        return None
+    if not isinstance(data, dict) or data.get('status') != 'ready':
+        return None
+    failure = data.get('last_failure')
+    return failure if isinstance(failure, dict) else None
+
+
 def promote_unretried_failure(root: Path) -> None:
     """Promote ready+last_failure to run-level failed when the owner exits.
 
@@ -202,14 +230,12 @@ def promote_unretried_failure(root: Path) -> None:
     """
     status_path = Path(root) / '.refactory/spine-status.json'
     checkpoint_path = Path(root) / '.refactory/spine-checkpoint.json'
+    last_failure = unretried_failure(root)
+    if last_failure is None:
+        return
     try:
         status_data = json.loads(status_path.read_text())
     except (OSError, json.JSONDecodeError):
-        return
-    if not isinstance(status_data, dict) or status_data.get('status') != 'ready':
-        return
-    last_failure = status_data.get('last_failure')
-    if not isinstance(last_failure, dict):
         return
     node = last_failure.get('node', 'unknown')
     error = last_failure.get('error', 'node failure')

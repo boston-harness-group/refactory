@@ -325,6 +325,22 @@ def _login() -> str:
     return str(json.loads(_gh("api", "user")).get("login") or "")
 
 
+def _full_name(slug: str) -> str:
+    """The `owner/name` GitHub gives the repository ``slug`` names, lowercased: a renamed or
+    moved repository's old name leads to its new one. A name GitHub cannot be asked about
+    stands as written."""
+    try:
+        found = _repository(slug)
+    except NotDelivered:
+        return slug.lower()
+    return str((found or {}).get("full_name") or slug).lower()
+
+
+def _same_repository(remote: str, slug: str) -> bool:
+    """Whether a clone's remote `owner/name` and ``slug`` are one repository on GitHub."""
+    return remote.lower() == slug.lower() or _full_name(remote) == _full_name(slug)
+
+
 def _repository(slug: str) -> dict[str, Any] | None:
     """What GitHub says about the repository ``slug``, or None when there is none to see."""
     try:
@@ -663,7 +679,7 @@ def resolve(ref: str, *, target: Path | None = None) -> dict[str, Any]:
                              "delivery does not push to")
         if root is None:
             root = _clone_of(slug, str(pull["url"]))
-        elif (_remote(root) or ("", ""))[1] != slug:
+        elif not _same_repository((_remote(root) or ("", ""))[1], slug):
             raise ValueError(f"{root} is not a clone of {slug}, whose pull request {pull['url']} this refines")
         head = str(pull["headRefOid"])
         if not _present(root, {head}):
@@ -701,14 +717,20 @@ def _clone_of(slug: str, url: str) -> Path:
     for project in registered:
         if any(note.get("pull_request") == url for note in project.get("runs", [])):
             return Path(str(project["path"]))
-    clones = []
+    remotes: dict[Path, str] = {}
     for project in registered:
         path = Path(str(project.get("path")))
         try:
-            if path.is_dir() and (_remote(path) or ("", ""))[1] == slug:
-                clones.append(path)
+            found = _remote(path) if path.is_dir() else None
+            if found is not None:
+                remotes[path] = found[1]
         except (NotDelivered, ValueError):
             continue
+    # GitHub is asked about the remotes only when no clone names the repository as written.
+    clones = [path for path, remote in remotes.items() if remote.lower() == slug.lower()]
+    if not clones:
+        wanted = _full_name(slug)
+        clones = [path for path, remote in remotes.items() if _full_name(remote) == wanted]
     if len(clones) != 1:
         raise ValueError(f"{'no project' if not clones else 'more than one project'} refactory knows of is a "
                          f"clone of {slug}; pass target=<the local clone to work in>")
