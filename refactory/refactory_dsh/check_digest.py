@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from refactory_dsh.base_check import parse_test_failures, strip_ansi
+from refactory_dsh.base_check import parse_test_failures, split_pytest_reason, strip_ansi
 
 # ── data ──────────────────────────────────────────────────────────────────────
 
@@ -89,27 +89,19 @@ _PYTEST_ERROR_LINE = re.compile(
 )
 
 
-def _strip_pytest_reason(raw: str) -> str:
-    """Strip trailing `` - reason`` respecting balanced brackets."""
-    raw = raw.strip()
-    idx = len(raw)
-    while True:
-        pos = raw.rfind(" - ", 0, idx)
-        if pos < 0:
-            return raw
-        before = raw[:pos]
-        if before.count("[") <= before.count("]"):
-            return before.rstrip()
-        idx = pos
-
-
 def _parse_pytest(text: str) -> RunnerDigest | None:
     """Parse pytest output into a RunnerDigest, or None if not pytest."""
     failed_ids: set[str] = set()
+    # What the short summary says after a test's id: with `-q`, `--tb=no` or `--tb=line`
+    # it is the only place pytest gives the error.
+    reasons: dict[str, str] = {}
     for m in _PYTEST_FAILED_LINE.finditer(text):
-        failed_ids.add(_strip_pytest_reason(m.group(1)))
+        tid, reason = split_pytest_reason(m.group(1))
+        failed_ids.add(tid)
+        if reason:
+            reasons.setdefault(tid, reason[:200])
     for m in _PYTEST_ERROR_LINE.finditer(text):
-        tid = _strip_pytest_reason(m.group(1))
+        tid, reason = split_pytest_reason(m.group(1))
         # Reject log-capture lines (same guard as base_check.parse_test_failures).
         if re.search(r"\.py:\d", tid):
             continue  # ``file.py:12`` is a log line
@@ -117,6 +109,8 @@ def _parse_pytest(text: str) -> RunnerDigest | None:
             if re.match(r"^\w+:", tid):
                 continue  # logger:module pattern
         failed_ids.add(tid)
+        if reason:
+            reasons.setdefault(tid, reason[:200])
     if not failed_ids:
         return None
 
@@ -166,7 +160,7 @@ def _parse_pytest(text: str) -> RunnerDigest | None:
 
         failures.append(FailureEntry(
             test_id=matched_id,
-            assertion=assertion or "(see traceback)",
+            assertion=assertion or reasons.get(matched_id) or "(see traceback)",
             traceback=traceback_line,
         ))
 
@@ -174,7 +168,8 @@ def _parse_pytest(text: str) -> RunnerDigest | None:
     seen = {f.test_id for f in failures}
     for fid in sorted(failed_ids):
         if fid not in seen:
-            failures.append(FailureEntry(test_id=fid, assertion="(see raw output)", traceback=""))
+            failures.append(FailureEntry(test_id=fid, assertion=reasons.get(fid) or "(see raw output)",
+                                         traceback=""))
 
     return RunnerDigest(name="pytest", passed=False, failures=failures)
 
