@@ -1327,6 +1327,35 @@ def test_refine_refuses_a_closed_pull_request_and_a_base(opened_pull, tmp_path):
     assert closed.exit_ok is False and "is merged; only an open one can be refined" in (closed.error or "")
 
 
+def test_refine_takes_a_clone_whose_remote_has_the_repositorys_old_name(opened_pull, monkeypatch):
+    """F34: the checkout's origin was `boston-harness-group/refactory-dsh`, the name GitHub
+    redirects to `boston-harness-group/refactory`, where the pull request is; refine said it
+    was "not a clone of" it, while the push and gh followed the redirect. A remote is that
+    repository's clone when GitHub gives both names one repository, or when the names differ
+    only in case; another repository's clone is still refused."""
+    import re
+
+    repo, url, github = opened_pull.repo, opened_pull.url, opened_pull.github
+    root = str(worktree.repository_root(repo))
+    git(repo, "remote", "set-url", "origin", "https://github.com/acme/app-old.git")
+    with pytest.raises(ValueError, match=f"{re.escape(root)} is not a clone of acme/app,"):
+        delivery.resolve(url, target=repo)
+    (github / "acme/app-old.moved").write_text("acme/app\n")
+    found = delivery.resolve(url, target=repo)
+    assert found["repo"] == "acme/app" and found["target"] == root
+    # Found among the projects refactory knows, when no target is given and no run of
+    # theirs opened the pull request.
+    monkeypatch.setattr(projects, "load", lambda: {"projects": [{"path": root, "runs": []}]})
+    assert delivery.resolve(url)["target"] == root
+    git(repo, "remote", "set-url", "origin", "https://github.com/ACME/App.git")
+    assert delivery.resolve(url, target=repo)["target"] == root
+    git(repo, "remote", "set-url", "origin", "https://github.com/acme/other.git")
+    with pytest.raises(ValueError, match="is not a clone of acme/app,"):
+        delivery.resolve(url, target=repo)
+    with pytest.raises(ValueError, match="no project refactory knows of is a clone of acme/app"):
+        delivery.resolve(url)
+
+
 # ── what delivery never does ───────────────────────────────────────────────
 def test_a_push_is_never_forced_and_never_to_the_default_branch(github, tmp_path):
     repo = git_repo(tmp_path / "repo")
