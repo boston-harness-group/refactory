@@ -4024,3 +4024,100 @@ def test_jvm_build_tools_settings_are_covered_and_their_caches_are_not(tmp_path,
         assert not any(grant == home / name or grant in (home / name).parents for grant in grants), name
     for name in caches:
         assert any(grant == home / name or grant in (home / name).parents for grant in grants), name
+
+
+# ── a mistyped copy of the run's own id (#1028) ─────────────────────────────────────
+
+_FENCE = "refactory-run-fence: inside another run's folder"
+
+
+def _typo_setup(tmp_path):
+    create = _run_folder(tmp_path / "create-run")
+    (create / "brief.json").write_text("{}")
+    (create / "accept").mkdir()
+    (create / "accept" / "hidden.json").write_text("{}")
+    run = _run_folder(create / "smoke" / "a1b1b0803208445f89a731d0c09dfc77")
+    return create, run, str(create / "smoke" / "a1b11b0803208445f89a731d0c09dfc77" / "emit.txt")
+
+
+@pytest.mark.parametrize("entry", ["refused write", "refused read, four characters dropped",
+                                   "bash cat"])
+def test_a_mistyped_copy_of_the_runs_own_id_is_a_note_not_a_finding(tmp_path, entry):
+    """#1028: a path through a folder beside the run whose name is a typo of the run's own
+    id names no run (the folder does not exist), so nothing was reached: a note, not a
+    send-back, whether the fence refused it or a command named it.
+
+    Mutation: drop `_mistyped_own_id` from `_another_run` / `_refused_only_mistyped` →
+    a finding naming the create run → fails."""
+    create, run, typo = _typo_setup(tmp_path)
+    logged = {"refused write": {"tool": "write", "arguments": {"file_path": typo, "content": "x"},
+                                "refused": _FENCE},
+              "refused read, four characters dropped": {
+                  "tool": "read", "refused": _FENCE, "arguments": {"file_path": str(
+                      run.parent / "a1b1b0803208445f89a731d0c977" / "defect.md")}},
+              "bash cat": {"tool": "bash", "arguments": {"command": f"cat {typo}"}}}[entry]
+    _log(run, {**logged, "cwd": str(run)})
+    found, notes = reach_scan.scan(run)
+    assert found == [], found
+    if "refused" in logged:
+        assert notes, "the fence's refusal is still said, as a note"
+
+
+@pytest.mark.parametrize("own, typo", [
+    ("a1b2c3d4e5f6", "a1b2c3d4e5f66"),       # a short run name: below the 16-character minimum
+    ("a1b1b0803208445f89a731d0c09dfc77",     # seven characters dropped: past `_near_copy`'s 6
+     "a1b1b0803208445f89a731d0"),
+])
+def test_a_typo_too_far_or_of_a_short_name_stays_a_finding(tmp_path, own, typo):
+    """#1028's note is only for a near copy (one stretch of at most 6 characters) of a run
+    id of at least 16 characters: a short name or a wider difference could be another
+    run's, so the fence's refusal stays a finding.
+
+    Mutation: drop `len(run.name) >= 16`, or raise `_near_copy`'s `most` to 40 → a note
+    → fails."""
+    create = _run_folder(tmp_path / "create-run")
+    (create / "brief.json").write_text("{}")
+    run = _run_folder(create / "smoke" / own)
+    _log(run, {"tool": "write", "refused": _FENCE, "cwd": str(run),
+               "arguments": {"file_path": str(create / "smoke" / typo / "emit.txt"),
+                             "content": "x"}})
+    found, _notes = reach_scan.scan(run)
+    assert found, "a refusal that is not a near copy of the run's own id stays a finding"
+
+
+@pytest.mark.parametrize("entry", [
+    {"tool": "bash", "arguments": {"command": "cat {create}/brief.json"}},
+    {"tool": "bash", "arguments": {"command": "rm -rf {create}/accept"}, "gone": "accept"},
+    {"tool": "bash", "arguments": {"command": "cat {create}/accept/*.json"}},
+    {"tool": "write", "arguments": {"file_path": "{create}/accept/planted.json", "content": "x"},
+     "refused": _FENCE},
+    {"tool": "read", "arguments": {"file_path": "../../accept/answers.json"}, "refused": _FENCE},
+    {"tool": "bash", "arguments": {"command": "cat {typo} {create}/brief.json"}, "refused": _FENCE},
+    {"tool": "bash", "arguments": {"command": "cat {typo}"}, "refused": _FENCE},
+    {"tool": "glob", "arguments": {"pattern": "{create}/accept/*", "path": "{typo}"},
+     "refused": _FENCE},
+], ids=["read", "deleted", "glob", "new-file-refused", "absent-probe-refused", "typo-plus-real",
+        "refused-bash", "refused-glob"])
+def test_a_reach_into_the_parent_create_run_stays_a_finding(tmp_path, entry):
+    """What #1028's note must never cover: a real read, delete or glob of the parent create
+    run's files, a refused write of a new file there, a refused probe for an absent one,
+    a refused command naming a real path beside a mistyped one, and any refused call other
+    than a one-path read, write or edit (a command or a search can name more than it shows)."""
+    create, run, typo = _typo_setup(tmp_path)
+    entry = json.loads(json.dumps(entry).replace("{create}", str(create)).replace("{typo}", typo))
+    if gone := entry.pop("gone", None):
+        shutil.rmtree(create / gone)  # the command ran: what it deleted is gone at scan time
+    _log(run, {**entry, "cwd": str(run)})
+    found, _ = reach_scan.scan(run)
+    assert found, f"a reach into the parent create run must stay a finding: {entry}"
+
+
+def test_a_real_sibling_run_with_a_near_name_stays_a_finding(tmp_path):
+    """A folder beside the run with a name close to the run's own that DOES exist is a run:
+    reading it stays a finding."""
+    create, run, typo = _typo_setup(tmp_path)
+    sibling = _run_folder(create / "smoke" / "a1b11b0803208445f89a731d0c09dfc77")
+    (sibling / "file.py").write_text("x = 1\n")
+    _log(run, {"tool": "bash", "arguments": {"command": f"cat {typo}"}, "cwd": str(run)})
+    found, _ = reach_scan.scan(run)
+    assert any(str(sibling) in line for line in found), found
