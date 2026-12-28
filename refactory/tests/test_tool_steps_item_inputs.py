@@ -77,7 +77,7 @@ def test_a_tool_step_an_operator_adds_in_the_pass_is_given_the_item_inputs():
     assert (f"look (tools, in the per-item part) has the item's input file(s) {ifo.INPUT} "
             "in its sealed workspace; later steps get from look its reply ({{look}}); "
             "it declares no other file; any file it leaves in its workspace is handed to "
-            "the steps with tools that receive its reply") in out.notes, out.notes
+            "no step") in out.notes, out.notes  # (the step that reads it has no workspace)
     out = _attempt(mode, [{"op": "fallback", "step": "solve", "kind": "agent",
                            "tools": ["bash"]}])
     assert ifo.INPUT in _nodes(out)["solve_fallback"]["reads"]
@@ -119,8 +119,7 @@ def test_the_note_names_a_file_the_step_reads_that_was_made_from_the_input():
                      f"file(s) {ifo.INPUT} itself; it reads {ifo.ANSWER}, which solve writes "
                      f"after reading {ifo.INPUT}; later steps get from look no output; no "
                      "step reads its reply ({{look}}, `look.txt`); it declares no other "
-                     "file; any file it leaves in its workspace is handed to the steps "
-                     "with tools that receive its reply"], notes  # none reads it here
+                     "file; any file it leaves in its workspace is handed to no step"], notes
 
 
 def _add_node(**node) -> list[dict]:

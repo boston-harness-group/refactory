@@ -157,7 +157,9 @@ def _expand_map(edit: dict, state: dict) -> list[dict]:
                 tools_prompt = f"{tools_prompt}\n\n{map_context}"
             # With the quote, its workspace holds the files the quoted step was given too:
             # the quote names them.
-            node.update({"tool_policy": None, "tools": list(tools),
+            # A step with tools that the operator added: what it leaves undeclared goes
+            # on with its reply (`workspace.hand_on`), as an inserted step's does.
+            node.update({"tool_policy": None, "tools": list(tools), "added": True,
                          "workspace": {"kind": "scratch"},
                          "reads": [element, *(files if map_context else ())],
                          "prompt_template": tools_prompt})

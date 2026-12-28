@@ -918,7 +918,7 @@ class Node:
                    else state.get("route")),
             tool_policy=state.get("tool_policy"),
             keeps_tool_markup=bool(state.get("keeps_tool_markup", False)),
-            added=bool(state.get("added", False)),
+            added=state.get("added") is True,
             field_bindings=tuple(
                 tuple(pair) for pair in (state.get("field_bindings") or ())
             ),

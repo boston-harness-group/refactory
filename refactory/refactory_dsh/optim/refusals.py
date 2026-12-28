@@ -516,8 +516,8 @@ def proposal_refusal(proposal: Proposal, *, permitted: Sequence[str] | None = No
         internal = _internal_node_fields(step)
         if internal:
             return [_at(f"E-node: {', '.join(map(repr, internal))} is set by the edit layer "
-                        "(when an operator gives a code step's outputs new names), never in a "
-                        "proposal; leave it out of the node", index, steps)]
+                        "when an operator builds or rewires a step, never in a proposal; "
+                        "leave it out of the node", index, steps)]
     return []
 
 

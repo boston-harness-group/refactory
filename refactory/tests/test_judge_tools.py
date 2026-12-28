@@ -1266,8 +1266,9 @@ def test_the_candidate_says_what_leaves_each_agent_step_an_operator_adds(new_ste
     # Each is a step an operator added: what it leaves undeclared goes on with its reply.
     none = ("; it declares no other file; any file it leaves in its workspace is handed to "
             "the steps with tools that receive its reply")
-    other = ("; any other file it leaves in its workspace is handed to the steps with tools "
-             "that receive its reply")
+    # (To no step, where only steps without a workspace get its reply: `workspace.hand_on`.)
+    nobody = "; it declares no other file; any file it leaves in its workspace is handed to no step"
+    other_nobody = "; any other file it leaves in its workspace is handed to no step"
     tools = {"tools": ["bash"]} if new_step_tools else {}
     kept = none if new_step_tools else ""
     said = notes({"op": "insert", "after": "plan", "id": "audit", "kind": "agent",
@@ -1282,7 +1283,7 @@ def test_the_candidate_says_what_leaves_each_agent_step_an_operator_adds(new_ste
                       "text": "A simpler way.", **tools})
         assert of("plan_fallback", said) == (
             "plan_fallback its reply (`plan_reply.txt`) and the file(s) it declares "
-            "(`plan.md`)" + other)
+            "(`plan.md`)" + other_nobody)
         said = notes({"op": "route", "after": "verify", "judge": "agent", "text": "Good?",
                       "to": {"proceed": "finalize", "repair": {
                           "kind": "agent", "id": "verify_repair", "text": "Fix output.xlsx.",
@@ -1291,14 +1292,15 @@ def test_the_candidate_says_what_leaves_each_agent_step_an_operator_adds(new_ste
         assert of("verify_route_judge", said).startswith("verify_route_judge its reply (")
     said = notes({"op": "loop", "step": "verify", "judge": "agent", "text": "Check it.", **tools})
     assert of("verify_check_judge", said) == (
-        "verify_check_judge its reply (`verify_check_judge.txt`)" + kept)
+        "verify_check_judge its reply (`verify_check_judge.txt`)"
+        + (nobody if new_step_tools else ""))
     if not new_step_tools:
         return  # the pieces of a split step keep its tools
     said = notes({"op": "split", "step": "verify", "into": [
         {"kind": "agent", "text": "The first part."}, {"kind": "agent", "text": "The second part."}]})
     assert of("verify_b", said) == (
         "verify_b its reply (`verify_reply.txt`) and the file(s) it declares "
-        "(`output.xlsx`); no step reads `verify_report.md`" + other)
+        "(`output.xlsx`); no step reads `verify_report.md`" + other_nobody)
     assert of("verify_a", said) == "verify_a its reply ({{verify_a}})" + none
 
 

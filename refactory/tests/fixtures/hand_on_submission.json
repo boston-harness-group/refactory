@@ -8,10 +8,5 @@
       "tools": ["bash"],
       "id": "plan_review"
     }
-  ],
-  "rationale": "The dominant failure mode is modification errors (40/66 items). Many stem from the plan step producing incorrect cell references, formula ranges, or sheet names that the implement step then follows faithfully. Inserting a plan_review step between plan and implement that programmatically verifies every cell reference in the plan against the actual spreadsheet catches these errors before implementation, correcting the plan so implement works from verified references.",
-  "prediction": "Items where the plan has verifiable formula reference errors will see improved modification scores, as the corrected plan leads to correct implementation. Items where failures are due to deeper conceptual misunderstanding of the financial model will be unchanged. No regression on passing items.",
-  "addresses": "Modification errors on items like sb2-057c0707958a (mod 0.72) where the plan prescribed wrong column offsets for YoY Revenue Growth formulas. The plan_review step caught that the plan's cell references didn't match the actual spreadsheet layout.",
-  "flow_change": "Adds a plan_review agent step with bash tools between plan and implement. This step reads plan.md and uses view_xlsx to verify every cell reference against the actual spreadsheet. Its output (a verified/corrected plan) is injected into implement's prompt via the {{plan_review}} fact, so implement sees both the original plan and any corrections.",
-  "learned": "Plan_review step between plan and implement improved mod score significantly on sb2-057c0707958a (0.72->0.98) by catching wrong column references. No effect on sb2-24aff1f33170, sb2-3d29d2425348, sb2-00c4ddd6d645. Passing items unaffected. The step helps most when the plan has verifiable formula reference errors (wrong row/col). Deeper conceptual errors (misunderstanding financial calculations) are not caught. The DCF column G/H swap issue on 057c suggests the model still confuses adjacent columns even after review. Next: try a code judge that checks for cells filled that should be empty (regression), or parallelize implement for best-of-N."
+  ]
 }

@@ -1117,11 +1117,12 @@ def wiring_notes(edit: Mapping[str, Any], before: Mapping[str, Any],
 
 
 def leaves_note(node: Any, read: Collection[tuple[str, str]] | None = None,
-                scored: bool = False) -> str:
+                scored: bool = False, handed_to: Collection[str] | None = None) -> str:
     """What leaves an agent step: its reply (the facts it produces, the file it is kept
     as) and the files it declares after it; of a step with tools an operator added
     (`graph.Node.added`), that any other file it leaves in its workspace is handed to the
-    steps with tools that receive its reply (`workspace.hand_on`), and of any other step
+    steps with tools that receive its reply (`workspace.hand_on`; ``handed_to``: those
+    steps, to no step when there is none or no step reads its reply), and of any other step
     with tools that such a file stays in its workspace. With ``read`` (the outputs another step takes in,
     `_outputs_read`) only those are said to be got, and the rest are named as read by no
     step (``scored``: its pass's Task may score such a file); without it, every declared
@@ -1152,7 +1153,10 @@ def leaves_note(node: Any, read: Collection[tuple[str, str]] | None = None,
         # `workspace.hand_on`: what it leaves undeclared goes on with its reply.
         text += ("; any other file it leaves in its workspace" if files else
                  "; it declares no other file; any file it leaves in its workspace")
-        text += " is handed to the steps with tools that receive its reply"
+        # No step with a workspace gets its reply: there is no step to hand such a file to.
+        nobody = not handed_to if handed_to is not None else bool(lost_reply and not reply)
+        text += (" is handed to no step" if nobody else
+                 " is handed to the steps with tools that receive its reply")
     elif node.tools:
         text += ("; any other file it writes stays in its workspace" if files else
                  "; it declares no other file, so any file it writes stays in its workspace")
@@ -1211,7 +1215,7 @@ def item_input_notes(parent: Mapping[str, Any], final: Mapping[str, Any],
     named none of its inputs, `_with_item_files`), or which of them it does not see. And of
     every agent step it adds, whatever made it, in the same note: what leaves it and
     which of that no step reads (`leaves_note`). Facts, never refusals."""
-    from refactory_dsh.workspace import is_sealed
+    from refactory_dsh.workspace import hand_on, is_sealed
 
     try:
         old, new = _edits()._graph(parent), _edits()._graph(final)
@@ -1223,7 +1227,11 @@ def item_input_notes(parent: Mapping[str, Any], final: Mapping[str, Any],
         leaves = []
         if node.kind == "agent" and node_id not in old.nodes:
             read = set().union(*_outputs_read(final, node_id).values())
-            leaves = [leaves_note(node, read, _scored(new, node_id, set(node.writes)))]
+            handed = hand_on(new, node_id, {name: entry.get("value") for name, entry
+                                            in (final.get("knobs") or {}).items()
+                                            if isinstance(entry, Mapping)})
+            leaves = [leaves_note(node, read, _scored(new, node_id, set(node.writes)),
+                                  (handed or {}).get("receivers") or ())]
         if not sight or not is_sealed(node) or (
                 node_id in old.nodes and old.nodes[node_id].to_state() == node.to_state()):
             notes += leaves

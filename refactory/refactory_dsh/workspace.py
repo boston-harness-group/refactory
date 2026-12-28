@@ -53,7 +53,7 @@ import sys
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
-from typing import Any, Iterator, Mapping, Sequence
+from typing import Any, Iterable, Iterator, Mapping, Sequence
 
 from refactory_dsh import git_exe
 from refactory_dsh.emitted_paths import unprintable_refusal
@@ -283,6 +283,8 @@ class Workspace:
     hand_on: dict[str, Any] | None = None
     #: The files a sealed step's workspace was given (`_seal`), each with its digest.
     laid: dict[str, str] = field(default_factory=dict)
+    #: Those of them that another step left without declaring them (`handed_for`).
+    handed: set[str] = field(default_factory=set)
 
     def describe(self) -> dict[str, Any]:
         """The workspace as the execution contract and the receipt record it."""
@@ -647,9 +649,20 @@ def _seal(workspace: Workspace, workdir: Path, tools: tuple[str, ...], reads: An
             where = earlier_file(workdir, workspace.node, name)
             if where is not None:
                 copy_in(name, str(where.relative_to(workdir)), required=False)
-    # What a step an operator added left without declaring it, for this step (`handed_for`).
-    for writer, name, target in handed_for(workdir, workspace.node)["laid"]:
-        copy_in(target, str(HANDED / _slug(writer) / "files" / name), required=False)
+    # What a step an operator added left without declaring it, for this step: exactly
+    # what `handed_for` computes, which the prompt and the records say too. A path that
+    # is there already was laid on an earlier dispatch into this workspace.
+    try:
+        handed = handed_for(workdir, workspace.node)["laid"]
+    except Exception:  # noqa: BLE001 - handing on never fails a step
+        handed = []
+    for writer, name, target in handed:
+        try:
+            copy_in(target, str(HANDED / _slug(writer) / "files" / name), required=False)
+            workspace.handed.add(str(PurePosixPath(target)))
+        except (WorkspaceError, OSError) as error:
+            _warn(f"agent node {workspace.node!r}: a file the step {writer!r} left for it "
+                  f"could not be laid in its workspace ({type(error).__name__})")
     workspace.tools = tools
     workspace.backend = sealed_backend(tools)
     tool_path = _tool_path(workspace, workdir)
@@ -1647,14 +1660,20 @@ def collect(workspace: Workspace, workdir: Path, writes: list[str], *,
                     raise WorkspaceError(f"agent node {workspace.node!r} left {name} in its workspace as a "
                                          "symlink, or under one; an output is a file or a directory of "
                                          "files") from None
+                found_as = None
                 if source is None and name in _built_as:
-                    built = _built_as[name]
+                    built = found_as = _built_as[name]
                     try:
                         source = _open_beneath(root, Path(built).parts)
                     except _Linked:
                         raise WorkspaceError(
                             f"agent node {workspace.node!r} left {built} (collected as "
                             f"{name}) as a symlink") from None
+                if source is not None and _handed_unchanged(
+                        workspace, source, name if found_as is None else found_as):
+                    # A file it was handed and left as it was is not its output.
+                    os.close(source)
+                    source = None
                 if source is None:
                     if name in left:
                         stale = _path(workdir, name)
@@ -1685,6 +1704,19 @@ def collect(workspace: Workspace, workdir: Path, writes: list[str], *,
         summary["copied"] = copied
     _write_json(workspace.root / "collected.json", summary)
     return summary
+
+
+def _handed_unchanged(workspace: Workspace, source: int, name: str) -> bool:
+    """Whether the open file ``source``, ``name`` in ``workspace``, is a file another
+    step left that was laid there (`_seal`) and still holds the bytes it was laid with."""
+    name = str(PurePosixPath(name))
+    if name not in workspace.handed or not stat.S_ISREG(os.fstat(source).st_mode):
+        return False
+    digest = hashlib.sha256()
+    while chunk := os.read(source, 1 << 20):
+        digest.update(chunk)
+    os.lseek(source, 0, os.SEEK_SET)
+    return digest.hexdigest() == workspace.laid.get(name)
 
 
 def _collect_session(source: Path, destination: Path) -> None:
@@ -1733,10 +1765,12 @@ def optional_writes(workspace: Mapping[str, Any] | None, writes: list[str]) -> t
 #: The most a sealed step may leave in its workspace (copied inputs included); beyond it
 #: nothing is collected.
 SEALED_WORKSPACE_MAX_BYTES = 4 << 30
-#: The most one file a step left without declaring it may hold to be handed on, and the
-#: most all such files of one visit may hold together (`_collect_undeclared`).
+#: The most one file a step left without declaring it may hold to be handed on, the
+#: most all such files of one visit may hold together, and the most files one visit may
+#: leave: over that none of them is handed on (`_collect_undeclared`).
 HANDED_FILE_MAX_BYTES = 16 << 20
 HANDED_VISIT_MAX_BYTES = 64 << 20
+HANDED_MAX_FILES = 50
 #: Beside a pass's files: what each step an operator added left without declaring it on
 #: its last delivered visit (``<step>/files/...`` and ``<step>/record.json``), and where a
 #: visit's is kept until its reply is delivered (`deliver_handed`).
@@ -1746,6 +1780,7 @@ HANDED_STAGED = Path(".refactory") / "handed-new"
 NAME_TAKEN = "name taken"
 RECEIVED_CHANGED = "received file changed"
 TOO_LARGE = "too large"
+UNREADABLE = "could not be read"
 NO_WORKSPACE = "the receiving step has no workspace"
 NO_RECEIVER = "no step receives its reply"
 #: Folders that hold caches, never a step's work.
@@ -1754,12 +1789,34 @@ CACHE_FOLDERS = frozenset({"__pycache__", "node_modules"})
 HANDED_LINE = "The step `{step}` also wrote {files}; {they} in your workspace."
 
 
+def _shown(name: str) -> bool:
+    """Whether a file name can be said in a prompt and a record as it is: text that
+    encodes, every character printable, and no backtick (a name is quoted in them)."""
+    try:
+        name.encode("utf-8")
+    except UnicodeError:
+        return False
+    return bool(name) and name.isprintable() and "`" not in name
+
+
+def _clash(one: str, other: str) -> bool:
+    """Whether two paths cannot both be in one folder as they are: the same, or one
+    under the other."""
+    return one == other or one.startswith(f"{other}/") or other.startswith(f"{one}/")
+
+
+def _taken(name: str, has: Iterable[str]) -> bool:
+    return any(_clash(name, str(PurePosixPath(held))) for held in has if held)
+
+
 def hand_on(graph: Any, node_id: str, knob_values: Mapping[str, Any] | None = None
             ) -> dict[str, Any] | None:
     """For a step with a sealed workspace that an operator added (`graph.Node.added`):
     the steps that receive its reply (its first write, the facts it produces) -- those
-    with a sealed workspace, each with the names it has or declares (``receivers``), and
-    the others (``without``). None for any other step: nothing of it is handed on."""
+    with a sealed workspace, each with the names it has or declares (``receivers``: what
+    it reads and writes, under the names it is given them and the names it gives them,
+    `Node.renames`), and the others (``without``). None for any other step: nothing of
+    it is handed on."""
     from refactory_dsh.nn.validate import consumed
 
     node = graph.nodes[node_id]
@@ -1772,7 +1829,11 @@ def hand_on(graph: Any, node_id: str, knob_values: Mapping[str, Any] | None = No
         if other.id == node_id or not consumed(other, knob_values or {}) & reply:
             continue
         if other.kind == "agent" and is_sealed(other):
-            receivers[other.id] = sorted({*other.reads, *other.required_reads, *other.writes})
+            renamed = [name for kind in ("reads", "files")
+                       for pair in ((other.renames or {}).get(kind) or {}).items()
+                       for name in pair if isinstance(name, str) and name]
+            receivers[other.id] = sorted({*other.reads, *other.required_reads, *other.writes,
+                                          *renamed})
         else:
             without.append(other.id)
     return {"receivers": receivers, "without": without}
@@ -1784,115 +1845,197 @@ def _collect_undeclared(workspace: Workspace, workdir: Path, root: int,
     regular file it left that it neither received (`Workspace.laid`) nor declared: under
     `HANDED_STAGED` until the visit's reply is delivered (`deliver_handed`), with a
     record of what is handed to whom and what is not and why. Never a hidden file or one
-    in a hidden or cache folder, never a link; never a name that is a file of the pass
-    or one the receiver has or declares; never a file it received and changed; never
-    one over the size limits. Nothing is written when it left no such file."""
-    spec = workspace.hand_on or {}
-    receivers = {str(name): [str(h) for h in has]
-                 for name, has in (spec.get("receivers") or {}).items()}
+    in a hidden or cache folder, never a link; never a name that is, or lies under or
+    above, a file of the pass or a name the receiver has or declares; never a file it
+    received and changed; never one over the size limits; none at all when it left more
+    than `HANDED_MAX_FILES`. A name that cannot be shown (`_shown`) is left out and
+    counted. Nothing is written when it left no such file. It never fails the step:
+    what cannot be read is recorded as that."""
     stage = workdir / HANDED_STAGED / _slug(workspace.node)
     shutil.rmtree(stage, ignore_errors=True)
-    names = {str(PurePosixPath(name)) for name in declared if name}
+    receivers = {str(name): [str(h) for h in has]
+                 for name, has in ((workspace.hand_on or {}).get("receivers") or {}).items()}
+    try:
+        record = _undeclared(workspace, workdir, root, declared, stage, receivers)
+    except Exception as error:  # noqa: BLE001 - handing on never fails a step
+        shutil.rmtree(stage, ignore_errors=True)
+        record = {"files": [], "not_handed": [], "error": type(error).__name__}
+    if any(record.get(key) for key in ("files", "not_handed", "unshown", "too_many", "error")):
+        try:
+            stage.mkdir(parents=True, exist_ok=True)
+            _write_json(stage / "record.json", {
+                "step": workspace.node, **record, "has": receivers})
+        except Exception:  # noqa: BLE001
+            shutil.rmtree(stage, ignore_errors=True)
+
+
+def _undeclared(workspace: Workspace, workdir: Path, root: int, declared: Sequence[str],
+                stage: Path, receivers: Mapping[str, Sequence[str]]) -> dict[str, Any]:
+    """`_collect_undeclared`'s record of one visit, the handed files copied under ``stage``."""
+    spec = workspace.hand_on or {}
+    names = [str(PurePosixPath(name)) for name in declared if name]
     files: list[dict[str, Any]] = []
     left: list[dict[str, Any]] = []
-    total = 0
-    found: list[str] = []
+    total = count = unshown = 0
+
+    def in_pass(name: str) -> bool:
+        # A file of the pass under this name, or one this name would lie under or above.
+        parts = PurePosixPath(name).parts
+        return os.path.lexists(workdir / name) or any(
+            os.path.lexists(workdir.joinpath(*parts[:n])) and not workdir.joinpath(*parts[:n]).is_dir()
+            for n in range(1, len(parts)))
+
     for folder, dirs, entries in os.walk(workspace.path, followlinks=False):
-        dirs[:] = sorted(d for d in dirs if not d.startswith(".") and d not in CACHE_FOLDERS)
+        kept = [d for d in sorted(dirs) if not d.startswith(".") and d not in CACHE_FOLDERS]
+        unshown += sum(1 for d in kept if not _shown(d))
+        dirs[:] = [d for d in kept if _shown(d)]
         relative = PurePosixPath(Path(folder).relative_to(workspace.path).as_posix())
-        found += [str(relative / entry) for entry in sorted(entries) if not entry.startswith(".")]
-    for name in found:
-        if name in names or any(name.startswith(f"{d}/") for d in names):
-            continue
-        try:
-            fd = _open_beneath(root, PurePosixPath(name).parts)
-        except _Linked:
-            continue
-        if fd is None:
-            continue
-        try:
-            info = os.fstat(fd)
-            if not stat.S_ISREG(info.st_mode):
+        for entry in sorted(entries):
+            if entry.startswith("."):
                 continue
-            if name in workspace.laid:
-                digest = hashlib.sha256()
-                while chunk := os.read(fd, 1 << 20):
-                    digest.update(chunk)
-                if digest.hexdigest() != workspace.laid[name]:
-                    left.append({"name": name, "why": RECEIVED_CHANGED})
+            if not _shown(entry):
+                unshown += 1
+                count += 1
+                if count > HANDED_MAX_FILES:
+                    break
                 continue
-            to = [step for step, has in receivers.items() if name not in has]
-            if info.st_size > HANDED_FILE_MAX_BYTES or total + info.st_size > HANDED_VISIT_MAX_BYTES:
-                left.append({"name": name, "why": TOO_LARGE, "bytes": info.st_size})
-            elif os.path.lexists(workdir / name):
-                left.append({"name": name, "why": NAME_TAKEN})
-            elif not receivers:
-                left.append({"name": name,
-                             "why": NO_WORKSPACE if spec.get("without") else NO_RECEIVER})
-            elif not to:
-                left.append({"name": name, "why": NAME_TAKEN})
-            else:
-                destination = stage / "files" / name
-                destination.parent.mkdir(parents=True, exist_ok=True)
-                _copy_file(fd, destination)
-                total += info.st_size
-                files.append({"name": name, "bytes": info.st_size, "to": to})
-                left += [{"name": name, "why": NAME_TAKEN, "to": step}
-                         for step in receivers if step not in to]
-        finally:
-            os.close(fd)
-    if files or left:
-        stage.mkdir(parents=True, exist_ok=True)
-        _write_json(stage / "record.json", {"step": workspace.node, "files": files,
-                                            "not_handed": left, "has": receivers})
+            name = str(relative / entry)
+            if name in names or any(name.startswith(f"{d}/") for d in names):
+                continue
+            try:
+                fd = _open_beneath(root, PurePosixPath(name).parts)
+            except (_Linked, OSError):
+                continue
+            if fd is None:
+                continue
+            try:
+                info = os.fstat(fd)
+                if not stat.S_ISREG(info.st_mode):
+                    continue
+                if name in workspace.laid:
+                    digest = hashlib.sha256()
+                    while chunk := os.read(fd, 1 << 20):
+                        digest.update(chunk)
+                    if digest.hexdigest() != workspace.laid[name]:
+                        left.append({"name": name, "why": RECEIVED_CHANGED})
+                    continue
+                count += 1
+                if count > HANDED_MAX_FILES:
+                    break
+                to = [step for step, has in receivers.items() if not _taken(name, has)]
+                if info.st_size > HANDED_FILE_MAX_BYTES or total + info.st_size > HANDED_VISIT_MAX_BYTES:
+                    left.append({"name": name, "why": TOO_LARGE, "bytes": info.st_size})
+                elif in_pass(name):
+                    left.append({"name": name, "why": NAME_TAKEN})
+                elif not receivers:
+                    left.append({"name": name,
+                                 "why": NO_WORKSPACE if spec.get("without") else NO_RECEIVER})
+                elif not to:
+                    left.append({"name": name, "why": NAME_TAKEN})
+                else:
+                    destination = stage / "files" / name
+                    destination.parent.mkdir(parents=True, exist_ok=True)
+                    _copy_file(fd, destination)  # (an OSError: recorded below)
+                    total += info.st_size
+                    files.append({"name": name, "bytes": info.st_size, "to": to})
+                    left += [{"name": name, "why": NAME_TAKEN, "to": step}
+                             for step in receivers if step not in to]
+            except OSError:
+                left.append({"name": name, "why": UNREADABLE})
+            finally:
+                os.close(fd)
+        if count > HANDED_MAX_FILES:
+            # Too many to hand on: none is, and the walk stops here, so only that there
+            # were more than the limit is known.
+            shutil.rmtree(stage, ignore_errors=True)
+            return {"files": [], "not_handed": [], "too_many": HANDED_MAX_FILES}
+    record: dict[str, Any] = {"files": files, "not_handed": left}
+    if unshown:
+        record["unshown"] = unshown
+    return record
 
 
 def deliver_handed(workdir: Path, node: str) -> dict[str, Any] | None:
     """``node``'s reply is delivered: what this visit left without declaring it
     (`_collect_undeclared`) takes the place of what its earlier visit left, or that goes
-    when this visit left none. Returns the visit's record, None when there is none. A
-    visit that failed, timed out or is retried never comes here."""
+    when this visit left none. Returns what the visit left, as `handed_report` without
+    where each file is laid (that is known when the step handed it runs: `handed_for`);
+    None when it left nothing. A visit that failed, timed out or is retried never comes
+    here, and nothing here fails the step."""
     workdir = Path(workdir)
-    stage, kept = (workdir / base / _slug(node) for base in (HANDED_STAGED, HANDED))
-    if not stage.is_dir() and not kept.is_dir():
+    try:
+        stage, kept = (workdir / base / _slug(node) for base in (HANDED_STAGED, HANDED))
+        if not stage.is_dir() and not kept.is_dir():
+            return None
+        shutil.rmtree(kept, ignore_errors=True)
+        if not stage.is_dir():
+            return None
+        kept.parent.mkdir(parents=True, exist_ok=True)
+        os.rename(stage, kept)
+        record = _json(kept / "record.json")
+        if not record.get("step"):
+            return None
+        return _left(record)
+    except Exception:  # noqa: BLE001
         return None
-    shutil.rmtree(kept, ignore_errors=True)
-    if not stage.is_dir():
-        return None
-    kept.parent.mkdir(parents=True, exist_ok=True)
-    os.rename(stage, kept)
-    return handed_report(workdir, node)
+
+
+def clear_handed(pass_dir: Path) -> None:
+    """A fresh attempt at an item begins in ``pass_dir``: what the steps of an earlier
+    attempt left is not this attempt's (`items.prepare_pass_dir`). Every step of the pass
+    runs again in it, so nothing a later step is owed is lost."""
+    for base in (HANDED, HANDED_STAGED):
+        shutil.rmtree(Path(pass_dir) / base, ignore_errors=True)
 
 
 def _handed_records(workdir: Path) -> list[dict[str, Any]]:
     folder = Path(workdir) / HANDED
-    if not folder.is_dir():
+    try:
+        if not folder.is_dir():
+            return []
+        records = [_json(path) for path in sorted(folder.glob("*/record.json"))]
+    except Exception:  # noqa: BLE001
         return []
-    records = [_json(path) for path in sorted(folder.glob("*/record.json"))]
-    return [record for record in records if record.get("step")]
+    return [record for record in records if isinstance(record, dict) and record.get("step")]
 
 
 def handed_for(workdir: Path, node: str) -> dict[str, list[tuple[str, str, str]]]:
     """What ``node`` is handed of the files other steps left without declaring them:
     ``laid`` as ``(step, file, path in its workspace)`` and ``not`` as ``(step, file,
-    why)``. A file two steps left under one name is laid as ``<step>/<file>`` for each,
-    so neither replaces the other; where ``node`` has or declares something under that
-    folder it is not laid (`NAME_TAKEN`)."""
-    mine = [(str(record["step"]), str(entry["name"]),
-             [str(h) for h in (record.get("has") or {}).get(node) or ()])
-            for record in _handed_records(workdir) for entry in record.get("files") or ()
-            if node in (entry.get("to") or ())]
-    count: dict[str, int] = {}
-    for _step, name, _has in mine:
-        count[name] = count.get(name, 0) + 1
+    why)``. The one computed result: a sealed step's workspace is laid from it
+    (`_seal`), its prompt says it (`with_handed`) and every record reports it
+    (`handed_report`). A file is laid under its own name; files of two steps whose
+    names are the same, or one under the other, are laid as ``<step>/<file>`` each, so
+    neither replaces the other. A path that is, or lies under or above, another laid
+    path or a name ``node`` has or declares is not laid (`NAME_TAKEN`)."""
     out: dict[str, list[tuple[str, str, str]]] = {"laid": [], "not": []}
-    for step, name, has in sorted(mine):
-        if count[name] == 1:
-            out["laid"].append((step, name, name))
-        elif any(h == step or h.startswith(f"{step}/") for h in has):
-            out["not"].append((step, name, NAME_TAKEN))
+    has: list[str] = []
+    mine: list[tuple[str, str]] = []
+    for record in _handed_records(workdir):
+        has = has or [str(h) for h in (record.get("has") or {}).get(node) or ()]
+        mine += [(str(record["step"]), str(entry["name"])) for entry in record.get("files") or ()
+                 if node in (entry.get("to") or ())]
+    mine.sort()
+    target = {key: key[1] for key in mine}
+
+    def clashing() -> set[tuple[str, str]]:
+        keys = list(target)
+        return {key for key in keys for other in keys
+                if other != key and _clash(target[key], target[other])}
+
+    # Files of several steps in each other's way go under each step's own name; one that
+    # is then in the way of such a path does too; what still is, is not laid.
+    for _again in range(2):
+        for key in sorted(clashing()):
+            if target[key] == key[1]:
+                target[key] = f"{key[0]}/{key[1]}"
+    for key in sorted(clashing()):
+        del target[key]
+    for key in mine:
+        if key not in target or _taken(target[key], has):
+            out["not"].append((*key, NAME_TAKEN))
         else:
-            out["laid"].append((step, name, f"{step}/{name}"))
+            out["laid"].append((*key, target[key]))
     return out
 
 
@@ -1900,8 +2043,12 @@ def with_handed(prompt: str, workdir: Path, node: str) -> str:
     """``prompt`` with one sentence per step whose undeclared files ``node`` is handed
     (`handed_for`, `HANDED_LINE`), naming the files as they are in its workspace; the
     prompt as it is when it is handed none."""
+    try:
+        laid = handed_for(workdir, node)["laid"]
+    except Exception:  # noqa: BLE001 - handing on never fails a step
+        return prompt
     by_step: dict[str, list[str]] = {}
-    for step, _name, target in handed_for(workdir, node)["laid"]:
+    for step, _name, target in laid:
         by_step.setdefault(step, []).append(target)
     lines = [HANDED_LINE.format(step=step, files=", ".join(f"`{name}`" for name in names),
                                 they="it is" if len(names) == 1 else "they are")
@@ -1909,28 +2056,41 @@ def with_handed(prompt: str, workdir: Path, node: str) -> str:
     return f"{prompt.rstrip()}\n\n" + "\n".join(lines) if lines else prompt
 
 
+def _left(record: Mapping[str, Any]) -> dict[str, Any]:
+    """What one visit's record says it left, before any file is laid: the files it
+    ``wrote``, those ``not_handed`` with why, and, when it left some, how many had a name
+    that cannot be shown (``unshown``), that there were too many (``too_many``: the
+    limit) or that they could not be read (``error``)."""
+    names = [entry["name"] for key in ("files", "not_handed") for entry in record.get(key) or ()]
+    out: dict[str, Any] = {"step": str(record["step"]), "wrote": sorted(set(names)),
+                           "not_handed": [dict(entry) for entry in record.get("not_handed") or ()]}
+    for key in ("unshown", "too_many", "error"):
+        if record.get(key):
+            out[key] = record[key]
+    return out
+
+
 def handed_report(workdir: Path, node: str | None = None) -> Any:
     """What the steps an operator added left without declaring it on their last delivered
     visit in ``workdir``, as plain facts, one entry per step (``node``'s alone, or None,
     when one is named): the files it ``wrote``, each one ``handed`` to which step and
-    where in that step's workspace, and each ``not_handed`` with why (and to which step,
-    when only that step is not handed it)."""
+    where in that step's workspace (`handed_for`), and each ``not_handed`` with why (and
+    to which step, when only that step is not handed it); see `_left` for the rest."""
     reports = []
+    plans: dict[str, dict[str, list[tuple[str, str, str]]]] = {}
     for record in _handed_records(workdir):
-        step = str(record["step"])
-        handed, left = [], [dict(entry) for entry in record.get("not_handed") or ()]
+        report = {**_left(record), "handed": []}
+        step = report["step"]
         for entry in record.get("files") or ():
             for receiver in entry.get("to") or ():
-                got = handed_for(workdir, receiver)
+                got = plans.setdefault(receiver, handed_for(workdir, receiver))
                 where = [t for s, n, t in got["laid"] if (s, n) == (step, entry["name"])]
                 if where:
-                    handed.append({"name": entry["name"], "to": receiver, "as": where[0]})
+                    report["handed"].append({"name": entry["name"], "to": receiver, "as": where[0]})
                 else:
-                    left.append({"name": entry["name"], "why": NAME_TAKEN, "to": receiver})
-        names = [entry["name"] for entry in record.get("files") or ()]
-        names += [entry["name"] for entry in record.get("not_handed") or ()]
-        reports.append({"step": step, "wrote": sorted(set(names)), "handed": handed,
-                        "not_handed": left})
+                    report["not_handed"].append({"name": entry["name"], "why": NAME_TAKEN,
+                                                 "to": receiver})
+        reports.append(report)
     if node is None:
         return reports
     return next((report for report in reports if report["step"] == node), None)
@@ -1939,13 +2099,20 @@ def handed_report(workdir: Path, node: str | None = None) -> Any:
 def handed_lines(report: Mapping[str, Any]) -> list[str]:
     """One step's `handed_report` in words, for a try's result: facts only."""
     lines = [f"{report['step']} wrote without declaring: "
-             + ", ".join(f"`{name}`" for name in report["wrote"])]
-    for entry in report["handed"]:
+             + (", ".join(f"`{name}`" for name in report["wrote"]) or "no file that is listed")]
+    for entry in report.get("handed") or ():
         lines.append(f"  `{entry['name']}` was handed to {entry['to']}"
                      + (f" as `{entry['as']}`" if entry["as"] != entry["name"] else ""))
     for entry in report["not_handed"]:
         lines.append(f"  `{entry['name']}` was not handed "
                      + (f"to {entry['to']}" if entry.get("to") else "on") + f": {entry['why']}")
+    if report.get("unshown"):
+        lines.append(f"  {report['unshown']} file(s) or folder(s) with a name that cannot be shown "
+                     "were not handed on")
+    if report.get("too_many"):
+        lines.append(f"  it left more than {report['too_many']} files: none was handed on")
+    if report.get("error"):
+        lines.append(f"  its files could not be read ({report['error']}): none was handed on")
     return lines
 
 

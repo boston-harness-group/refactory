@@ -618,6 +618,32 @@ def fork_branch_b_fail_on_0(ctx: Any) -> dict[str, Any]:
     return fork_branch_b(ctx)
 
 
+def fork_branch_b_handed_stop_on_1(ctx: Any) -> dict[str, Any]:
+    """`fork_branch_b_stop_on_1`, in a pass that holds what an added step left for the
+    next step (`workspace.HANDED`, delivered and not): it logs ``<item>:handed`` when its
+    pass folder holds any when it runs, ``<item>:clean`` when not, then leaves some, as
+    a step that ran before it in this attempt would have."""
+    import json
+    import os
+    from pathlib import Path
+
+    from refactory_dsh import workspace
+
+    pass_dir = Path(ctx.workdir).resolve()
+    held = [base for base in (workspace.HANDED, workspace.HANDED_STAGED)
+            if (pass_dir / base).exists()]
+    with Path(os.environ["PASS_TEST_LOG"]).open("a") as handle:
+        handle.write(f"{_current_id(ctx)}:{'handed' if held else 'clean'}\n")
+    for base in (workspace.HANDED, workspace.HANDED_STAGED):
+        folder = pass_dir / base / "look"
+        (folder / "files").mkdir(parents=True, exist_ok=True)
+        (folder / "files" / "notes.md").write_text("an earlier attempt's")
+        (folder / "record.json").write_text(json.dumps({
+            "step": "look", "files": [{"name": "notes.md", "bytes": 20, "to": ["next"]}],
+            "not_handed": [], "has": {"next": []}}))
+    return fork_branch_b_stop_on_1(ctx)
+
+
 def fork_branch_b_stop_on_1(ctx: Any) -> dict[str, Any]:
     """Branch b that stops the run once, on item ``1``, before writing its output.
 

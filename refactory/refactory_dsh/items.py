@@ -288,8 +288,12 @@ def prepare_pass_dir(
         started.parent.mkdir(parents=True, exist_ok=True)
         started.write_text(f"{time.time():.3f}\n")
     if starting:
-        # A fresh attempt at the item: an earlier attempt's gold feedback is not its.
+        # A fresh attempt at the item: an earlier attempt's gold feedback is not its,
+        # nor are the files an added step of that attempt left for the next step.
         clear_told_wrong(pass_dir)
+        from refactory_dsh.workspace import clear_handed
+
+        clear_handed(pass_dir)
     marker = pass_dir / PASS_MARKER
     if not marker.exists():
         marker.parent.mkdir(parents=True, exist_ok=True)
@@ -399,9 +403,17 @@ def agent_visits(pass_dir: Path) -> list[dict[str, Any]]:
             # (`node_retry.settle_verdict`): how that ended.
             visit["verdict_asked_again"] = str(receipt["verdict_settled"])
         if receipt.get("handed"):
-            # What a step an operator added left without declaring it on this visit, and
-            # which step was handed it (`workspace.handed_report`).
+            # What a step an operator added left without declaring it on this visit
+            # (`workspace.deliver_handed`); of its last such visit, which step was handed
+            # each file and where too (`workspace.handed_report`): what was laid.
             visit["handed"] = dict(receipt["handed"])
+            if folder == last.get(node):
+                from refactory_dsh.workspace import handed_report
+
+                try:
+                    visit["handed"] = handed_report(pass_dir, node) or visit["handed"]
+                except Exception:  # noqa: BLE001 - a record that cannot be read says less
+                    pass
         visits.append(visit)
     return visits
 
