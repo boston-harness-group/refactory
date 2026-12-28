@@ -1346,7 +1346,10 @@ def test_the_time_a_try_takes_is_not_the_sessions_working_time(tmp_path, monkeyp
     real = Workbench.try_items
 
     def slow(self, candidate, parent, items, until=None):  # type: ignore[no-untyped-def]
-        time.sleep(1.5)
+        # Four of these outlast the working time (4.4 s of 4.0 s) and, with the tries
+        # themselves, leave a third of the 12 s wall over the whole session free: at
+        # 1.5 s the session took 9.4 to 10.2 s of it here, and a slow runner the rest.
+        time.sleep(1.1)
         return real(self, candidate, parent, items, until=until)
 
     monkeypatch.setattr(Workbench, "try_items", slow)
@@ -1365,7 +1368,7 @@ def test_the_time_a_try_takes_is_not_the_sessions_working_time(tmp_path, monkeyp
                         options={"session_s": 4.0})
     _session_ok(model)
     (session,) = _journal(loop, "agentic_session")
-    assert session["waited_s"] >= 4 * 1.5 > session["budgets"]["session_s"]
+    assert session["waited_s"] >= 4 * 1.1 > session["budgets"]["session_s"]
     assert session["ended"] == "done" and session["budget_hit"] == [] and session["tries"] == 4
     assert session["outcome"] == "proposal" and session["submission_checks"] == 1
     # The wall over the whole session: its working time and its tries at the parent's pace.
