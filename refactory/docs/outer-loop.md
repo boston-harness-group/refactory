@@ -2421,6 +2421,11 @@ python refactory/scripts/clean_run.py test --root R     # once, after the last r
   is not frozen (a new login shell has another); the Python that runs the driver is,
   by its resolved path. A difference in parts, code or package voids the run; another
   environment or another Python stops the driver until it is set back.
+- **A search that was stopped goes on as if it had not been.** A search killed before
+  its first candidate starts again (what it left is set aside as `<name>-not-begun-N`).
+  Later, the loop takes up where the journal ends: a proposal round the stop cut off
+  is made again and what it had left unscored is withdrawn (`round_withdrawn`); the
+  last batch is gated even when the stop fell between its train scores and its gate.
 - **Each kind of search has its own proposer.** Both use the base profile's optimizer
   unless `run` names another for the propose search (`--proposer NAME`, and
   `--proposer-option K=V` with a JSON value, repeatable); the tuning searches keep the

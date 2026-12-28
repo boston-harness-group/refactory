@@ -942,12 +942,21 @@ class _GatingMixin:
                             "reason": f"the search did not finish: it ended on {ended!r}"}
             save()
             return
-        if self._unevaluated() and not reserved:
-            self.forward(epoch=self.epoch + 1)
+        # The last batch is scored on train and then gated. Which search epoch it is
+        # open for is saved before it starts, so a run killed between its train scores
+        # and its gate still gates it when it goes on.
+        if (self._unevaluated() or state.get("last_batch_open") == self.epoch) and not reserved:
+            if state.get("last_batch_open") != self.epoch:
+                state["last_batch_open"] = self.epoch
+                self._save_strategy_state()
+            if self._unevaluated():
+                self.forward(epoch=self.epoch + 1)
             self._gate_population(run)
             # The last batch's scores and gate decisions, which no later epoch's
             # scheduler writes: without this state.json shows them "not gated".
             self._write_state()
+            state.pop("last_batch_open", None)
+            self._save_strategy_state()
         if not run.has_part(task_module.TEST):
             final.skip(run, run.empty_part_reason(task_module.TEST), save)
             return
@@ -1026,7 +1035,10 @@ class _GatingMixin:
         A run that died inside an iteration therefore resumes *into* it rather than
         opening it again, which would count the same epoch twice.
         """
+        cut_off = self._epoch_open  # the journal holds it as open: a stop cut it off
         self.open_epoch()
+        if cut_off:
+            self._withdraw_cut_off_round()
         evaluated = self.forward()
         early = ""
         before = (len(self._gate_accepted), len(self._gate_rejected))

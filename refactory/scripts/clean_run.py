@@ -672,6 +672,11 @@ class Driver:
         the config it wrote."""
         self.still_frozen()
         if not search_ended(run):
+            if (run / "journal.jsonl").is_file() and not candidates(run):
+                # Killed before its first candidate: a search has nothing to go on from
+                # there. What it left is set aside and the search starts.
+                os.rename(run, next(path for n in range(1, 10_000) if not (
+                    path := run.with_name(f"{run.name}-not-begun-{n}")).exists()))
             run.mkdir(parents=True, exist_ok=True)
             put(run / STAMP, json.dumps({"settings": self.settings_hash(), "kind": kind,
                                                  "mode": mode, "seed": seed}))

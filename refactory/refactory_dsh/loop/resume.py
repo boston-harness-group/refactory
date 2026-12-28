@@ -700,6 +700,26 @@ class _ResumeMixin:
         self._replay(journal)
         return True
 
+    def _withdraw_cut_off_round(self) -> None:
+        """Going on inside an epoch that a stop cut off (`epoch_step` on an epoch the
+        journal holds as open): the candidates its proposal round had left are taken out
+        of the run, and the round is made again as if it had not begun. An epoch scores
+        what the epoch before it proposed, so none of them was scored. Journaled
+        (``round_withdrawn``): a later resume, after the round was made again and its
+        epoch closed, must not take them for candidates of the run."""
+        cut = self.__dict__.pop("_open_round", None)
+        if not cut:
+            return
+        gone = [c.id for c in self.population if c.id in cut["candidates"] and not c.evaluated]
+        if not gone or len(gone) != len(cut["candidates"]):
+            return
+        self.population = [c for c in self.population if c.id not in gone]
+        for cid in gone:
+            self.proposals.pop(cid, None)
+        self.generation, self._refusal_pressure = cut["generation"], cut["refusal_pressure"]
+        self._journal("round_withdrawn", epoch=self.epoch, candidates=gone,
+                      generation=cut["generation"], refusal_pressure=cut["refusal_pressure"])
+
     def _replay(self, journal: Path) -> None:
         """Rebuild the population, the counters and the refusals from the log."""
         by_id: dict[str, Candidate] = {}
@@ -710,6 +730,19 @@ class _ResumeMixin:
         settled: dict[str, list[Any]] = {}  # the limits each candidate was last found to break
         rescores = 0  # re-scores of the edited candidate (fresh evidence), each an evaluation
         rescore_measurements = 0
+        # The candidates the open epoch's proposal round journaled, and where the
+        # proposal stream stood when the epoch opened (`_withdraw_cut_off_round`).
+        opened: list[str] = []
+        stream = (self.generation, self._refusal_pressure)
+
+        def withdraw(ids: Sequence[str], generation: int, pressure: float) -> list[str]:
+            """A ``round_withdrawn`` record: those candidates are not the run's."""
+            gone = [cid for cid in ids if cid in by_id and not by_id[cid].evaluated]
+            for cid in gone:
+                del by_id[cid]
+                order.remove(cid)
+            self.generation, self._refusal_pressure = generation, pressure
+            return gone
 
         def apply_score(candidate: Candidate, record: dict[str, Any]) -> None:
             # Old journals may carry a penalized `score` and an unpenalized
@@ -768,6 +801,8 @@ class _ResumeMixin:
                 if candidate.id not in by_id:
                     by_id[candidate.id] = candidate
                     order.append(candidate.id)
+                    if self._epoch_open:
+                        opened.append(candidate.id)
                     if candidate.id in early_scores:
                         apply_score(candidate, early_scores.pop(candidate.id))
             elif event == "score":
@@ -800,9 +835,16 @@ class _ResumeMixin:
             elif event == "epoch_open":
                 self.epoch = int(record.get("epoch") or self.epoch)
                 self._epoch_open = True
+                opened, stream = [], (self.generation, self._refusal_pressure)
             elif event == "epoch_end":
                 self.epoch = int(record.get("epoch") or self.epoch)
                 self._epoch_open = False
+                opened = []
+            elif event == "round_withdrawn":
+                withdraw([str(cid) for cid in record.get("candidates") or ()],
+                         int(record.get("generation") or 0),
+                         float(record.get("refusal_pressure") or 0.0))
+                opened = []
             elif event == "step":
                 # The generation is what the proposal stream is derived from, so it
                 # is journaled rather than inferred: guessing it makes a resumed run
@@ -917,6 +959,11 @@ class _ResumeMixin:
                 if record.get("part"):
                     self._seed_cache_missed.add(str(record["part"]))
 
+        if self._epoch_open and opened:
+            # Not withdrawn here: a loop walked step by step (each step a process that
+            # replays the journal) is inside its epoch by design (`_withdraw_cut_off_round`).
+            self._open_round = {"candidates": list(opened), "generation": stream[0],
+                                "refusal_pressure": stream[1]}
         if not order:
             raise LoopError(f"{journal} holds no candidate, so there is nothing to resume")
         self.population = [by_id[node_id] for node_id in order]

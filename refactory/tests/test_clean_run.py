@@ -101,7 +101,9 @@ class Model:
     seed = 0
     blind = False  # every answer is wrong, whatever the pipeline (a bad draw of a scoring)
     help_all: int | None = None  # every tuning search finds this many fixes, whatever its seed
-    proposer_ends = None         # "nothing": each session ends with no change; "fault": is cut off
+    #: "nothing": each session ends with no change; "fault": is cut off; "first nothing":
+    #: the first agentic session of a search ends with no change.
+    proposer_ends = None
     idle_checker = False         # a checker never sends back: a change that changes nothing
     tuned_knob = "solve__system_prompt"
 
@@ -134,12 +136,29 @@ class Model:
     def route(self):
         return {"worker_backend": "dsh", "provider": "fake", "model": "m"}
 
-    def complete(self, prompt, *, system="", **_):
+    def complete(self, prompt, *, system="", **more):
         if Model.die_in is not None:
             Model.die_in -= 1
             if Model.die_in <= 0:
                 Model.die_in = None
                 raise Killed()
+        if prompt.startswith("# Improve a pipeline"):
+            # A session of the agentic proposer. It submits the structure change that
+            # comes after those of the sessions that ended before it in this search;
+            # under "first nothing" the first one ends without a submission.
+            ended = sum(1 for folder in Path(more["workdir"]).parent.iterdir()
+                        if (folder / "session.json").is_file())
+            if Model.proposer_ends == "first nothing" and ended == 0:
+                return "nothing found"
+            taken = "".join(f"`{name}{n}`" for n in range(1, 50) for name in ("check", "look", "spare")
+                            if f'"{name}{n}"' in (Path(more["cwd"]) / "pipeline" / "state.json").read_text())
+            edit = self.structure(taken)
+            for _ in range(ended - (Model.proposer_ends == "first nothing")):
+                taken += f"`{edit['id']}`"
+                edit = self.structure(taken)
+            (Path(more["cwd"]) / "submission.json").write_text(json.dumps(
+                {"edits": [edit], "rationale": "scripted"}))
+            return "submitted"
         if prompt.startswith("# Update request"):
             if re.search(r"^- `insert` \(", prompt, re.M):
                 if Model.proposer_ends == "nothing":
@@ -220,6 +239,10 @@ class Harness:
                 target = Path(cwd) / ".factory" / "packages" / args[args.index("--as") + 1]
                 target.mkdir(parents=True)
                 (target / "mode.py").write_text("half")
+                raise Killed()
+            if how == "barely begun":  # a search killed before its first candidate
+                run = Path(args[args.index("--runs-root") + 1])
+                (run / "journal.jsonl").write_text(json.dumps({"event": "start"}) + "\n")
                 raise Killed()
             if how == "during":
                 Model.die_in = 3
@@ -1428,6 +1451,21 @@ def test_code_that_moved_voids_the_run_before_a_scoring_and_before_test(structur
     harness = Harness()
     assert clean_run.main(["test", "--root", str(done)], harness) == 3 and not harness.log
     assert "the code is not the frozen commit" in json.loads((done / clean_run.VOID).read_text())["why"]
+
+
+@pytest.mark.parametrize("search", ["round-1/propose", "round-1/tune/start"])
+def test_a_search_killed_before_its_first_candidate_starts_again(world, tmp_path, search):
+    """Such a search has nothing to go on from (the loop refuses to resume it): what it
+    left is set aside, and the run is not stopped for good."""
+    root, harness = tmp_path / "R", Harness()
+    harness.kills = [("barely begun", is_cmd("optimize", search), "barely begun")]
+    assert drive(argv(root, world, "structure", rounds=1), harness) == (0, 1)
+    assert harness.fired == ["barely begun"] and not (root / clean_run.VOID).exists()
+    assert clean_run.search_ended(root / search)
+    aside = root / f"{search}-not-begun-1"
+    assert [json.loads(line)["event"] for line in (aside / "journal.jsonl").read_text().splitlines()] == ["start"]
+    again = [args for args in harness.log if args[0] == "optimize" and str(root / search) in args]
+    assert len(again) == 1 and "--resume" not in again[0]
 
 
 def test_one_driver_at_a_time_on_a_root(world, tmp_path):
