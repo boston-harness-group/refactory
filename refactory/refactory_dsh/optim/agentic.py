@@ -49,6 +49,7 @@ the run that keeps its prompt, reply, submission, applied edits and tries.
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import threading
 import time
@@ -694,6 +695,12 @@ class AgenticOptimizer(Optimizer):
                                     or not isinstance(stopped, Exception)):
             raise stopped  # the same, in its further turn
         how = "its wall clock ended" if ended == "wall" else "the session ended"
+        # A turn the provider or the wire ended is a fault, however it came back: as
+        # the further turn's error, or as an error line in place of a reply. Only a
+        # session that had its say can have "submitted nothing".
+        fault = (f"{type(stopped).__name__}: {stopped}" if stopped is not None else
+                 next((said for said in map(_fault_said, (turn["reply"], (last or {}).get("reply")))
+                       if said), ""))
         used = (f" (its {max_tries} tries were spent)"
                 if "max_tries" in session.budget_hits else "")
         answer = session.no_change_answer()
@@ -704,6 +711,9 @@ class AgenticOptimizer(Optimizer):
         try:
             proposal = session.submission()
         except SubmissionError as exc:
+            if fault:
+                record["ended"] = "failed"
+                raise SessionFailed(f"the session failed: {fault}") from None
             raise NothingSubmitted(
                 f"{how} and {exc}{used}"
                 + ("; given a last turn to submit or withdraw, it submitted nothing"
@@ -722,6 +732,28 @@ class AgenticOptimizer(Optimizer):
         elif ended == "wall":
             record["reason"] = "its wall clock ended; the submission as it stood was taken"
         return proposal
+
+
+#: A reply that is an error line and no answer: how Claude Code and the DSH runner hand
+#: back a request the provider or the wire refused, when they do not raise.
+_ERROR_LINE = re.compile(
+    r"\A\s*(?:api error\b|error:\s|transport:\s|connection (?:error|refused)\b|"
+    r"request timed out\b|(?:read |connect )?time(?:d )?out\b)", re.I)
+
+
+def _fault_said(reply: Any) -> str:
+    """The provider's or the wire's failure that ``reply`` is, when a worker returned it
+    as the turn's text; "" for a reply that is the session's own."""
+    from refactory_dsh import model as models
+
+    text = str(reply or "").strip()
+    if not text or len(text) > 2000:
+        return ""
+    if _ERROR_LINE.match(text) and (
+            models.failure_kind(text) == "transport" or models.is_infrastructure_failure(text)
+            or re.search(r"(?<!\d)(?:408|429|5\d\d)(?!\d)|timed? ?out|refused", text, re.I)):
+        return text[:500]
+    return ""
 
 
 def _same(one: Sequence[Any], other: Sequence[Any]) -> bool:

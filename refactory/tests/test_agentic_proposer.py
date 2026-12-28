@@ -1624,6 +1624,51 @@ def test_a_session_with_no_edit_applied_gets_no_last_turn(tmp_path):
     assert "last_turn" not in _no_proposal(loop)
 
 
+# ── a fault of the provider or the wire is never "submitted nothing" ───────
+
+_FAULTS = {
+    "429": "API Error: 429 {\"type\":\"error\",\"error\":{\"type\":\"rate_limit_error\"}}",
+    "500": "API Error: 500 Internal server error",
+    "503": "API Error: 503 Service Unavailable",
+    "refused": "API Error: Connection error. connect ECONNREFUSED 127.0.0.1:8082",
+    "timeout": "API Error: Request timed out.",
+}
+
+
+def _fails(text: str, raised: bool) -> Script:
+    def turn(shell: Shell) -> str:
+        if raised:
+            raise RuntimeError(text)
+        return text  # the worker handed the error back as the turn's reply
+    return turn
+
+
+@pytest.mark.parametrize("raised", [True, False], ids=["raised", "as the reply"])
+@pytest.mark.parametrize("fault", sorted(_FAULTS))
+@pytest.mark.parametrize("turn", ["first", "last"])
+def test_a_turn_the_provider_ended_is_a_fault_not_a_session_that_submitted_nothing(
+        tmp_path, turn, fault, raised):
+    """An API error (429, 5xx, a refused connection, a timeout) in the session's first
+    turn or in its last one, raised by the worker or returned as the reply text: the
+    round is recorded as a failed session, never as one that submitted nothing."""
+    failing = _fails(_FAULTS[fault], raised)
+    loop, model = _loop(tmp_path, failing if turn == "first" else _turns(_edits_and_stops, failing))
+    assert len(model.sessions) == (1 if turn == "first" else 2)
+    session = _no_proposal(loop, "SessionFailed")
+    assert session["ended"] == "failed" and _FAULTS[fault] in session["reason"]
+
+
+@pytest.mark.parametrize("said", [
+    "I looked at the 429 errors in the trajectories and found nothing to change.",
+    "nothing to change",
+    "The API error handling of the pipeline is fine; no change is worth making.",
+])
+def test_a_session_that_only_speaks_of_errors_still_submitted_nothing(tmp_path, said):
+    loop, model = _loop(tmp_path, lambda shell: said)
+    _session_ok(model)
+    assert _no_proposal(loop)["ended"] == "done"
+
+
 # ── the structure step: an empty slot does not end the phase ───────────────
 
 def _adds_a_step(shell: Shell) -> str:
