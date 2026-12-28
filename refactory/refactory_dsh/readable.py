@@ -207,8 +207,10 @@ def format_steer(payload: dict[str, Any]) -> str:
                 lines.append(f"Recorded verdict {pair}.")
         resume_cmd = _resume_command(payload.get('run', ''))
         # A call that resumed the run itself (`steer ... --resume`) has nothing left to
-        # tell the person to type.
-        if payload.get('recorded_control') != 'resume':
+        # tell the person to type, nor does one a live run waiting at the gate reads.
+        if payload.get('read_by_run'):
+            lines.append("The run was waiting at the gate and reads the answer itself; nothing to resume.")
+        elif payload.get('recorded_control') != 'resume':
             lines.append("Continue the run:")
             lines.append(f"  {resume_cmd}")
 
@@ -229,6 +231,20 @@ def format_steer(payload: dict[str, Any]) -> str:
         count = len(entries)
         word = 'entry' if count == 1 else 'entries'
         lines.append(f"Ledger: {count} {word}.")
+
+    # `--gates`: the gates waiting for the person, and the answer each takes.
+    if 'gates' in payload:
+        waiting = payload.get('gates') or []
+        if not waiting:
+            lines.append("No gate is waiting for your answer.")
+        for gate in waiting:
+            gate_id = gate.get('id', '')
+            verdicts = [str(verdict) for verdict in gate.get('verdicts') or []]
+            accepted = f" (verdicts: {', '.join(verdicts)})" if verdicts else ""
+            lines.append(f"Waiting for your answer at {gate_id}{accepted}.")
+            choice = '|'.join(verdicts) or '<verdict>'
+            lines.append(f"  refactory steer --run {payload.get('run', '')} "
+                         f"--verdict {gate_id}=<{choice}> [--note \"...\"]")
 
     return '\n'.join(lines)
 

@@ -668,10 +668,9 @@ def echo(reading: Reading, then: str) -> str:
 
 
 def _owner_alive(root: Path) -> bool:
-    from refactory_dsh.run_state import is_alive, owner_pid
+    from refactory_dsh.run_state import owner_alive
 
-    pid = owner_pid(root)
-    return pid is not None and is_alive(pid)
+    return owner_alive(root)
 
 
 def _note_corrections(root: Path, reading: Reading, *, source: str) -> list[str]:
@@ -690,7 +689,9 @@ def _note_corrections(root: Path, reading: Reading, *, source: str) -> list[str]
 def _continue(root: Path, place: dict[str, Any], *, live: bool) -> dict[str, Any]:
     """After an answer at a gate given from outside the run: continue it when nothing is
     asking any more, as ``steer --resume`` does; a walked run names its own command."""
-    if live or _owner_alive(root) and place.get("status") == "waiting_user":
+    from refactory_dsh.run_state import asking
+
+    if live or asking(root, str(place.get("status") or "")):
         return {}  # the run is asking now, and reads the answer itself
     if place.get("walked"):
         try:
