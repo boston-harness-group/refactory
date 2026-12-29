@@ -20,6 +20,7 @@ from collections import Counter
 from typing import Any, Callable, Collection, Mapping, Sequence
 
 from refactory_dsh.optim.base import harness_timeout
+from refactory_dsh.optim.request.items import MOVED_BY_SCORE, graded, movement
 
 #: How a reply is read as an item's answer: ``(reply, metadata) -> bool | None``.
 ReplyJudge = Callable[[str, Mapping[str, Any]], "bool | None"]
@@ -143,8 +144,8 @@ def edit_effect(parent_records: Sequence[Mapping[str, Any]] | None,
     # edit's (`base.harness_timeout`), as `base.edit_change` leaves it out.
     shared = [i for i in child if i in parent
               and not harness_timeout(parent[i]) and not harness_timeout(child[i])]
-    broken = [i for i in shared if parent[i].get("passed") and not child[i].get("passed")]
-    fixed = [i for i in shared if not parent[i].get("passed") and child[i].get("passed")]
+    broken = [i for i in shared if movement(parent[i], child[i]) == "down"]
+    fixed = [i for i in shared if movement(parent[i], child[i]) == "up"]
     read = _Reader(judge)
     groups = {kind: _group(ids, parent, child, set(new_steps), read)
               for kind, ids in (("broken", broken), ("fixed", fixed)) if ids}
@@ -152,6 +153,8 @@ def edit_effect(parent_records: Sequence[Mapping[str, Any]] | None,
     if not out:
         return {}
     out["reads_replies"] = judge is not None
+    if graded(*(side[i] for i in (*broken, *fixed) for side in (parent, child))):
+        out["by_score"] = True
     if read.errors:
         out["read_errors"] = {"count": len(read.errors), "first": read.errors[0]}
     return out
@@ -212,6 +215,8 @@ def effect_lines(effect: Mapping[str, Any]) -> list[str]:
                          "failed with an error, so nothing ran to compare with")
         lines.append(f"How the edit moved its {group['items']} {label}: "
                      + "; ".join(parts) + ".")
+    if lines and effect.get("by_score"):
+        lines.append(MOVED_BY_SCORE)
     if lines and effect.get("read_errors"):
         errors = effect["read_errors"]
         lines.append(f"The task's reading of a reply failed {errors['count']} time(s), "

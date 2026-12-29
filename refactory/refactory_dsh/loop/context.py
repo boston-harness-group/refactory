@@ -45,6 +45,7 @@ from refactory_dsh.optim.base import (
     summarise_reasons,
 )
 from refactory_dsh.optim.memory import report as memory_report
+from refactory_dsh.optim.request.items import best_and_rest
 from refactory_dsh.optim.memory import report_lines as memory_report_lines
 from refactory_dsh.outerloop import (
     BudgetStopped, EvalRequest, FinalEvaluation, OuterLoop, OuterLoopError, Run, ValidationGate, train_batch_seed,
@@ -382,14 +383,12 @@ class _ContextMixin:
                     by_item.setdefault(item_id, {})[cid] = r
         flips = []
         for item_id, cid_records in by_item.items():
-            passes = [(cid, r) for cid, r in cid_records.items() if r.get("passed")]
-            fails = [(cid, r) for cid, r in cid_records.items() if not r.get("passed")]
+            passes, fails = best_and_rest(cid_records.values())
             if passes and fails:
                 rate = len(passes) / (len(passes) + len(fails))
                 flips.append({"item": item_id, "pass_rate": round(rate, 3),
                               "scorings": len(passes) + len(fails),
-                              "pass_record": passes[0][1],
-                              "fail_record": fails[0][1]})
+                              "pass_record": passes[0], "fail_record": fails[0]})
         flips.sort(key=lambda f: abs(f["pass_rate"] - 0.5))
         return flips[:8]
 

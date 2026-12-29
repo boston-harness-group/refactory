@@ -189,6 +189,12 @@ the candidate being edited: for each component, how many failing items fell shor
 and its mean; for each constraint, how many items broke it; for each limit, the
 candidate's mean against its bound. The item table shows each item's component values.
 
+Where a request or the memory compares two scorings of an item (fixed and broken,
+improved and regressed, passing sometimes), a Task whose scores are only 0 and 1 is read
+by its pass flag. An item scored a share between 0 and 1 is read by its score: up counts
+as fixed or improved, down as broken or regressed, also when it passed neither time. The
+request says so where it applies, and the item table shows such an item's score.
+
 ## Where it shows
 
 - **The contract card** (`refactory mode card <package>/<mode>`) shows `Metrics`,

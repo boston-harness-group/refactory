@@ -630,6 +630,10 @@ def contrast_batch(ctx: Any, flip_items: Sequence[Mapping[str, Any]],
             f"## Items with both passing and failing runs ({len(flip_items)} item(s))\n"
             f"For each item: a passing trace and a failing trace. Each trace reads as: "
             f"{evidence.TRACE_FORM}.\n\n")
+    from .request.items import VARIES_BY_SCORE, graded
+
+    if graded(*(fi[side] for fi in flip_items for side in ("pass_record", "fail_record"))):
+        head += VARIES_BY_SCORE + "\n\n"
     tail = f"\n\n## Answer\n{answer}"
     blocks = []
     clip = {"items": 0, "chars": 0}

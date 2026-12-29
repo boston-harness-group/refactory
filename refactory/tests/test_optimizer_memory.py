@@ -618,9 +618,10 @@ def test_the_pass_runs_from_epoch_two_compares_the_currents_and_reuses_the_epoch
                                    "stable_success": 0}
     assert all(p["evaluated"] == 0 for p in passes), "the epoch's own rollouts are reused"
     assert not _events(loop, "memory_rollout")
-    # 5 passes t1-t3, 7 passes t1-t5: two improved, none regressed.
-    assert passes[0]["counts"] == {"regressed": 0, "persistent_fail": 3, "improved": 2,
-                                   "stable_success": 3}
+    # 5 passes t1-t3, 7 passes t1-t5, and this Task scores a share of each item, higher
+    # at a higher level: every item moved up by its score (`items.movement`).
+    assert passes[0]["counts"] == {"regressed": 0, "persistent_fail": 0, "improved": 8,
+                                   "stable_success": 0}
     prompt = proposer.asked[2]["prompt"]
     assert "two rollouts of this one pipeline" not in prompt
     assert "## The rejected change's pipeline" in prompt

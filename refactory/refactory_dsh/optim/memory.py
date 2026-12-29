@@ -73,6 +73,7 @@ from typing import Any, Mapping, Sequence
 from . import evidence
 from .evidence import exact_block
 from .analysts import TEXT_FLOOR, fit_item, item_cap, item_text
+from .request.items import MOVED_BY_SCORE, graded, movement
 from .base import TRAJECTORY_INPUT_KEYS, _by_item, _clip, _clip_middle, _table, fmt_score
 
 #: SkillOpt's ``slow_update_samples`` (``_base_/default.yaml:99``): the train items the
@@ -132,12 +133,10 @@ def sample_ids(train_ids: Sequence[str], seed: int, epoch: int,
 
 def category(prev: Mapping[str, Any], curr: Mapping[str, Any]) -> str:
     """SkillOpt's category of one item (slow_update.py:236-243), from ``passed``."""
-    before, after = bool(prev.get("passed")), bool(curr.get("passed"))
-    if not before and after:
-        return "improved"
-    if before and not after:
-        return "regressed"
-    return "persistent_fail" if not before else "stable_success"
+    moved = movement(prev, curr)  # by the score where the Task scores a share of an item
+    if moved != "same":
+        return "improved" if moved == "up" else "regressed"
+    return "persistent_fail" if not prev.get("passed") else "stable_success"
 
 
 def pairs(prev_records: Sequence[Mapping[str, Any]] | Mapping[str, Mapping[str, Any]],
@@ -587,7 +586,9 @@ def _comparison(entries: Sequence[Mapping[str, Any]], texts: Mapping[tuple[str, 
              f"- Improved (wrong -> right): {tally['improved']}\n"
              f"- Regressed (right -> wrong): {tally['regressed']}\n"
              f"- Persistent failures (wrong -> wrong): {tally['persistent_fail']}\n"
-             f"- Stable successes (right -> right): {tally['stable_success']}"]
+             f"- Stable successes (right -> right): {tally['stable_success']}"
+             + (f"\n{MOVED_BY_SCORE}" if graded(*(e[side] for e in entries
+                                                    for side in ("prev", "curr"))) else "")]
     before, after = _labels(same)
     for name, traces, label in CATEGORIES:
         listed = [e for e in entries if e["category"] == name]
