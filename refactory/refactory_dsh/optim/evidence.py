@@ -101,7 +101,7 @@ CLAIMS = ("Anything a model wrote -- a step's reply, and that reply quoted in a 
 POLICY_SOURCES = {
     "none": "model reply · tools: none · real tool calls: 0",
     "refused": ("model reply · tools: Claude Code's own, every call needing permission "
-                "refused (fresh empty dir) · real tool calls: not recorded"),
+                "refused (fresh empty dir) · real tool calls: not counted here"),
 }
 
 
@@ -109,8 +109,9 @@ def step_source(node: Mapping[str, Any]) -> str:
     """What a model step's `RAN_AS` line says, from its node state alone: a model reply,
     the tools the graph gave it and the real tool calls, where the harness knows them. A
     step with a declared tool policy (`tool_policy.POLICIES`) is said as that policy runs
-    it (`POLICY_SOURCES`); for a step with its backend's tools the harness records which
-    it was given but not how many it called."""
+    it (`POLICY_SOURCES`); for a step with its backend's tools the line does not count its
+    calls: where the run kept them, the analysts read them under the item
+    (`analysts.tool_calls_text`)."""
     from refactory_dsh import tool_policy
     from refactory_dsh.nn.graph import workspace_declaration
     from refactory_dsh.workspace import is_sealed
@@ -128,7 +129,7 @@ def step_source(node: Mapping[str, Any]) -> str:
         sealed, own = False, None
     where = "sealed workspace" if sealed else "own workspace" if own is not None else "run dir"
     given = ", ".join(tools) if tools else "the backend's own"
-    return f"model reply · tools: {given} ({where}) · real tool calls: not recorded"
+    return f"model reply · tools: {given} ({where}) · real tool calls: not counted here"
 
 
 def step_sources(nodes: Mapping[str, Any] | Iterable[Mapping[str, Any]] | None
