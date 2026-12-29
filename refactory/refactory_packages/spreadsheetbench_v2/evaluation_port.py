@@ -36,8 +36,8 @@ functions):
   references the recalculated values depend on the saved values the calculation starts
   from. V2 recalculates the release's input and golden from their saved values, while an
   output saved by openpyxl holds formulas without values, so a correct answer could fail
-  against its own golden. `prepare` saves such an input and golden as an output is saved
-  before recalculating them, and checks that every golden passes so (`prepare.as_an_output`).
+  against its own golden. `prepare` recalculates such an input and golden, saves them as
+  an output is saved and recalculates them again, and checks that every golden passes so (`prepare.as_an_output`).
   The comparison rules are V2's, unchanged; a workbook without iteration is prepared as before.
 
 Not ported: the ``with_font_color`` and ``with_formula`` modes (:276-279, :431-436), which

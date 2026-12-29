@@ -10,9 +10,11 @@ names another), and writes ``OUT``:
   name no longer names its planted error) and each golden once, under its group,
   both recalculated by LibreOffice as V2's ``open_spreadsheet.py`` does (`open_spreadsheet`)
   -- V2's README asks for this before any run, and the grader reads cached values. A
-  workbook with iterative calculation on (circular references) is first saved as every
-  output is, formulas without values (`as_an_output`): its result depends on the values
-  the calculation starts from, so input and golden start where an output starts. A task's
+  workbook with iterative calculation on (circular references) is then saved as every
+  output is, formulas without values (`as_an_output`), and recalculated again: its
+  result depends on the values the calculation starts from, so input and golden start
+  where an output starts. It is LibreOffice's copy that is saved so, as it is the copy a
+  step opens (openpyxl cannot open every file of the release). A task's
   input and golden go together: when the release's file of either says so, both do;
 - ``tasks.json``: the kept tasks with V2's instruction and answer position;
 - ``prepared.json``: the sha256 of ``manifest.json``, ``tasks.json`` and every file
@@ -313,16 +315,16 @@ def prepare(source: Path, out: Path, *, recalculate=None) -> dict[str, Any]:
             raise PrepareError(f"{src} is not the release's file (sha256 differs from manifest.json)")
         _log(f"[{n}/{len(jobs)}] recalculating {rel}")
         dst.parent.mkdir(parents=True, exist_ok=True)
-        start = dst.with_name(f".start-{dst.name}") if rel in fresh else src
+        start = dst.with_name(f".start-{dst.name}")
         try:
-            if start != src:
-                as_an_output(src, start)
-            ok, why = recalculate(str(start), str(dst))
+            ok, why = recalculate(str(src), str(dst))
+            if ok and rel in fresh:
+                as_an_output(dst, start)
+                ok, why = recalculate(str(start), str(dst))
         except open_spreadsheet.RecalcError as exc:
             ok, why = False, str(exc)
         finally:
-            if start != src:
-                start.unlink(missing_ok=True)
+            start.unlink(missing_ok=True)
         if not ok:
             raise PrepareError(f"LibreOffice could not recalculate {src}: {why}")
         files[rel] = sha256(dst)

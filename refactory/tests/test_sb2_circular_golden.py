@@ -9,7 +9,9 @@ from __future__ import annotations
 
 import json
 import os
+import zipfile
 from pathlib import Path
+from xml.etree.ElementTree import ParseError
 
 import openpyxl
 import pytest
@@ -88,9 +90,10 @@ def test_an_iterative_golden_starts_where_an_output_starts(tmp_path, monkeypatch
     # The golden, and the same task's input with it (its own file does not say so).
     assert sorted(started) == sorted(str(p.with_name(f".start-{p.name}")) for p in (inp, prepared))
     assert not any(Path(src).exists() for src in started)
+    # Every file of the release goes to LibreOffice as it ships, those two first of all.
     assert sorted(set(seen) - set(started)) == sorted(
-        {str(source / row[0] / name) for row in RELEASE for name in row[3:5]}
-        - {str(gold), str(source / "Template" / RELEASE[2][3])})
+        {str(source / row[0] / name) for row in RELEASE for name in row[3:5]})
+    assert seen.index(str(gold)) + 1 == seen.index(str(prepared.with_name(f".start-{prepared.name}")))
     assert _a2(prepared) == STEP  # not 500 + STEP: it started from nothing
     answer = tmp_path / "answer.xlsx"
     prepare.as_an_output(gold, tmp_path / "saved.xlsx")
@@ -100,6 +103,39 @@ def test_an_iterative_golden_starts_where_an_output_starts(tmp_path, monkeypatch
     assert sanity["gold_fails"] == [] and sanity["as_outputs"] is True
     monkeypatch.setenv(tasks.DATA_ENV, str(out))
     assert VAL in [i.id for i in tasks.SpreadsheetBenchV2Task().instances()]
+
+
+def test_a_release_file_openpyxl_cannot_open_is_saved_from_libreoffices_copy(tmp_path, monkeypatch):
+    """A release file's properties may be XML openpyxl refuses (an unbound prefix), while
+    LibreOffice opens it and writes a copy openpyxl reads: that copy is the one saved as
+    an output, as it is the one a step opens."""
+    source, gold = _release(tmp_path / "release", monkeypatch)
+    with zipfile.ZipFile(gold) as book:
+        members = {name: book.read(name) for name in book.namelist()}
+    core = members["docProps/core.xml"].decode()
+    members["docProps/core.xml"] = core.replace("</cp:coreProperties>",
+                                                "<odd:x>1</odd:x></cp:coreProperties>").encode()
+    with zipfile.ZipFile(gold, "w") as book:
+        for name, data in members.items():
+            book.writestr(name, data)
+    with pytest.raises(ParseError, match="unbound prefix"):
+        openpyxl.load_workbook(gold)
+    record = json.loads(
+        Path(os.environ[prepare.MANIFEST_ENV]).read_text())
+    record["tasks"][2]["golden"]["sha256"] = prepare.sha256(gold)
+    Path(os.environ[prepare.MANIFEST_ENV]).write_text(json.dumps(record))
+
+    def libreoffice(src: str, dst: str) -> tuple[bool, str]:
+        """The stand-in, reading past the properties as LibreOffice does."""
+        if src != str(gold):
+            return _recalculate(src, dst)
+        with zipfile.ZipFile(tmp_path / "opened.xlsx", "w") as book:
+            for name, data in members.items():
+                book.writestr(name, core.encode() if name == "docProps/core.xml" else data)
+        return _recalculate(str(tmp_path / "opened.xlsx"), dst)
+
+    prepare.prepare(source, tmp_path / "out", recalculate=libreoffice)
+    assert _a2(tmp_path / "out" / _rel(2)[1]) == STEP
 
 
 def test_an_input_that_iterates_takes_its_shared_golden_and_the_other_inputs_along(
@@ -158,8 +194,9 @@ def test_the_grades_check_stops_at_a_golden_no_correct_answer_can_match(tmp_path
     seen: list[str] = []
     prepare.prepare(source, out,
                     recalculate=lambda src, dst: seen.append(src) or _recalculate(src, dst))
-    assert sorted(seen) == sorted(str((out / rel).with_name(f".start-{Path(rel).name}"))
-                                  for rel in _rel(2))
+    assert sorted(seen) == sorted([
+        str(gold), str(source / "Template" / RELEASE[2][3]),
+        *(str((out / rel).with_name(f".start-{Path(rel).name}")) for rel in _rel(2))])
     assert _a2(prepared) == STEP
     prepare.check_grades(out, recalculate=_recalculate)
     assert VAL in [i.id for i in tasks.SpreadsheetBenchV2Task().instances()]
