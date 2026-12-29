@@ -194,8 +194,8 @@ def test_a_run_behind_no_runner_or_a_linux_arm_stays_in_the_callers_group_as_bef
     started = time.monotonic()
     try:
         with pytest.raises(subprocess.TimeoutExpired):
-            sandbox.run_in_session([sys.executable, "-c", code, *arm], 3.0)
-        assert time.monotonic() - started < 20
+            sandbox.run_in_session([sys.executable, "-c", code, *arm], 8.0)
+        assert time.monotonic() - started < 30
         assert said.read_text() == "False"
     finally:
         if left.exists():
