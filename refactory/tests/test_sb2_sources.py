@@ -91,6 +91,51 @@ def test_typed_cells_keep_a_line_each_and_the_two_kinds_are_never_merged(tmp_pat
         f"Modification error at {SHEET}!B1 (`=G1+1`): answer=9, output=2"])
 
 
+@pytest.mark.parametrize("formula", [
+    "=SUM(S:T!A1)", "=SUM(S!A1:S!B2)", "=[1]S!A1*2", "=\u00dcbersicht!A1*2",   # the audit's
+    "=@A1*2", "=A1.A2*2", "=A1:A2:A3", "=A1 A2", "=(A1,A2)", "=Rate*2", "=SUM(Table1[Rent])",
+    "=INDIRECT(\"A1\")", "=OFFSET(A1,0,0)", "=A1#"])
+def test_a_formula_with_a_part_that_is_not_understood_is_shown_as_before(tmp_path, formula):
+    """Not a list of exceptions: only cells, ranges, numbers, texts, known operators and
+    functions are read; anything else, also what no rule names, is not guessed at."""
+    out = {"A1": 5, "B1": _f("=A1*2", 10), "C1": _f("=A1", 5)}
+    gold = {"A1": 6, "B1": 12, "C1": 6}
+    g, pred = _graded(tmp_path, out, gold)
+    assert sources.by_source(g.errors, pred, 20)
+    g, pred = _graded(tmp_path, {**out, "B1": _f(formula, 10)}, gold)
+    assert len(g.errors) == 3 and sources.by_source(g.errors, pred, 20) is None
+
+
+def _roll(tmp_path: Path, cells: dict[str, Any]) -> tuple[list[str], Path]:
+    book = openpyxl.Workbook()
+    book.active.title = "Roll"
+    for name, value in cells.items():
+        book.active[name] = value
+    book.save(tmp_path / "roll.xlsx")
+    return [f"Modification error at Roll!{name}: answer=1, output=2" for name in cells], tmp_path / "roll.xlsx"
+
+
+def test_an_array_formula_over_a_wrong_cell_is_shown_as_before(tmp_path):
+    """B2 holds no formula of its own: the array formula in B1 fills it."""
+    from openpyxl.worksheet.formula import ArrayFormula
+
+    plain = {"A1": 5, "A2": 5, "B1": "=A1*2", "B2": 7, "C1": "=A1"}
+    assert sources.by_source(*_roll(tmp_path, plain), 20)
+    array = {**plain, "B1": ArrayFormula("B1:B2", "=A1:A2*2")}
+    assert sources.by_source(*_roll(tmp_path, array), 20) is None
+
+
+def test_long_formulas_count_against_the_steps(tmp_path):
+    """200 formulas of 32,000 characters: more to read than the limit, so not read."""
+    long = "=A1" + "+0" * 16000
+    errors, path = _roll(tmp_path, {"A1": 5, **{f"B{row}": long for row in range(1, 201)}})
+    started = time.monotonic()
+    assert sources.by_source(errors, path, 20) is None
+    assert time.monotonic() - started < 30
+    errors, path = _roll(tmp_path, {"A1": 5, **{f"B{row}": long for row in range(1, 21)}})
+    assert sources.by_source(errors, path, 20)[-1] == "20 further wrong cells follow from these"
+
+
 def test_work_that_would_take_long_is_not_started(tmp_path):
     """1,500 cells that each read all the others: millions of links, shown as before."""
     book = openpyxl.Workbook()
@@ -152,9 +197,9 @@ def test_the_steps_running_out_part_way_is_shown_as_before(tmp_path, monkeypatch
     """Two sources of one cell: the steps run out after the first was followed."""
     g, pred = _graded(tmp_path, {"A1": 5, "A2": 5, "C1": _f("=A1+A2", 10)},
                       {"A1": 6, "A2": 6, "C1": 12})
-    monkeypatch.setattr(sources, "STEPS", 12)  # two references (3 each), two cells a source
+    monkeypatch.setattr(sources, "STEPS", 18)  # 6 characters, two references, two sources
     assert len(sources.by_source(g.errors, pred, 20)) == 3
-    monkeypatch.setattr(sources, "STEPS", 10)
+    monkeypatch.setattr(sources, "STEPS", 16)
     assert sources.by_source(g.errors, pred, 20) is None
 
 
@@ -170,7 +215,7 @@ def test_a_slow_machine_reads_the_same_output_the_same(tmp_path, monkeypatch):
     assert fast and sources.by_source(g.errors, pred, 20) == fast
 
 
-def test_a_large_workbook_is_ordered_in_bounded_time(tmp_path):
+def test_a_large_workbook_is_ordered_in_bounded_time(tmp_path, monkeypatch):
     """One wrong input, 1,800 cells that follow from it through cells, ranges and columns."""
     book = openpyxl.Workbook()
     sheet = book.active
@@ -185,12 +230,12 @@ def test_a_large_workbook_is_ordered_in_bounded_time(tmp_path):
     started = time.monotonic()
     lines = sources.by_source(errors, tmp_path / "large.xlsx", 20)
     assert time.monotonic() - started < 20
-    # The work is counted: with a twentieth of the steps it stops, and is shown as before.
-    few = [sources.STEPS // 20]
-    assert sources._by_source(errors, tmp_path / "large.xlsx", 20, few) is None and few[0] < 0
     assert lines == ["Modification error at Roll!A1 (no formula): answer=6, output=5; "
                      "1800 further wrong cells depend on it",
                      "1800 further wrong cells follow from these"]
+    # The work is counted: with a twentieth of the steps it stops, and is shown as before.
+    monkeypatch.setattr(sources, "STEPS", sources.STEPS // 20)
+    assert sources.by_source(errors, tmp_path / "large.xlsx", 20) is None
 
 
 def _verify(tmp_path: Path, part: str | None):

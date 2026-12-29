@@ -532,11 +532,17 @@ grader's own mismatches and the output's own formula. Which mismatches are shown
 from the first 20: a source further down the list is shown, so a train answer value can
 appear that the cut-off list left out. At most 20 sources are shown. Val and test
 feedback, the score, `passed` and `fail_reason` are unchanged. The lines stay as they
-were when nothing follows from another cell, the output cannot be read, formulas form a
-circle, a formula holds what is not followed (a defined name, a table reference,
-`INDIRECT`, `OFFSET`), there are more than 5,000 mismatches, or following them takes more
-than 3 million steps (cells looked at and links between wrong cells; a count and no clock,
-so one output reads the same however busy the machine is).
+were unless every part of every wrong cell's formula is understood: references to a cell,
+a range, whole columns or whole rows (on the sheet or one other, named in ASCII or in
+quotes), numbers, texts, `TRUE`/`FALSE`, error values, the arithmetic, comparison and `&`
+operators, and functions other than `INDIRECT` and `OFFSET`. Anything else is not guessed
+at (a defined name, a table or external reference, a 3-D reference, an intersection or
+union, a spill reference, an unquoted sheet name outside ASCII). They also stay when a
+sheet with a wrong cell holds an array or data-table formula, nothing follows from another
+cell, the output cannot be read, formulas form a circle, there are more than 5,000
+mismatches, or the work takes more than 3 million steps (characters of formulas read,
+cells looked at and links between wrong cells; a count and no clock, so one output reads
+the same however busy the machine is).
 
 A run's score is the mean of `cells`. Reports show the files passed beside it: the run
 report's line "Items the winner passed", and `passed` in the clean run's `test.json`.
