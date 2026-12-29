@@ -8,6 +8,7 @@ copy's prompt naming such a file names its own output: no file it cannot read (V
 from __future__ import annotations
 
 import json
+import re
 import sys
 from pathlib import Path
 from typing import Any
@@ -68,45 +69,87 @@ def test_a_copy_of_a_step_that_leaves_only_its_reply_is_as_it_was():
     assert "renames" not in out.state["graph"]["nodes"]["solve_draft_copy1"]
 
 
-def _two_plans() -> dict[str, Any]:
-    out = _parallel("plan")
+#: A step added after plan that takes its place: it joins the three plans into plan.md.
+MERGE = {"op": "insert", "after": "plan", "kind": "agent", "id": "merge", "tools": ["bash"],
+         "takes_over": "plan", "text": "This is step 5 of 4. Join what the copies left into one."}
+JOIN = ("cat plan_own_plan.md plan_copy1_plan_own_plan.md plan_copy2_plan_own_plan.md "
+        "> plan.md && echo JOINED")
+ACTORS = [*steps_mode.STEPS, "merge"]
+
+
+@pytest.mark.parametrize("step", ["inspect", "plan", "implement", "verify"])
+def test_a_step_that_was_taken_over_is_copied_with_the_names_it_leaves_its_files_under(step):
+    """Refused before (E-shape): the copy kept the step's own table of names."""
+    out = _parallel(step, {**MERGE, "after": step, "takes_over": step})
+    assert isinstance(out, Candidate), out
+    nodes = out.state["graph"]["nodes"]
+    left = [name for name in steps_mode.Steps().state_dict()["graph"]["nodes"][step]["writes"][1:]
+            if not name.endswith(".json")]
+    assert nodes[step]["renames"]["files"] == {
+        f"{step}_reply.txt": f"{step}.txt", **{name: f"{step}_own_{name}" for name in left}}
+    for copy in (f"{step}_copy1", f"{step}_copy2"):
+        assert nodes[copy]["renames"] == {
+            "files": {name: f"{copy}_{step}_own_{name}" for name in left}}
+        assert set(nodes[copy]["renames"]["files"].values()) < set(nodes[copy]["writes"])
+        assert set(nodes[copy]["renames"]["files"].values()) < set(nodes["merge"]["reads"])
+
+
+def _two_plans(*more: dict[str, Any]) -> dict[str, Any]:
+    out = _parallel("plan", *more)
     assert isinstance(out, Candidate), out
     from refactory_dsh.nn.edits import configure
 
     return configure(out.state, "data_parallelism", 1)
 
 
-def _plans_reached_implement(files: Any, pass_dir: Path) -> None:
-    """Each copy's plan.md is in the pass under the copy's name, and implement has it."""
-    for name in ("plan.md", "plan_copy1_plan.md", "plan_copy2_plan.md"):
+def _commands(merged: bool) -> dict[str, list[str]]:
+    return {**steps_tests._commands(implement=7, verify=None), **({"merge": [JOIN]} if merged else {})}
+
+
+def _plans_reached_implement(files: Any, pass_dir: Path, merged: bool) -> None:
+    """Each copy's plan.md is in the pass under the copy's name, and implement has what
+    was made of them: all three, or (after ``merge``) the one that joins them."""
+    own = "plan_own_plan.md" if merged else "plan.md"
+    for name in (own, f"plan_copy1_{own}", f"plan_copy2_{own}"):
         assert (pass_dir / name).read_text() == "set B1\n", name
-        assert name in files, sorted(files)
+        assert merged or name in files, sorted(files)
+    if merged:
+        assert (pass_dir / "plan.md").read_text() == "set B1\n" * 3
+        assert not {"plan_own_plan.md", "plan_copy1_plan_own_plan.md"} & set(files), sorted(files)
+        assert "plan.md" in files
 
 
 @needs_linux
-def test_each_copys_file_reaches_the_next_step_on_the_walker(tmp_path, sb2_env, office, monkeypatch):
-    monkeypatch.setattr(steps_tests, "_state", lambda **_knobs: _two_plans())
-    model = steps_tests.StepsStub(steps_tests._commands(implement=7, verify=None))
+@pytest.mark.parametrize("merged", [False, True])
+def test_each_copys_file_reaches_the_next_step_on_the_walker(tmp_path, sb2_env, office,
+                                                             monkeypatch, merged):
+    monkeypatch.setattr(steps_tests, "_state",
+                        lambda **_knobs: _two_plans(*([MERGE] if merged else [])))
+    monkeypatch.setattr(steps_tests, "_step_of", lambda prompt: ACTORS[
+        int(re.findall(r"This is step (\d) of 4", prompt)[0]) - 1])
+    model = steps_tests.StepsStub(_commands(merged))
     (record,) = steps_tests._walk(tmp_path, model).item_records
     assert record["passed"], record
     assert sorted(c["step"] for c in model.calls).count("plan") == 3
     (pass_dir,) = {p.parent for p in (tmp_path / "walk").rglob("final.json")}
     (implement,) = [c for c in model.calls if c["step"] == "implement"]
-    _plans_reached_implement(implement["files"], pass_dir)
+    _plans_reached_implement(implement["files"], pass_dir, merged)
 
 
 @needs_linux
 @needs_spine
-def test_each_copys_file_reaches_the_next_step_on_the_spine(tmp_path, sb2_env, office, monkeypatch):
+@pytest.mark.parametrize("merged", [False, True])
+def test_each_copys_file_reaches_the_next_step_on_the_spine(tmp_path, sb2_env, office,
+                                                            monkeypatch, merged):
     from refactory_dsh.model import DshModelClient
 
-    monkeypatch.setattr(steps_tests, "_state", lambda **_knobs: _two_plans())
+    monkeypatch.setattr(steps_tests, "_state",
+                        lambda **_knobs: _two_plans(*([MERGE] if merged else [])))
     root = tmp_path / "dsh"
     root.mkdir()
     log, script, cli = root / "calls.jsonl", root / "steps_dsh.py", root / "dsh"
-    script.write_text(steps_tests.STEPS_DSH.format(
-        log=str(log), steps=list(steps_mode.STEPS),
-        commands=steps_tests._commands(implement=7, verify=None)))
+    script.write_text(steps_tests.STEPS_DSH.format(log=str(log), steps=ACTORS,
+                                                   commands=_commands(merged)))
     cli.write_text(f'#!/bin/sh\nexec "{sys.executable}" -I "{script}" "$@"\n')
     cli.chmod(0o755)
     client = DshModelClient(**AGENT_ROUTE, dsh_cli=str(cli), attempts=1, timeout_s=120)
@@ -115,4 +158,4 @@ def test_each_copys_file_reaches_the_next_step_on_the_spine(tmp_path, sb2_env, o
     calls = [json.loads(line) for line in log.read_text().splitlines()]
     (implement,) = [c for c in calls if c["step"] == "implement"]
     (pass_dir,) = {p.parent for p in (tmp_path / "spine").rglob("final.json")}
-    _plans_reached_implement(implement["files"], pass_dir)
+    _plans_reached_implement(implement["files"], pass_dir, merged)

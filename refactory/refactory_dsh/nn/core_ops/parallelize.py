@@ -125,8 +125,13 @@ def _clone_agent(node: Node, state: Mapping[str, Any], copy_id: str
         copy["writes"] = [f"{copy_id}.txt", *(f"{copy_id}_{name}" for name in node.writes[1:])]
         # Sent the same text, the copy leaves its files under the names that text says:
         # each is recorded under the copy's own (the session's facts are kept by folder).
-        own = {name: f"{copy_id}_{name}" for name in node.writes[1:] if not is_session_log(name)}
-        if own and not (node.renames or {}).get("files"):
+        # A step that was taken over already leaves them under other names than it
+        # declares (`insert._expand_insert`): the copy leaves them under those.
+        left_as = {name: left for left, name in
+                   ((node.renames or {}).get("files") or {}).items() if name is not None}
+        own = {left_as.get(name, name): f"{copy_id}_{name}" for name in node.writes[1:]
+               if not is_session_log(name)}
+        if own:
             copy["renames"] = {**dict(node.renames or {}), "files": own}
     if node.produces:
         copy["produces"] = [copy_id, *(f"{copy_id}_{name}" for name in node.produces[1:])]
