@@ -173,6 +173,38 @@ def test_a_run_that_exceeds_its_time_limit_is_killed(tmp_path):
     assert "time limit" in result.problem()
 
 
+@pytest.mark.parametrize("arm", [(), ("refactory-shield", "landlock-restrict")], ids=["no-runner", "linux-arm"])
+def test_a_run_behind_no_runner_or_a_linux_arm_stays_in_the_callers_group_as_before(tmp_path, arm):
+    """`sandbox.run_in_session` is ``subprocess.run`` itself for every child but the
+    shield's macOS runner: the child stays in this process's group, so a kill a supervisor
+    sends that group still reaches it (the Linux arms have no watcher that ends them with
+    their starter), and a timeout never waits on what the child left holding its output.
+
+    Mutation: start it leading a session of its own → it says it leads a group; after the
+    kill, read its output to the end (``communicate()``) → the timeout waits for the
+    grandchild."""
+    import subprocess
+
+    said, left = tmp_path / "leads", tmp_path / "left"
+    code = ("import os, subprocess, sys, time\n"
+            "child = subprocess.Popen(['/bin/sleep', '60'])\n"
+            f"open({str(left)!r}, 'w').write(str(child.pid))\n"
+            f"open({str(said)!r}, 'w').write(str(os.getpgrp() == os.getpid()))\n"
+            "time.sleep(60)\n")
+    started = time.monotonic()
+    try:
+        with pytest.raises(subprocess.TimeoutExpired):
+            sandbox.run_in_session([sys.executable, "-c", code, *arm], 3.0)
+        assert time.monotonic() - started < 20
+        assert said.read_text() == "False"
+    finally:
+        if left.exists():
+            try:
+                os.kill(int(left.read_text()), signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+
+
 def test_a_shielded_run_that_times_out_is_ended_with_its_whole_group(tmp_path, monkeypatch):
     """On macOS the shield's runner starts the code as its background job (`run_shield.sh`'s
     ``seatbelt`` arm), so a timeout that kills only the runner (``subprocess.run``'s) left

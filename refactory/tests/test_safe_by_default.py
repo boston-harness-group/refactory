@@ -924,16 +924,17 @@ def test_the_spines_node_runner_runs_the_op_again_behind_the_shield(project, tmp
 
 def test_the_spines_shield_runner_leads_a_group_of_its_own_that_a_watched_run_records(
         project, tmp_path, monkeypatch, capfd):
-    """`run._run_shielded` starts the shield's runner leading a process group of its own,
-    as `op_child.start_shielded` does, whichever arm it is: on macOS the step is the
-    runner's background job, as the Landlock-only arm's launcher is on Linux, and a stop
-    sent to the group reaches the step as well as the runner. A watched run records that
-    group, so it can end it even when the node command is killed outright
-    (`activity.end_recorded`).
+    """`run._run_shielded` starts the shield's ``seatbelt`` runner leading a process group
+    of its own, as `op_child.start_shielded` does: the step is the runner's background
+    job, and the runner stops what the step leaves running only in a group it leads. A
+    watched run records that group, so it can end it even when the node command is killed
+    outright (`activity.end_recorded`). Every other arm stays in the node command's group,
+    so a stop or a kill sent to that group reaches it as before
+    (`run_confine.leads_group`).
 
-    Mutation: start the runner in the node command's own group → the stand-in reports it
-    joined that group; start only the seatbelt arm in a group of its own → the Linux
-    arm's stand-in leads none."""
+    Mutation: start the seatbelt runner in the node command's own group → the stand-in
+    reports it joined that group; start every runner in a group of its own → the Linux
+    arm's stand-in leads one."""
     from refactory_dsh import activity
 
     run = _declared(tmp_path / "run")
@@ -960,7 +961,7 @@ def test_the_spines_shield_runner_leads_a_group_of_its_own_that_a_watched_run_re
                  "refactory-shield", "landlock-restrict", "--")
     assert run_module._run_shielded((linux_arm, {}), ["refactory_packages.x.mode:look", "--node", "look"]) == 0
     seen = json.loads(capfd.readouterr().out.strip().splitlines()[-1])
-    assert seen["leads"] is True, seen
+    assert seen["leads"] is False, seen
 
 
 # ── the real shield, on a machine that has one ────────────────────────────────

@@ -1357,6 +1357,22 @@ def private_tmp(runner: tuple[str, ...]) -> bool:
     return runner[runner.index("refactory-shield") + 1] not in ("landlock-restrict", "seatbelt")
 
 
+def leads_group(argv: list[str] | tuple[str, ...]) -> bool:
+    """Whether a command that ``argv`` starts behind the shield must lead a process group
+    (a session) of its own: under the ``seatbelt`` arm, whose runner starts the command as
+    its background job and stops what it leaves in that group (`run_shield.sh`), and which
+    ends with its starter as bubblewrap's ``--die-with-parent`` does.
+
+    The other arms stay in their starter's group, so a stop or a kill sent to that group
+    reaches them, as before macOS had a shield. Not every one is a chain of execs (the
+    Landlock-only arm starts its launcher as a background job, the Landlock arm forks
+    under ``unshare``), and none of those ends with its starter, so a group of their own
+    would outlive a starter that was killed outright."""
+    words = list(argv)
+    at = words.index("refactory-shield") if "refactory-shield" in words else -1
+    return 0 <= at < len(words) - 1 and words[at + 1] == "seatbelt"
+
+
 def denial_signatures(runner: tuple[str, ...]) -> list[str]:
     """What DSH reads, in a failed command's errors, as the runner ``runner`` denying it a
     file effect, besides what it reads so for every runner of its own (bubblewrap's

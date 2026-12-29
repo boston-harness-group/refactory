@@ -902,21 +902,20 @@ def run_sandboxed(
 
 
 def run_in_session(argv: list[str], timeout_s: float, **kwargs: Any) -> subprocess.CompletedProcess:
-    """Run ``argv`` to its end or ``timeout_s``, its whole process group ended on a timeout.
+    """Run ``argv`` to its end or ``timeout_s``; the shield's macOS runner ends with its group.
 
-    ``subprocess.run(argv, capture_output=True, text=True, timeout=timeout_s)``, with the
-    process leading a session of its own, and its whole group ended on a timeout or an
-    interruption (`activity.end_started`), not the direct child alone.
+    ``subprocess.run(argv, capture_output=True, text=True, timeout=timeout_s)``, and that
+    call itself for any child but the shield's macOS runner (``runner``,
+    `run_confine.code_shield`), which starts the code as its background job (`run_shield.sh`'s
+    ``seatbelt`` arm): killing only the runner left the code running and the runner's
+    folder behind. That runner leads a session of its own (`run_confine.leads_group`), and
+    its whole group is ended on a timeout or an interruption (`activity.end_started`)."""
+    from refactory_dsh import activity, run_confine
 
-    The child may be the shield's runner (``runner``, `run_confine.code_shield`), which on
-    macOS starts the code as its background job (`run_shield.sh`'s ``seatbelt`` arm), as
-    the Landlock-only arm starts its launcher on Linux: killing only the runner left the
-    code running and the runner's folder behind. The seatbelt runner ends the code when
-    this process is gone; under bubblewrap, ``--die-with-parent`` does."""
-    from refactory_dsh import activity
-
+    if os.name != "posix" or not run_confine.leads_group(argv):
+        return subprocess.run(argv, capture_output=True, text=True, timeout=timeout_s, **kwargs)
     proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                            start_new_session=os.name == "posix", **kwargs)
+                            start_new_session=True, **kwargs)
     try:
         out, err = proc.communicate(timeout=timeout_s)
     except BaseException as stopped:
