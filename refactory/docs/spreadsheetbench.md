@@ -532,7 +532,8 @@ and at most as many sources as mismatches were shown (20). Val and test feedback
 score, `passed` and `fail_reason` are unchanged. The lines stay as they were when nothing
 follows from another cell, the output cannot be read, formulas form a circle, a formula
 computes its references (`INDIRECT`, `OFFSET`), there are more than 5,000 mismatches, or
-following them takes more than 5 seconds.
+following them takes more than 10 million steps (cells looked at; a count and no clock,
+so one output reads the same however busy the machine is).
 
 A run's score is the mean of `cells`. Reports show the files passed beside it: the run
 report's line "Items the winner passed", and `passed` in the clean run's `test.json`.

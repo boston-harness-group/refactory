@@ -88,7 +88,7 @@ def test_what_cannot_be_ordered_is_shown_as_before(tmp_path, out, gold):
     assert g.errors and sources.by_source(g.errors, pred, 20) is None
 
 
-def test_an_unreadable_workbook_or_message_or_no_time_is_shown_as_before(tmp_path, monkeypatch):
+def test_an_unreadable_workbook_or_message_or_too_much_work_is_shown_as_before(tmp_path, monkeypatch):
     g, pred = _graded(tmp_path, OUT, GOLD)
     assert sources.by_source(g.errors, pred, 20)
     broken = tmp_path / "broken.xlsx"
@@ -99,20 +99,30 @@ def test_an_unreadable_workbook_or_message_or_no_time_is_shown_as_before(tmp_pat
     monkeypatch.setattr(sources, "MOST", 5)
     assert sources.by_source(g.errors, pred, 20) is None
     monkeypatch.setattr(sources, "MOST", 5000)
-    monkeypatch.setattr(sources, "SECONDS", -1.0)
+    monkeypatch.setattr(sources, "STEPS", 10)
     assert sources.by_source(g.errors, pred, 20) is None
 
 
-def test_time_running_out_part_way_is_shown_as_before(tmp_path, monkeypatch):
-    """Two sources of one cell: the clock runs out after the first was followed."""
-    from types import SimpleNamespace
-
+def test_the_steps_running_out_part_way_is_shown_as_before(tmp_path, monkeypatch):
+    """Two sources of one cell: the steps run out after the first was followed."""
     g, pred = _graded(tmp_path, {"A1": 5, "A2": 5, "C1": _f("=A1+A2", 10)},
                       {"A1": 6, "A2": 6, "C1": 12})
+    monkeypatch.setattr(sources, "STEPS", 6)  # two references, then two cells per source
     assert len(sources.by_source(g.errors, pred, 20)) == 3
-    ticks = iter([0.0] * 6)
-    monkeypatch.setattr(sources, "time", SimpleNamespace(monotonic=lambda: next(ticks, 1e9)))
+    monkeypatch.setattr(sources, "STEPS", 4)
     assert sources.by_source(g.errors, pred, 20) is None
+
+
+def test_a_slow_machine_reads_the_same_output_the_same(tmp_path, monkeypatch):
+    """The workbook takes a minute to load and every look at the clock is later: the
+    feedback is what a fast machine gives (no clock decides it)."""
+    import time
+
+    g, pred = _graded(tmp_path, OUT, GOLD)
+    fast = sources.by_source(g.errors, pred, 20)
+    clock = iter(range(0, 10 ** 9, 60))
+    monkeypatch.setattr(time, "monotonic", lambda: float(next(clock)))
+    assert fast and sources.by_source(g.errors, pred, 20) == fast
 
 
 def test_a_large_workbook_is_ordered_in_bounded_time(tmp_path):
@@ -129,7 +139,10 @@ def test_a_large_workbook_is_ordered_in_bounded_time(tmp_path):
     book.save(tmp_path / "large.xlsx")
     started = time.monotonic()
     lines = sources.by_source(errors, tmp_path / "large.xlsx", 20)
-    assert time.monotonic() - started < sources.SECONDS + 5
+    assert time.monotonic() - started < 20
+    # The work is counted: with a twentieth of the steps it stops, and is shown as before.
+    few = [sources.STEPS // 20]
+    assert sources._by_source(errors, tmp_path / "large.xlsx", 20, few) is None and few[0] < 0
     assert lines == ["Modification error at Roll!A1 (no formula): answer=6, output=5; "
                      "2400 further wrong cells depend on it",
                      "2400 further wrong cells follow from these"]

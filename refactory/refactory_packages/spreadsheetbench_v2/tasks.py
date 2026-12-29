@@ -348,8 +348,7 @@ class SpreadsheetBenchV2Task(Task):
         report = evaluation_port.feedback(g)
         # On train, the same mismatches by where they start (`sources`); else as they were.
         ordered = part == "train" and sources.by_source(g.errors, Path(workspace) / PRED, 20)
-        if ordered:
-            report = "\n".join([*report.split("\n")[:3], *ordered])
+        report = "\n".join([*report.split("\n")[:3], *ordered]) if ordered else report
         if note:
             report = f"{report}\n({note})"
         return VerifyResult(passed=g.passed, score=cell_score(g),

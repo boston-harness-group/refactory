@@ -4,7 +4,6 @@ the output reads no other wrong cell is a source (so is a typed or blank one).""
 from __future__ import annotations
 
 import re
-import time
 from typing import Any
 
 import openpyxl
@@ -20,12 +19,13 @@ REF = re.compile(r"(?<![\w.])(?:('(?:[^']|'')+'|[A-Za-z_][\w.]*)!)?(?:\$?([A-Z]{
 MOVES = re.compile(r"(?<![\w.$])([A-Z]{1,3})(?=\$?\d+(?![\w(]))")
 STRING = re.compile(r'"[^"]*"')
 COMPUTED = re.compile(r"\b(INDIRECT|OFFSET)\s*\(", re.I)
-#: More wrong cells than this, or more seconds, and the mismatches are shown as before.
-MOST, SECONDS, FORMULA_CHARS, END = 5000, 5.0, 120, 10 ** 7
+#: More wrong cells, or more steps following them (cells looked at: a count, never a clock,
+#: so one output reads the same on a busy machine), and the mismatches are shown as before.
+MOST, STEPS, FORMULA_CHARS, END = 5000, 10 ** 7, 120, 10 ** 7
 
 
-def _reads(formula: str, sheet: str, wrong: dict[str, set[tuple[int, int]]]) -> set[Any]:
-    """The wrong cells a formula's references cover."""
+def _reads(formula: str, sheet: str, wrong: dict[str, set[Any]], left: list[int]) -> set[Any]:
+    """The wrong cells a formula's references cover; ``left`` loses a step per cell looked at."""
     found: set[Any] = set()
     for m in REF.finditer(STRING.sub('""', formula)):
         name = m[1].strip("'").replace("''", "'") if m[1] else sheet
@@ -33,6 +33,7 @@ def _reads(formula: str, sheet: str, wrong: dict[str, set[tuple[int, int]]]) -> 
                        column(m[4] or m[7] or m[2]) if m[4] or m[7] or m[2] else END))
         rows = sorted((int(m[3] or m[8] or 1), int(m[5] or m[9] or m[3] or END)))
         one = cols[0] == cols[1] and rows[0] == rows[1]
+        left[0] -= 1 if one else len(wrong.get(name, ()))
         found.update((name, c, r) for c, r in ({(cols[0], rows[0])} & wrong.get(name, set())
                                                if one else wrong.get(name, ()))
                      if cols[0] <= c <= cols[1] and rows[0] <= r <= rows[1])
@@ -40,16 +41,15 @@ def _reads(formula: str, sheet: str, wrong: dict[str, set[tuple[int, int]]]) -> 
 
 
 def by_source(errors: list[str], workbook: Any, limit: int) -> list[str] | None:
-    """The mismatch lines by source, at most ``limit`` sources, then how many wrong cells
-    follow from them. None, and the mismatches are shown as before, when nothing follows
-    from another cell or the workbook or a formula cannot be read; the grade stands."""
+    """The mismatch lines by source (at most ``limit``), then how many wrong cells follow.
+    None, and they are shown as before, when nothing follows or it cannot be read."""
     try:
-        return _by_source(errors, workbook, limit, time.monotonic() + SECONDS)
+        return _by_source(errors, workbook, limit, [STEPS])
     except Exception:  # noqa: BLE001
         return None
 
 
-def _by_source(errors: list[str], workbook: Any, limit: int, deadline: float) -> list[str] | None:
+def _by_source(errors: list[str], workbook: Any, limit: int, left: list[int]) -> list[str] | None:
     parsed = [LINE.match(text) for text in errors]
     if None in parsed or not 1 < len(parsed) <= MOST:
         return None
@@ -63,9 +63,9 @@ def _by_source(errors: list[str], workbook: Any, limit: int, deadline: float) ->
         value = book[key[0]].cell(key[2], key[1]).value
         value = getattr(value, "text", value)
         formula = formulas[key] = value if isinstance(value, str) and value.startswith("=") else None
-        if time.monotonic() > deadline or (formula and COMPUTED.search(formula)):
+        if left[0] < 0 or (formula and COMPUTED.search(formula)):
             return None
-        reads = _reads(formula, key[0], wrong) - {key} if formula else set()
+        reads = _reads(formula, key[0], wrong, left) - {key} if formula else set()
         for read in reads:
             readers.setdefault(read, set()).add(key)
         if not reads:  # a source; with the cells of its row that hold the same formula
@@ -74,7 +74,8 @@ def _by_source(errors: list[str], workbook: Any, limit: int, deadline: float) ->
     lines, reached = [], set()
     for cells in groups.values():
         seen, todo = set(cells), list(cells)
-        while todo and time.monotonic() <= deadline:
+        while todo and left[0] >= 0:
+            left[0] -= 1
             new = readers.get(todo.pop(), set()) - seen
             seen |= new
             todo += new
@@ -88,7 +89,7 @@ def _by_source(errors: list[str], workbook: Any, limit: int, deadline: float) ->
                       + (f"`{formula[:FORMULA_CHARS]}`" if formula else "no formula") + f"): {values}"
                       + (f"; {more} further wrong cells depend on it" if more else "")))
     follow = len(said) - sum(len(cells) for cells in groups.values())
-    if not follow or len(reached) != len(said) or time.monotonic() > deadline:
+    if not follow or len(reached) != len(said) or left[0] < 0:
         return None
     return ([text for _n, text in sorted(lines, key=lambda line: line[0])[:limit]]
             + ([f"... {len(lines) - limit} more sources"] if len(lines) > limit else [])
