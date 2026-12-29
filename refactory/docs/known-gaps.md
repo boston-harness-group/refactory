@@ -56,6 +56,11 @@ do in the meantime.
     family is denied by its own rule), but a service on your machine that listens on
     every address is reachable at your machine's own network address, or at another
     loopback address (`127.0.0.2`), as from your local network.
+  - *Terminals.* A walled-off command cannot open a new pseudo-terminal on macOS
+    (`os.openpty`, `pexpect`, `script`): Seatbelt refuses the write to `/dev/ptmx`, as
+    DSH's own Seatbelt profile does for an agent working in a workspace, and allowing
+    it would let the command write to every terminal of yours too. On Linux bubblewrap
+    gives the command terminal devices of its own, so such a test passes there.
   - *Programs macOS starts for a command.* A walled-off command cannot submit a
     launchd job (`launchctl submit`), open anything through LaunchServices (`open`,
     whose `lsopen` check alone does not hold `open -R`, so LaunchServices' and Apple

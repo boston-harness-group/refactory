@@ -132,7 +132,7 @@ dropped() {
                 printf '%s\n' "$name" ;;
             *)
                 case "$name" in
-                    *[!A-Za-z0-9_]*|[0-9]*) value="$(printenv -- "$name" 2>/dev/null)" || value="" ;;
+                    *[!A-Za-z0-9_]*|[0-9]*) value="$(/usr/bin/printenv -- "$name" 2>/dev/null)" || value="" ;;
                     *) value="${!name-}" ;;
                 esac
                 if [[ "$value" =~ ://[^/:@]+:[^/@]+@ ]]; then
@@ -361,11 +361,31 @@ MKTEMP
     /usr/bin/env ${strip[@]+"${strip[@]}"} ${reset[@]+"${reset[@]}"} \
         /usr/bin/sandbox-exec -D WORK="$work" -D TMP="$tmp" -D SOCKETS="$socks" -p "$landlock" "$@" <&0 &
     pid=$!
-    trap 'kill -TERM $pid 2>/dev/null' TERM
-    trap 'kill -INT $pid 2>/dev/null' INT
-    trap 'kill -HUP $pid 2>/dev/null' HUP
+    helpers=""
+    # A stop is passed on to the command. One that TERM or HUP does not end is ended with
+    # KILL after a grace of two seconds, so this runner still removes what it made and
+    # answers whoever stopped it (who may kill only this runner once its own grace ends).
+    stop() {
+        kill -"$1" $pid 2>/dev/null
+        [ "$1" = INT ] && return
+        ( /bin/sleep 2; kill -KILL $pid 2>/dev/null ) </dev/null >/dev/null 2>&1 &
+        helpers="$helpers $!"
+    }
+    trap 'stop TERM' TERM
+    trap 'stop INT' INT
+    trap 'stop HUP' HUP
+    # As bubblewrap's --die-with-parent: this runner may lead a process group of its own,
+    # which a stop sent to its starter's group does not reach, so when its starter is gone
+    # (killed outright) the command is stopped as a TERM stops it.
+    parent=$PPID
+    if [ "$parent" -gt 1 ] && kill -0 "$parent" 2>/dev/null; then
+        ( while kill -0 "$parent" 2>/dev/null; do /bin/sleep 1; done; kill -TERM $$ 2>/dev/null ) \
+            </dev/null >/dev/null 2>&1 &
+        helpers="$helpers $!"
+    fi
     wait $pid 2>/dev/null; rc=$?
     while kill -0 $pid 2>/dev/null; do wait $pid 2>/dev/null; rc=$?; done
+    [ -z "$helpers" ] || kill $helpers 2>/dev/null
     # What it left running in the group is stopped with it, where this runner leads the
     # group, as DSH and refactory start it (a process that made a session of its own
     # is not reached, and stays inside the profile): TERM, and KILL after a grace of two
@@ -377,6 +397,19 @@ MKTEMP
         kill -TERM -- "-$$" 2>/dev/null
         ( /bin/sleep 2; kill -KILL -- "-$$" ) </dev/null >/dev/null 2>&1 &
     fi
+    # A command ended by a signal (a CPU or memory limit, a kill) ends this runner by the
+    # same signal, as the other arms' chain of execs does: what started it is told the
+    # signal, not an exit code of 128 and more. Its clean-up is done first, since no trap
+    # runs when a signal ends it; a signal that does not end a process is answered as the
+    # exit code.
+    sig=$((rc - 128))
+    case "$sig" in
+        1|2|3|4|5|6|7|8|9|10|11|12|13|14|15|24|25|26|27|30|31)
+            trap - EXIT
+            [ -z "${held:-}" ] || /bin/rm -rf "$held"
+            trap - "$sig" 2>/dev/null
+            kill -"$sig" $$ ;;
+    esac
     exit "$rc"
 fi
 # Outbound access for a package that declares NETWORK: its own network namespace through

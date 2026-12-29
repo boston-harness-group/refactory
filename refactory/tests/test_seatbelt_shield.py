@@ -29,6 +29,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import time
 import uuid
 from pathlib import Path
 
@@ -802,6 +803,89 @@ def test_seatbelt_arm_is_stopped_with_the_group_dsh_stops(tmp_path, home, seatbe
     if states[-1] and not states[-1].startswith("Z"):
         os.kill(command, signal.SIGKILL)
     assert not states[-1] or states[-1].startswith("Z"), f"the command outlived its group: {states}"
+
+
+def test_seatbelt_arm_passes_on_a_signal_that_ended_the_command(tmp_path, home, seatbelt_applies):
+    """[S23] A command ended by a signal (a CPU limit's XCPU, a KILL when memory runs out)
+    ends the runner by the same signal, as the Linux arms' chain of execs does: what
+    started it reads a signal death (a negative return code), not an exit code of 128 and
+    more, and an ordinary exit code stays one.
+
+    Mutation: end the arm with ``exit "$rc"`` alone -> the code reads 152 and 137."""
+    confinement = _built_run(tmp_path)
+    runner, why = run_confine.shield("seatbelt", ROOT, confinement, confinement.run)
+    assert runner is not None, why
+    for command, expected in ((["/bin/sh", "-c", "kill -XCPU $$"], -signal.SIGXCPU),
+                              (["/bin/sh", "-c", "kill -KILL $$"], -signal.SIGKILL),
+                              (["/bin/sh", "-c", "exit 3"], 3)):
+        done = _run(runner, confinement.run, command, _env(), leader=True)
+        assert done.returncode == expected, (command, done.returncode, done.stderr)
+
+
+def test_seatbelt_arm_ends_a_command_that_ignores_term_when_its_runner_is_stopped(
+        tmp_path, home, seatbelt_applies):
+    """[S24] TERM to the runner alone (a caller's shutdown, which then waits for it) ends a
+    command that ignores TERM too: the runner follows it with KILL after a grace and
+    answers, so the caller never has to kill the runner and leave the command running.
+
+    Mutation: pass TERM on without the KILL after it -> the runner waits on the command,
+    which outlives the test's wait."""
+    confinement = _built_run(tmp_path)
+    runner, why = run_confine.shield("seatbelt", ROOT, confinement, confinement.run)
+    assert runner is not None, why
+    proc = subprocess.Popen(_argv(runner, confinement.run,
+                                  ["/bin/sh", "-c", "trap '' TERM; echo $$; while :; do sleep 1; done"]),
+                            cwd=str(confinement.run), env=_env(), stdout=subprocess.PIPE,
+                            stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, start_new_session=True)
+    command = int(proc.stdout.readline())
+    try:
+        os.kill(proc.pid, signal.SIGTERM)
+        proc.wait(timeout=15)
+        states = _gone(command)
+    finally:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+    if states[-1] and not states[-1].startswith("Z"):
+        os.kill(command, signal.SIGKILL)
+    assert not states[-1] or states[-1].startswith("Z"), f"the command outlived its runner: {states}"
+
+
+def test_seatbelt_arm_ends_the_command_when_its_starter_is_killed(tmp_path, home, seatbelt_applies):
+    """[S25] As bubblewrap's ``--die-with-parent``: the runner leads a process group of its
+    own, which a KILL of its starter's group does not reach, so when its starter is gone
+    the command is stopped (here one that ignores TERM).
+
+    Mutation: drop the runner's watch on its starter -> the command keeps running."""
+    confinement = _built_run(tmp_path)
+    runner, why = run_confine.shield("seatbelt", ROOT, confinement, confinement.run)
+    assert runner is not None, why
+    argv = _argv(runner, confinement.run, ["/bin/sh", "-c", "trap '' TERM; echo $$; while :; do sleep 1; done"])
+    starter = subprocess.Popen(
+        [sys.executable, "-c",
+         "import subprocess, sys, time\n"
+         "child = subprocess.Popen(sys.argv[1:], stdout=subprocess.PIPE, stdin=subprocess.DEVNULL,"
+         " start_new_session=True)\n"
+         "print(child.stdout.readline().decode().strip(), flush=True)\n"
+         "time.sleep(300)\n", *argv],
+        cwd=str(confinement.run), env=_env(), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+        stdin=subprocess.DEVNULL)
+    command = int(starter.stdout.readline())
+    try:
+        starter.kill()
+        starter.wait(timeout=10)
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline and subprocess.run(
+                ["/bin/ps", "-o", "stat=", "-p", str(command)], capture_output=True, text=True).stdout.strip():
+            time.sleep(0.2)
+        states = _gone(command)
+    finally:
+        if starter.poll() is None:
+            starter.kill()
+    if states[-1] and not states[-1].startswith("Z"):
+        os.kill(command, signal.SIGKILL)
+    assert not states[-1] or states[-1].startswith("Z"), f"the command outlived its starter: {states}"
 
 
 # ── on any platform ───────────────────────────────────────────────────────────

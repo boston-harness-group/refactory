@@ -177,9 +177,9 @@ def test_a_shielded_run_that_times_out_is_ended_with_its_whole_group(tmp_path, m
     """On macOS the shield's runner starts the code as its background job (`run_shield.sh`'s
     ``seatbelt`` arm), so a timeout that kills only the runner (``subprocess.run``'s) left
     the code running and the runner's own clean-up undone. `run_sandboxed` (verify,
-    describe) starts the runner leading a session of its own and ends the whole group on a
-    timeout: the stand-in runner here starts its command the same way, and is told to
-    clean up on TERM.
+    describe) starts that runner leading a session of its own and ends the whole group on
+    a timeout: the stand-in runner here, the seatbelt arm by its arguments, starts its
+    command the same way, and is told to clean up on TERM.
 
     Mutation: run it with ``subprocess.run(timeout=)`` again → the code outlives the
     timeout and the runner is never told to clean up."""
@@ -191,8 +191,8 @@ def test_a_shielded_run_that_times_out_is_ended_with_its_whole_group(tmp_path, m
     os.mkfifo(held)
     runner = ("/bin/sh", "-c",
               f"trap 'echo yes > \"{cleaned}\"; exit 143' TERM; "
-              f"\"$@\" & echo $! > \"{pidfile}\"; wait",
-              "refactory-shield")
+              f"shift; \"$@\" & echo $! > \"{pidfile}\"; wait",
+              "refactory-shield", "seatbelt")
     code = f"import time\nheld = open({str(held)!r}, 'w')\nheld.write('up\\n'); held.flush()\ntime.sleep(300)\n"
     monkeypatch.setattr(activity, "GROUP_STOP_GRACE_S", 0.5)
     reader = os.open(held, os.O_RDONLY | os.O_NONBLOCK)
@@ -1493,6 +1493,22 @@ def test_a_recorded_process_is_told_apart_on_macos_without_starting_a_program(mo
         assert activity.start_time(os.getpid()) == own
     finally:
         child.communicate(b"")
+
+
+def test_on_macos_a_start_time_libproc_cannot_read_is_unknown_never_ps_text(monkeypatch):
+    """A process is told by its start time in one form only: where libproc cannot read it
+    (refused behind a sandbox), the start time is unknown (None), never ``ps``'s text,
+    which the record of the same process, written in libproc's form, would never match:
+    the run's group would read as another's and be left running at a stop.
+
+    Mutation: fall back to ``ps -o lstart=`` on macOS -> the text comes back."""
+    from refactory_dsh import activity, attempt_processes
+
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.setattr(attempt_processes, "started_at", lambda pid: None)
+    monkeypatch.setattr(activity.subprocess, "run", lambda *a, **k: activity.subprocess.CompletedProcess(
+        a, 0, "Mon Dec 29 12:00:00 2026\n", ""))
+    assert activity.start_time(os.getpid()) is None
 
 
 @pytest.mark.parametrize("runtime", ["spine", "walker"])

@@ -257,8 +257,8 @@ def _cut_off(place: workspace.Workspace, out: Path, until, **env: str) -> None:
     finally:
         try:
             os.killpg(proc.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
+        except (ProcessLookupError, PermissionError):
+            pass  # gone; macOS answers EPERM for a group whose members have all exited
         proc.wait(timeout=10)
 
 

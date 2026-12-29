@@ -450,9 +450,9 @@ def test_a_shielded_package_child_that_times_out_is_ended_with_its_whole_group(t
     """On macOS the shield's runner starts the package's process as its background job
     (`run_shield.sh`'s ``seatbelt`` arm): killing the runner alone on a timeout left that
     process running, and the runner's own clean-up never ran. `shielded_package.ask`
-    starts the runner leading a group of its own and ends the whole group, TERM and then
-    KILL: the stand-in runner here leaves its command running the same way, and is told
-    to clean up on TERM.
+    starts that runner leading a group of its own and ends the whole group, TERM and then
+    KILL: the stand-in runner here, the seatbelt arm by its arguments, leaves its command
+    running the same way, and is told to clean up on TERM.
 
     Mutation: run the runner with ``subprocess.run(timeout=)`` again (no session of its
     own, only the runner killed) → the background command outlives the timeout."""
@@ -467,7 +467,7 @@ def test_a_shielded_package_child_that_times_out_is_ended_with_its_whole_group(t
     runner = ("/bin/sh", "-c",
               f"trap 'echo yes > \"{cleaned}\"; exit 143' TERM; "
               f"{{ echo up; exec sleep 300; }} > \"{held}\" & echo $! > \"{pidfile}\"; wait",
-              "refactory-shield", "stand-in")
+              "refactory-shield", "seatbelt")
     monkeypatch.setattr(run_confine, "code_shield", lambda confinement, **kw: (runner, ""))
     monkeypatch.setattr(activity, "GROUP_STOP_GRACE_S", 0.5)
     (tmp_path / "pkg").mkdir()

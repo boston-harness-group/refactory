@@ -736,34 +736,45 @@ def wait_behind_shield(argv: list[str], env: dict[str, str]) -> int:
     """Start a node command again behind the shield (``argv`` starts with the shield's
     runner) and answer its exit status, its input and output being this process's.
 
-    The runner leads a process group of its own, as `op_child.start_shielded` starts it:
-    on macOS the command is the runner's background job, and what it leaves running is
-    stopped with that group (`run_shield.sh`). A signal that ends this process is passed
-    to the whole group, and a watched run records the group too, so it can end it even
-    when this process is killed outright (`activity.end_recorded`). Shared by the node
-    runner (`_run_shielded`) and a data node's item command (`items._run_shielded`)."""
+    On macOS the runner leads a process group of its own (`run_confine.leads_group`): the
+    command is its background job, and what it leaves running is stopped with that group
+    (`run_shield.sh`), and it ends the command when this process is gone. Elsewhere the
+    runner stays in this process's group, so a stop sent to the group reaches it. A signal
+    that ends this process is passed on, to the whole group where the runner leads one,
+    while the runner runs; a watched run records the group too, so it can end it even when
+    this process is killed outright (`activity.end_recorded`). Shared by the node runner
+    (`_run_shielded`) and a data node's item command (`items._run_shielded`)."""
     import signal
     import subprocess
 
-    from refactory_dsh import activity
+    from refactory_dsh import activity, run_confine
 
-    proc = subprocess.Popen(argv, env=env, start_new_session=True)
-    record = activity.record_process(pid=proc.pid)
+    own = run_confine.leads_group(argv)
+    proc = subprocess.Popen(argv, env=env, start_new_session=own)
+    record = activity.record_process(pid=proc.pid) if own else None
 
     def passed_on(signum: int, frame: Any) -> None:
+        if proc.returncode is not None:
+            return
         try:
-            os.killpg(proc.pid, signum)
+            if own:
+                os.killpg(proc.pid, signum)
+                return
         except OSError:
-            proc.send_signal(signum)
+            pass
+        proc.send_signal(signum)
 
+    before: dict[int, Any] = {}
     try:
         for signum in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
-            signal.signal(signum, passed_on)
+            before[signum] = signal.signal(signum, passed_on)
     except ValueError:  # not the main thread (a caller of `main` in its own process)
         pass
     try:
         return proc.wait()
     finally:
+        for signum, handler in before.items():
+            signal.signal(signum, handler)
         activity.forget_process(record)
 
 

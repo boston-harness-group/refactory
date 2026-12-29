@@ -1800,8 +1800,9 @@ def _run_shielded(shielded: tuple[tuple[str, ...], dict[str, str]], workdir: Pat
     """Run this item command again behind the shield and answer with its exit code: its
     input and output are this process's, a signal that ends this process ends it, and its
     environment is the one a shielded step gets (`run.main`): the credential variables
-    dropped, what the run granted kept. The shield's runner leads a process group of its
-    own, so what the command leaves running is stopped with it (`run.wait_behind_shield`)."""
+    dropped, what the run granted kept. On macOS the shield's runner leads a process group
+    of its own, so what the command leaves running is stopped with it
+    (`run.wait_behind_shield`)."""
     from refactory_dsh import run_confine
     from refactory_dsh.run import wait_behind_shield
     from refactory_dsh.sandbox import drop_credentials

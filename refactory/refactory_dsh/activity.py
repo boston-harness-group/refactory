@@ -170,12 +170,12 @@ def start_time(pid: int) -> str | None:
     if sys.platform == "darwin":
         # Asked of the system in this process (libproc), not of ``ps``: the same answer
         # behind the shield's Seatbelt profile, which shows a process only itself and what
-        # it started, as outside it, and no program started for it.
+        # it started, as outside it, and no program started for it. Only ever in that
+        # form: one process read in two forms (``ps``'s where libproc is refused) would
+        # read as two, and a recorded group as another's.
         from refactory_dsh.attempt_processes import started_at
 
-        started = started_at(pid)
-        if started is not None:
-            return started
+        return started_at(pid)
     try:
         out = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], capture_output=True,
                              text=True, timeout=5, check=False)

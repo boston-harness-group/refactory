@@ -922,34 +922,52 @@ class InputWriteRefused(InputCopyChanged):
         self.failure = failure
 
 
-#: How Python says the system refused it a file, in an error or a traceback:
-#: ``[Errno 1] Operation not permitted: '<path>'``, with `` -> '<path>'`` after it for a
-#: rename or a link.
-_REFUSAL = re.compile(r"\[Errno (\d+)\] [^\n\[\]']*?: '([^'\n]+)'(?: -> '([^'\n]+)')?")
 #: The errors a shield answers a write it refuses with: Seatbelt's EPERM, Landlock's
 #: EACCES, and EROFS for bubblewrap's read-only view of the machine.
 _REFUSING = frozenset((errno.EPERM, errno.EACCES, errno.EROFS))
+#: How programs say the system refused them a file, each naming the file by an absolute
+#: path (a relative one names a file of the run's folder, never the person's input):
+#: Python, ``[Errno 1] Operation not permitted: '<path>'`` (in double quotes when the path
+#: holds a single one, and `` -> '<path>'`` after it for a rename or a link); Node,
+#: ``EPERM: operation not permitted, open '<path>'``; and the shell and its tools,
+#: ``bash: <path>: Operation not permitted``, ``cp: <path>: Permission denied``.
+_REFUSALS = (
+    re.compile(r"""\[Errno (?P<errno>\d+)\] [^\n\[\]'"]*?: (?P<q>['"])(?P<path>/[^\n]*?)(?P=q)"""
+               r"""(?: -> (?P<q2>['"])(?P<path2>/[^\n]*?)(?P=q2))?"""),
+    re.compile(r"\b(?P<code>EPERM|EACCES|EROFS): [a-z -]+, [a-z]+ '(?P<path>/[^'\n]+)'"
+               r"(?: -> '(?P<path2>/[^'\n]+)')?"),
+    re.compile(r"(?:^|[\s:])(?P<path>/[^\n:]+): (?P<said>Operation not permitted|Permission denied"
+               r"|Read-only file system)\b", re.MULTILINE),
+)
+_SAID = {"Operation not permitted": errno.EPERM, "Permission denied": errno.EACCES,
+         "Read-only file system": errno.EROFS}
 
 
 def refused_writes(text: str, inputs: list[DeclaredInput]) -> list[str]:
     """The files of the person's ``inputs`` (their originals, never the run's copies) that a
-    run's error or output ``text`` says the system refused it, each as ``refused: <path>``.
+    run's error or output ``text`` says the system refused it (`_REFUSALS`), each as
+    ``refused: <path>``.
 
     A run behind the shield (`run_confine.code_shield`) may read the person's input but
-    never write it: its write fails where it is made (``PermissionError``) and the input
-    guard, which compares the files, finds nothing. A run that is expected to stop (an
-    adversarial case, the platform's already-holds case) would have that failure read as
-    stopping well: this is what tells it apart."""
+    never write it: its write fails where it is made and the input guard, which compares
+    the files, finds nothing. A run that is expected to stop (an adversarial case, the
+    platform's already-holds case) would have that failure read as stopping well: this is
+    what tells it apart. A refusal no program said in those words is not found; the write
+    was still refused."""
     roots = [Path(os.path.realpath(inp.path)) for inp in inputs]
     found: list[str] = []
-    for match in _REFUSAL.finditer(text or ""):
-        if int(match.group(1)) not in _REFUSING:
-            continue
-        for named in match.group(2, 3):
-            if not named:
+    for pattern in _REFUSALS:
+        for match in pattern.finditer(text or ""):
+            named = match.groupdict()
+            code = (int(named["errno"]) if named.get("errno")
+                    else getattr(errno, named["code"]) if named.get("code") else _SAID[named["said"]])
+            if code not in _REFUSING:
                 continue
-            real = Path(os.path.realpath(named))
-            change = f"refused: {named}"
-            if change not in found and any(real == root or root in real.parents for root in roots):
-                found.append(change)
+            for path in (named.get("path"), named.get("path2")):
+                if not path:
+                    continue
+                real = Path(os.path.realpath(path))
+                change = f"refused: {path}"
+                if change not in found and any(real == root or root in real.parents for root in roots):
+                    found.append(change)
     return found

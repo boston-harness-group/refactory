@@ -269,11 +269,12 @@ def test_a_task_a_person_put_there_runs_in_the_item_command_as_before(project, t
 
 
 def test_what_a_shielded_task_command_leaves_running_is_stopped_with_its_runner(tmp_path, monkeypatch):
-    """`items._run_shielded` starts the shield's runner leading a process group of its own,
-    as the node runner does (`run.wait_behind_shield`): on macOS `run_shield.sh` stops
-    what a command left running only where the runner leads the group. The stand-in runner
-    here leaves a process behind and then stops its group as that arm does, if it leads
-    one; a watched run records the runner, so it can end the group from outside.
+    """`items._run_shielded` starts the shield's ``seatbelt`` runner leading a process
+    group of its own, as the node runner does (`run.wait_behind_shield`): `run_shield.sh`
+    stops what a command left running only where the runner leads the group. The stand-in
+    runner here, the seatbelt arm by its arguments, leaves a process behind and then stops
+    its group as that arm does, if it leads one; a watched run records the runner, so it
+    can end the group from outside.
 
     Mutation: start the runner with a plain ``Popen`` in the item command's own group
     again → the stand-in leads no group, and what it left keeps running."""
@@ -290,7 +291,7 @@ def test_what_a_shielded_task_command_leaves_running_is_stopped_with_its_runner(
               f"[ -s \"{recorded}\" ] && break; /bin/sleep 0.1; done; "
               f"/bin/sleep 300 </dev/null >/dev/null 2>&1 & echo $! > \"{pidfile}\"; "
               "if kill -0 \"-$$\" 2>/dev/null; then trap '' TERM; kill -TERM \"-$$\"; fi; exit 0",
-              "refactory-shield")
+              "refactory-shield", "seatbelt")
     try:
         assert items._run_shielded((runner, {}), run, "data", ["list", "--node", "data"]) == 0
         left = int(pidfile.read_text())
