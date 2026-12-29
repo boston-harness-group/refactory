@@ -521,6 +521,32 @@ The Task reports two metrics for every item, from the counts V2's grader already
   output.
 - `accuracy`: V2's official 0 or 1, unchanged. An item `passed` on this alone.
 
+On train items the mismatch lines are ordered by where they start (`sources.by_source`):
+a wrong cell whose formula in the output reads no other wrong cell is a source (a typed or
+blank cell is one, on a line of its own), cells of one row with the same formula and the
+same kind of mismatch are one source, and each says how many further wrong cells depend on
+it, for example "RentRoll!C16:F16 (`=C6*(G6-F6)*12`): answer=-13500, output=-14400; 21
+further wrong cells depend on it", then "N further wrong cells follow from these".
+References and sheet names are read without case. The lines hold cells and values of the
+grader's own mismatches and the output's own formula. Which mismatches are shown differs
+from the first 20: a source further down the list is shown, so a train answer value can
+appear that the cut-off list left out. At most 20 sources are shown. Val and test
+feedback, the score, `passed` and `fail_reason` are unchanged. The lines stay as they
+were unless every part of every wrong cell's formula is understood: references to a cell,
+a range, whole columns or whole rows (on the sheet or one other, named in ASCII or in
+quotes), numbers, texts, `TRUE`/`FALSE`, error values, the arithmetic, comparison and `&`
+operators, and plainly named functions other than those that compute a reference or name
+one without reading it (`INDIRECT`, `OFFSET`, `ROW`, `ROWS`, `COLUMN`, `COLUMNS`,
+`ISFORMULA`, `FORMULATEXT`, `CELL`, `SHEET`, `SHEETS`, `AREAS`, `ISREF`). A cell is a
+formula by its type, not by a text that starts with `=`. Anything else is not guessed
+at (a defined name, a table or external reference, a 3-D reference, an intersection or
+union, a spill reference, an unquoted sheet name outside ASCII). They also stay when a
+sheet with a wrong cell holds an array or data-table formula, nothing follows from another
+cell, the output cannot be read, formulas form a circle, there are more than 5,000
+mismatches, or the work takes more than 3 million steps (characters of formulas read,
+cells looked at and links between wrong cells; a count and no clock, so one output reads
+the same however busy the machine is).
+
 A run's score is the mean of `cells`. Reports show the files passed beside it: the run
 report's line "Items the winner passed", and `passed` in the clean run's `test.json`.
 Records graded before this change hold `accuracy` as their score. A run started

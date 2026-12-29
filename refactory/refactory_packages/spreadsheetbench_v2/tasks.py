@@ -39,7 +39,7 @@ from refactory_packages.spreadsheetbench import sandbox  # noqa: F401 - SandboxF
 from refactory_packages.spreadsheetbench import skillopt_port as port
 from refactory_packages.spreadsheetbench.tasks import FINAL, INPUT, PRED
 
-from . import evaluation_port, open_spreadsheet, prepare
+from . import evaluation_port, open_spreadsheet, prepare, sources
 
 DATA_ENV = "SB2_DATA"
 #: The input's name in the agent's workspace and in the code sandbox.
@@ -346,6 +346,8 @@ class SpreadsheetBenchV2Task(Task):
                                 prediction=f"## Eval Result: FAIL\n{text[:500]}",
                                 components=NOTHING_GRADED)
         report = evaluation_port.feedback(g)
+        ordered = part == "train" and sources.by_source(g.errors, Path(workspace) / PRED, 20)
+        report = "\n".join([*report.split("\n")[:3], *ordered]) if ordered else report
         if note:
             report = f"{report}\n({note})"
         return VerifyResult(passed=g.passed, score=cell_score(g),
