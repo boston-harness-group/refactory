@@ -535,7 +535,10 @@ feedback, the score, `passed` and `fail_reason` are unchanged. The lines stay as
 were unless every part of every wrong cell's formula is understood: references to a cell,
 a range, whole columns or whole rows (on the sheet or one other, named in ASCII or in
 quotes), numbers, texts, `TRUE`/`FALSE`, error values, the arithmetic, comparison and `&`
-operators, and functions other than `INDIRECT` and `OFFSET`. Anything else is not guessed
+operators, and plainly named functions other than those that compute a reference or name
+one without reading it (`INDIRECT`, `OFFSET`, `ROW`, `ROWS`, `COLUMN`, `COLUMNS`,
+`ISFORMULA`, `FORMULATEXT`, `CELL`, `SHEET`, `SHEETS`, `AREAS`, `ISREF`). A cell is a
+formula by its type, not by a text that starts with `=`. Anything else is not guessed
 at (a defined name, a table or external reference, a 3-D reference, an intersection or
 union, a spill reference, an unquoted sheet name outside ASCII). They also stay when a
 sheet with a wrong cell holds an array or data-table formula, nothing follows from another

@@ -12,24 +12,25 @@ LINE = re.compile(r"(Regression|Modification) error at (.*)!([A-Z]{1,3})(\d+): (
 RANGE = re.compile(r"(?:('(?:[^']|'')+'|[A-Z_][A-Z0-9_.]*)!)?(?:\$?([A-Z]{1,3})\$?(\d+)"
                    r"(?::\$?([A-Z]{1,3})\$?(\d+))?|\$?([A-Z]{1,3}):\$?([A-Z]{1,3})|\$?(\d+):\$?(\d+))")
 PARTS = {"OPERAND", "FUNC", "PAREN", "ARRAY", "SEP", "WHITE-SPACE", "OPERATOR-PREFIX", "OPERATOR-POSTFIX"}
+#: A plain function name (or none: a bracket), but none that computes a reference or names one unread.
+FUNC = re.compile(r"(?!(?:.*\.)?(?:INDIRECT|OFFSET|ROWS?|COLUMNS?|ISFORMULA|FORMULATEXT|CELL|SHEETS?"
+                  r"|AREAS|ISREF)\()[A-Z0-9_.]*\(")
 INFIX = {"+", "-", "*", "/", "^", "&", "=", "<>", "<", ">", "<=", ">="}
-#: A column a reference does not pin; a blank between two values, which intersects them.
-MOVES = re.compile(r"(?<![\w.$])([A-Z]{1,3})(?=\$?\d+(?![\w(]))")
-MEET = re.compile(r"[vc] +[vo]")
+MOVES = re.compile(r"(?<![\w.$])([A-Z]{1,3})(?=\$?\d+(?![\w(]))")  # a column a reference does not pin
+MEET = re.compile(r"[vc] +[vo]")  # a blank between two values intersects them
 #: More wrong cells or steps (a count, no clock: a busy machine reads an output the same): no.
 MOST, STEPS, FORMULA_CHARS, END = 5000, 3_000_000, 120, 10 ** 7
 
 
 def _reads(formula: str, sheet: str, wrong: dict, left: list) -> set | None:
-    """The wrong cells a formula reads, or None when a part of it is not understood. Each
-    character of it, each cell looked at and each cell found is a step off ``left``."""
+    """The wrong cells a formula reads (None: a part is not understood); its work comes off ``left``."""
     found, shape = set(), ""
     left[0] -= len(formula)
     for token in Tokenizer(formula).items if left[0] >= 0 else ():
         text, kind = token.value.upper(), token.subtype
         m = RANGE.fullmatch(text) if kind == "RANGE" else None
-        if not m and (kind == "RANGE" or text.startswith(("INDIRECT(", "OFFSET(")) or (
-                text not in INFIX if token.type == "OPERATOR-INFIX" else token.type not in PARTS)):
+        if not (m or (text in INFIX if token.type == "OPERATOR-INFIX" else FUNC.fullmatch(text)
+                      if text.endswith("(") else kind != "RANGE" and token.type in PARTS)):
             return None
         shape += " " if text.isspace() else "v" if token.type == "OPERAND" else kind[:1].lower() or "x"
         if m:
@@ -62,8 +63,8 @@ def by_source(errors: list[str], workbook: object, limit: int) -> list[str] | No
             return None  # an array or data-table formula on the sheet may cover a wrong cell
         held, readers, groups, lines, reached = {}, {}, {}, [], set()
         for key in said:
-            value = sheets[key[0]].cell(key[2], key[1]).value
-            formula = held[key] = value if isinstance(value, str) and value.startswith("=") else None
+            cell = sheets[key[0]].cell(key[2], key[1])
+            formula = held[key] = cell.value if cell.data_type == "f" else None
             reads = _reads(formula, key[0], wrong, left) if formula else set()
             if reads is None or left[0] < 0:
                 return None

@@ -94,7 +94,11 @@ def test_typed_cells_keep_a_line_each_and_the_two_kinds_are_never_merged(tmp_pat
 @pytest.mark.parametrize("formula", [
     "=SUM(S:T!A1)", "=SUM(S!A1:S!B2)", "=[1]S!A1*2", "=\u00dcbersicht!A1*2",   # the audit's
     "=@A1*2", "=A1.A2*2", "=A1:A2:A3", "=A1 A2", "=(A1,A2)", "=Rate*2", "=SUM(Table1[Rent])",
-    "=INDIRECT(\"A1\")", "=OFFSET(A1,0,0)", "=A1#"])
+    "=INDIRECT(\"A1\")", "=OFFSET(A1,0,0)", "=A1#",
+    "=SUM(A5:INDEX(A:A,1))",                                                  # no plain function name
+    "=ROW(A1)", "=ROWS(A1:A2)", "=COLUMN(A1)", "=COLUMNS(A1:B1)", "=_xlfn.ISFORMULA(A1)",
+    "=_xlfn.FORMULATEXT(A1)", "=CELL(\"address\",A1)", "=_xlfn.SHEET(A1)", "=_xlfn.SHEETS(A1)",
+    "=AREAS(A1)", "=ISREF(A1)"])                                              # name it, do not read it
 def test_a_formula_with_a_part_that_is_not_understood_is_shown_as_before(tmp_path, formula):
     """Not a list of exceptions: only cells, ranges, numbers, texts, known operators and
     functions are read; anything else, also what no rule names, is not guessed at."""
@@ -123,6 +127,20 @@ def test_an_array_formula_over_a_wrong_cell_is_shown_as_before(tmp_path):
     assert sources.by_source(*_roll(tmp_path, plain), 20)
     array = {**plain, "B1": ArrayFormula("B1:B2", "=A1:A2*2")}
     assert sources.by_source(*_roll(tmp_path, array), 20) is None
+
+
+def test_a_text_that_looks_like_a_formula_is_a_typed_cell(tmp_path):
+    """B1 holds the text "=A1": it reads nothing, so it is a source of its own."""
+    errors, path = _roll(tmp_path, {"A1": 5, "B1": "=A1", "C1": "=A1+B1"})
+    assert len(sources.by_source(errors, path, 20)) == 2
+    book = openpyxl.load_workbook(path)
+    book.active["B1"].data_type = "s"
+    book.save(path)
+    assert openpyxl.load_workbook(path).active["B1"].data_type == "s"
+    assert sources.by_source(errors, path, 20) == [
+        "Modification error at Roll!A1 (no formula): answer=1, output=2; 1 further wrong cells depend on it",
+        "Modification error at Roll!B1 (no formula): answer=1, output=2; 1 further wrong cells depend on it",
+        "1 further wrong cells follow from these"]
 
 
 def test_long_formulas_count_against_the_steps(tmp_path):
