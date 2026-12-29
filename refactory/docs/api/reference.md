@@ -926,7 +926,7 @@ Running code we did not write.
 - **`promote`** — Mark a package trusted, explicitly, and record who did it.
 - **`refactory_env`** — ``scrub(env)`` with refactory's own interpreter first on PATH.
 - **`run_command`** — Run a shell command in the sandbox, bounded by inactivity rather than memory.
-- **`run_in_session`** — Run ``argv`` to its end or ``timeout_s``; the shield's macOS runner ends with its group.
+- **`run_in_session`** — Run ``argv`` to its end or ``timeout_s``, its whole process group ended on a timeout.
 - **`run_sandboxed`** — Run a snippet in a subprocess with resource limits (not for model-written code).
 - **`scrub`** — The environment a sandboxed run sees: an allowlist, with secrets dropped.
 - **`smoke`** — Run one mode once, in a sandbox, and report what it scored.

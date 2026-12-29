@@ -902,28 +902,25 @@ def run_sandboxed(
 
 
 def run_in_session(argv: list[str], timeout_s: float, **kwargs: Any) -> subprocess.CompletedProcess:
-    """Run ``argv`` to its end or ``timeout_s``; the shield's macOS runner ends with its group.
+    """Run ``argv`` to its end or ``timeout_s``, its whole process group ended on a timeout.
 
-    ``subprocess.run(argv, capture_output=True, text=True, timeout=timeout_s)``, but for the
-    shield's runner on macOS. The child may be the shield's runner (``runner``, `run_confine.code_shield`), which on
-    macOS starts the code as its background job (`run_shield.sh`'s ``seatbelt`` arm):
-    killing only the runner left the code running and the runner's folder behind. That
-    runner leads a session of its own (`run_confine.leads_group`), and its whole group is
-    ended on a timeout or an interruption (`activity.end_started`). Any other child stays
-    in this process's group, as ``subprocess.run`` leaves it, and is killed alone."""
-    from refactory_dsh import activity, run_confine
+    ``subprocess.run(argv, capture_output=True, text=True, timeout=timeout_s)``, with the
+    process leading a session of its own, and its whole group ended on a timeout or an
+    interruption (`activity.end_started`), not the direct child alone.
 
-    own = os.name == "posix" and run_confine.leads_group(argv)
+    The child may be the shield's runner (``runner``, `run_confine.code_shield`), which on
+    macOS starts the code as its background job (`run_shield.sh`'s ``seatbelt`` arm), as
+    the Landlock-only arm starts its launcher on Linux: killing only the runner left the
+    code running and the runner's folder behind. The seatbelt runner ends the code when
+    this process is gone; under bubblewrap, ``--die-with-parent`` does."""
+    from refactory_dsh import activity
+
     proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                            start_new_session=own, **kwargs)
+                            start_new_session=os.name == "posix", **kwargs)
     try:
         out, err = proc.communicate(timeout=timeout_s)
     except BaseException as stopped:
-        if own:
-            out, _ = activity.end_started(proc)
-        else:
-            proc.kill()
-            out, _ = proc.communicate()
+        out, _ = activity.end_started(proc)
         if isinstance(stopped, subprocess.TimeoutExpired):
             stopped.stdout = out
         raise

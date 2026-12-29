@@ -276,8 +276,9 @@ def end_started(proc: subprocess.Popen) -> tuple[Any, Any]:
     which are then closed unread).
 
     For a runner that starts its command as a background job (the shield's ``seatbelt``
-    arm, `run_shield.sh`): killing the runner alone leaves that command running and the
-    runner's own clean-up undone, where TERM to the group stops both."""
+    arm on macOS, its ``landlock-restrict`` arm on Linux, `run_shield.sh`): killing the
+    runner alone leaves that command running and the runner's own clean-up undone, where
+    TERM to the group stops both."""
     end_groups([proc.pid])
     try:
         return proc.communicate(timeout=GROUP_STOP_GRACE_S)
