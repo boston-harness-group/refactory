@@ -307,12 +307,10 @@ def work(ctx):
 #: The migrator, writing into the person's own folder when its input is already migrated.
 def _shielded_here() -> bool:
     """Whether a smoke's code runs behind the shield on this machine (`run_confine`)."""
-    import sys
-
     from refactory_dsh import run_confine, workspace
     from refactory_dsh.paths import dsh_root
 
-    return (sys.platform.startswith("linux") and not run_confine._opted_out()
+    return (run_confine._shielded_platform() and not run_confine._opted_out()
             and bool(workspace._sandbox_runner(str(Path(dsh_root()).expanduser().resolve()))[0]))
 
 
@@ -529,7 +527,11 @@ def test_a_write_into_the_persons_input_on_its_own_result_is_caught(tmp_path, mo
     the person's folder there is a fix-up, as anywhere else (never advice). The
     self-check now runs platform cases (advice=True), so the write is caught during the
     self-check; with all stages running at once, the input-guard check at the end blames
-    the first overlapping window in STAGES order."""
+    the first overlapping window in STAGES order. Behind the shield the write is refused
+    where it is made, and the refusal is caught in its place (`input_guard.refused_writes`):
+    the case's failure is not read as stopping where the change already holds.
+
+    Mutation: drop the refused-write check in run_adversarial -> the check passes on macOS."""
     person = _folder(tmp_path / "person-repo", CALLS)
     ctx = _run(tmp_path, monkeypatch,
                tool_files(writes_person_on_holds(person), case_repo=NOTHING, extra={
@@ -539,10 +541,14 @@ def test_a_write_into_the_persons_input_on_its_own_result_is_caught(tmp_path, mo
     ctx.write_json("brief.json", {**ctx.read_json("brief.json"), "samples": {"repo": str(person)}})
     result = package_check.check(ctx, attempt="a1.self")
     if _shielded_here():
-        # Behind the shield the mode's code cannot write the person's folder at all: the
-        # write is refused where it is made, so there is nothing for the guard to find.
+        # Behind the shield the mode's code cannot write the person's folder at all.
+        # Seatbelt keeps the folder in view and refuses the write itself (EPERM), which is
+        # reported as the write would be; bubblewrap's /tmp of its own may hide a folder
+        # kept under /tmp, where the write finds no folder to refuse.
         assert not (person / "touched.txt").exists()
-        return
+        if sys.platform != "darwin":
+            return
+        assert "sandbox refused" in result.stdout, result.stdout
     assert not result.ok, result.stdout
     assert "touched.txt" in result.stdout
 

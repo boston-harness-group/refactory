@@ -392,6 +392,33 @@ def test_sandbox_refuses_to_show_what_a_needed_directory_holds(tmp_path, monkeyp
         wrap([sys.executable, "r.py"], "/elsewhere/out", "/elsewhere/tmp")
 
 
+def test_the_macos_sandbox_is_the_shields_own_profile(tmp_path, monkeypatch):
+    """On macOS the model's code runs under the one allow-by-default builder refactory has
+    (`seatbelt.shield_profile`), not a copy of it: the folder it writes and its temporary
+    folder are the profile's ``WORK`` and ``TMP``, the network is closed, a hidden folder is
+    unreadable by its name and in any case, and other processes are out of reach. A path a
+    profile cannot name is still a `SandboxError`.
+
+    Mutation: build the profile here again → no process rules, no any-case cover."""
+    from refactory_dsh import seatbelt
+
+    monkeypatch.setattr(sandbox.sys, "platform", "darwin")
+    hidden, out, temp = tmp_path / "data", tmp_path / "out", tmp_path / "tmp"
+    for folder in (hidden, out, temp):
+        folder.mkdir()
+    argv = sandbox.wrapper([str(hidden)])(["python", "r.py"], str(out), str(temp))
+    profile = argv[argv.index("-p") + 1]
+    assert argv[:7] == [seatbelt.SANDBOX_EXEC, "-D", f"WORK={out.resolve()}", "-D", f"TMP={temp.resolve()}",
+                        "-D", f"SOCKETS={temp.resolve()}"]
+    assert argv[-2:] == ["python", "r.py"]
+    assert profile == seatbelt.shield_profile(cover=[str(hidden)], kept=(),
+                                              writes=[str(out), str(temp)], network="none", sockets=())
+    assert "(deny network*)" in profile and seatbelt.PROCESS_INFO_SELF in profile
+    assert f'(subpath "{hidden.resolve()}")' in profile
+    with pytest.raises(sandbox.SandboxError, match="cannot name the path"):
+        sandbox.seatbelt_profile([str(out)], [str(tmp_path / 'a "quoted" key')])
+
+
 def test_sandbox_refuses_to_hide_what_the_code_needs(tmp_path):
     wrap = sandbox.wrapper([str(tmp_path)])
     with pytest.raises(sandbox.SandboxError, match="inside the hidden"):

@@ -337,6 +337,14 @@ class Normaliser:
     def __init__(self, world: World, tmp_root: Path) -> None:
         paths = [(str(world.base / "refactory-home" / "worktrees"), "<WORKTREES>"), (str(world.base), "<BASE>"),
                  (str(REPO_ROOT), "<CHECKOUT>"), (str(tmp_root), "<TMP>")]
+        # A Seatbelt profile (macOS's shield, in an agent's route) names a path a second
+        # time, as a regular expression in any case of its letters: that spelling is the
+        # same path, and is replaced the same way (as written inside a JSON string too,
+        # where its escapes are escaped again).
+        from refactory_dsh.seatbelt import spelled
+
+        paths += [(form, name) for path, name in paths
+                  for form in dict.fromkeys((spelled(path), json.dumps(spelled(path))[1:-1]))]
         # Longest first: one of these may be a prefix of another.
         self.paths = sorted(paths, key=lambda pair: -len(pair[0]))
 

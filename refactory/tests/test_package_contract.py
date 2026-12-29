@@ -12,6 +12,8 @@ import json
 import subprocess
 from pathlib import Path
 
+from shield_support import need
+
 from refactory_dsh import create_ops, package_contract, package_delivery, registry
 from test_create import _stage, _valid_package
 
@@ -360,10 +362,6 @@ def test_a_folders_own_task_is_never_imported_outside_the_shield(tmp_path):
     """`refactory mode card <folder>`: the folder's code is untrusted, its Task included.
     Where the shield loads the package, the Task is read behind it too; the command's own
     process (whose stderr this is) never imports it."""
-    import sys
-
-    import pytest
-
     _stage(tmp_path / "project", NAME, _task_package())
     folder = registry.workspace_root(tmp_path / "project") / NAME
     elsewhere = tmp_path / "elsewhere"
@@ -372,11 +370,9 @@ def test_a_folders_own_task_is_never_imported_outside_the_shield(tmp_path):
     assert opted_out.returncode == 0, opted_out.stderr
     assert "Item:\n  fields: question\n" in opted_out.stdout, opted_out.stdout
     assert IMPORTED + "None" in opted_out.stderr, opted_out.stderr  # in process, as asked
-    if not sys.platform.startswith("linux"):
-        return
     done = _card_command(str(folder), elsewhere)
-    if done.returncode != 0 and "did not load" in done.stderr:
-        pytest.skip("nothing on this machine can shield a package's code")
+    need(done.returncode == 0 or "did not load" not in done.stderr,
+         "nothing on this machine can shield a package's code")
     assert done.returncode == 0, done.stderr
     assert done.stdout == opted_out.stdout
     assert IMPORTED not in done.stderr, done.stderr
@@ -385,21 +381,15 @@ def test_a_folders_own_task_is_never_imported_outside_the_shield(tmp_path):
 def test_an_installed_built_package_with_its_own_task_gets_its_card(tmp_path):
     """`refactory mode card <package>/<mode>` on a package create installed (walled off,
     `.origin.json`): its modes are stand-ins here, and its Task is read behind the shield."""
-    import sys
-
-    import pytest
-
     project = tmp_path / "project"
     _stage(project, NAME, _task_package())
     (registry.workspace_root(project) / NAME / ".origin.json").write_text(
         json.dumps({"confined": True}))
     done = _card_command(f"{NAME}/chore", project, REFACTORY_PROJECT=str(project))
-    if sys.platform.startswith("linux") and "did not load" in done.stderr:
-        pytest.skip("nothing on this machine can shield a package's code")
+    need("did not load" not in done.stderr, "nothing on this machine can shield a package's code")
     assert done.returncode == 0, done.stderr
     assert "Item:\n  fields: question\n" in done.stdout, done.stdout
-    if sys.platform.startswith("linux"):
-        assert IMPORTED not in done.stderr, done.stderr
+    assert IMPORTED not in done.stderr, done.stderr
 
 
 def _stand_ins_without_the_shielded_read(monkeypatch):
@@ -424,13 +414,9 @@ def test_the_shielded_card_route_never_makes_the_folder_importable_here(
     folder's code: the card fails, and the Task's module never ran here."""
     import sys
 
-    import pytest
-
     import refactory_packages
     from refactory_dsh import cli
 
-    if not sys.platform.startswith("linux"):
-        pytest.skip("the shield is Linux's")
     project = tmp_path / "project"
     project.mkdir()
     folder = tmp_path / "loose" / NAME
@@ -444,8 +430,7 @@ def test_the_shielded_card_route_never_makes_the_folder_importable_here(
     before = list(refactory_packages.__path__)
     code = cli.main(["mode", "card", str(folder)])
     said = capsys.readouterr().err
-    if "did not load" in said:
-        pytest.skip("nothing on this machine can shield a package's code")
+    need("did not load" not in said, "nothing on this machine can shield a package's code")
     assert code == 2 and "cannot generate card" in said, said
     assert IMPORTED not in said, said
     assert not [name for name in sys.modules if name.startswith(f"refactory_packages.{NAME}")]

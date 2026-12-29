@@ -140,6 +140,52 @@ def test_url_userinfo_parity_with_shell():
     assert "SAFE_URL" in cleaned
 
 
+def _shell_functions() -> str:
+    """run_shield.sh's ``dropped()`` and ``scrub()``, as the runner defines them."""
+    text = (SOURCE_ROOT / "refactory_dsh" / "run_shield.sh").read_text()
+    start = text.index("dropped() {")
+    return text[start:text.index("\n}\n", text.index("scrub() {", start)) + 3]
+
+
+@pytest.mark.parametrize("shell", ["/bin/bash", "bash"])
+def test_a_name_that_is_no_identifier_drops_nothing_less_and_is_taken_out(shell, tmp_path):
+    """An environment name that is no shell identifier (``A[1]``, ``X_TOKEN[1]``): macOS's
+    bash 3.2 lists it, reads ``${!name}`` of it as an element of an unset array (fatal under
+    ``set -u``) and cannot unset it, but hands it on. ``dropped()`` still names every
+    credential variable, those that sort after such a name included, and agrees with
+    Python's rule on it; ``scrub()`` takes it out of what the command is started with.
+
+    Mutation: read ``${!name}`` for every name again → under bash 3.2 the function aborts
+    at ``A[1]`` and ``ZZ_TOKEN`` stays; unset a non-identifier instead of ``env -u`` →
+    ``X_TOKEN[1]`` reaches the command."""
+    import shutil
+
+    if shutil.which(shell) is None:
+        pytest.skip(f"no {shell} here")
+    listed = subprocess.run([shell, "-c", "compgen -e"], env={"A[1]": "x"}, capture_output=True,
+                            text=True, timeout=10).stdout.split()
+    if "A[1]" not in listed:
+        pytest.skip(f"{shell} does not list a name that is no identifier (bash 4 and later keep "
+                    "them apart); this is macOS's bash 3.2 behaviour, which the Seatbelt arm runs")
+    env = {"PATH": os.environ["PATH"], "A[1]": "https://user:pass@example.com/x", "ZZZ[1]": "plain",
+           "X_TOKEN[1]": "s", "HF_TOKEN": "x", "OPENAI_API_KEY": "y", "ZZ_TOKEN": "q", "PLAIN": "1"}
+    script = ("set -u\n" + _shell_functions() + "\necho dropped:; dropped ''\n"
+              "scrub ''\necho started:\n"
+              '/usr/bin/env ${strip[@]+"${strip[@]}"} /usr/bin/env\n')
+    # A file the unquoted name would glob to, were it ever expanded.
+    (tmp_path / "A1").write_text("")
+    done = subprocess.run([shell, "-c", script], env=env, cwd=str(tmp_path), capture_output=True,
+                          text=True, timeout=10)
+    assert done.returncode == 0 and "unbound" not in done.stderr, done.stderr
+    named, _, started = done.stdout.partition("started:\n")
+    shell_dropped = set(named.split()[1:]) & set(env)
+    assert shell_dropped == {"A[1]", "X_TOKEN[1]", "HF_TOKEN", "OPENAI_API_KEY", "ZZ_TOKEN"}, named
+    assert shell_dropped == set(env) - set(drop_credentials(env))
+    seen = {line.split("=", 1)[0] for line in started.splitlines()}
+    assert not seen & shell_dropped, started
+    assert {"PLAIN", "ZZZ[1]"} <= seen
+
+
 # ── walker runtime ───────────────────────────────────────────────────────
 
 _ENV_PROBE_INIT = '''\

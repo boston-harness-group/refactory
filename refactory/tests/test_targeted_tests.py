@@ -24,6 +24,7 @@ from refactory_dsh import design_ops, lowering, repo_change, targeted_tests, wor
 from refactory_dsh.design import BUILDER_WORKSPACE
 from refactory_dsh.nn import Graph
 from refactory_dsh.nn.executor import RunContext
+from shield_support import RUNNER
 from test_self_check import (PINNED, _emit, _facts, _prepare, _records, _spine_run, _target)
 from test_workspace import _agent, _client, _clone_state, _run_with_worktree, _seen, _walk
 from tests_support import git, render
@@ -151,7 +152,7 @@ def test_a_builder_on_either_runtime_finds_the_neighbour_it_broke_in_its_own_ses
     """The walker's `_visit_agent` and the spine's `worker_node` both prepare the clone the
     command is installed in: the builder runs it by name, it finds the neighbouring test the
     change broke, and its selection is the self-check's for the committed attempt."""
-    monkeypatch.setattr(workspace, "_sandbox_runner", lambda root: ("landlock", ""))
+    monkeypatch.setattr(workspace, "_sandbox_runner", lambda root: (RUNNER, ""))
     run, repo, found = _run_with_worktree(tmp_path, PINNED)
     facts = {"name": "tool", "check": CHECK}
     (run / "facts.json").write_text(json.dumps(facts))
@@ -256,8 +257,8 @@ def _cut_off(place: workspace.Workspace, out: Path, until, **env: str) -> None:
     finally:
         try:
             os.killpg(proc.pid, signal.SIGKILL)
-        except ProcessLookupError:
-            pass
+        except (ProcessLookupError, PermissionError):
+            pass  # gone; macOS answers EPERM for a group whose members have all exited
         proc.wait(timeout=10)
 
 

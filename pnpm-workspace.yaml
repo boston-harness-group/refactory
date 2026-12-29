@@ -67,3 +67,4 @@ patchedDependencies:
   '@deepseek-ai/dsh-subagent-codex@0.2.2-rc.5': patches/@deepseek-ai__dsh-subagent-codex@0.2.2-rc.5.patch
   '@deepseek-ai/dsh-subagent-claude-code@0.2.2-rc.5': patches/@deepseek-ai__dsh-subagent-claude-code@0.2.2-rc.5.patch
   '@earendil-works/pi-ai@1.8.0': patches/@earendil-works__pi-ai@1.8.0.patch
+  '@deepseek-ai/dsh-sandbox-local@0.2.2-rc.5': patches/@deepseek-ai__dsh-sandbox-local@0.2.2-rc.5.patch
