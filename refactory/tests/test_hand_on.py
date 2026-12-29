@@ -1038,3 +1038,44 @@ def test_a_file_of_any_name_a_generated_line_names_is_handed_to_the_step_that_qu
     graph.nodes[judge.id] = judge.with_fields(reads=tuple(r for r in judge.reads if r != name))
     assert ("implement", "implement__task", name, True) in validate.quoted_files(
         graph, knob_values(state), judge.id)
+
+
+# ── an added step is told its tools ────────────────────────────────────────────
+
+_TOLD_TOOLS = "The tools of this session: `Bash`. It has no others."
+
+
+@needs_adapter
+@needs_linux
+def test_an_added_step_is_told_its_tools_once(run, sdk):
+    """A step added without the context of the step beside it (``sees``) has nothing that
+    says which tools it has: its prompt ends with them, as the session has them. One whose
+    quoted context names them already, and a step of the mode, are sent nothing more."""
+    alone = {"op": "insert", "after": "plan", "kind": "agent", "id": "alone",
+             "text": "Check the plan alone.", "tools": ["bash"], "sees": ["plan.md"]}
+    quoting = {"op": "insert", "after": "inspect", "kind": "agent", "id": "quoting",
+               "text": "Check the notes too.", "tools": ["bash"]}
+    state = _edited([alone, quoting])
+    assert state["graph"]["nodes"]["alone"]["tools"] == ["Bash"]
+    record = sdk({"alone": ["true"], "quoting": ["true"]},
+                 {"alone": alone["text"], "quoting": quoting["text"]})
+    run(state)
+    sent = {step: row["prompt"] for (step, _visit), row in _sent(record).items()}
+    assert sent["alone"].endswith(f"\n\n{_TOLD_TOOLS}"), sent["alone"][-300:]
+    assert sent["alone"].count("The tools of this session") == 1
+    assert "`Bash`" in sent["quoting"]
+    assert not [step for step in sent if step != "alone" and "The tools of this session" in sent[step]]
+
+
+def test_a_quote_that_does_not_name_the_tools_does_not_stand_in_for_them():
+    """Whatever the package: only a quoted prompt that names every tool of the session says
+    them; the step's own text does not (it may only ask for one)."""
+    from refactory_dsh.agent_delivery import with_tools
+
+    def quote(text):
+        return f"Use `Bash`.\n\n----------\n{text}\n----------"
+
+    assert with_tools(quote("Solve it."), ("Bash",)) == f"{quote('Solve it.')}\n\n{_TOLD_TOOLS}"
+    assert with_tools(quote("Tools: `Bash`"), ("Bash",)) == quote("Tools: `Bash`")
+    assert with_tools(quote("Tools: `Bash`"), ("Read", "Bash")).endswith(
+        "\n\nThe tools of this session: `Read`, `Bash`. It has no others.")
