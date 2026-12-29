@@ -137,6 +137,27 @@ def _readers_from(graph: Graph, node_id: str, state: Mapping[str, Any]) -> list[
     return order
 
 
+def _knob_owner(graph: Graph, state: Mapping[str, Any], to: str,
+                readers: Sequence[str]) -> str:
+    """The step whose prompt knob a 'to' that is no step's id names. Refused when it names
+    neither, for a file as for a fact: never sent to a neighbour instead. The refusal says
+    the closest names there are, and the steps after the new one (``readers``)."""
+    from difflib import get_close_matches
+
+    owners = {knob: node.id for node in reversed(list(graph.nodes.values()))
+              for knob in (_task_knob(node), *_filled_text_knobs(node, state)) if knob}
+    if to in owners:
+        return owners[to]
+    steps = [n.id for n in graph.nodes.values() if n.kind == "agent"]
+    close = get_close_matches(to, [*steps, *owners], n=3)
+    raise _edits().EditError(
+        f"'to' {to!r} is neither a step nor a prompt knob a step fills"
+        + (f"; closest: {', '.join(close)}" if close else "")
+        + (f"; steps after the new one: {', '.join(readers)}" if readers else "")
+        + "; a step that a later edit adds is not there yet: put that edit first",
+        code="E-wiring")
+
+
 def _refuse_no_reader(graph: Graph, state: Mapping[str, Any], to: str) -> None:
     """Refuse a 'to' naming a step that takes nothing in: a fork, a join, a data pass, or
     a verdict step, which reads one reply and never what is put beside it (one with code of
@@ -181,12 +202,7 @@ def _place(state: Mapping[str, Any], fact: str, *, readers: Sequence[str],
             _refuse_no_reader(graph, state, to)
             readers = [to]
         else:
-            owners = [n.id for n in graph.nodes.values()
-                      if _task_knob(n) == to or to in _filled_text_knobs(n, state)]
-            if not owners:
-                raise edits.EditError(f"'to' {to!r} is neither a step nor a prompt knob a step "
-                                      "fills", code="E-wiring")
-            readers, knob_to = owners[:1], to
+            readers, knob_to = [_knob_owner(graph, state, to, readers)], to
     knob_values = {n: e["value"] for n, e in (state.get("knobs") or {}).items()
                    if isinstance(e, dict) and "value" in e}
     avail = _available(graph, knobs=knob_values)
@@ -307,7 +323,8 @@ def _wire_files(build: _Steps, files: list[str], *, after: str,
     ``inclusive``: the step a route's way leads to). A file a later step already reads,
     or the Task scores, has its reader. Refused when a file is left with none: the step
     told to open it could not (with ``optional``, a copy's reply, it is left as it is:
-    a copy of a pass's last step has no step after it). With ``writer`` (the new steps whose only outputs are
+    a copy of a pass's last step has no step after it), and when ``to`` names nothing there
+    (`_knob_owner`), whether or not a file is left to wire. With ``writer`` (the new steps whose only outputs are
     their files, `_file_writer`; several for a route's ways), the receiver's prompt also
     gets one line per file, naming it and the step that wrote it (`_file_line`)."""
     from refactory_dsh.task import graded_files
@@ -316,22 +333,21 @@ def _wire_files(build: _Steps, files: list[str], *, after: str,
     later = _downstream(graph, after, reloops=True) - (set() if inclusive else {after})
     read = {name for n in later if n in graph.nodes
             for name in (*graph.nodes[n].reads, *graph.nodes[n].required_reads)}
+    readers = _readers_from(graph, after, build.state)
+    if not inclusive and readers and readers[0] == after:
+        readers = readers[1:]
+    owner = (_knob_owner(graph, build.state, to, readers)
+             if to is not None and to not in graph.nodes else None)
     files = [f for f in dict.fromkeys(files)
              if f not in read and f not in (graded_files(build.state) or ())]
     if not files:
         return
-    readers = _readers_from(graph, after, build.state)
-    if not inclusive and readers and readers[0] == after:
-        readers = readers[1:]
     target_id: str | None = None
     if to is not None and to in graph.nodes:
         _refuse_no_reader(graph, build.state, to)
         target_id = to
-    elif to is not None:
-        owners = [n.id for n in graph.nodes.values()
-                  if _task_knob(n) == to or to in _filled_text_knobs(n, build.state)]
-        if owners:
-            target_id = owners[0]
+    elif owner is not None:
+        target_id = owner
     if target_id is None and readers:
         target_id = readers[0]
     if target_id is None and optional:
@@ -339,11 +355,9 @@ def _wire_files(build: _Steps, files: list[str], *, after: str,
     if target_id is None:
         named = ", ".join(repr(f) for f in files)
         raise _Refused(
-            f"no step reads {named}, which the new step writes: "
-            + (f"'to' {to!r} is neither a step nor a prompt knob a step fills" if to is not None
-               else f"no model step runs after {after!r}")
-            + "; put the new step before the step that should read it, name that step "
-              "in 'to' (where the operator takes one), or leave the file out")
+            f"no step reads {named}, which the new step writes: no model step runs after "
+            f"{after!r}; put the new step before the step that should read it, name that step "
+            "in 'to' (where the operator takes one), or leave the file out")
     if not inclusive and after in graph.nodes and target_id != after:
         # A file some path to the receiver does not make (the new step runs on one way of
         # a route, the receiver after the ways meet) cannot be one of its reads, which
