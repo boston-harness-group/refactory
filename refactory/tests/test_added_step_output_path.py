@@ -18,6 +18,7 @@ from refactory_dsh.optim import Candidate
 from refactory_dsh.task import output_paths
 from refactory_packages.livemath import mode as livemath_mode
 from refactory_packages.spreadsheetbench_v2 import steps_mode
+from refactory_packages.spreadsheetbench_v2.tasks import SpreadsheetBenchV2StepsTask
 from test_judge_tools import _attempt
 from test_spreadsheetbench import sb_python  # noqa: F401 - fixture
 from test_spreadsheetbench_agent import AGENT_ROUTE, needs_spine
@@ -236,3 +237,26 @@ def test_what_the_added_step_is_sent_on_the_spine(tmp_path, sb2_env, office, mon
     record = steps_tests._drain(tmp_path, client)
     assert (record["id"], record["passed"]) == (VAL, True), record
     _check_sent([json.loads(line_) for line_ in log.read_text().splitlines()], line)
+
+
+# ── a wrong declaration ───────────────────────────────────────────────────
+
+@pytest.mark.parametrize("declared, said", [
+    ({"output_path": "out.xlsx"}, "no step writes the file 'out.xlsx'"),
+    ({"outpath": "output.xlsx"}, "no step makes the fact 'outpath'"),
+    (("output_path",), "output_paths is {fact: file}, two names each, not ('output_path',)"),
+    ({"output_path": None}, "output_paths is {fact: file}, two names each, not "
+                            "{'output_path': None}"),
+])
+def test_a_wrong_declaration_is_refused_by_name(monkeypatch, declared, said):
+    from refactory_dsh.nn.validate import validate_state
+
+    mode = steps_mode.Steps()
+    state = mode.state_dict()
+    assert validate_state(state) == []
+    monkeypatch.setattr(SpreadsheetBenchV2StepsTask, "output_paths", declared)
+    (issue,) = validate_state(state)
+    assert (issue.code, issue.node) == ("V12", "data") and said in issue.message, issue
+    out = _attempt([TABLE], mode=mode)
+    assert not isinstance(out, Candidate)
+    assert any(said in line for line in out) and "E-internal" not in "".join(out), out

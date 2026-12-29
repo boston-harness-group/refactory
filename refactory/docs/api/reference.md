@@ -356,6 +356,7 @@ The Task protocol: what a dataset mode's items are, and how one is judged.
 | class | `VerifyResult` | `(passed: 'bool', score: 'float \| None' = None, details: 'str' = '', prediction: 'str' = '', metrics: 'Mapping[str, float]' = <factory>, components: 'Mapping[str, float]' = <factory>, constraints_broken: 'tuple[str, ...]' = ()) -> None` |
 | function | `check_laid_item_files` | `(task: 'Task \| None', workspace: 'Path') -> 'None'` |
 | function | `checked_item_files` | `(task: 'Task \| type[Task]') -> 'dict[str, str]'` |
+| function | `checked_output_paths` | `(cls: 'type \| None') -> 'dict[str, str]'` |
 | function | `counts` | `(items: 'Sequence[dict[str, Any]]', holdout: 'float') -> 'dict[str, int]'` |
 | function | `gold_feedback_on` | `(workdir: 'Path') -> 'bool'` |
 | function | `graded_files` | `(state: 'Mapping[str, Any]') -> 'tuple[str, ...] \| None'` |
@@ -383,6 +384,7 @@ The Task protocol: what a dataset mode's items are, and how one is judged.
 | function | `split_to_manifest` | `(workdir: 'Path', items: 'Sequence[dict[str, Any]]', *, holdout: 'float' = 0.3, val_fraction: 'float' = 0.0) -> 'Path'` |
 | function | `subset_part_seed` | `(workdir: 'Path') -> 'tuple[str \| None, int \| None]'` |
 | function | `task_item_files` | `(ref: 'str') -> 'dict[str, str]'` |
+| function | `task_output_paths` | `(ref: 'str') -> 'dict[str, str]'` |
 | function | `task_tool_environment` | `(ref: 'str') -> 'ToolEnvironment \| None'` |
 | function | `write_subset` | `(workdir: 'Path', part: 'str', holdout: 'float', *, seed: 'int \| None' = None, gold_feedback: 'bool' = False) -> 'Path'` |
 
@@ -393,6 +395,7 @@ The Task protocol: what a dataset mode's items are, and how one is judged.
 - **`VerifyResult`** — What one pass was worth.
 - **`check_laid_item_files`** — After ``setup``: each item file ``task`` declares that is there is a regular file of
 - **`checked_item_files`** — ``task``'s item files (`Task.item_files`) as ``{role: path}``, each checked: a role
+- **`checked_output_paths`** — The Task class ``cls``'s output paths (`Task.output_paths`) as ``{fact: file}``; a
 - **`counts`** — How many items each part holds, without materialising either part.
 - **`gold_feedback_on`** — Whether a run directory's passes get gold feedback: only when its ``subset.json``
 - **`graded_files`** — The files the state's Tasks score (``Task.graded_files``), or ``None`` when one of
@@ -420,6 +423,7 @@ The Task protocol: what a dataset mode's items are, and how one is judged.
 - **`split_to_manifest`** — Partition items by fractions and write the resulting id lists as a manifest.
 - **`subset_part_seed`** — The part and seed ``subset.json`` names, each ``None`` when it names none.
 - **`task_item_files`** — The item files (`checked_item_files`) of the Task ``ref`` names, read from its class;
+- **`task_output_paths`** — The output paths (`checked_output_paths`) of the Task ``ref`` names, read from its
 - **`task_tool_environment`** — The `Task.tool_environment` of the Task ``ref`` names, read from its class; ``None``
 - **`write_subset`** — Record which part of a Task's items a run directory evaluates.
 

@@ -559,11 +559,29 @@ def graded_files(state: Mapping[str, Any]) -> tuple[str, ...] | None:
     return tuple(str(name) for names in declared for name in names)
 
 
+def checked_output_paths(cls: type | None) -> dict[str, str]:
+    """The Task class ``cls``'s output paths (`Task.output_paths`) as ``{fact: file}``; a
+    declaration of any other form raises `TaskError`. That the pipeline makes each fact
+    and writes each file is rule V12's (`nn.validate`), which has the graph."""
+    declared = getattr(cls, "output_paths", None) or {}
+    if not isinstance(declared, Mapping) or not all(
+            isinstance(text, str) and text.strip() for pair in declared.items() for text in pair):
+        raise TaskError(f"Task {getattr(cls, 'name', '') or cls.__name__!r} output_paths is "
+                        f"{{fact: file}}, two names each, not {declared!r}")
+    return dict(declared)
+
+
+def task_output_paths(ref: str) -> dict[str, str]:
+    """The output paths (`checked_output_paths`) of the Task ``ref`` names, read from its
+    class; ``{}`` when it names none."""
+    return checked_output_paths(_task_class(ref))
+
+
 def output_paths(state: Mapping[str, Any]) -> dict[str, str]:
     """The facts the state's Tasks declare to hold an output file's path, each with that
-    file (``Task.output_paths``)."""
-    return {str(fact): str(name) for cls in _task_classes(state)
-            for fact, name in dict(getattr(cls, "output_paths", None) or {}).items()}
+    file (`checked_output_paths`)."""
+    return {fact: name for cls in _task_classes(state)
+            for fact, name in checked_output_paths(cls).items()}
 
 
 def grader_secrets(state: dict[str, Any], *, part: str | None = None) -> set[str]:

@@ -409,6 +409,7 @@ def validate(
             issues.extend(_data_pass_issues(graph, node))
             if resolve_calls and node.task_ref:
                 issues.extend(_item_file_issues(node))
+                issues.extend(_output_path_issues(graph, node))
         # Both runtimes end an item's pass once its exit has run, so a node wired
         # after the exit would never run as part of it.
         if node.kind == "data" and node.subgraph_exit in graph.nodes:
@@ -1075,6 +1076,27 @@ def _item_file_issues(data: Node) -> list[Issue]:
     return [Issue("V12", f"its Task lays item file {path!r} ({role}) into each pass, and the "
                          "data node does not declare it in its writes", node=data.id)
             for role, path in sorted(files.items()) if path not in data.writes]
+
+
+def _output_path_issues(graph: Graph, data: Node) -> list[Issue]:
+    """V12: each fact a data node's Task says holds an output file's path
+    (`Task.output_paths`) is made by a step, and each such file is written by one. A wrong
+    name would otherwise only show in what an added step is told."""
+    from refactory_dsh.task import TaskError, task_output_paths
+
+    try:
+        paths = task_output_paths(data.task_ref or "")
+    except TaskError as exc:
+        return [Issue("V12", str(exc), node=data.id)]
+    except Exception:  # noqa: BLE001 - an unloadable Task is another rule's to report
+        return []
+    made = {name for node in graph.nodes.values() for name in node.produces}
+    written = {name for node in graph.nodes.values() for name in node.writes}
+    return [Issue("V12", f"its Task's output_paths says the fact {fact!r} holds the path of "
+                         f"{name!r}, and no step {what}", node=data.id)
+            for fact, name in sorted(paths.items())
+            for what, there in ((f"makes the fact {fact!r}", fact in made),
+                                (f"writes the file {name!r}", name in written)) if not there]
 
 
 def _data_pass_issues(graph: Graph, data: Node) -> list[Issue]:

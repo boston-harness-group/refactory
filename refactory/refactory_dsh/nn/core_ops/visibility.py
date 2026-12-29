@@ -327,14 +327,23 @@ def _heading(name: str) -> str:
     return name.replace("_", " ").strip().capitalize() or name
 
 
+def _output_paths(state: Mapping[str, Any]) -> dict[str, str]:
+    """`task.output_paths`; a declaration that fails its check refuses the edit with the
+    check's own message."""
+    from refactory_dsh.task import TaskError, output_paths
+
+    try:
+        return output_paths(state)
+    except TaskError as exc:
+        raise _Refused(str(exc)) from exc
+
+
 def _without_others_paths(facts: Sequence[str], state: Mapping[str, Any],
                           files: Collection[str]) -> list[str]:
     """``facts`` less each that holds the path of an output file (`task.output_paths`) not
     among ``files``, those the step writes: a section with it would tell the step to write
     a file that is another step's. A slot the step's own text names is filled all the same."""
-    from refactory_dsh.task import output_paths
-
-    paths = output_paths(state)
+    paths = _output_paths(state)
     return [fact for fact in facts if fact not in paths or paths[fact] in files]
 
 
@@ -346,15 +355,15 @@ def _with_read_outputs(text: str, state: Mapping[str, Any], reads: Collection[st
     (`_without_others_paths`) the step would not know the file is there. The line goes
     again from a kept prompt when the step no longer reads the file."""
     from refactory_dsh.nn.validate import FILE_LINE, template_names
-    from refactory_dsh.task import output_paths
 
+    paths = _output_paths(state)
     said = {name: FILE_LINE.format(name=name, who="an earlier step")
-            for name in output_paths(state).values()}
+            for name in paths.values()}
     for name, line in said.items():
         if name not in reads:
             text = text.replace(f"\n\n{line}", "")
     slots = template_names(text)
-    lines = [said[name] for fact, name in output_paths(state).items()
+    lines = [said[name] for fact, name in paths.items()
              if name in reads and name not in writes and fact not in slots
              and not re.search(rf"(?<![\w.-]){re.escape(name)}(?!\w)", text)]
     return "\n\n".join([text.rstrip(), *lines]) if lines else text
