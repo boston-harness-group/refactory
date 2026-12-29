@@ -56,7 +56,8 @@ def _spec(raw: Any, *, default_kind: str = "agent", default_text: str = NEUTRAL_
         raise _Refused("a new step's 'text' is a string (its prompt, or its code)")
     for key in ("id", "to", "system"):
         if raw.get(key) is not None and not isinstance(raw.get(key), str):
-            raise _Refused(f"'{key}' is a string")
+            raise _Refused(f"'{key}' is a string" + (
+                f" naming one step or prompt knob, not {raw[key]!r}" if key == "to" else ""))
     if raw.get("system") is not None and kind != "agent":
         # Only an agent has a system prompt: on a code or op step it would be ignored.
         raise _Refused("only an agent step takes a 'system'")

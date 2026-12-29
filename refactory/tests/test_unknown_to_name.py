@@ -90,6 +90,14 @@ def test_a_step_another_edit_adds_is_named_once_it_is_there():
     assert "line_table.md" in out.state["graph"]["nodes"]["late"]["reads"]
 
 
+@pytest.mark.parametrize("name", [5, ["plan"], {"a": "plan"}, True], ids=repr)
+@pytest.mark.parametrize("form", sorted(FORMS))
+def test_a_name_that_is_no_text_is_refused_saying_so(form, name):
+    (refused,) = _made(FORMS[form](name))
+    assert refused.startswith("E-precondition: 'to' is a string naming one step or prompt "
+                              f"knob, not {name!r}"), refused
+
+
 # ── the step the refusal names, on both runtimes ──────────────────────────
 
 ACTORS = [*steps_mode.STEPS, "table"]
