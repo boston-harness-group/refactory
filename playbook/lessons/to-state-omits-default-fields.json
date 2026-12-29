@@ -1,0 +1,24 @@
+{
+  "id": "to-state-omits-default-fields",
+  "scope": {
+    "paths": [
+      "refactory/refactory_dsh/nn/graph.py"
+    ],
+    "phases": [
+      "implement",
+      "review"
+    ]
+  },
+  "claim": "Omit a new field from Node.to_state while it holds its default, so existing state dicts and candidate ids do not change.",
+  "why": "Serializing gate_kind unconditionally changed every mode's state dict and so every recorded candidate id; a resumed run no longer matched itself (#36).",
+  "anchors": [
+    "refactory/refactory_dsh/nn/graph.py::Node.to_state"
+  ],
+  "evidence": [
+    "refactory/docs/hardening.md#9-half-of-a-fix-closed-as-if-it-were-whole-36"
+  ],
+  "helpful": 0,
+  "harmful": 0,
+  "last_verified_sha": "34b42cca122a6a13d56412a900bc061940b10bdf",
+  "status": "active"
+}

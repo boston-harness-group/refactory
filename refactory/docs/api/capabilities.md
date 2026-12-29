@@ -8002,6 +8002,95 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
 }
 ```
 
+## cli:playbook
+
+Query, check and update the coding-agent playbook for this repository. query prints the area guides and the 3-5 lessons that apply to some paths and a task phase; verify fails on a broken lesson, anchor, evidence, guide link or rule copy and reports stale lessons; render generates the .claude/rules copies; propose prints lesson changes for a merged PR as a diff; feedback keeps a local helpful/harmful tally; eval replays merged PRs under four conditions with a model.
+
+Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
+
+```json
+{
+  "description": "query, check and update the coding-agent playbook (guides and lessons)",
+  "doc": "refactory/docs/cli.md",
+  "examples": [
+    {
+      "arguments": {
+        "playbook_command": "query"
+      },
+      "explanation": "Print the area guides and the lessons that apply before changing some paths: refactory playbook query refactory/refactory_dsh/memory.py --phase implement"
+    },
+    {
+      "arguments": {
+        "playbook_command": "verify"
+      },
+      "explanation": "Check lessons, anchors, evidence, guide links and rule copies (exit 1 on a failure) and list stale lessons: refactory playbook verify"
+    },
+    {
+      "arguments": {
+        "playbook_command": "render"
+      },
+      "explanation": "Regenerate the .claude/rules copies from the area guides, or check them with --check: refactory playbook render --check"
+    },
+    {
+      "arguments": {
+        "playbook_command": "propose"
+      },
+      "explanation": "Print lesson updates and deprecations for a merged PR as a diff, writing nothing: refactory playbook propose <sha> --add"
+    },
+    {
+      "arguments": {
+        "playbook_command": "feedback"
+      },
+      "explanation": "Record locally that a lesson helped: refactory playbook feedback run-retention-applied-in-finally --helpful"
+    },
+    {
+      "arguments": {
+        "playbook_command": "eval"
+      },
+      "explanation": "Replay recent merged PRs under the four playbook conditions with a model: refactory playbook eval --last 5 --seeds 3 --model <model>"
+    }
+  ],
+  "interfaces": {
+    "chat": "Unavailable as a direct chat mutation; use the documented CLI route.",
+    "cli": "refactory playbook query PATHS... [--changed [BASE]] [--phase P] [--limit N] [--graph DIR] | verify [--stamp ID]... [--base REF] | render [--check] | propose SHA [--add] [--feedback] | feedback [ID] (--helpful|--harmful|--clear) | eval --model M [--commit SHA]... [--last N] [--seeds N] [--condition C]... [--provider P] [--out FILE]",
+    "panel": "Unavailable as a dedicated panel control; use the documented CLI route."
+  },
+  "parameters": {
+    "playbook_command": {
+      "default": null,
+      "description": "",
+      "enum": [
+        "query",
+        "verify",
+        "render",
+        "propose",
+        "feedback",
+        "eval"
+      ],
+      "flags": [],
+      "nargs": "A...",
+      "position": 0,
+      "positional": true,
+      "required": true,
+      "type": "string"
+    },
+    "root": {
+      "default": "",
+      "description": "the repository root (default: the git top level of the current folder)",
+      "flags": [
+        "--root"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "string"
+    }
+  },
+  "purpose": "Query, check and update the coding-agent playbook for this repository. query prints the area guides and the 3-5 lessons that apply to some paths and a task phase; verify fails on a broken lesson, anchor, evidence, guide link or rule copy and reports stale lessons; render generates the .claude/rules copies; propose prints lesson changes for a merged PR as a diff; feedback keeps a local helpful/harmful tally; eval replays merged PRs under four conditions with a model.",
+  "reviewed_schema": "9a398b76e09a8082608d4a7b97bdfbaa174850c71ad2ea18f236d787d3877609"
+}
+```
+
 ## cli:projects
 
 List the projects design runs work on, with each run's branch and how it ended, or prune the worktrees and branches that ended runs no longer need.

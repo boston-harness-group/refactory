@@ -1,0 +1,31 @@
+{
+  "id": "outer-loop-searches-on-graph-data",
+  "scope": {
+    "paths": [
+      "refactory/refactory_dsh/loop/**",
+      "refactory/refactory_dsh/optim/**",
+      "refactory/refactory_dsh/writeback.py",
+      "refactory/refactory_dsh/adopt.py",
+      "AGENTS.md"
+    ],
+    "phases": [
+      "plan",
+      "implement",
+      "review"
+    ]
+  },
+  "claim": "Change graph data only through the outer loop's nn.edits.apply and write an adopted winner back as code; never hand-edit a state dict or a graph.",
+  "why": "#945 (2026-12-10) superseded #854's rule that every change is a code change, and the root AGENTS.md was never updated, so agents read a rule the code no longer follows; the prohibition on hand-editing a state dict or a graph still holds.",
+  "anchors": [
+    "refactory/refactory_dsh/writeback.py::write_back",
+    "refactory/refactory_dsh/nn/edits.py::apply"
+  ],
+  "evidence": [
+    "PR #945",
+    "refactory/docs/code-edits.md#search-on-graph-data-write-the-winner-back-as-code"
+  ],
+  "helpful": 0,
+  "harmful": 0,
+  "last_verified_sha": "34b42cca122a6a13d56412a900bc061940b10bdf",
+  "status": "active"
+}
