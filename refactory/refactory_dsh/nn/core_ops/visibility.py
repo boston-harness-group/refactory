@@ -338,6 +338,28 @@ def _without_others_paths(facts: Sequence[str], state: Mapping[str, Any],
     return [fact for fact in facts if fact not in paths or paths[fact] in files]
 
 
+def _with_read_outputs(text: str, state: Mapping[str, Any], reads: Collection[str],
+                       writes: Collection[str]) -> str:
+    """``text`` with the platform's line for a file a step is to read (`validate.FILE_LINE`)
+    for each output file (`task.output_paths`) among ``reads`` that the step does not
+    write and ``text`` does not name, itself or by its slot: with no section for its path
+    (`_without_others_paths`) the step would not know the file is there. The line goes
+    again from a kept prompt when the step no longer reads the file."""
+    from refactory_dsh.nn.validate import FILE_LINE, template_names
+    from refactory_dsh.task import output_paths
+
+    said = {name: FILE_LINE.format(name=name, who="an earlier step")
+            for name in output_paths(state).values()}
+    for name, line in said.items():
+        if name not in reads:
+            text = text.replace(f"\n\n{line}", "")
+    slots = template_names(text)
+    lines = [said[name] for fact, name in output_paths(state).items()
+             if name in reads and name not in writes and fact not in slots
+             and not re.search(rf"(?<![\w.-]){re.escape(name)}(?!\w)", text)]
+    return "\n\n".join([text.rstrip(), *lines]) if lines else text
+
+
 def _with_sections(text: str, facts: Sequence[str], *,
                    avail_at: set[tuple[str, str]] | None = None,
                    shown: Collection[str] = (), knobs: Collection[str] = ()) -> str:

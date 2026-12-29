@@ -10,7 +10,7 @@ from refactory_dsh.nn.graph import TEXT_FIELDS, Graph, Node
 
 from ._common import NEUTRAL_STEP, STEP_KINDS, _IN_PROPOSAL, _PROPOSAL_PARENT, _PROPOSAL_SLOTS, _Refused, _default_wired, _edits, verdict_rule
 from .state import _forks_naming, _fresh, _kind_of, _knob_values, _sealed, _text_of, _uses_tools
-from .visibility import UNFILLED_FIX, _strip_unseen, _with_sections, _without_others_paths
+from .visibility import UNFILLED_FIX, _strip_unseen, _with_read_outputs, _with_sections, _without_others_paths
 
 
 #: What to do about a slot inside a sentence of a prompt a new step copies.
@@ -546,6 +546,8 @@ def _step_nodes(graph: Graph, state: Mapping[str, Any], spec: dict, node_id: str
         text = _with_sections(text, _without_others_paths(facts, state, written),
                               shown=_quoted_names(context, state),
                               knobs=state.get("knobs") or {})
+        if tools:  # its files are in its workspace; without tools it is shown them
+            text = _with_read_outputs(text, state, files, written)
         if len(written) > 1:  # only a step with tools has more than its reply (V15)
             text = f"{text}\n\n{WRITES_MARK}"
         if context:

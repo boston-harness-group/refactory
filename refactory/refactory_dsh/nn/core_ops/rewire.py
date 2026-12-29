@@ -7,7 +7,7 @@ from refactory_dsh.nn.graph import Graph, Node
 
 from ._common import TASK, _IN_PROPOSAL, _PROPOSAL_PARENT, _Refused, _edits
 from .state import _available, _consumed, _kind_of, _knob_owners, _knob_values, _system_of, _task_knob
-from .visibility import _readable, _seen, _strip_unseen, _with_sections, _without_others_paths
+from .visibility import _readable, _seen, _strip_unseen, _with_read_outputs, _with_sections, _without_others_paths
 from .build import _Steps, _renamed, _respec
 from .checks import _owned, _plain_step
 from .remove import _bypass, _replace_hint
@@ -224,14 +224,17 @@ def _expand_rewire(edit: dict, state: dict) -> list[dict]:
     # in node_avail; it will be guaranteed after the rewire, so count it as available.
     if files and not sealed:
         node_avail = node_avail | {("fact", gather)}
+    own = {*node.writes, *((node.renames or {}).get("files") or {})}
     # The prompt it keeps (its own 'text' was checked slot by slot, `_own_text_slots`).
     new_text = _with_sections(
         _strip_unseen(text, keep, proposal=_IN_PROPOSAL.get(), step_id=node.id,
                       inherited=True, fix=_REWIRE_FIX, system=_system_of(node, state)),
         # It is given no path of a file it does not write; one it reads now stays.
         [f for f in facts if ("fact", f) in now or f in _without_others_paths(
-            facts, state, {*node.writes, *((node.renames or {}).get("files") or {})})],
+            facts, state, own)],
         avail_at=node_avail)
+    if sealed:
+        new_text = _with_read_outputs(new_text, state, files, own)
     for key in ("reads", "required_reads", "inputs"):
         new_state.pop(key, None)
     if sealed and files:

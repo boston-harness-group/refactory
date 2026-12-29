@@ -2,7 +2,8 @@
 
 The Task says which fact holds which file's path (`task.Task.output_paths`). Every operator
 that writes inputs into a prompt leaves such a fact out for a step that writes another file,
-so the step is not told to make a file that is a later step's; on both runtimes.
+so the step is not told to make a file that is a later step's; one that reads the file is
+told to read it. On both runtimes.
 """
 from __future__ import annotations
 
@@ -114,6 +115,54 @@ def test_a_slot_the_steps_own_text_names_is_filled_and_not_said_twice():
     assert prompt.count("{{output_path}}") == 1 and SECTION not in prompt
 
 
+#: The platform's line for a file a step is to read (`validate.FILE_LINE`).
+READ = "Read the file `output.xlsx`, written by an earlier step."
+REVIEW = {"op": "insert", "after": "implement", "id": "review", **AGENT,
+          "sees": ["task", "output.xlsx"], "to": "verify"}
+COMBINE = {**AGENT, "id": "all", "sees": ["task", "output.xlsx"]}
+#: Each way to add a step that reads output.xlsx and does not write it, with that step.
+READERS = {
+    "insert": ([REVIEW], "review"),
+    "insert before": ([{**{k: v for k, v in REVIEW.items() if k != "after"},
+                        "before": "verify"}], "review"),
+    "insert seeing the file alone": ([{**REVIEW, "sees": ["output.xlsx"]}], "review"),
+    "branch": ([REVIEW, {"op": "parallelize", "steps": ["review"], "copies": 1},
+                {"op": "branch", "fork": "review_fork", "id": "way", **AGENT,
+                 "sees": ["task", "output.xlsx"]}], "way"),
+    "parallelize new": ([{"op": "parallelize", "after": "implement",
+                          "new": [{"id": "one", **AGENT, "sees": ["output.xlsx"]},
+                                  {"id": "two", **AGENT}]}], "one"),
+    "loop judge": ([{"op": "loop", "step": "implement", "judge": "agent", "id": "check",
+                     "text": TEXT, "tools": ["bash"], "sees": ["task", "output.xlsx"]}],
+                   "check_judge"),
+    "route judge": ([{"op": "route", "after": "implement", "judge": "agent", "id": "pick",
+                      "text": TEXT, "tools": ["bash"], "sees": ["task", "output.xlsx"],
+                      "to": {"proceed": "verify", "more": {"id": "way", **AGENT}}}],
+                    "pick_judge"),
+    "map's combine": ([{"op": "map", "after": "implement", "over": "plan.md", "max": 2,
+                        "id": "each", "text": TEXT, "combine": COMBINE, "to": "verify"}], "all"),
+    "map's elements": ([{"op": "map", "after": "implement", "over": "plan.md", "max": 2,
+                         "id": "each", "text": TEXT, "tools": ["bash"], "combine": COMBINE,
+                         "to": "verify"}], "each_1"),
+    "rewire": ([REVIEW, {"op": "rewire", "step": "review", "sees": ["output.xlsx", "plan.md"],
+                         "text": TEXT + " Again."}], "review"),
+}
+
+
+@pytest.mark.parametrize("name", sorted(READERS))
+def test_a_step_that_reads_the_file_is_told_to_read_it_and_not_to_write_it(name):
+    edits, step = READERS[name]
+    prompt = _prompts(*edits)[step]
+    assert prompt.count(READ) == 1 and "output_path" not in prompt, prompt
+
+
+def test_the_line_is_not_added_where_the_text_names_the_file_and_goes_with_the_file():
+    named = _prompts({**REVIEW, "text": TEXT + " Open `output.xlsx`."})["review"]
+    assert READ not in named and "output_path" not in named
+    away = _prompts(REVIEW, {"op": "rewire", "step": "review", "sees": ["task"]})["review"]
+    assert "output.xlsx" not in away and away.startswith(TEXT)
+
+
 def test_a_rewire_of_a_shipped_step_keeps_the_path_it_reads():
     """New text with the inputs it has stays knob tuning (`structure_check._check_reshape`):
     the rewire takes no input away that the edit did not."""
@@ -127,52 +176,63 @@ def test_a_copy_keeps_the_text_of_the_step_it_copies():
 
 # ── what the added step is sent, on both runtimes ─────────────────────────
 
-ACTORS = [*steps_mode.STEPS, "table"]
-COMMANDS = {**steps_tests._commands(implement=7, verify=None),
-            "table": ["echo B1 > line_table.md"]}
+ACTORS = [*steps_mode.STEPS, "added"]
+RUN = steps_tests._commands(implement=7, verify=None)
+CHECK = RUN["verify"][0]
+#: A step added to write line_table.md, and one added to read output.xlsx, with what each
+#: runs and what it is sent of the file.
+SENT = {"writes another file": ({**TABLE, "id": "added"}, ["echo B1 > line_table.md"], None),
+        "reads the file": ({**REVIEW, "id": "added"}, [CHECK], READ)}
 
 
-def _with_table(**_knobs: Any) -> dict[str, Any]:
+def _state_with(edit: dict[str, Any]) -> dict[str, Any]:
     from refactory_dsh.nn.edits import configure
 
-    out = _attempt([TABLE], mode=steps_mode.Steps())
+    out = _attempt([edit], mode=steps_mode.Steps())
     assert isinstance(out, Candidate), out
     return configure(out.state, "data_parallelism", 1)
 
 
-def _told_where_to_write(calls: list[dict[str, Any]]) -> None:
-    sent = {call["step"]: call["prompt"] for call in calls}
-    assert "## Spreadsheet path\ninput.xlsx" in sent["table"], sent["table"]
-    assert "line_table.md" in sent["table"]
-    assert "output.xlsx" not in sent["table"] and "Output path" not in sent["table"]
-    assert "output.xlsx" in sent["implement"]
+def _check_sent(calls: list[dict[str, Any]], line: str | None) -> None:
+    (added,) = [call for call in calls if call["step"] == "added"]
+    prompt = added["prompt"]
+    assert "## Spreadsheet path\ninput.xlsx" in prompt and "Output path" not in prompt, prompt
+    if line is None:
+        assert "output.xlsx" not in prompt and "line_table.md" in prompt, prompt
+    else:
+        assert prompt.count("output.xlsx") == 1 and line in prompt, prompt
+        assert "B1 IS 7" in added["seen"][0], added["seen"]
 
 
 @steps_tests.needs_linux
-def test_the_added_step_is_not_sent_the_path_on_the_walker(tmp_path, sb2_env, office, monkeypatch):
-    monkeypatch.setattr(steps_tests, "_state", _with_table)
+@pytest.mark.parametrize("name", sorted(SENT))
+def test_what_the_added_step_is_sent_on_the_walker(tmp_path, sb2_env, office, monkeypatch, name):
+    edit, commands, line = SENT[name]
+    monkeypatch.setattr(steps_tests, "_state", lambda **_knobs: _state_with(edit))
     monkeypatch.setattr(steps_tests, "_step_of", lambda prompt: ACTORS[
         int(re.findall(r"This is step (\d) of 4", prompt)[0]) - 1])
-    model = steps_tests.StepsStub(COMMANDS)
+    model = steps_tests.StepsStub({**RUN, "added": commands})
     (record,) = steps_tests._walk(tmp_path, model).item_records
     assert record["passed"], record
-    _told_where_to_write(model.calls)
+    _check_sent(model.calls, line)
 
 
 @steps_tests.needs_linux
 @needs_spine
-def test_the_added_step_is_not_sent_the_path_on_the_spine(tmp_path, sb2_env, office, monkeypatch):
+@pytest.mark.parametrize("name", sorted(SENT))
+def test_what_the_added_step_is_sent_on_the_spine(tmp_path, sb2_env, office, monkeypatch, name):
     from refactory_dsh.model import DshModelClient
 
-    monkeypatch.setattr(steps_tests, "_state", _with_table)
+    edit, commands, line = SENT[name]
+    monkeypatch.setattr(steps_tests, "_state", lambda **_knobs: _state_with(edit))
     root = tmp_path / "dsh"
     root.mkdir()
     log, script, cli = root / "calls.jsonl", root / "steps_dsh.py", root / "dsh"
     script.write_text(steps_tests.STEPS_DSH.format(log=str(log), steps=ACTORS,
-                                                   commands=COMMANDS))
+                                                   commands={**RUN, "added": commands}))
     cli.write_text(f'#!/bin/sh\nexec "{sys.executable}" -I "{script}" "$@"\n')
     cli.chmod(0o755)
     client = DshModelClient(**AGENT_ROUTE, dsh_cli=str(cli), attempts=1, timeout_s=120)
     record = steps_tests._drain(tmp_path, client)
     assert (record["id"], record["passed"]) == (VAL, True), record
-    _told_where_to_write([json.loads(line) for line in log.read_text().splitlines()])
+    _check_sent([json.loads(line_) for line_ in log.read_text().splitlines()], line)
