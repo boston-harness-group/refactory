@@ -82,12 +82,15 @@ def test_an_iterative_golden_starts_where_an_output_starts(tmp_path, monkeypatch
         return _recalculate(src, dst)
 
     record = prepare.prepare(source, out, recalculate=recording)
-    assert record["iterative_from"] == "formulas"
+    assert record["iterative_from"] == "formulas, by task"
     started = [src for src in seen if Path(src).name.startswith(".start-")]
-    assert len(started) == 1 and not Path(started[0]).exists()
-    assert sorted(set(seen) - set(started)) == sorted(
-        {str(source / row[0] / name) for row in RELEASE for name in row[3:5]} - {str(gold)})
     inp, prepared = (out / rel for rel in _rel(2))
+    # The golden, and the same task's input with it (its own file does not say so).
+    assert sorted(started) == sorted(str(p.with_name(f".start-{p.name}")) for p in (inp, prepared))
+    assert not any(Path(src).exists() for src in started)
+    assert sorted(set(seen) - set(started)) == sorted(
+        {str(source / row[0] / name) for row in RELEASE for name in row[3:5]}
+        - {str(gold), str(source / "Template" / RELEASE[2][3])})
     assert _a2(prepared) == STEP  # not 500 + STEP: it started from nothing
     answer = tmp_path / "answer.xlsx"
     prepare.as_an_output(gold, tmp_path / "saved.xlsx")
@@ -97,6 +100,26 @@ def test_an_iterative_golden_starts_where_an_output_starts(tmp_path, monkeypatch
     assert sanity["gold_fails"] == [] and sanity["as_outputs"] is True
     monkeypatch.setenv(tasks.DATA_ENV, str(out))
     assert VAL in [i.id for i in tasks.SpreadsheetBenchV2Task().instances()]
+
+
+def test_an_input_that_iterates_takes_its_shared_golden_and_the_other_inputs_along(
+        tmp_path, monkeypatch):
+    """Two tasks share a golden; the second one's input iterates. The golden starts from
+    formulas with it, and so the first task's input does: each task's pair starts alike."""
+    source, manifest = make_release(tmp_path / "release")
+    inp = _workbook(source / "Debugging" / RELEASE[1][3], 500, iterate=True)
+    record = json.loads(manifest.read_text())
+    record["tasks"][1]["input"]["sha256"] = prepare.sha256(inp)
+    manifest.write_text(json.dumps(record))
+    monkeypatch.setenv(prepare.MANIFEST_ENV, str(manifest))
+    seen: list[str] = []
+    prepare.prepare(source, tmp_path / "out",
+                    recalculate=lambda src, dst: seen.append(src) or _recalculate(src, dst))
+    group = {_rel(0)[0], _rel(1)[0], _rel(1)[1]}
+    assert _rel(0)[1] == _rel(1)[1]
+    assert sorted(src for src in seen if ".start-" in src) == sorted(
+        str((tmp_path / "out" / rel).with_name(f".start-{Path(rel).name}")) for rel in group)
+    assert _a2(tmp_path / "out" / _rel(1)[0]) == STEP
 
 
 def test_a_workbook_without_iteration_is_prepared_from_its_own_file(tmp_path, monkeypatch):
@@ -135,7 +158,8 @@ def test_the_grades_check_stops_at_a_golden_no_correct_answer_can_match(tmp_path
     seen: list[str] = []
     prepare.prepare(source, out,
                     recalculate=lambda src, dst: seen.append(src) or _recalculate(src, dst))
-    assert [Path(src).name for src in seen] == [f".start-{prepared.name}"]
+    assert sorted(seen) == sorted(str((out / rel).with_name(f".start-{Path(rel).name}"))
+                                  for rel in _rel(2))
     assert _a2(prepared) == STEP
     prepare.check_grades(out, recalculate=_recalculate)
     assert VAL in [i.id for i in tasks.SpreadsheetBenchV2Task().instances()]
@@ -148,24 +172,29 @@ def test_with_libreoffice_only_an_iterative_workbook_depends_on_its_saved_values
         tmp_path, monkeypatch, iterate):
     if os.environ.get("SB2_REAL_SOFFICE"):
         monkeypatch.setenv(recalc.SOFFICE_ENV, os.environ["SB2_REAL_SOFFICE"])
+    # The release's file, with values saved in it (never one LibreOffice wrote: it turns
+    # iteration on in all it saves). The circle settles wherever it starts: at A1 from
+    # nothing, at the saved 500 from the saved values.
     book = openpyxl.Workbook()
     sheet = book.active
     sheet.title = "Sheet1"
     sheet["A1"], sheet["B1"] = 3, 7
-    sheet["A2"] = "=A2+A1" if iterate else "=A1*2"
+    sheet["A2"], sheet["A3"] = ("=IF(A3>50,A3,A1)", "=A2") if iterate else ("=A1*2", "=A1")
     book.calculation.iterate = iterate
-    book.save(tmp_path / "new.xlsx")
+    release = tmp_path / "release.xlsx"
+    book.save(release)
+    _cache(release, [(0, "A2", 500), (0, "A3", 500)])
+    assert prepare.iterates(release) is iterate
 
     def recalculated(src: Path, name: str) -> object:
         ok, why = open_spreadsheet.recalculate(str(src), str(tmp_path / name))
         assert ok, why
         return _a2(tmp_path / name)
 
-    recalculated(tmp_path / "new.xlsx", "release.xlsx")  # the release's file: values saved
-    from_saved = recalculated(tmp_path / "release.xlsx", "from_saved.xlsx")
-    assert prepare.iterates(tmp_path / "release.xlsx") is iterate
-    prepare.as_an_output(tmp_path / "release.xlsx", tmp_path / "saved.xlsx")
+    from_saved = recalculated(release, "from_saved.xlsx")
+    prepare.as_an_output(release, tmp_path / "saved.xlsx")
     from_formulas = recalculated(tmp_path / "saved.xlsx", "from_formulas.xlsx")
+    assert from_formulas == (3 if iterate else 6)
     prepare.as_an_output(tmp_path / "from_formulas.xlsx", tmp_path / "saved2.xlsx")
     assert recalculated(tmp_path / "saved2.xlsx", "again.xlsx") == from_formulas
-    assert (from_saved != from_formulas) is iterate
+    assert from_saved == (500 if iterate else 6)

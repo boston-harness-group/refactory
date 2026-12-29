@@ -12,7 +12,8 @@ names another), and writes ``OUT``:
   -- V2's README asks for this before any run, and the grader reads cached values. A
   workbook with iterative calculation on (circular references) is first saved as every
   output is, formulas without values (`as_an_output`): its result depends on the values
-  the calculation starts from, so input and golden start where an output starts;
+  the calculation starts from, so input and golden start where an output starts. A task's
+  input and golden go together: when the release's file of either says so, both do;
 - ``tasks.json``: the kept tasks with V2's instruction and answer position;
 - ``prepared.json``: the sha256 of ``manifest.json``, ``tasks.json`` and every file
   written, and the LibreOffice version. The Task refuses data that does not match it.
@@ -276,12 +277,13 @@ def prepare(source: Path, out: Path, *, recalculate=None) -> dict[str, Any]:
     if (out / PREPARED_FILE).exists():
         earlier = json.loads((out / PREPARED_FILE).read_text())
         progress.update(earlier.get("files", {}))
-        redo = earlier.get("iterative_from") != "formulas"
+        redo = earlier.get("iterative_from") != "formulas, by task"
     if progress_path.exists():
         progress.update(json.loads(progress_path.read_text()))
     files: dict[str, str] = {}
     entries = []
     jobs: dict[str, tuple[Path, str]] = {}
+    pairs: list[tuple[str, str]] = []
     for task in manifest["tasks"]:
         row = rows.get(source_key(task["category"], task["source_id"]))
         if row is None:
@@ -291,21 +293,27 @@ def prepare(source: Path, out: Path, *, recalculate=None) -> dict[str, Any]:
         folder = Path(source) / task["category"]
         for rel, ref in ((input_rel, task["input"]), (golden_rel, task["golden"])):
             jobs.setdefault(rel, (folder / ref["source"], ref["sha256"]))
+        pairs.append((input_rel, golden_rel))
         entries.append({"id": task["id"], "category": task["category"], "group": task["group"],
                         "source_id": task["source_id"], "instruction": row["instruction"],
                         "answer_position": row["answer_position"],
                         "input": input_rel, "golden": golden_rel})
+    # Asked of the release's files only (LibreOffice turns the setting on in all it saves);
+    # twice over the tasks, so a golden shared by several carries it to each one's input.
+    fresh = {rel for rel, (src, _) in jobs.items() if iterates(src)}
+    for _ in range(2):
+        fresh |= {rel for pair in pairs if fresh & set(pair) for rel in pair}
     for n, (rel, (src, expected)) in enumerate(sorted(jobs.items()), 1):
         dst = out / rel
         if rel in progress and dst.exists() and sha256(dst) == progress[rel] \
-                and not (redo and iterates(src)):
+                and not (redo and rel in fresh):
             files[rel] = progress[rel]
             continue
         if sha256(src) != expected:
             raise PrepareError(f"{src} is not the release's file (sha256 differs from manifest.json)")
         _log(f"[{n}/{len(jobs)}] recalculating {rel}")
         dst.parent.mkdir(parents=True, exist_ok=True)
-        start = dst.with_name(f".start-{dst.name}") if iterates(src) else src
+        start = dst.with_name(f".start-{dst.name}") if rel in fresh else src
         try:
             if start != src:
                 as_an_output(src, start)
@@ -323,7 +331,7 @@ def prepare(source: Path, out: Path, *, recalculate=None) -> dict[str, Any]:
     tasks_path = out / TASKS_FILE
     tasks_path.write_text(json.dumps(entries, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
     record = {"manifest_sha256": manifest_sha256(), "tasks_sha256": sha256(tasks_path),
-              "iterative_from": "formulas",
+              "iterative_from": "formulas, by task",
               "libreoffice": open_spreadsheet.version(),
               "prepared_at": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
               "files": dict(sorted(files.items()))}
