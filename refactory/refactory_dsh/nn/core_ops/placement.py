@@ -137,6 +137,29 @@ def _readers_from(graph: Graph, node_id: str, state: Mapping[str, Any]) -> list[
     return order
 
 
+def _refuse_no_reader(graph: Graph, state: Mapping[str, Any], to: str) -> None:
+    """Refuse a 'to' naming a step that takes nothing in: a fork, a join, a data pass, or
+    a verdict step, which reads one reply and never what is put beside it (one with code of
+    its own reads what the code names, `catalog._outputs_read`; a callable that fills facts
+    into a prompt takes them there). 'to' is taken as it
+    stands, never as a neighbour of what it names, so the refusal names the judge whose
+    reply the verdict step reads, the step that can be told of the output."""
+    from refactory_dsh.snippet import VERDICT
+
+    node = graph.nodes[to]
+    if node.kind in ("agent", "op") or node.code or _fills(node, state):
+        return
+    judges = sorted(n.id for n in graph.nodes.values()
+                    if n.kind == "agent" and set(n.writes) & set(node.reads))
+    if node.kind == "gate" and node.evaluator == VERDICT and judges:
+        raise _edits().EditError(
+            f"'to' {to!r} only reads the verdict of its judge, so the output would reach "
+            f"nothing; name the judge in 'to': {', '.join(judges)}", code="E-wiring")
+    raise _edits().EditError(
+        f"'to' {to!r} is a {node.kind} step with no prompt and no code of its own to take the output "
+        "in, so it would reach nothing; name a model step in 'to'", code="E-wiring")
+
+
 def _place(state: Mapping[str, Any], fact: str, *, readers: Sequence[str],
            to: str | None = None, guarded: bool = False) -> list[dict]:
     """The ``set_knob`` that puts ``{{fact}}`` where the next model step's prompt is filled:
@@ -155,6 +178,7 @@ def _place(state: Mapping[str, Any], fact: str, *, readers: Sequence[str],
                                   "name a knob a step still reads", code="E-wiring")
     if to is not None:
         if to in graph.nodes:
+            _refuse_no_reader(graph, state, to)
             readers = [to]
         else:
             owners = [n.id for n in graph.nodes.values()
@@ -301,6 +325,7 @@ def _wire_files(build: _Steps, files: list[str], *, after: str,
         readers = readers[1:]
     target_id: str | None = None
     if to is not None and to in graph.nodes:
+        _refuse_no_reader(graph, build.state, to)
         target_id = to
     elif to is not None:
         owners = [n.id for n in graph.nodes.values()
