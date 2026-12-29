@@ -241,7 +241,9 @@ def _added(pipeline: Pipeline, candidate: Candidate) -> list[str]:
 def pairs(pipeline: Pipeline, first: str) -> tuple[list[tuple[str, str]], list[str]]:
     """``first`` on the pipeline's step or the one next to it, then every operator on
     those two and on what ``first`` added: the pairs of edits accepted (each once), and
-    what is wrong with any accepted pipeline."""
+    what is wrong with any accepted pipeline. A form written for a fork, not a step
+    (`_edits` of ``serialize``, ``branch``), comes back for every step it is asked for:
+    each distinct edit is applied once to a pipeline, and its outcome held to every check."""
     wrong: list[str] = []
     accepted: dict[tuple[str, str], None] = {}
     starts = [pipeline.seed]
@@ -251,17 +253,22 @@ def pairs(pipeline: Pipeline, first: str) -> tuple[list[tuple[str, str]], list[s
                   for made in [pipeline.attempt(pipeline.seed, edit)]
                   if isinstance(made, Candidate)]
     for start in starts:
-        for edit in [e for at in (pipeline.step, pipeline.next, *_added(pipeline, start))
-                     for e in _edits(first, start.state, at, pipeline.tools)]:
+        edits = {repr(e): e for at in (pipeline.step, pipeline.next, *_added(pipeline, start))
+                 for e in _edits(first, start.state, at, pipeline.tools)}
+        for edit in edits.values():
             one = pipeline.attempt(start, edit)
             if not isinstance(one, Candidate):
                 continue
             wrong += [f"{edit}: {p}"
                       for p in pipeline.problems(one.state) + _unsaid(edit, one.state)]
+            tried: dict[str, Candidate | list[str]] = {}
             for second in CORE_OPS:
                 for target in [pipeline.step, pipeline.next, *_added(pipeline, one)]:
                     for then in _edits(second, one.state, target, pipeline.tools):
-                        two = pipeline.attempt(one, then)
+                        again = repr(then) in tried
+                        if not again:
+                            tried[repr(then)] = pipeline.attempt(one, then)
+                        two = tried[repr(then)]
                         if (not isinstance(two, Candidate) and not _texts(then)
                                 and target in _added(pipeline, one)):
                             # An edit that writes no prompt, on a step the first edit
@@ -269,7 +276,7 @@ def pairs(pipeline: Pipeline, first: str) -> tuple[list[tuple[str, str]], list[s
                             # what the platform put there holds for a copy of it too.
                             wrong += [f"{edit}, then {then}: refused, {why}" for why in two
                                       if "the prompt names file" in str(why)]
-                        if isinstance(two, Candidate):
+                        if isinstance(two, Candidate) and not again:
                             accepted[(repr(edit), repr(then))] = None
                             wrong += [f"{edit}, then {then}: {p}" for p in
                                       pipeline.problems(two.state) + _unsaid(then, two.state)]
