@@ -57,6 +57,10 @@ CATEGORIES = ("Debugging", "Financial_Model", "Template")
 TASKS_FILE = "tasks.json"
 PREPARED_FILE = "prepared.json"
 PROGRESS_FILE = ".prepare-progress.json"
+#: How an iterative task's workbooks are prepared, recorded with what was prepared so
+#: (``iterative_from``): it changes whenever the way does, and such a workbook prepared
+#: under another is prepared again.
+METHOD = "LibreOffice's copy, saved as an output, recalculated"
 
 #: The grouped split: whole groups only, since a Debugging workbook's 10 tasks share one
 #: golden (and each sibling's input holds the others' fixes), as an FM project's 5 do.
@@ -273,15 +277,6 @@ def prepare(source: Path, out: Path, *, recalculate=None) -> dict[str, Any]:
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
     progress_path = out / PROGRESS_FILE
-    # Resume from an earlier prepare: its record, then an interrupted run's progress.
-    progress: dict[str, str] = {}
-    redo = False  # an earlier version's iterative workbooks started from saved values
-    if (out / PREPARED_FILE).exists():
-        earlier = json.loads((out / PREPARED_FILE).read_text())
-        progress.update(earlier.get("files", {}))
-        redo = earlier.get("iterative_from") != "formulas, by task"
-    if progress_path.exists():
-        progress.update(json.loads(progress_path.read_text()))
     files: dict[str, str] = {}
     entries = []
     jobs: dict[str, tuple[Path, str]] = {}
@@ -305,10 +300,18 @@ def prepare(source: Path, out: Path, *, recalculate=None) -> dict[str, Any]:
     fresh = {rel for rel, (src, _) in jobs.items() if iterates(src)}
     for _ in range(2):
         fresh |= {rel for pair in pairs if fresh & set(pair) for rel in pair}
+    # Resume from an earlier prepare: its record, then an interrupted run's progress (an
+    # earlier version's is the files alone). What was made another way (`METHOD`) is kept
+    # only where the way makes no difference.
+    progress: dict[str, str] = {}
+    for path in (out / PREPARED_FILE, progress_path):
+        earlier = json.loads(path.read_text()) if path.exists() else {}
+        same = earlier.get("iterative_from") == METHOD
+        progress.update({rel: digest for rel, digest in earlier.get("files", earlier).items()
+                         if same or rel not in fresh})
     for n, (rel, (src, expected)) in enumerate(sorted(jobs.items()), 1):
         dst = out / rel
-        if rel in progress and dst.exists() and sha256(dst) == progress[rel] \
-                and not (redo and rel in fresh):
+        if rel in progress and dst.exists() and sha256(dst) == progress[rel]:
             files[rel] = progress[rel]
             continue
         if sha256(src) != expected:
@@ -329,11 +332,12 @@ def prepare(source: Path, out: Path, *, recalculate=None) -> dict[str, Any]:
             raise PrepareError(f"LibreOffice could not recalculate {src}: {why}")
         files[rel] = sha256(dst)
         progress[rel] = files[rel]
-        progress_path.write_text(json.dumps(progress, indent=1, sort_keys=True))
+        progress_path.write_text(json.dumps({"iterative_from": METHOD, "files": progress},
+                                            indent=1, sort_keys=True))
     tasks_path = out / TASKS_FILE
     tasks_path.write_text(json.dumps(entries, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
     record = {"manifest_sha256": manifest_sha256(), "tasks_sha256": sha256(tasks_path),
-              "iterative_from": "formulas, by task",
+              "iterative_from": METHOD,
               "libreoffice": open_spreadsheet.version(),
               "prepared_at": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
               "files": dict(sorted(files.items()))}

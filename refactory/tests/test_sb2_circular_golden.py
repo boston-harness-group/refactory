@@ -84,7 +84,7 @@ def test_an_iterative_golden_starts_where_an_output_starts(tmp_path, monkeypatch
         return _recalculate(src, dst)
 
     record = prepare.prepare(source, out, recalculate=recording)
-    assert record["iterative_from"] == "formulas, by task"
+    assert record["iterative_from"] == prepare.METHOD
     started = [src for src in seen if Path(src).name.startswith(".start-")]
     inp, prepared = (out / rel for rel in _rel(2))
     # The golden, and the same task's input with it (its own file does not say so).
@@ -136,6 +136,35 @@ def test_a_release_file_openpyxl_cannot_open_is_saved_from_libreoffices_copy(tmp
 
     prepare.prepare(source, tmp_path / "out", recalculate=libreoffice)
     assert _a2(tmp_path / "out" / _rel(2)[1]) == STEP
+
+
+@pytest.mark.parametrize("left", ["an interrupted prepare's progress", "the last method's record",
+                                  "this method's record"])
+def test_what_another_method_prepared_is_not_kept(tmp_path, monkeypatch, left):
+    """An iterative task's workbooks made another way are prepared again, whether the
+    earlier prepare finished (its record names its method) or was interrupted (an earlier
+    version's progress is the files alone); the other files, and this method's, are kept."""
+    source, gold = _release(tmp_path / "release", monkeypatch)
+    out = tmp_path / "out"
+    prepare.prepare(source, out, recalculate=_recalculate)
+    prepared = out / _rel(2)[1]
+    _recalculate(str(gold), str(prepared))  # as an earlier version left it
+    record = json.loads((out / prepare.PREPARED_FILE).read_text())
+    record["files"][_rel(2)[1]] = prepare.sha256(prepared)
+    if left == "an interrupted prepare's progress":
+        (out / prepare.PREPARED_FILE).unlink()
+        (out / prepare.PROGRESS_FILE).write_text(json.dumps(record["files"]))
+    else:
+        if left == "the last method's record":
+            record["iterative_from"] = "formulas, by task"
+        (out / prepare.PREPARED_FILE).write_text(json.dumps(record))
+    seen: list[str] = []
+    after = prepare.prepare(source, out,
+                            recalculate=lambda src, dst: seen.append(src) or _recalculate(src, dst))
+    kept = left == "this method's record"
+    assert len(seen) == (0 if kept else 4)  # the task's two workbooks, twice each
+    assert _a2(prepared) == (500 + STEP if kept else STEP)
+    assert after["iterative_from"] == prepare.METHOD
 
 
 def test_an_input_that_iterates_takes_its_shared_golden_and_the_other_inputs_along(
