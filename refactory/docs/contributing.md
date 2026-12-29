@@ -5,6 +5,55 @@ read [the architecture overview](architecture.md), and it is about the rules tha
 are not visible from the code alone: which invariants must hold, what will break
 if you move something, and how to check your work.
 
+## The agent guide (the playbook)
+
+The guidance a coding agent follows in this repository has one source, the playbook, and
+CI keeps it true:
+
+- the root [AGENTS.md](../../AGENTS.md), always loaded (`CLAUDE.md` only imports it);
+- an `AGENTS.md` per major area: [the core](../refactory_dsh/AGENTS.md),
+  [the packs](../refactory_packages/AGENTS.md), [the TypeScript workspace](../../packages/AGENTS.md)
+  and [v1, which is legacy](../../v1/AGENTS.md);
+- the procedure skills under `.agents/skills/`;
+- the lessons under `playbook/lessons/`, one JSON file each, every one anchored to the code it
+  is about and citing its evidence.
+
+Structure is never written down as prose: ask the code graph. The `.claude/rules/*.md` files
+are generated from the area guides (`uv run refactory playbook render`). Never edit them, and
+never put agent guidance anywhere else.
+
+- Before changing an area, `uv run refactory playbook query <paths> --phase <phase>` prints its
+  guides, the skills and the lessons that apply.
+- CI runs `uv run refactory playbook verify` on every pull request. A change that breaks a
+  lesson's anchor or evidence, a guide's link or a rule copy fixes it in the same pull request.
+  A lesson whose code changed is reported stale: re-read it, then `--stamp` it.
+- After a merge, `uv run refactory playbook propose <sha>` prints the lesson updates and
+  deprecations the merged change implies, as a diff for a pull request. Guides and lessons
+  change only by pull request, reviewed by a person.
+
+CI puts the report on the run's summary page; when something fails or is stale, the report
+ends with how to fix it.
+
+### Add a lesson
+
+A lesson holds one rule an agent cannot infer from the code, learned from a real failure or
+review. Overviews and anything the code already shows do not belong in it.
+
+1. Copy a file in `playbook/lessons/` to `<id>.json`, where `id` is the file name in
+   lower-case words joined by `-`.
+2. Fill in `scope` (the path globs and phases it applies to), `claim` (one imperative
+   sentence), `why` (what went wrong without it), `anchors` (`path::symbol` for the code it
+   is about) and `evidence`. Evidence must resolve offline: a merged `PR #N`, a
+   `commit <sha>` on main, or a `doc.md#heading`. Set `helpful` and `harmful` to 0 and
+   `status` to `active`.
+3. Run `uv run refactory playbook verify --stamp <id>` to set `last_verified_sha`, then
+   `uv run refactory playbook verify`.
+
+A lesson that only this pull request teaches cannot cite it until it is merged. After the
+merge, `uv run refactory playbook propose <merge sha> --add` drafts one that cites it.
+
+See [the command reference](cli.md#playbook).
+
 ## The commands
 
 Run from the repository root.

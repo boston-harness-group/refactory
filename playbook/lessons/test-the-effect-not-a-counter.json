@@ -1,0 +1,25 @@
+{
+  "id": "test-the-effect-not-a-counter",
+  "scope": {
+    "paths": [
+      "refactory/tests/**",
+      "refactory/refactory_dsh/optim/**"
+    ],
+    "phases": [
+      "test",
+      "review"
+    ]
+  },
+  "claim": "Assert the effect a branch has on the result, not a counter or log line the branch updates.",
+  "why": "Five strategies counted and logged their decision and then ran the ordinary path; six produced byte-identical leaderboards to default while their tests passed on counters (#20). The decision now reaches the proposer through ProposalContext.strategy.",
+  "anchors": [
+    "refactory/refactory_dsh/optim/request/context.py::ProposalContext"
+  ],
+  "evidence": [
+    "refactory/docs/hardening.md#3-the-strategies-recorded-their-decision-instead-of-applying-it-20"
+  ],
+  "helpful": 0,
+  "harmful": 0,
+  "last_verified_sha": "34b42cca122a6a13d56412a900bc061940b10bdf",
+  "status": "active"
+}

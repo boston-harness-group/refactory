@@ -1,0 +1,26 @@
+{
+  "id": "refuse-chain-in-mode-commands",
+  "scope": {
+    "paths": [
+      "refactory/refactory_dsh/cli.py",
+      "refactory/refactory_dsh/adopt.py",
+      "refactory/refactory_dsh/graph_op.py",
+      "refactory/refactory_dsh/loop/**"
+    ],
+    "phases": [
+      "implement"
+    ]
+  },
+  "claim": "Refuse a chain with refuse_chain in any command that edits, adopts or optimizes a single mode.",
+  "why": "Chains are a preview: the outer loop, refactory edit, refactory adopt and refactory graph-op refuse a chain rather than treat its stages as one mode.",
+  "anchors": [
+    "refactory/refactory_dsh/nn/chain.py::refuse_chain"
+  ],
+  "evidence": [
+    "refactory/docs/known-gaps.md#chains-and-contracts"
+  ],
+  "helpful": 0,
+  "harmful": 0,
+  "last_verified_sha": "34b42cca122a6a13d56412a900bc061940b10bdf",
+  "status": "active"
+}
