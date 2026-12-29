@@ -191,9 +191,13 @@ candidate's mean against its bound. The item table shows each item's component v
 
 Where a request or the memory compares two scorings of an item (fixed and broken,
 improved and regressed, passing sometimes), a Task whose scores are only 0 and 1 is read
-by its pass flag. An item scored a share between 0 and 1 is read by its score: up counts
-as fixed or improved, down as broken or regressed, also when it passed neither time. The
-request says so where it applies, and the item table shows such an item's score.
+by its pass flag. An item scored a share between 0 and 1 also moves when its score changes by
+0.2 or more with the pass flag unchanged: up counts as fixed or improved, down as broken
+or regressed, also when it passed neither time. A smaller change counts as none: two
+scorings of one unchanged pipeline differ by that much on some items (measured:
+by more than 0.2 on 6 of 50 items), so one item's move alone proves
+nothing. The request says so where it applies, and the item table shows such an item's
+score.
 
 ## Where it shows
 

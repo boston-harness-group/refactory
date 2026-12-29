@@ -14,7 +14,7 @@ import statistics
 from typing import Any, Callable, Collection, Mapping, Sequence
 
 from refactory_dsh.optim.feedback import _node_kind, added_steps
-from refactory_dsh.optim.request.items import graded, harness_timeout
+from refactory_dsh.optim.request.items import graded, harness_timeout, movement
 from refactory_dsh.optim.types import Candidate, Proposal, Rejection, _structural_edit
 
 #: What a candidate's place in its run's population means, as its entry says it: a
@@ -120,9 +120,11 @@ def per_item_effect(parent_items: Mapping[str, Mapping[str, Any]],
             before, after = rates if None not in rates else (
                 float(parent["score"]), float(child["score"]))
             by_mean["up" if after > before else "down" if after < before else "same"].append(item)
-        elif parent.get("passed") is None or child.get("passed") is None or graded(parent, child):
-            # A share of the item right on either side: its score says how it moved.
-            effect["graded"] = effect.get("graded", False) or graded(parent, child)
+        elif graded(parent, child):
+            # A share of the item right on either side: read by the shared rule.
+            effect["graded"] = True
+            by_score[movement(parent, child)].append(item)
+        elif parent.get("passed") is None or child.get("passed") is None:
             before, after = float(parent["score"]), float(child["score"])
             by_score["up" if after > before else "down" if after < before else "same"].append(item)
         elif child["passed"] and not parent["passed"]:
