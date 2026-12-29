@@ -384,43 +384,58 @@ def graded(*records: Mapping[str, Any]) -> bool:
                for r in records)
 
 
+#: The least a score must move, of its range of 0 to 1, for an item to count as moved
+#: when its pass flag did not change. Measured 12-29 on two full scorings of one
+#: unchanged pipeline over 50 train files: the score differed at all on 13, by more
+#: than 0.1 on 10, by more than 0.2 on 6, by more than 0.3 on 3 (the pass flag on 7).
+#: Any difference at all would report that noise as progress and loss.
+STEP = 0.2
+
+
+def _score(record: Mapping[str, Any]) -> float:
+    return float(record.get("score") or 0.0)
+
+
 def movement(before: Mapping[str, Any], after: Mapping[str, Any]) -> str:
     """How an item moved between two scorings: ``up``, ``down`` or ``same``. By the
-    Task's own ``passed`` when both scores are 0 or 1 (wrong -> right is up), as it
-    always was for such a Task; by the score when either is a share (`graded`), so
-    partial progress and partial loss are seen. The one rule every comparison of two
-    scorings of an item uses."""
-    if graded(before, after):
-        was, now = float(before.get("score") or 0.0), float(after.get("score") or 0.0)
-    else:
-        was, now = bool(before.get("passed")), bool(after.get("passed"))
+    Task's own ``passed`` when it changed (wrong -> right is up), as it always was; with
+    the flag unchanged and a score that is a share (`graded`), by the score when it moved
+    by `STEP` or more, so partial progress and partial loss are seen. The one rule every
+    comparison of two scorings of an item uses."""
+    was, now = bool(before.get("passed")), bool(after.get("passed"))
+    if was == now and graded(before, after) and abs(_score(after) - _score(before)) >= STEP - 1e-9:
+        was, now = _score(before), _score(after)
     return "up" if now > was else "down" if now < was else "same"
 
 
-#: Said once where items are sorted as right or wrong and one of them is `graded`.
-MOVED_BY_SCORE = ("An item of this task scores a share between 0 and 1. Where items are "
-                  "sorted as wrong -> right (fixed, improved) or right -> wrong (broken, "
-                  "regressed) here, one whose score went up is counted as the first and one "
-                  "whose score went down as the second, also when it passed neither time.")
+#: How a share is read, said once wherever one of the items compared is `graded`.
+_BY_STEP = (f"An item of this task scores a share between 0 and 1. It counts as moved when its "
+            f"pass flag changed or the score changed by {STEP} or more; a smaller change "
+            "counts as none. Two scorings of an unchanged pipeline move some items by more "
+            "than that, so one item's move alone proves nothing. ")
+MOVED_BY_SCORE = (_BY_STEP + "Where items are sorted as wrong -> right (fixed, improved) or "
+                  "right -> wrong (broken, regressed) here, one whose score moved up is "
+                  "counted as the first and one whose score moved down as the second, also "
+                  "when it passed neither time.")
 
 
 def best_and_rest(records: Collection[Mapping[str, Any]]) -> tuple[list[Any], list[Any]]:
     """One item's scorings under several candidates, split as `movement` reads them: those
-    that passed and those that failed, or with a share among them (`graded`) those at the
-    item's best score and those below it, lowest first."""
+    that passed and those that failed, or with a share among them (`graded`) those that
+    did not move down from its best one (passed first, then the highest score) and those
+    that did, lowest first."""
     if not graded(*records):
         return [r for r in records if r.get("passed")], [r for r in records if not r.get("passed")]
-    ranked = sorted(records, key=lambda r: float(r.get("score") or 0.0))
-    top = float(ranked[-1].get("score") or 0.0)
-    return ([r for r in ranked if float(r.get("score") or 0.0) == top],
-            [r for r in ranked if float(r.get("score") or 0.0) < top])
+    ranked = sorted(records, key=lambda r: (bool(r.get("passed")), _score(r)))
+    return ([r for r in ranked if movement(ranked[-1], r) != "down"],
+            [r for r in ranked if movement(ranked[-1], r) == "down"])
 
 
 #: Said once where items are sorted as passing sometimes and one of them is `graded`.
-VARIES_BY_SCORE = ("An item of this task scores a share between 0 and 1. Where one is said "
-                   "here to pass sometimes, or under one candidate and not another, its score "
-                   "differed between them: its passing runs are those at its best score, "
-                   "its failing runs the rest.")
+VARIES_BY_SCORE = (_BY_STEP + "Where an item is said here to pass sometimes, or under one "
+                   "candidate and not another, its score moved between them: its passing "
+                   "runs are those that did not move down from its best one, its failing "
+                   "runs the rest.")
 
 
 def _outcome_scored(record: dict[str, Any]) -> str:

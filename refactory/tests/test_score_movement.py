@@ -14,7 +14,7 @@ from refactory_dsh.optim import analysts, memory, request_summary
 from refactory_dsh.optim.edit_effect import edit_effect, effect_lines
 from refactory_dsh.optim.request.context import _effect_text
 from refactory_dsh.optim.request.items import (
-    MOVED_BY_SCORE, VARIES_BY_SCORE, best_and_rest, graded, movement)
+    MOVED_BY_SCORE, STEP, VARIES_BY_SCORE, best_and_rest, graded, movement)
 from refactory_dsh.optim.structure_memory import per_item_effect
 
 
@@ -27,6 +27,10 @@ def _r(score: float, item: str = "i", passed: bool | None = None, **more: Any) -
     (0.2, 0.9, "up", "improved"), (0.9, 0.2, "down", "regressed"),
     (0.5, 0.5, "same", "persistent_fail"), (0.5, 1.0, "up", "improved"),
     (1.0, 0.75, "down", "regressed"), (0.0, 0.25, "up", "improved"),
+    # The smallest step: 0.2 of the range moves, less does not (the flag still does).
+    (0.5, 0.7, "up", "improved"), (0.7, 0.5, "down", "regressed"),
+    (0.5, 0.69, "same", "persistent_fail"), (0.69, 0.5, "same", "persistent_fail"),
+    (0.95, 1.0, "up", "improved"), (1.0, 0.95, "down", "regressed"),
     # Only 0 and 1: by the pass flag, as before.
     (0.0, 1.0, "up", "improved"), (1.0, 0.0, "down", "regressed"),
     (0.0, 0.0, "same", "persistent_fail"), (1.0, 1.0, "same", "stable_success")])
@@ -39,6 +43,12 @@ def test_a_zero_or_one_score_follows_the_pass_flag_not_the_score():
     """A Task may pass an item it scores 0 (a constraint, a second metric): untouched."""
     assert not graded(_r(0.0), _r(1.0), _r(1), {"id": "x"}, {"score": True})
     assert movement(_r(1.0, passed=False), _r(0.0, passed=True)) == "up"
+    # The flag decides when it changed, whatever a share did; a small move is none.
+    assert movement(_r(0.9, passed=False), _r(0.3, passed=True)) == "up"
+    assert movement(_r(0.5, passed=True), _r(0.6, passed=True)) == "same"
+    assert f"changed by {STEP} or more" in MOVED_BY_SCORE and STEP == 0.2
+    for said in (MOVED_BY_SCORE, VARIES_BY_SCORE):
+        assert "so one item's move alone proves nothing" in said
     assert memory.category(_r(0.0, passed=True), _r(0.0, passed=True)) == "stable_success"
 
 
@@ -78,24 +88,33 @@ def test_the_per_item_effect_compares_a_share_by_score():
     def item(score: float) -> dict[str, Any]:
         return {"passed": score == 1.0, "score": score, "part": "train"}
 
-    effect = per_item_effect({"a": item(0.2), "b": item(0.9), "c": item(0.0), "d": item(0.5)},
-                             {"a": item(0.9), "b": item(0.2), "c": item(1.0), "d": item(0.5)})
-    assert effect["by_score"] == {"up": ["a"], "down": ["b"], "same": ["d"]}
+    effect = per_item_effect(
+        {"a": item(0.2), "b": item(0.9), "c": item(0.0), "d": item(0.5), "e": item(0.5)},
+        {"a": item(0.9), "b": item(0.2), "c": item(1.0), "d": item(0.5), "e": item(0.6)})
+    assert effect["by_score"] == {"up": ["a"], "down": ["b"], "same": ["d", "e"]}
     assert effect["fixed"] == ["c"] and effect["broken"] == [] and effect["unchanged"] == []
     text = _effect_text(effect)
-    assert "3 scored a share between 0 and 1 (or with no pass flag recorded), compared by " \
-           "score: score up a; score down b; same score 1" in text
+    assert ("4 scored a share between 0 and 1 (or with no pass flag recorded; a share that "
+            "moved by less than 0.2 with its pass flag unchanged counts as the same), compared "
+            "by score: score up a; score down b; same score 2") in text
     plain = per_item_effect({"a": item(0.0), "b": item(1.0)}, {"a": item(1.0), "b": item(1.0)})
     assert plain == {"compared": 2, "parts": {"train": 2}, "fixed": ["a"], "broken": [],
                      "unchanged": ["b"], "val_items": []}
     unflagged = per_item_effect({"a": {"passed": None, "score": 0.0, "part": "val"}},
                                 {"a": {"passed": None, "score": 1.0, "part": "val"}})
+    assert unflagged == {"compared": 1, "parts": {"val": 1}, "fixed": [], "broken": [],
+                         "unchanged": [], "val_items": ["a"],
+                         "by_score": {"up": ["a"], "down": [], "same": []}}
     assert "1 with no pass flag recorded, compared by score" in _effect_text(unflagged)
 
 
 def test_an_items_scorings_split_at_its_best_score():
     low, mid, top, top2 = _r(0.2), _r(0.5), _r(0.9), _r(0.9)
     assert best_and_rest([mid, top, low, top2]) == ([top, top2], [low, mid])
+    # Within the smallest step of the best one: not a failing run of the item.
+    close, passed = _r(0.75), _r(1.0)
+    assert best_and_rest([close, top, low]) == ([close, top], [low])
+    assert best_and_rest([top, passed]) == ([passed], [top]), "the pass flag still splits"
     assert best_and_rest([mid, mid]) == ([mid, mid], [])
     right, wrong = _r(1.0), _r(0.0)
     assert best_and_rest([wrong, right, wrong]) == ([right], [wrong, wrong])

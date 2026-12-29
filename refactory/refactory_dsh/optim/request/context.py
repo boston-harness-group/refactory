@@ -1177,8 +1177,12 @@ def _effect_text(effect: Mapping[str, Any]) -> str:
                  f"broken {', '.join(effect['broken']) or 'none'}",
                  f"unchanged {len(effect['unchanged'])}"]
     if by_score:
+        from .items import STEP
+
         said.append(f"{count} " + ("scored a share between 0 and 1 (or with no pass flag "
-                                   "recorded)" if effect.get("graded") else
+                                   f"recorded; a share that moved by less than {STEP} with "
+                                   "its pass flag unchanged counts as the same)"
+                                   if effect.get("graded") else
                                    "with no pass flag recorded") + ", compared by score: "
                     f"score up {', '.join(by_score['up']) or 'none'}; "
                     f"score down {', '.join(by_score['down']) or 'none'}; "
