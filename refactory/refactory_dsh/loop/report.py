@@ -518,6 +518,11 @@ def _objective_lines(payload: Mapping[str, Any]) -> list[str]:
     if payload.get("no_feasible_candidate"):
         lines.append(f"**{NO_FEASIBLE[0].upper()}{NO_FEASIBLE[1:]}**: every candidate broke "
                      "one, so the run names no winner (the leaderboard marks each).")
+    if payload.get("items_passed"):
+        lines.append("Items the winner passed (the Task's own verdict, beside the score): "
+                     + ", ".join(f"{part} {k} of {n}"
+                                 for part, (k, n) in payload["items_passed"].items())
+                     + ".")
     rows = payload.get("limits") or []
     if rows:
         def cell(value: Any) -> str:
@@ -600,6 +605,12 @@ class _ReportMixin:
             "limits": dict(declared.objective.limits)}}
         if unmet:
             said["no_feasible_candidate"] = True
+        held = (self._part_results.get(best.id) or {}) if best is not None else {}
+        for part, results in held.items():
+            last = next((r for r in reversed(results) if not r.get("budget_stopped")), {})
+            flags = [flag for _item, flag, _repeat in last.get("item_passed") or ()]
+            if flags:
+                said.setdefault("items_passed", {})[part] = [sum(flags), len(flags)]
         if best is not None and declared.objective.limits:
             parts = self._part_results.get(best.id) or {}
 

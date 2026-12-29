@@ -72,6 +72,10 @@ def _item_stability_lines(stability: Mapping[str, Any] | None) -> list[str]:
              f"this run ({stability.get('scorings', '?')} scoring(s), {total} item(s)).",
              f"Always pass: {always}. Never pass: {never}. "
              f"Sometimes pass: {len(sometimes)}."]
+    if stability.get("by_score"):
+        from .request.items import VARIES_BY_SCORE
+
+        lines.append(VARIES_BY_SCORE)
     if sometimes:
         lines.append("Items that sometimes pass are where the outcome is uncertain "
                      "(the same item passes under some candidates and fails under others):")
@@ -221,7 +225,9 @@ def build_noise(records_by_epoch: Mapping[str, Mapping[int, Sequence[Mapping]]],
 def build_item_stability(train_item_records: Mapping[str, Sequence[Mapping]],
                          ) -> dict[str, Any] | None:
     """Item stability across all candidates scored in this run."""
-    item_results: dict[str, list[bool]] = {}
+    from .request.items import best_and_rest, graded
+
+    item_results: dict[str, list[Mapping]] = {}
     n_scorings = 0
     for records in train_item_records.values():
         n_scorings += 1
@@ -229,26 +235,28 @@ def build_item_stability(train_item_records: Mapping[str, Sequence[Mapping]],
             item_id = str(r.get("id", ""))
             if not item_id:
                 continue
-            item_results.setdefault(item_id, []).append(bool(r.get("passed")))
+            item_results.setdefault(item_id, []).append(r)
     if not item_results:
         return None
     always_pass = 0
     never_pass = 0
     sometimes: list[dict[str, Any]] = []
     for item_id, results in sorted(item_results.items()):
-        passes = sum(results)
+        top, rest = best_and_rest(results)  # by the score where the item scores a share
         total = len(results)
-        rate = passes / total if total else 0
-        if rate == 1.0:
+        rate = len(top) / total if total else 0
+        if not rest and all(r.get("passed") for r in results):
             always_pass += 1
-        elif rate == 0.0:
+        elif not (top and rest):
             never_pass += 1
         else:
             sometimes.append({"item": item_id, "pass_rate": round(rate, 3),
                               "scorings": total})
     sometimes.sort(key=lambda s: abs(s["pass_rate"] - 0.5))
     return {"always_pass": always_pass, "never_pass": never_pass,
-            "sometimes_pass": sometimes, "scorings": n_scorings}
+            "sometimes_pass": sometimes, "scorings": n_scorings,
+            **({"by_score": True} if graded(*(r for rs in item_results.values() for r in rs))
+               else {})}
 
 
 def build_points_lost(item_records: Sequence[Mapping[str, Any]],

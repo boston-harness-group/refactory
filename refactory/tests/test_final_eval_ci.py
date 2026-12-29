@@ -243,6 +243,16 @@ def test_mcnemar_exact_known_case():
     assert p < 0.025
 
 
+def test_mcnemar_is_none_for_scores_that_are_not_pass_or_fail():
+    """A graded score (a share of cells) has no pass/fail table: no p-value is made up
+    from a threshold on it."""
+    from refactory_dsh.test_statistics import mcnemar_exact_p, paired_comparison
+
+    assert mcnemar_exact_p([0.9, 0.6, 1.0, 0.0], [0.4, 0.4, 0.0, 1.0]) is None
+    assert mcnemar_exact_p([1.0, 1.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]) is not None
+    assert paired_comparison([0.9, 0.6, 1.0, 0.7], [0.4, 0.4, 0.2, 0.1])["mcnemar_p"] is None
+
+
 def test_score_summary_single_pass_binary():
     """score_summary with one binary pass uses Wilson interval."""
     from refactory_dsh.test_statistics import score_summary

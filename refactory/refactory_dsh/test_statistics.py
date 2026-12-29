@@ -99,7 +99,7 @@ def mcnemar_exact_p(
     close to 0 or 1) or the discordant count is 0.
     """
     n = len(a_scores)
-    if n == 0:
+    if n == 0 or any(min(abs(s), abs(s - 1.0)) > 1e-9 for s in (*a_scores, *b_scores)):
         return None
     b_plus = 0  # a wrong, b right
     c_plus = 0  # a right, b wrong

@@ -544,8 +544,8 @@ def test_the_next_round_is_told_the_tuned_results(structure):
     request = next(r for r in structure["requests"] if "Tuned, round 1" in r)
     (line,) = [ln for ln in request.splitlines() if f"candidate `{kept}`" in ln and "Tuned" in ln]
     assert "Untuned, in its own round:" in line
-    assert "it passed 4, 4, 4; the start 1, 1, 1; net 3 items, noise 0" in line
-    assert "fresh scorings to confirm: it passed 4, 4, 4" in line
+    assert "it scored 4, 4, 4; the start 1, 1, 1; net 3 items, noise 0" in line
+    assert "fresh scorings to confirm: it scored 4, 4, 4" in line
     assert "kept as the next round's start" in line
     assert "val items higher 3, lower 0" in line and not re.search(r"\bv[1-4]\b", line)
     assert "fixed t" in line and "broken none" in line
@@ -570,8 +570,9 @@ def test_test_is_scored_once_after_the_last_round(structure, tuning, world, tmp_
         assert clean_run.main(["test", "--root", str(root)], harness) == 0
         out = json.loads((root / clean_run.TEST).read_text())
         assert harness.count("rescore", "test") == 3  # the cut-off one, and one per pipeline
-        assert out["original"] == {"mode": "dry_pack/dry", "score": 0.0, "items": 3}
-        assert out["final"] == {"pipeline": "cr2_next/dry", "score": 1.0, "items": 3}
+        # Both numbers of each: the score, and the items the Task itself passed.
+        assert out["original"] == {"mode": "dry_pack/dry", "score": 0.0, "items": 3, "passed": 0}
+        assert out["final"] == {"pipeline": "cr2_next/dry", "score": 1.0, "items": 3, "passed": 3}
         assert out["difference"] == 1.0
         started = json.loads((root / clean_run.TEST_STARTED).read_text())
         assert [(s["pipeline"], s["start"]) for s in started] == [
@@ -1153,7 +1154,8 @@ def test_settings_are_frozen(world, tmp_path, monkeypatch):
     settings = root / clean_run.SETTINGS
     frozen = json.loads(settings.read_text())
     # What is frozen: no value of the inherited environment, no address.
-    assert frozen["code"]["commit"] and frozen["keep_rule"] == {"scorings": 3, "confirm": 3, "bar": 1.5}
+    assert frozen["code"]["commit"] and frozen["keep_rule"] == {"scorings": 3, "confirm": 3, "bar": 1.5,
+                                                               "floor": 0.5}
     assert frozen["parts"]["val"]["items"] == 4 and frozen["seed"] == 1 and frozen["model"]["model"] == "m"
     assert frozen["models"] == {"steps": "m", "proposer": "m", "tuner": "m"}  # the base profile's
     assert set(frozen["env"]) == {"set", "pythonpath", "dropped", "package_reads", "python", "inherited_names",
@@ -1620,6 +1622,34 @@ def test_keep_rule():
     assert clean_run.winner({"a": better, "d": most}) == "d"
 
 
+def test_a_gain_of_less_than_half_an_item_is_not_kept_even_without_noise():
+    """A score that is a share of an item: scorings that agree measure no noise, and a
+    rounding-size gain was above it."""
+    start = [{"v1": 0.5, "v2": 1.0, "v3": 0.0}] * 3
+    tiny = clean_run.gain([{"v1": 0.50005, "v2": 1.0, "v3": 0.0}] * 3, start)
+    assert tiny["noise_items"] == 0.0 and tiny["higher"] == ["v1"] and not tiny["above_noise"]
+    assert clean_run.winner({"a": tiny}) is None
+    under = clean_run.gain([{"v1": 0.75, "v2": 1.0, "v3": 0.24}] * 3, start)
+    assert under["net_items"] == 0.49 and not under["above_noise"]
+    half = clean_run.gain([{"v1": 0.75, "v2": 1.0, "v3": 0.25}] * 3, start)
+    assert half["net_items"] == 0.5 and half["above_noise"]
+
+
+def test_the_floor_changes_no_decision_on_scores_of_0_and_1(monkeypatch):
+    """Every outcome of three scorings a side of two 0/1 items: the same with and
+    without the floor (a gain of a third of an item was never above the bar)."""
+    import itertools
+
+    def decisions() -> list[bool]:
+        sides = [[{"a": float(x), "b": float(y)} for x, y in zip(bits[:3], bits[3:])]
+                 for bits in itertools.product((0, 1), repeat=6)]
+        return [clean_run.gain(cand, base)["above_noise"] for cand in sides for base in sides]
+
+    with_floor = decisions()
+    monkeypatch.setattr(clean_run, "FLOOR", 1e-9)
+    assert with_floor == decisions() and any(with_floor) and not all(with_floor)
+
+
 def test_tuned_results_in_memory(tmp_path):
     from refactory_dsh.optim import structure_memory as sm
     from refactory_dsh.optim.request.context import _structural_memory_lines
@@ -1643,7 +1673,7 @@ def test_tuned_results_in_memory(tmp_path):
     assert line.endswith(
         "Untuned, in its own round: passed the trial on 1 item(s); kept by the structure step; "
         "not scored (trial run only). Tuned, round 2 (it and its start tuned the same way, each "
-        "winner scored 3 times on the 38 val items): it passed 20, 21, 19; the start 20, 20, 22; "
+        "winner scored 3 times on the 38 val items): it scored 20, 21, 19; the start 20, 20, 22; "
         "net -0.667 items, noise 1.2 (above the keep rule's 1.5 x noise: no); not kept; val items "
         "higher 4, lower 5; on the 40 train items both tuned pipelines were scored on: fixed t3, "
         "old7; broken t9; step `look_check` answered: proceed 30, reloop 12.")
@@ -1651,7 +1681,7 @@ def test_tuned_results_in_memory(tmp_path):
         "scores": [25.0, 26.0, 25.0], "start_scores": [20.0, 21.0, 20.0], "net_items": 5.0,
         "noise_items": 0.5, "above_noise": True}}
     text = sm.tuned_text(won)
-    assert ("fresh scorings to confirm: it passed 25, 26, 25; the start 20, 21, 20; net 5 items, "
+    assert ("fresh scorings to confirm: it scored 25, 26, 25; the start 20, 21, 20; net 5 items, "
             "noise 0.5 (above the keep rule's 1.5 x noise: yes); kept as the next round's start") in text
     # An entry with a tuned result names items, with or without a per-item effect.
     assert sm.names_items([{**entry, "tuned": tuned}]) and not sm.names_items([entry])

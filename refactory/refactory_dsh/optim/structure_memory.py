@@ -14,7 +14,7 @@ import statistics
 from typing import Any, Callable, Collection, Mapping, Sequence
 
 from refactory_dsh.optim.feedback import _node_kind, added_steps
-from refactory_dsh.optim.request.items import harness_timeout
+from refactory_dsh.optim.request.items import graded, harness_timeout
 from refactory_dsh.optim.types import Candidate, Proposal, Rejection, _structural_edit
 
 #: What a candidate's place in its run's population means, as its entry says it: a
@@ -120,7 +120,9 @@ def per_item_effect(parent_items: Mapping[str, Mapping[str, Any]],
             before, after = rates if None not in rates else (
                 float(parent["score"]), float(child["score"]))
             by_mean["up" if after > before else "down" if after < before else "same"].append(item)
-        elif parent.get("passed") is None or child.get("passed") is None:
+        elif parent.get("passed") is None or child.get("passed") is None or graded(parent, child):
+            # A share of the item right on either side: its score says how it moved.
+            effect["graded"] = effect.get("graded", False) or graded(parent, child)
             before, after = float(parent["score"]), float(child["score"])
             by_score["up" if after > before else "down" if after < before else "same"].append(item)
         elif child["passed"] and not parent["passed"]:
@@ -184,7 +186,7 @@ def names_items(entries: Sequence[Mapping[str, Any]]) -> bool:
 def tuned_results(folder: Any) -> dict[str, dict[str, Any]]:
     """What a run's `ROUND_RESULT` says of each of its changes, by candidate id; empty
     when the run has none or it cannot be read as one. Each is facts only: the ``round``,
-    the change's ``scores`` and the start's ``start_scores`` (val items passed, one number
+    the change's ``scores`` and the start's ``start_scores`` (the val items' scores summed, one number
     per scoring, both tuned the same way), ``items`` (val items in each scoring),
     ``net_items``, ``noise_items``, the ``bar`` and ``above_noise`` of the keep rule,
     ``confirm`` (the same for the fresh scorings of a change that won, else None),
@@ -220,11 +222,11 @@ def tuned_text(tuned: Mapping[str, Any]) -> str:
 
     said = [f"Tuned, round {tuned.get('round')} (it and its start tuned the same way, each "
             f"winner scored {len(tuned.get('scores') or ())} times on the {tuned.get('items')} "
-            f"val items): it passed {each(tuned.get('scores'))}; the start "
+            f"val items): it scored {each(tuned.get('scores'))}; the start "
             f"{each(tuned.get('start_scores'))}; {rule(tuned)}"]
     confirm = tuned.get("confirm")
     if isinstance(confirm, Mapping):
-        said.append(f"fresh scorings to confirm: it passed {each(confirm.get('scores'))}; the "
+        said.append(f"fresh scorings to confirm: it scored {each(confirm.get('scores'))}; the "
                     f"start {each(confirm.get('start_scores'))}; {rule(confirm)}")
     said.append("kept as the next round's start" if tuned.get("kept") else "not kept")
     said.append(f"val items higher {tuned.get('val_higher', 0)}, lower {tuned.get('val_lower', 0)}")

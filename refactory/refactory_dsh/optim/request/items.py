@@ -377,6 +377,57 @@ def _components_cell(record: Mapping[str, Any]) -> str:
     return ", ".join([*parts, *(f"broke {name}" for name in broken)])
 
 
+def graded(*records: Mapping[str, Any]) -> bool:
+    """Whether a score among the records is neither 0 nor 1: their Task scores a share
+    of an item right, so an item can move without passing or failing."""
+    return any(isinstance(r.get("score"), (int, float)) and r["score"] not in (0, 1)
+               for r in records)
+
+
+def movement(before: Mapping[str, Any], after: Mapping[str, Any]) -> str:
+    """How an item moved between two scorings: ``up``, ``down`` or ``same``. By the
+    Task's own ``passed`` when both scores are 0 or 1 (wrong -> right is up), as it
+    always was for such a Task; by the score when either is a share (`graded`), so
+    partial progress and partial loss are seen. The one rule every comparison of two
+    scorings of an item uses."""
+    if graded(before, after):
+        was, now = float(before.get("score") or 0.0), float(after.get("score") or 0.0)
+    else:
+        was, now = bool(before.get("passed")), bool(after.get("passed"))
+    return "up" if now > was else "down" if now < was else "same"
+
+
+#: Said once where items are sorted as right or wrong and one of them is `graded`.
+MOVED_BY_SCORE = ("An item of this task scores a share between 0 and 1. Where items are "
+                  "sorted as wrong -> right (fixed, improved) or right -> wrong (broken, "
+                  "regressed) here, one whose score went up is counted as the first and one "
+                  "whose score went down as the second, also when it passed neither time.")
+
+
+def best_and_rest(records: Collection[Mapping[str, Any]]) -> tuple[list[Any], list[Any]]:
+    """One item's scorings under several candidates, split as `movement` reads them: those
+    that passed and those that failed, or with a share among them (`graded`) those at the
+    item's best score and those below it, lowest first."""
+    if not graded(*records):
+        return [r for r in records if r.get("passed")], [r for r in records if not r.get("passed")]
+    ranked = sorted(records, key=lambda r: float(r.get("score") or 0.0))
+    top = float(ranked[-1].get("score") or 0.0)
+    return ([r for r in ranked if float(r.get("score") or 0.0) == top],
+            [r for r in ranked if float(r.get("score") or 0.0) < top])
+
+
+#: Said once where items are sorted as passing sometimes and one of them is `graded`.
+VARIES_BY_SCORE = ("An item of this task scores a share between 0 and 1. Where one is said "
+                   "here to pass sometimes, or under one candidate and not another, its score "
+                   "differed between them: its passing runs are those at its best score, "
+                   "its failing runs the rest.")
+
+
+def _outcome_scored(record: dict[str, Any]) -> str:
+    """`_outcome`, with the score of an item that is neither wholly right nor wrong."""
+    return _outcome(record) + (f" (score {fmt_score(record['score'])})" if graded(record) else "")
+
+
 def _outcome(record: dict[str, Any]) -> str:
     return ("passed" if record.get("passed") else
             "failed with an error" if record.get("error_text") else "answered wrong")
@@ -857,7 +908,7 @@ def _trajectories(records: Sequence[dict[str, Any]], *, budget: int = TRAJECTORY
         lines += ["", "### Every item",
                   _table_filled(["item", "outcome", "expected", "predicted", "components",
                                  "grader", "error", "group", "first wrong step", "history"],
-                         [[r.get("id"), _outcome(r),
+                         [[r.get("id"), _outcome_scored(r),
                            _clip(_expected(r), _TABLE_CELL_CHARS),
                            _clip(r.get("prediction"), _TABLE_CELL_CHARS),
                            _components_cell(r),
@@ -883,7 +934,7 @@ def _trajectories(records: Sequence[dict[str, Any]], *, budget: int = TRAJECTORY
     lines += ["", "### Every item",
               _table_filled(["item", "outcome", "expected", "predicted", "components",
                              "grader", "error", "history"],
-                     [[r.get("id"), _outcome(r),
+                     [[r.get("id"), _outcome_scored(r),
                        _clip(_expected(r, label_only=id(r) in full), _TABLE_CELL_CHARS),
                        _clip(r.get("prediction"), _TABLE_CELL_CHARS),
                        _components_cell(r),

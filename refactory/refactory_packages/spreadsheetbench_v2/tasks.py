@@ -32,7 +32,7 @@ from typing import Any
 
 from refactory_dsh.model import HARNESS_INCIDENT_TEXT
 from refactory_dsh.task import TaskError, TaskInstance, ToolEnvironment, VerifyResult
-from refactory_dsh.tasks import Dataset, Metric, Task
+from refactory_dsh.tasks import Dataset, Metric, Objective, Task
 
 from refactory_packages.spreadsheetbench import interpreter, recalc
 from refactory_packages.spreadsheetbench import sandbox  # noqa: F401 - SandboxFailed known
@@ -194,6 +194,23 @@ class SpreadsheetBenchV2Dataset(Dataset):
 
 #: The components of an item with no gradable output: no cell of either kind matched.
 NOTHING_GRADED = MappingProxyType({"modification": 0.0, "regression": 0.0})
+#: Its metrics: no cell right, and not V2's pass.
+NO_OUTPUT = MappingProxyType({"cells": 0.0, "accuracy": 0.0})
+
+
+def cell_score(g: Any) -> float:
+    """The share of the cells the task changes that the output got right, less each cell
+    it spoiled among those it must leave alone: ``max(0, right - spoiled) / to_change``,
+    from V2's own counts (`evaluation_port.Grade`). ``spoiled`` is 0 within V2's tolerance
+    (a regression ratio it counts as 1). It is 1.0 exactly when V2's accuracy is, never
+    rounded up to it, and 0.0 when there are no cells of either kind, as V2's is."""
+    if g.accuracy == 1.0:
+        return 1.0
+    to_change, kept = g.modification["total"], g.regression["total"]
+    if not to_change or not kept:
+        return 0.0
+    spoiled = 0 if g.regression_accuracy == 1.0 else kept - g.regression["correct"]
+    return max(0, g.modification["correct"] - spoiled) / to_change
 
 
 class SpreadsheetBenchV2Task(Task):
@@ -208,18 +225,26 @@ class SpreadsheetBenchV2Task(Task):
     # accuracy 1.0 only when both are 1.0. `grade` recalculates the output first; one
     # LibreOffice cannot open is graded as written, one that hangs it twice is 0.0, as is
     # an item whose code never ran cleanly or whose output cannot be read.
-    metrics = {"accuracy": Metric(
-        "1 when the output matches the gold workbook on every answer cell the task "
-        "changes and on at least 99.8% of those it must leave alone (two numbers match "
-        "within 1%), else 0; with no cell of either kind it is 0; an output LibreOffice "
-        "cannot recalculate is graded as written",
+    metrics = {"cells": Metric(
+        "share of the answer cells the task changes that the output matches, less one "
+        "such cell for each cell to leave alone that it spoiled (none when at least 99.8% "
+        "of those match); never below 0; exactly 1 when accuracy is 1, below 1 otherwise; "
+        "0 with no cell of either kind or no gradable output",
         "maximize",
         {"modification": "share of the answer cells whose gold value differs from the "
                          "input's that the output matches, to 4 places; 0 when there "
                          "are none",
          "regression": "share of the answer cells whose gold value equals the input's "
                        "that the output matches, to 4 places; 0.998 or more is 1; 0 "
-                       "when there are none"})}
+                       "when there are none"}),
+               "accuracy": Metric(
+        "1 when the output matches the gold workbook on every answer cell the task "
+        "changes and on at least 99.8% of those it must leave alone (two numbers match "
+        "within 1%), else 0; with no cell of either kind it is 0; an output LibreOffice "
+        "cannot recalculate is graded as written",
+        "maximize")}
+    #: The loop optimizes the cells; an item passes on V2's verdict alone.
+    objective = Objective(primary="cells")
     item_fields = ("instruction", "category", "answer_position", "input_name", "input_rel")
     graded_files = (PRED, FINAL)
     item_files = MappingProxyType({"input": INPUT})
@@ -305,25 +330,26 @@ class SpreadsheetBenchV2Task(Task):
         reason = str(final.get("fail_reason") or "")
         if reason:
             error = final.get("exec_error")
-            return VerifyResult(passed=False, score=0.0, details=reason, prediction=(
+            return VerifyResult(passed=False, score=0.0, metrics=NO_OUTPUT, details=reason, prediction=(
                 f"## Execution (case 1)\nERROR: {error}" if error is not None else None),
                 components=NOTHING_GRADED)
         try:
             g, note = self.grade(instance, Path(workspace) / PRED)
         except OutputUnrecalculable as exc:
             text = f"recalc-failed: {exc}"
-            return VerifyResult(passed=False, score=0.0, details=text[:300],
+            return VerifyResult(passed=False, score=0.0, metrics=NO_OUTPUT, details=text[:300],
                                 prediction=f"## Eval Result: FAIL\n{text[:500]}",
                                 components=NOTHING_GRADED)
         except evaluation_port.OutputUnreadable as exc:
             text = f"output-unreadable: {exc}"
-            return VerifyResult(passed=False, score=0.0, details=text[:300],
+            return VerifyResult(passed=False, score=0.0, metrics=NO_OUTPUT, details=text[:300],
                                 prediction=f"## Eval Result: FAIL\n{text[:500]}",
                                 components=NOTHING_GRADED)
         report = evaluation_port.feedback(g)
         if note:
             report = f"{report}\n({note})"
-        return VerifyResult(passed=g.passed, score=g.accuracy,
+        return VerifyResult(passed=g.passed, score=cell_score(g),
+                            metrics={"cells": cell_score(g), "accuracy": g.accuracy},
                             details="" if g.passed else f"eval-mismatch: {failed_on(g)[:200]}",
                             prediction=report,
                             components={"modification": g.modification_accuracy,

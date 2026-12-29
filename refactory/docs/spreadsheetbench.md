@@ -509,6 +509,27 @@ mismatch; the grade, its numbers and the mismatch lines shown are V2's. The pari
 (`tests/fixtures/spreadsheetbench_v2_grader_parity.json`) holds V2's own results on 30
 cases and 28 value pairs.
 
+**What the loop optimizes is the cell score, not the file.** V2's result for a file is all
+or nothing, so two outputs that both fail look alike however many cells each got right.
+The Task reports two metrics for every item, from the counts V2's grader already has:
+
+- `cells` (the primary metric, the item's `score`): `max(0, right - spoiled) / to_change`,
+  where `right` and `to_change` count the answer cells the task changes, and `spoiled`
+  the cells it must leave alone that no longer match (0 when at least 99.8% of those
+  match, V2's own tolerance). It is 1 exactly when V2 passes the file and below 1
+  otherwise, never rounded up; 0 with no cell of either kind (as V2's) or no gradable
+  output.
+- `accuracy`: V2's official 0 or 1, unchanged. An item `passed` on this alone.
+
+A run's score is the mean of `cells`. Reports show the files passed beside it: the run
+report's line "Items the winner passed", and `passed` in the clean run's `test.json`.
+Records graded before this change hold `accuracy` as their score. A run started
+before it cannot be resumed: the run records a digest of its Task's code, the resume is
+refused with "evaluation context changed" and the Task named, and a new run is started
+instead (the candidates it had scored hold the old number, never above their cell score,
+so later ones would win against them unfairly). Scores of runs from
+before and after are not comparable either; compare such runs on files passed.
+
 How it runs differs, never what it decides:
 
 1. **One workbook at a time.** V2 holds the input, golden and output open twice each at
