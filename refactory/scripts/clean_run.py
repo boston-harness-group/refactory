@@ -20,7 +20,7 @@ A round, arm ``structure``:
 2. **Tune.** The start and each change get one knob-only search with identical settings.
 3. **Score.** Each tuned winner is scored `SCORINGS` times on val, fresh.
 4. **Keep.** The change that gains most over the tuned start, if its gain is above `BAR`
-   times the noise of the gain (`gain`, `winner`), is scored `CONFIRM` more times, as is
+   times the noise of the gain and at least `FLOOR` items (`gain`, `winner`), is scored `CONFIRM` more times, as is
    the tuned start; it is kept when it is above the bar on those fresh scorings too.
 5. **Carry on.** The next round starts from the kept change, tuned; with none kept, from
    the TUNED start (what its search selected: the start itself when tuning found nothing
@@ -104,6 +104,13 @@ import clean_run_check  # noqa: E402
 SCORINGS = 3
 CONFIRM = 3
 BAR = 1.5
+#: The least gain, in items, a change is kept for. The noise is measured from how the
+#: scorings disagree, so scorings that agree measure none, and with a score that is a
+#: share of an item any gain is then above the bar, even a hundredth of one item. Half
+#: an item is the least no rule on scores of 0 and 1 can tell apart: three scorings a
+#: side differ by a third of an item or more, and a third is never above the bar (an
+#: item that differs between scorings gives a noise of a third or more).
+FLOOR = 0.5
 
 SETTINGS = "settings.json"
 VOID = "VOID.json"
@@ -157,7 +164,8 @@ def gain(cand: Sequence[Mapping[str, float]], base: Sequence[Mapping[str, float]
     """The candidate's gain over the start in items (mean of its scorings minus the mean
     of the start's), the noise of that gain (its standard error, from how much each item's
     score varies between scorings of one pipeline), and whether it is above the bar. Only
-    items every scoring has count. One scoring each has no measured noise: never kept."""
+    items every scoring has count. One scoring each has no measured noise: never kept.
+    Nor is a gain of less than `FLOOR` items, whatever the noise."""
     shared = sorted(set.intersection(*(set(s) for s in (*cand, *base))))
     c = {k: [s[k] for s in cand] for k in shared}
     b = {k: [s[k] for s in base] for k in shared}
@@ -167,7 +175,7 @@ def gain(cand: Sequence[Mapping[str, float]], base: Sequence[Mapping[str, float]
     noise = (sum(statistics.variance(v[k]) / len(v[k]) for v in (c, b) for k in shared) ** 0.5
              if measured else None)
     return {"net_items": round(net, 3), "noise_items": None if noise is None else round(noise, 3),
-            "above_noise": bool(measured and net > 1e-9 and net > BAR * noise),
+            "above_noise": bool(measured and net >= FLOOR and net > BAR * noise),
             "items": len(shared), "scorings": [len(cand), len(base)],
             "higher": [k for k in shared if delta[k] > 0],
             "lower": [k for k in shared if delta[k] < 0]}
@@ -565,7 +573,7 @@ class Driver:
             "version": 1, "asked": json.loads(json.dumps(asked, default=str)),
             "arm": asked["arm"], "seed": asked["seed"], "rounds": asked["rounds"],
             "changes": asked["changes"], "original": asked["mode"],
-            "keep_rule": {"scorings": SCORINGS, "confirm": CONFIRM, "bar": BAR},
+            "keep_rule": {"scorings": SCORINGS, "confirm": CONFIRM, "bar": BAR, "floor": FLOOR},
             "code": {"checkout": str(checkout), "commit": commit},
             "model": {**route(base), **{kind: shown(base)[kind]
                                         for kind in ("role_routes", "node_routes")}},

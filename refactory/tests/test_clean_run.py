@@ -1154,7 +1154,8 @@ def test_settings_are_frozen(world, tmp_path, monkeypatch):
     settings = root / clean_run.SETTINGS
     frozen = json.loads(settings.read_text())
     # What is frozen: no value of the inherited environment, no address.
-    assert frozen["code"]["commit"] and frozen["keep_rule"] == {"scorings": 3, "confirm": 3, "bar": 1.5}
+    assert frozen["code"]["commit"] and frozen["keep_rule"] == {"scorings": 3, "confirm": 3, "bar": 1.5,
+                                                               "floor": 0.5}
     assert frozen["parts"]["val"]["items"] == 4 and frozen["seed"] == 1 and frozen["model"]["model"] == "m"
     assert frozen["models"] == {"steps": "m", "proposer": "m", "tuner": "m"}  # the base profile's
     assert set(frozen["env"]) == {"set", "pythonpath", "dropped", "package_reads", "python", "inherited_names",
@@ -1619,6 +1620,34 @@ def test_keep_rule():
     assert clean_run.winner({"b": noisy, "c": worse}) is None
     most = clean_run.gain([scoring(1, 2, 3, 4, 5)] * 3, steady)
     assert clean_run.winner({"a": better, "d": most}) == "d"
+
+
+def test_a_gain_of_less_than_half_an_item_is_not_kept_even_without_noise():
+    """A score that is a share of an item: scorings that agree measure no noise, and a
+    rounding-size gain was above it."""
+    start = [{"v1": 0.5, "v2": 1.0, "v3": 0.0}] * 3
+    tiny = clean_run.gain([{"v1": 0.50005, "v2": 1.0, "v3": 0.0}] * 3, start)
+    assert tiny["noise_items"] == 0.0 and tiny["higher"] == ["v1"] and not tiny["above_noise"]
+    assert clean_run.winner({"a": tiny}) is None
+    under = clean_run.gain([{"v1": 0.75, "v2": 1.0, "v3": 0.24}] * 3, start)
+    assert under["net_items"] == 0.49 and not under["above_noise"]
+    half = clean_run.gain([{"v1": 0.75, "v2": 1.0, "v3": 0.25}] * 3, start)
+    assert half["net_items"] == 0.5 and half["above_noise"]
+
+
+def test_the_floor_changes_no_decision_on_scores_of_0_and_1(monkeypatch):
+    """Every outcome of three scorings a side of two 0/1 items: the same with and
+    without the floor (a gain of a third of an item was never above the bar)."""
+    import itertools
+
+    def decisions() -> list[bool]:
+        sides = [[{"a": float(x), "b": float(y)} for x, y in zip(bits[:3], bits[3:])]
+                 for bits in itertools.product((0, 1), repeat=6)]
+        return [clean_run.gain(cand, base)["above_noise"] for cand in sides for base in sides]
+
+    with_floor = decisions()
+    monkeypatch.setattr(clean_run, "FLOOR", 1e-9)
+    assert with_floor == decisions() and any(with_floor) and not all(with_floor)
 
 
 def test_tuned_results_in_memory(tmp_path):

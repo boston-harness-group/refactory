@@ -2427,7 +2427,8 @@ python refactory/scripts/clean_run.py test --root R     # once, after the last r
 - **A round.** A `structure_step` search proposes up to `--changes` changes (3). The
   round's start and each change are tuned by one knob-only search with identical
   settings, and each tuned winner is scored 3 times on val. The change that gains most
-  over the tuned start, when its gain is more than 1.5 times the noise of the gain, is
+  over the tuned start, when its gain is more than 1.5 times the noise of the gain and
+  at least half an item (a smaller gain is not kept even when the scorings agree), is
   scored 3 more times, as is the tuned start; when it is above the bar on those too it
   is kept. The next round starts from the kept change, tuned; with none kept, from the
   tuned start (what its search selected: the start itself when tuning found nothing
