@@ -237,6 +237,24 @@ def test_nothing_to_confine_with_is_refused_on_linux_and_warns_elsewhere(tmp_pat
     assert "unconfined" in json.loads((confinement.run / run_confine.RECORD).read_text())
 
 
+def test_on_macos_a_linux_runner_is_refused_for_what_it_is_not_blamed_on_seatbelt(tmp_path, monkeypatch):
+    """Handed Linux's Landlock runner on macOS (a stand-in for the machine's), the cover is
+    refused for that reason, and the refusal does not say Seatbelt failed: it once read
+    "(DSH's Landlock launcher is not installed). macOS's Seatbelt (sandbox-exec) could not
+    confine it here", though Seatbelt was never asked and confines that workspace.
+
+    Mutation: restore "could not confine it here" in _remedy -> it blames Seatbelt again."""
+    monkeypatch.setattr(sys, "platform", "darwin")
+    monkeypatch.delenv(OPT_OUT[0], raising=False)
+    monkeypatch.setattr(workspace, "_sandbox_runner", lambda root: ("landlock", ""))
+    monkeypatch.setattr(workspace, "_landlock_launcher", lambda root: None)
+    with pytest.raises(run_confine.ConfinementRefused) as refused:
+        run_confine.agent_cover({"worker_backend": "dsh"}, ROOT, tmp_path)
+    text = str(refused.value)
+    assert "(Landlock is Linux's, and this machine runs darwin)" in text, text
+    assert "could not confine it" not in text and "sandbox-exec" in text, text
+
+
 def test_a_backend_with_its_own_sandbox_settings_warns_and_runs_unconfined(tmp_path, monkeypatch, capsys):
     confinement = _confined(tmp_path)
     monkeypatch.delenv(OPT_OUT[0], raising=False)

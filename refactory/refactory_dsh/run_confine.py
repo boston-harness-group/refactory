@@ -883,7 +883,9 @@ def _remedy(why: str = "", again: str = "run it again") -> str:
     """What a refusal tells a person to do so the shield works here, for the reason
     ``why`` it did not: on Linux, install bubblewrap; on macOS, where Seatbelt is always
     there, what that reason calls for -- run refactory outside the other sandbox that
-    keeps a profile from applying, or move a path a profile cannot name."""
+    keeps a profile from applying, or move a path a profile cannot name. Any other
+    reason is fixed as it says: it is not said to be Seatbelt's, since it may not be (a
+    runner that is not macOS's, which Seatbelt never stood in for)."""
     if sys.platform != "darwin":
         return f"Install bubblewrap (`apt install bubblewrap` or `dnf install bubblewrap`) and {again}"
     if "cannot apply a profile" in why or "sandbox_apply" in why:
@@ -892,7 +894,7 @@ def _remedy(why: str = "", again: str = "run it again") -> str:
     if "cannot name the path" in why:
         return ("macOS's Seatbelt (sandbox-exec) cannot name that path in its profile: move or "
                 f"rename it and {again}")
-    return f"macOS's Seatbelt (sandbox-exec) could not confine it here: fix what is said above and {again}"
+    return f"On macOS the shield runs under Seatbelt (sandbox-exec): fix what is said above and {again}"
 
 
 def _shielded_platform() -> bool:
@@ -1220,7 +1222,8 @@ def shield(kind: str, runtime_root: Path | None, confinement: Confinement,
 
         found = _landlock_launcher(Path(runtime_root or dsh_root()).expanduser().resolve())
         if found is None:
-            return None, "DSH's Landlock launcher is not installed"
+            return None, ("DSH's Landlock launcher is not installed" if sys.platform.startswith("linux")
+                          else f"Landlock is Linux's, and this machine runs {sys.platform}")
         launcher = str(found)
         if not _user_namespaces():
             # No mount/PID/network namespace, but Landlock layers intersect: a second

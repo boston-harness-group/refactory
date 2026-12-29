@@ -1014,9 +1014,15 @@ def test_of_ops_that_added_the_same_steps_only_the_last_is_carried(tmp_path, mon
 
 #: Prepended to a package's __init__.py: says where it ran, and exits where graph-op's
 #: structure check imports it (graph_op is loaded only there).
+#: Behind a shield that keeps the package's writes in its run (macOS's Seatbelt) the
+#: marker, outside the run, is refused: then the process is not the driver, which no
+#: shield holds and whose write would land.
 EXITING_INIT = """import os as _os, sys as _sys
-with open({marker!r}, "a") as _seen:
-    _seen.write(f"{{_os.getpid()}}\\n")
+try:
+    with open({marker!r}, "a") as _seen:
+        _seen.write(f"{{_os.getpid()}}\\n")
+except PermissionError:
+    pass
 if "refactory_dsh.graph_op" in _sys.modules:
     _sys.exit(3)
 """
@@ -1040,8 +1046,10 @@ def test_the_install_never_runs_the_package_in_the_driver(tmp_path, project, mon
     produced = package_delivery.install_package(ctx)
     assert produced["install_result"] == "installed", produced
     assert "could not be read" in produced["install_note"] and "SystemExit" in produced["install_note"]
-    pids = {int(line) for line in marker.read_text().split()}
-    assert pids and os.getpid() not in pids, "the package ran, in another process only"
+    # It ran (its SystemExit is in the note), and never here: the driver's own write of
+    # its pid would be in the marker, refused or not elsewhere.
+    pids = {int(line) for line in marker.read_text().split()} if marker.exists() else set()
+    assert os.getpid() not in pids, "the package ran in another process only"
     assert "graph_ops" not in json.loads((Path(produced["package_path"]) / registry.ORIGIN).read_text())
 
 

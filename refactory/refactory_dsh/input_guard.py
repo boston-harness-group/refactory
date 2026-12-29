@@ -25,9 +25,11 @@ folder in real use (`InputCopyChanged`).
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -897,3 +899,57 @@ def copy_changes(before: dict[str, str], after: dict[str, str]) -> list[str]:
         else:
             changed.append(f"modified: {path}")
     return changed
+
+
+# ── a write the shield refused ───────────────────────────────────────────────────────
+
+
+class InputWriteRefused(InputCopyChanged):
+    """A run of the created mode tried to write into the person's own input, and the shield
+    its code runs behind refused it (`refused_writes`): nothing was written, so the input
+    guard has nothing to find, but without the shield the person's files would have been
+    changed. The same repairable finding as a write into a copy, typed as it is."""
+
+    def __init__(self, changes: list[str], failure: str = ""):
+        ValueError.__init__(self, (
+            "the run tried to write into your input, and the sandbox refused it (your files "
+            "were not touched, but without the sandbox they would be): "
+            + "; ".join(changes[:5]) + (f" (and {len(changes) - 5} more)" if len(changes) > 5 else "")
+            + ". A created mode must never write into its inputs: work on the copy it is "
+            "given or a scratch folder of its own and hand back files, a patch or a branch"
+            + (f". The same run also failed: {failure}" if failure else "")))
+        self.changes = changes
+        self.failure = failure
+
+
+#: How Python says the system refused it a file, in an error or a traceback:
+#: ``[Errno 1] Operation not permitted: '<path>'``, with `` -> '<path>'`` after it for a
+#: rename or a link.
+_REFUSAL = re.compile(r"\[Errno (\d+)\] [^\n\[\]']*?: '([^'\n]+)'(?: -> '([^'\n]+)')?")
+#: The errors a shield answers a write it refuses with: Seatbelt's EPERM, Landlock's
+#: EACCES, and EROFS for bubblewrap's read-only view of the machine.
+_REFUSING = frozenset((errno.EPERM, errno.EACCES, errno.EROFS))
+
+
+def refused_writes(text: str, inputs: list[DeclaredInput]) -> list[str]:
+    """The files of the person's ``inputs`` (their originals, never the run's copies) that a
+    run's error or output ``text`` says the system refused it, each as ``refused: <path>``.
+
+    A run behind the shield (`run_confine.code_shield`) may read the person's input but
+    never write it: its write fails where it is made (``PermissionError``) and the input
+    guard, which compares the files, finds nothing. A run that is expected to stop (an
+    adversarial case, the platform's already-holds case) would have that failure read as
+    stopping well: this is what tells it apart."""
+    roots = [Path(os.path.realpath(inp.path)) for inp in inputs]
+    found: list[str] = []
+    for match in _REFUSAL.finditer(text or ""):
+        if int(match.group(1)) not in _REFUSING:
+            continue
+        for named in match.group(2, 3):
+            if not named:
+                continue
+            real = Path(os.path.realpath(named))
+            change = f"refused: {named}"
+            if change not in found and any(real == root or root in real.parents for root in roots):
+                found.append(change)
+    return found

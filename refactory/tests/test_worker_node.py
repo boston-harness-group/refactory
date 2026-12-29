@@ -469,8 +469,9 @@ def test_the_spines_worker_runs_a_workspace_node_in_its_workspace_and_names_it(t
     import sys
 
     from refactory_dsh import worker_node, workspace
+    from shield_support import RUNNER
 
-    monkeypatch.setattr(workspace, "_sandbox_runner", lambda root: ("landlock", ""))
+    monkeypatch.setattr(workspace, "_sandbox_runner", lambda root: (RUNNER, ""))
     workdir = tmp_path / "run"
     workdir.mkdir()
     seen = tmp_path / "seen.json"

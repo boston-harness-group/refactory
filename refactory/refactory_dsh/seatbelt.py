@@ -97,18 +97,21 @@ DATA_VOLUME = "/System/Volumes/Data"
 _REGEX_SPECIAL = set(".^$*+?()[]{}|")
 
 
+def spelled(text: str) -> str:
+    """``text`` as a profile's regular expression matches it in any case of its letters,
+    what a regular expression reads as other than itself escaped: how `_any_name` names a
+    path in a profile. A path's spelling begins with the spelling of each folder above it."""
+    return "".join(f"[{ch.lower()}{ch.upper()}]" if ch.isascii() and ch.isalpha()
+                   else f"\\{ch}" if ch in _REGEX_SPECIAL else ch for ch in text)
+
+
 def _any_name(path: str, folder: bool) -> str:
     """A rule matching ``path`` however a command spells it: in any case of its letters
     (the data volume is case-insensitive: ``~/.SSH`` is ``~/.ssh``), and through the data
     volume's own name (`DATA_VOLUME`, in any case too). A folder matches with everything
     under it."""
     sbpl(path)
-
-    def spell(text: str) -> str:
-        return "".join(f"[{ch.lower()}{ch.upper()}]" if ch.isascii() and ch.isalpha()
-                       else f"\\{ch}" if ch in _REGEX_SPECIAL else ch for ch in text)
-
-    return f'(regex #"^({spell(DATA_VOLUME)})?{spell(path)}{"(/.*)?" if folder else ""}$")'
+    return f'(regex #"^({spelled(DATA_VOLUME)})?{spelled(path)}{"(/.*)?" if folder else ""}$")'
 
 
 def _covered(paths: Iterable[str]) -> list[str]:

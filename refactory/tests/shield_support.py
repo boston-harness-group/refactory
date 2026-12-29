@@ -24,6 +24,11 @@ REQUIRED = (os.environ.get("REFACTORY_REQUIRE_CODE_SANDBOX") == "1"
 #: (`run_confine._remedy`).
 REMEDY = "sandbox-exec" if sys.platform == "darwin" else "bubblewrap"
 
+#: The runner a test stands in for this machine's (`workspace._sandbox_runner`) when the
+#: shield is then really set up for it (`run_confine.shield`): one this platform has --
+#: Seatbelt on macOS, DSH's Landlock launcher on Linux.
+RUNNER = "seatbelt" if sys.platform == "darwin" else "landlock"
+
 
 def need(ok: object, why: str) -> None:
     """Go on when ``ok``; otherwise fail with ``why`` where the shield is required on

@@ -367,3 +367,29 @@ def test_a_check_with_an_old_file_and_a_new_one_is_not_a_repeat(tmp_path):
     with pytest.raises(input_guard.InputChanged) as exc:
         input_guard.check(run_dir, inputs)
     assert not exc.value.repeated
+
+
+def test_a_write_the_shield_refused_is_found_in_the_persons_input_only(tmp_path):
+    """`input_guard.refused_writes` names the person's files a run was refused (EPERM from
+    Seatbelt, EACCES from Landlock, EROFS from a read-only bind), by the name the run gave,
+    through a link too; never a refusal elsewhere, never a copy's file, never another error
+    on the person's file, and never the same file twice. `InputWriteRefused` is a write
+    into the input as the copy's is: the same typed, repairable finding."""
+    person = tmp_path / "person"
+    person.mkdir()
+    (tmp_path / "link").symlink_to(person)
+    copy = tmp_path / "run" / "input-copies" / "knob-repo"
+    text = "\n".join((
+        f"work: PermissionError: [Errno 1] Operation not permitted: '{person}/touched.txt'",
+        f"[Errno 13] Permission denied: '{tmp_path}/link/a.txt'",
+        f"OSError: [Errno 30] Read-only file system: '{person}/b.txt' -> '{tmp_path}/out.txt'",
+        f"[Errno 1] Operation not permitted: '{person}/touched.txt'",
+        f"[Errno 2] No such file or directory: '{person}/missing.txt'",
+        f"[Errno 1] Operation not permitted: '{copy}/c.txt'",
+        f"[Errno 1] Operation not permitted: '{tmp_path}/elsewhere.txt'"))
+    assert input_guard.refused_writes(text, [_inp(person)]) == [
+        f"refused: {person}/touched.txt", f"refused: {tmp_path}/link/a.txt", f"refused: {person}/b.txt"]
+    assert input_guard.refused_writes(text, []) == []
+    found = input_guard.InputWriteRefused([f"refused: {person}/touched.txt"])
+    assert isinstance(found, input_guard.InputCopyChanged) and found.changes == [f"refused: {person}/touched.txt"]
+    assert "sandbox refused" in str(found) and f"{person}/touched.txt" in str(found)

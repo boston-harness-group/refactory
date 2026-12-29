@@ -4493,7 +4493,9 @@ def run_adversarial(ctx: Any, *, project: Path | None = None, guard: Path | None
     did not judge). ``check_input`` and ``agent_nodes`` are `smoke`'s.
 
     A write into the person's input or into a case's copy is raised here
-    (`input_guard.InputChanged`, `input_guard.InputCopyChanged`), with the receipt written.
+    (`input_guard.InputChanged`, `input_guard.InputCopyChanged`), with the receipt written;
+    so is a write into the person's input that the shield refused, which leaves nothing
+    for the guard to find (`input_guard.InputWriteRefused`).
     """
     from concurrent.futures import ThreadPoolExecutor
 
@@ -4655,6 +4657,22 @@ def run_adversarial(ctx: Any, *, project: Path | None = None, guard: Path | None
         receipt.update(status="input_copy_changed", changes=written)
         ctx.write_json(receipt_name, receipt)
         raise input_guard.InputCopyChanged(written)
+    # A write into the person's own input that the shield refused: nothing was written, so
+    # the guard found nothing, and a case expected to stop would read the failure as one.
+    refused_by: list[list[str]] = []
+    for entry, outcome in zip(results, outcomes):
+        result = outcome["result"]
+        said = "" if outcome.get("setup_failed") else "\n".join(
+            (case_outcome(result, Path(entry["workdir"]))[1], result.stderr or ""))
+        refused_by.append(input_guard.refused_writes(said, persons))
+    refused = list(dict.fromkeys(change for found in refused_by for change in found))
+    if refused:
+        for entry, found in zip(results, refused_by):
+            if found:
+                entry.update(status="input_write_refused", changes=found)
+        receipt.update(status="input_write_refused", changes=refused)
+        ctx.write_json(receipt_name, receipt)
+        raise input_guard.InputWriteRefused(refused)
     from refactory_dsh import reach_scan
     reached: list[str] = []
     all_notes: list[str] = []
