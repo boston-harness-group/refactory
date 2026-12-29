@@ -2296,13 +2296,16 @@ def test_a_case_that_cannot_be_set_up_is_inconclusive_not_a_failure(
     assert "an adversarial case was inconclusive" in capsys.readouterr().err
 
 
-@pytest.mark.parametrize("when", ["before", "during"])
+@pytest.mark.parametrize("when", ["before", "during", "during, a window opened after it"])
 def test_a_reviewers_write_is_blamed_by_the_window_that_saw_it(
         tmp_path, project, plates, monkeypatch, when):
     """A reviewer's write into the person's input before the check beside the reviews
     starts is the review round's to find, never the check's runs'. One made while the
     check's case runs (a fix-up's commit, so the check runs its own) is that run's, named
-    as any of the check's runs since they ran at once; blamed once, either way."""
+    as any of the check's runs since they ran at once; blamed once, either way, also when
+    a run of the check opens its window only after the write (a busy machine)."""
+    import threading
+
     ctx = _run(tmp_path, monkeypatch, plate_files(NAME, REFUSES), plates)
     assert package_check.check(ctx, attempt="a1" + package_check.SELF_CHECK).ok
     package_check.open_review_window(ctx, "a1")
@@ -2310,12 +2313,16 @@ def test_a_reviewers_write_is_blamed_by_the_window_that_saw_it(
         (plates / "p2.csv").write_text("well,value\nB1,0.4\n")
     else:
         real_smoke = sandbox.smoke
+        wrote = threading.Event()
 
         def reviewer_writes_meanwhile(identifier, workdir, **kwargs):
             if "smoke-adversarial" in str(workdir):
                 (plates / "p2.csv").write_text("well,value\nB1,0.4\n")
+                wrote.set()
             return real_smoke(identifier, workdir, **kwargs)
 
+        if when != "during":
+            _open_window_after(monkeypatch, "platform", wrote)
         monkeypatch.setattr(sandbox, "smoke", reviewer_writes_meanwhile)
         ctx.knobs["smoke_items"] = 2  # a changed setting: the check runs its own
     result = package_check.check(ctx, attempt="a1")
@@ -2332,6 +2339,18 @@ def test_a_reviewers_write_is_blamed_by_the_window_that_saw_it(
 
 
 # ── C39 review: windows, the describe fallback, one load, early stop, the manifest ────
+
+
+def _open_window_after(monkeypatch, stage: str, event) -> None:
+    """Hold the check's ``stage`` from opening its input window until ``event``."""
+    real = input_guard.window_baseline
+
+    def window_baseline(run_dir, at, inputs):
+        if Path(at).name == stage:
+            assert event.wait(120)
+        return real(run_dir, at, inputs)
+
+    monkeypatch.setattr(input_guard, "window_baseline", window_baseline)
 
 
 def _ordered_runs(monkeypatch, on_smoke=None, on_case=None):
@@ -2380,25 +2399,32 @@ def test_every_window_is_checked_so_a_write_before_the_smokes_baseline_is_kept(
                                                        f"added: {plates / 'late.csv'}"]
 
 
+@pytest.mark.parametrize("late", ["", "empty-input"])
 def test_a_write_every_run_makes_is_one_fix_up_not_written_again(tmp_path, project, plates,
-                                                                 monkeypatch):
+                                                                 monkeypatch, late):
     """The smoke writes the person's file and ends; a case then writes it again. Were the
     smoke's window checked as soon as the smoke ended, the case's later write would read as
     "written again after a fix" and stop the run within one attempt. Checked once all runs
-    end, it is one write, blamed once, and goes back as a fix-up."""
+    end, it is one write, blamed once, and goes back as a fix-up, also when a run opens its
+    window (``late``) only after both writes and so finds the file as it left it."""
     import threading
 
     ctx = _run(tmp_path, monkeypatch, plate_files(NAME, REFUSES), plates)
-    smoke_done = threading.Event()
+    smoke_done, case_wrote = threading.Event(), threading.Event()
+    prepass: list[bool] = []
     real_smoke = create_ops.smoke
 
     def smoke_then_signal(*args, **kwargs):
+        prepass.append(Path(kwargs["guard"]).name == "prepass-smoke")
         try:
             return real_smoke(*args, **kwargs)
         finally:
-            smoke_done.set()
+            if not prepass[-1]:
+                smoke_done.set()
 
     monkeypatch.setattr(create_ops, "smoke", smoke_then_signal)
+    if late:
+        _open_window_after(monkeypatch, late, case_wrote)
 
     def write(text):
         target = plates / "p1.csv"
@@ -2406,15 +2432,288 @@ def test_a_write_every_run_makes_is_one_fix_up_not_written_again(tmp_path, proje
         target.write_text(text)
         os.utime(target, ns=(before + 10**9, before + 10**9))
 
+    def smoke(workdir):
+        if not prepass[-1]:  # the one-sample run before the check's runs start
+            write("well,value\nA1,7\n")
+
     def case(workdir):
         assert smoke_done.wait(120)
         write("well,value\nA1,8\n")
+        case_wrote.set()
 
-    _ordered_runs(monkeypatch, on_smoke=lambda workdir: write("well,value\nA1,7\n"),
-                  on_case=case)
+    _ordered_runs(monkeypatch, on_smoke=smoke, on_case=case)
+    result = package_check.check(ctx, attempt="a1" + package_check.SELF_CHECK)
+    assert prepass == [True, False]
+    assert not result.ok and "modified the person's input" in result.stdout
+    assert input_guard.damage(ctx.workdir) == [f"modified: {plates / 'p1.csv'}"]
+    assert input_guard.still_changed(ctx.workdir) == [str(plates / "p1.csv")]
+
+
+def test_a_run_that_writes_the_same_content_every_time_is_caught(tmp_path, project, plates,
+                                                                 monkeypatch):
+    """The self-check's one-sample smoke runs before every other window opens: its write is
+    judged against its own window, or the later runs' windows take the written file for the
+    person's, and a mode that writes the same content each time passes."""
+    ctx = _run(tmp_path, monkeypatch, plate_files(NAME, REFUSES), plates)
+    write = lambda workdir: (plates / "p1.csv").write_text("well,value\nA1,7\n")
+    _ordered_runs(monkeypatch, on_smoke=write, on_case=write)
     result = package_check.check(ctx, attempt="a1" + package_check.SELF_CHECK)
     assert not result.ok and "modified the person's input" in result.stdout
     assert input_guard.damage(ctx.workdir) == [f"modified: {plates / 'p1.csv'}"]
+
+
+@pytest.mark.parametrize("later", [True, False])
+def test_a_write_by_a_rerun_of_the_one_sample_smoke_is_sent_back(tmp_path, project, plates,
+                                                                 monkeypatch, later):
+    """A harness incident in the self-check's one-sample smoke is run again, and the rerun
+    writes the person's file. It goes back for a fix at once: it neither passes nor, when a
+    ``later`` run would write too, stops the run as a repeat."""
+    ctx = _run(tmp_path, monkeypatch, plate_files(NAME, REFUSES), plates)
+    real = sandbox.smoke
+    runs: list[str] = []
+
+    def smoke(identifier, workdir, **kwargs):
+        workdir = Path(workdir)
+        rerun = "incident_reruns" in str(workdir)
+        runs.append("rerun" if rerun else workdir.parent.name)
+        if rerun or (later and len(runs) > 2 and runs[-1] == "smoke"):
+            (plates / "p1.csv").write_text(f"well,value\nA1,{len(runs)}\n")
+        items = workdir / "item_records.json"
+        if rerun:
+            items.write_text(json.dumps([{"id": "i", "score": 1.0, "error_text": ""}]))
+            return sandbox.SandboxResult(ok=True, payload={"exit_ok": True, "score": 1.0})
+        result = real(identifier, workdir, **kwargs)
+        if len(runs) == 1:
+            items.write_text(json.dumps([{"id": "i", "score": 0.0, "error_text": "x",
+                                          "error_kind": "harness_incident"}]))
+        return result
+
+    monkeypatch.setattr(sandbox, "smoke", smoke)
+    result = package_check.check(ctx, attempt="a1" + package_check.SELF_CHECK)
+    assert runs == ["smoke", "rerun"]
+    assert not result.ok and "modified the person's input" in result.stdout
+    assert result.payload["prepass"] and result.payload["stage"] == "smoke"
+
+
+def test_a_damage_record_that_cannot_be_read_stops_the_check(tmp_path, project, plates,
+                                                             monkeypatch):
+    """Read as empty, it would make the damage the person's own file."""
+    ctx = _run(tmp_path, monkeypatch, plate_files(NAME, REFUSES), plates)
+    record = ctx.workdir / input_guard.DAMAGE_FILE
+    record.write_text('{"history": ["modified: /x/p1.c')
+    for attempt in ("a1" + package_check.SELF_CHECK, "a1"):
+        with pytest.raises(BuildLoopStop, match="cannot be read.*compare your input"):
+            package_check.check(ctx, attempt=attempt)
+    assert record.read_text().endswith("p1.c")  # kept as it was found
+
+
+# ── the windows themselves: who saw a write, what the file was before, what is a repeat ──
+
+
+@pytest.fixture
+def guarded(tmp_path):
+    """The person's file, and a run with ``open_(name)`` and ``check(name)`` for a window:
+    ``check`` returns None, or whether the write it found was ``repeated``."""
+    run, folder = tmp_path / "run", tmp_path / "input"  # one folder of windows an attempt
+    run.mkdir()
+    folder.mkdir()
+    person = folder / "p1.csv"
+    person.write_text("the person's")
+    clock = [person.stat().st_mtime_ns]
+
+    def write(text, *, name="p1.csv", mtime=None):
+        file = folder / name
+        if text is None:
+            file.unlink()
+            return
+        file.write_text(text)
+        clock[0] += 10**9
+        os.utime(file, ns=(mtime or clock[0],) * 2)
+
+    def check(name):
+        try:
+            input_guard.check(run, at=run / name)
+        except input_guard.InputChanged as exc:
+            return {"repeated": exc.repeated}
+        return None
+
+    inputs = [input_guard.DeclaredInput(kind="knob", name="input_dir", path=folder)]
+    return SimpleNamespace(
+        run=run, person=person, write=write, check=check,
+        open_=lambda name: input_guard.window_baseline(run, run / name, inputs))
+
+
+def test_a_window_opened_after_a_write_does_not_forget_it(guarded):
+    """A window opened after the write finds the file as it was then. That is not the
+    person's file restored: the damage stays, and is not blamed again by the next window."""
+    guarded.open_("first")
+    guarded.open_("third")
+    guarded.write("damage")
+    guarded.open_("second")
+    assert guarded.check("first") == {"repeated": False}
+    assert guarded.check("second") is None
+    assert input_guard.still_changed(guarded.run) == [str(guarded.person)]
+    assert guarded.check("third") is None
+    guarded.write("the person's")
+    guarded.open_("a2/restored")
+    assert guarded.check("a2/restored") is None
+    assert input_guard.still_changed(guarded.run) == []
+
+
+def test_a_write_is_repeated_only_in_a_window_opened_after_it_was_blamed(guarded):
+    """Two windows of one attempt overlap: a second write, found by the one still open when
+    the first was blamed, came before any fix. In a window opened since, it is a repeat."""
+    guarded.open_("check")
+    guarded.open_("reviews")
+    guarded.write("damage")
+    assert guarded.check("check") == {"repeated": False}
+    guarded.write("damage again")
+    assert guarded.check("reviews") == {"repeated": False}
+    guarded.open_("a2/next attempt")
+    guarded.write("damage again")
+    assert guarded.check("a2/next attempt") == {"repeated": True}
+
+
+@pytest.mark.parametrize("order", [("late", "early"), ("early", "late")])
+def test_the_persons_file_is_what_the_earliest_window_found(guarded, order):
+    """A window opened between two writes started from a damaged file. The record of the
+    person's file is the earliest window's, whichever is checked first, so restoring that
+    file is a restoration and not one more write."""
+    guarded.open_("early")
+    guarded.write("damage")
+    guarded.open_("late")
+    guarded.write("more damage")
+    assert [guarded.check(name) for name in order] == [{"repeated": False}, None]
+    guarded.write("the person's")
+    guarded.open_("a2/next attempt")
+    assert guarded.check("a2/next attempt") is None
+    assert input_guard.still_changed(guarded.run) == []
+
+
+def test_a_restored_file_the_person_then_edits_is_theirs_as_edited(guarded):
+    guarded.open_("a1/smoke")
+    guarded.write("damage")
+    assert guarded.check("a1/smoke") == {"repeated": False}
+    guarded.write("the person's")
+    guarded.open_("a2/smoke")
+    assert guarded.check("a2/smoke") is None
+    guarded.write("the person's, edited")
+    guarded.open_("a3/smoke")
+    guarded.write("damage")
+    assert guarded.check("a3/smoke") == {"repeated": True}
+    guarded.write("the person's, edited")
+    guarded.open_("a4/smoke")
+    assert guarded.check("a4/smoke") is None
+    assert input_guard.still_changed(guarded.run) == []
+
+
+@pytest.mark.parametrize("damage", [None, "damage"])
+def test_damage_done_again_after_the_person_restored_the_file_is_a_repeat(guarded, damage):
+    """The same damage leaves the same record (a deletion, a write that keeps the file's
+    time): a window that opened on the restored file knows it was done again."""
+    guarded.open_("a1/smoke")
+    guarded.write(damage, mtime=10**18)
+    assert guarded.check("a1/smoke") == {"repeated": False}
+    guarded.write("the person's")
+    guarded.open_("a2/smoke")
+    guarded.open_("a2/cases")
+    assert input_guard.still_changed(guarded.run) == []
+    guarded.write(damage, mtime=10**18)
+    assert guarded.check("a2/smoke") == {"repeated": True}
+    assert guarded.check("a2/cases") is None
+    assert input_guard.still_changed(guarded.run) == [str(guarded.person)]
+
+
+@pytest.mark.parametrize("order", [("early", "late"), ("late", "early")])
+@pytest.mark.parametrize("name, first, last, said", [
+    ("run.lock", "held", None, "added and removed again"),
+    ("p1.csv", "damage", "the person's", "changed and put back")])
+def test_a_write_undone_before_the_check_leaves_nothing_to_restore(guarded, order, name, first,
+                                                                   last, said):
+    """A run's temporary file, which a later window recorded, is a write into the input but
+    never the person's file removed; so is one changed and put back. A second attempt that
+    does it again is a repeat."""
+    for number, repeated in ((1, False), (2, True)):
+        guarded.open_(f"a{number}/early")
+        guarded.write(first, name=name)
+        guarded.open_(f"a{number}/late")
+        guarded.open_(f"a{number}/later")
+        guarded.write(last, name=name)
+        found = [guarded.check(f"a{number}/{window}") for window in (*order, "later")]
+        blamed = [each for each in found if each]
+        assert blamed == [{"repeated": repeated}] * (len(blamed) if repeated else 1) and blamed
+        assert input_guard.damage(guarded.run) == [f"{said}: {guarded.person.parent / name}"]
+        assert input_guard.still_changed(guarded.run) == []
+    assert input_guard.stop_notice(guarded.run) == ""
+    notice = input_guard.damage_notice(guarded.run)
+    assert name in notice and "nothing to restore" in notice
+    assert "Restore these files" not in notice
+
+
+def test_a_file_the_person_had_and_a_run_removed_is_still_theirs_to_restore(guarded):
+    guarded.open_("a1/early")
+    guarded.open_("a1/late")
+    guarded.write(None)
+    assert guarded.check("a1/late") == {"repeated": False}
+    assert guarded.check("a1/early") is None
+    assert input_guard.damage(guarded.run) == [f"removed: {guarded.person}"]
+    assert "Restore these files" in input_guard.damage_notice(guarded.run)
+
+
+def test_a_record_from_before_the_file_was_restored_and_edited_is_not_the_persons(guarded):
+    """Runs started by an earlier refactory kept a restored file's ``original``. The file
+    the person edited since is theirs as the next window finds it."""
+    guarded.open_("a1/smoke")
+    guarded.write("damage")
+    assert guarded.check("a1/smoke") == {"repeated": False}
+    guarded.write("the person's")
+    record = guarded.run / input_guard.DAMAGE_FILE
+    stored = json.loads(record.read_text())
+    record.write_text(json.dumps({**stored, "seen": {}}))  # as it left it: `original` kept
+    guarded.write("the person's, edited")
+    guarded.open_("a2/smoke")
+    window = guarded.run / "a2/smoke" / input_guard.BASELINE_FILE
+    window.write_text(json.dumps({key: value for key, value in json.loads(
+        window.read_text()).items() if key not in ("opened", "blamed")}))  # its window, too
+    guarded.write("damage")
+    assert guarded.check("a2/smoke") == {"repeated": True}
+    guarded.write("the person's, edited")
+    guarded.open_("a3/smoke")
+    assert guarded.check("a3/smoke") is None
+    assert input_guard.still_changed(guarded.run) == []
+
+
+@pytest.mark.parametrize("text", ["", '{"history": ["modi', "[]", '{"seen": null}'])
+def test_a_damage_record_that_cannot_be_read_is_never_read_as_no_damage(guarded, text):
+    guarded.open_("a1/smoke")
+    guarded.write("damage")
+    (guarded.run / input_guard.DAMAGE_FILE).write_text(text)
+    for read in (lambda: guarded.check("a1/smoke"), lambda: input_guard.damage(guarded.run)):
+        with pytest.raises(BuildLoopStop, match="cannot be read"):
+            read()
+    assert "cannot be read" in input_guard.stop_notice(guarded.run)
+    from refactory_dsh import package_delivery
+    assert package_delivery.has_safety_findings(guarded.run)
+
+
+def test_a_damage_record_is_replaced_whole(guarded, monkeypatch):
+    """A run stopped while it writes the record leaves the one before."""
+    guarded.open_("a1/smoke")
+    guarded.write("damage")
+    assert guarded.check("a1/smoke") == {"repeated": False}
+    before = (guarded.run / input_guard.DAMAGE_FILE).read_text()
+    guarded.open_("a2/smoke")
+    guarded.write("more damage")
+
+    def stopped(*args):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(os, "replace", stopped)
+    with pytest.raises(KeyboardInterrupt):
+        guarded.check("a2/smoke")
+    assert (guarded.run / input_guard.DAMAGE_FILE).read_text() == before
+    assert [path.name for path in guarded.run.iterdir() if path.is_file()] == [
+        input_guard.DAMAGE_FILE]
 
 
 def test_the_parts_manifest_copy_is_replaced_whole(tmp_path, project, monkeypatch):
