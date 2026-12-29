@@ -521,6 +521,19 @@ The Task reports two metrics for every item, from the counts V2's grader already
   output.
 - `accuracy`: V2's official 0 or 1, unchanged. An item `passed` on this alone.
 
+On train items the mismatch lines are ordered by where they start (`sources.by_source`):
+a wrong cell whose formula in the output reads no other wrong cell is a source (a typed or
+blank cell is one), cells of one row with the same formula are one source, and each says
+how many further wrong cells depend on it, for example
+"RentRoll!C16:F16 (`=C6*(G6-F6)*12`): answer=-13500, output=-14400; 21 further wrong cells
+depend on it", then "N further wrong cells follow from these". It shows the cells and
+values the lines already held and the output's own formula, nothing else of the answer,
+and at most as many sources as mismatches were shown (20). Val and test feedback, the
+score, `passed` and `fail_reason` are unchanged. The lines stay as they were when nothing
+follows from another cell, the output cannot be read, formulas form a circle, a formula
+computes its references (`INDIRECT`, `OFFSET`), there are more than 5,000 mismatches, or
+following them takes more than 5 seconds.
+
 A run's score is the mean of `cells`. Reports show the files passed beside it: the run
 report's line "Items the winner passed", and `passed` in the clean run's `test.json`.
 Records graded before this change hold `accuracy` as their score. A run started

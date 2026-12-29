@@ -1,0 +1,162 @@
+"""SpreadsheetBench 2's train feedback lists the mismatches by where they start
+(`spreadsheetbench_v2.sources`): from the output's own formulas, nothing of the answer
+added, and exactly today's text wherever that cannot be read or the part is not train."""
+
+from __future__ import annotations
+
+import json
+import shutil
+import time
+from pathlib import Path
+from typing import Any
+
+import openpyxl
+import pytest
+
+from refactory_packages.spreadsheetbench_v2 import evaluation_port, sources, tasks
+
+from sb2_support import make_workbook
+from test_spreadsheetbench_v2 import VAL, fake_lo, sb2_data, sb_python  # noqa: F401
+
+SHEET = "My Data"
+POSITION = f"'{SHEET}'!A1:H9,'Sums'!A1:A2"
+
+
+def _book(path: Path, data: dict[str, Any], sums: dict[str, Any] | None = None) -> str:
+    return str(make_workbook(path, [{"title": SHEET, "cells": data},
+                                    {"title": "Sums", "cells": sums or {"A1": 0}}]))
+
+
+def _f(formula: str, value: Any) -> dict[str, Any]:
+    return {"f": formula, "v": value}
+
+
+def _graded(tmp_path: Path, out: dict[str, Any], gold: dict[str, Any],
+            out_sums: dict[str, Any] | None = None, gold_sums: dict[str, Any] | None = None):
+    inp = _book(tmp_path / "in.xlsx", {"A1": 1})
+    pred = _book(tmp_path / "out.xlsx", out, out_sums)
+    g = evaluation_port.grade(inp, _book(tmp_path / "gold.xlsx", gold, gold_sums), pred, POSITION)
+    return g, pred
+
+
+#: Row 6 holds one wrong formula across C:F; the totals, a whole-column sum, a range and
+#: another sheet's cell (quoted name) follow from it. B2 is a second, typed, source, that
+#: only a text names.
+OUT = {"B2": 5, "C2": 10, "D2": 20, "E2": 30, "F2": 40,
+       **{f"{c}6": _f(f"={c}2*2", v) for c, v in zip("CDEF", (20, 40, 60, 80))},
+       **{f"{c}8": _f(f"=SUM({c}6:{c}7)", v) for c, v in zip("CDEF", (20, 40, 60, 80))},
+       "G8": _f("=SUM($C$8:F8)", 200), "H1": _f("=SUM(C:C)-C2", 40), "H9": _f('=IF(C6>0,"B2",0)', "B2")}
+GOLD = {"B2": 6, "C2": 10, "D2": 20, "E2": 30, "F2": 40,
+        **{f"{c}6": v for c, v in zip("CDEF", (30, 60, 90, 120))},
+        **{f"{c}8": v for c, v in zip("CDEF", (30, 60, 90, 120))},
+        "G8": 300, "H1": 60, "H9": "yes"}
+
+
+def test_the_sources_come_first_with_what_depends_on_them(tmp_path):
+    g, pred = _graded(tmp_path, OUT, GOLD, {"A1": _f(f"='{SHEET}'!G8+1", 201)}, {"A1": 301})
+    assert len(g.errors) == 13
+    assert sources.by_source(g.errors, pred, 20) == [
+        f"Modification error at {SHEET}!C6:F6 (`=C2*2`): answer=30, output=20; "
+        "8 further wrong cells depend on it",
+        f"Modification error at {SHEET}!B2 (no formula): answer=6, output=5",
+        "8 further wrong cells follow from these"]
+    # The limit on sources is the limit on mismatches shown today.
+    assert sources.by_source(g.errors, pred, 1)[1:] == [
+        "... 1 more sources", "8 further wrong cells follow from these"]
+
+
+def test_nothing_of_the_answer_is_added(tmp_path):
+    """Every value in the new text is in today's text; the rest is the output's formula."""
+    g, pred = _graded(tmp_path, OUT, GOLD)
+    today = "\n".join(g.errors)
+    for line in sources.by_source(g.errors, pred, 20)[:-1]:
+        values = line.split("): ", 1)[1].split(";")[0]
+        assert values in today and "answer=" in values
+
+
+@pytest.mark.parametrize("out, gold", [
+    ({"A1": 1, "B1": 5, "C1": 6}, {"A1": 1, "B1": 7, "C1": 8}),                 # no formulas
+    ({"A1": _f("=B1", 2), "B1": _f("=A1", 2)}, {"A1": 3, "B1": 3}),             # a circle
+    ({"A1": 5, "B1": _f("=A1", 5), "C1": _f("=D1", 2), "D1": _f("=C1", 2)},     # a circle apart
+     {"A1": 6, "B1": 6, "C1": 3, "D1": 3}),
+    ({"A1": 5, "C1": 5, "B1": _f('=INDIRECT("A1")+C1', 10)},                    # computed
+     {"A1": 6, "C1": 6, "B1": 12}),
+    ({"A1": 5}, {"A1": 6}),                                                     # one mismatch
+])
+def test_what_cannot_be_ordered_is_shown_as_before(tmp_path, out, gold):
+    g, pred = _graded(tmp_path, out, gold)
+    assert g.errors and sources.by_source(g.errors, pred, 20) is None
+
+
+def test_an_unreadable_workbook_or_message_or_no_time_is_shown_as_before(tmp_path, monkeypatch):
+    g, pred = _graded(tmp_path, OUT, GOLD)
+    assert sources.by_source(g.errors, pred, 20)
+    broken = tmp_path / "broken.xlsx"
+    broken.write_text("not a workbook")
+    assert sources.by_source(g.errors, broken, 20) is None
+    assert sources.by_source(g.errors, tmp_path / "absent.xlsx", 20) is None
+    assert sources.by_source([*g.errors, "Sums worksheet not found"], pred, 20) is None
+    monkeypatch.setattr(sources, "MOST", 5)
+    assert sources.by_source(g.errors, pred, 20) is None
+    monkeypatch.setattr(sources, "MOST", 5000)
+    monkeypatch.setattr(sources, "SECONDS", -1.0)
+    assert sources.by_source(g.errors, pred, 20) is None
+
+
+def test_time_running_out_part_way_is_shown_as_before(tmp_path, monkeypatch):
+    """Two sources of one cell: the clock runs out after the first was followed."""
+    from types import SimpleNamespace
+
+    g, pred = _graded(tmp_path, {"A1": 5, "A2": 5, "C1": _f("=A1+A2", 10)},
+                      {"A1": 6, "A2": 6, "C1": 12})
+    assert len(sources.by_source(g.errors, pred, 20)) == 3
+    ticks = iter([0.0] * 6)
+    monkeypatch.setattr(sources, "time", SimpleNamespace(monotonic=lambda: next(ticks, 1e9)))
+    assert sources.by_source(g.errors, pred, 20) is None
+
+
+def test_a_large_workbook_is_ordered_in_bounded_time(tmp_path):
+    """One wrong input, 2,400 cells that follow from it through cells, ranges and columns."""
+    book = openpyxl.Workbook()
+    sheet = book.active
+    sheet.title = "Roll"
+    sheet["A1"] = 5
+    errors = ["Modification error at Roll!A1: answer=6, output=5"]
+    for row in range(2, 802):
+        for col, formula in zip("ABC", (f"=A{row - 1}+1", f"=SUM(A$1:A{row})", "=SUM(A:A)")):
+            sheet[f"{col}{row}"] = formula
+            errors.append(f"Modification error at Roll!{col}{row}: answer=1, output=2")
+    book.save(tmp_path / "large.xlsx")
+    started = time.monotonic()
+    lines = sources.by_source(errors, tmp_path / "large.xlsx", 20)
+    assert time.monotonic() - started < sources.SECONDS + 5
+    assert lines == ["Modification error at Roll!A1 (no formula): answer=6, output=5; "
+                     "2400 further wrong cells depend on it",
+                     "2400 further wrong cells follow from these"]
+
+
+def _verify(tmp_path: Path, part: str | None):
+    task = tasks.SpreadsheetBenchV2Task()
+    item = next(i for i in task.instances() if i.id == VAL)
+    work = tmp_path / f"pass-{part}"
+    (work / "item").mkdir(parents=True)
+    make_workbook(work / "pred.xlsx", [{"title": "Sheet1", "cells": {
+        "A1": 5, "B1": _f("=A1*3", 15), "A2": _f("=B1", 15)}}])
+    (work / "final.json").write_text(json.dumps({"fail_reason": "", "n_turns": 1}))
+    return task.verify(item, work, part=part), task.grade(item, work / "pred.xlsx")[0]
+
+
+def test_only_train_feedback_is_ordered_and_the_grade_is_untouched(tmp_path, sb2_data):
+    shown = {}
+    for part in ("train", "val", "test", None):
+        verdict, g = _verify(tmp_path, part)
+        shown[part] = verdict.prediction
+        assert (verdict.passed, verdict.score, verdict.details) == (
+            False, tasks.cell_score(g), f"eval-mismatch: {tasks.failed_on(g)[:200]}")
+        if part != "train":
+            assert verdict.prediction == evaluation_port.feedback(g), part
+    head = evaluation_port.feedback(g).split("\n")[:3]
+    assert shown["train"].split("\n") == [
+        *head, "Regression error at Sheet1!A1 (no formula): answer=1, output=5; "
+        "2 further wrong cells depend on it", "2 further wrong cells follow from these"]
+    assert shown["val"] == shown["test"] == shown[None] != shown["train"]
