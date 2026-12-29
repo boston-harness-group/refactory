@@ -370,6 +370,7 @@ The Task protocol: what a dataset mode's items are, and how one is judged.
 | function | `manifest_part_ids` | `(manifest: 'Mapping[str, Any]', part: 'str') -> 'list[str] \| None'` |
 | function | `node_item` | `(item: 'dict[str, Any]', task: 'Task \| None') -> 'dict[str, Any]'` |
 | function | `offers_train_feedback` | `(state: 'dict[str, Any]') -> 'bool'` |
+| function | `output_paths` | `(state: 'Mapping[str, Any]') -> 'dict[str, str]'` |
 | function | `part_seed_kwargs` | `(method: 'Any', *, part: 'str \| None', seed: 'int \| None') -> 'dict[str, Any]'` |
 | function | `partition` | `(items: 'Sequence[dict[str, Any]]', holdout: 'float') -> 'dict[str, list[dict[str, Any]]]'` |
 | function | `pass_tool_environment` | `(workdir: 'Path') -> 'tuple[str, ToolEnvironment] \| None'` |
@@ -406,6 +407,7 @@ The Task protocol: what a dataset mode's items are, and how one is judged.
 - **`manifest_part_ids`** — The ids a parts manifest gives ``part``, or ``None`` when it gives it none.
 - **`node_item`** — The item as the graph's nodes may read it: without the Task's grader-only fields.
 - **`offers_train_feedback`** — Whether a data node's Task of ``state`` says what a train attempt is told
+- **`output_paths`** — The facts the state's Tasks declare to hold an output file's path, each with that
 - **`part_seed_kwargs`** — The ``part``/``seed`` keywords a Task hook accepts, decided by its signature.
 - **`partition`** — Split items into a train part and a holdout part, by sorted instance id.
 - **`pass_tool_environment`** — ``(task ref, its tool environment)`` for the item's pass ``workdir`` is, read from

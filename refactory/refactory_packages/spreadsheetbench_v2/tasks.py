@@ -334,6 +334,7 @@ class SpreadsheetBenchV2SweTask(SpreadsheetBenchV2Task):
     """The same items and grade, for the swe mode: its sessions' commands also find
     ``view_xlsx`` and LibreOffice, and a /tmp of their own (`swe_port`, deviation 8)."""
 
+    output_paths = MappingProxyType({"output_path": "output.xlsx"})
     tool_environment = ToolEnvironment(summary=SWE_SUMMARY, python=interpreter.interpreter,
                                        hidden=tool_hidden, commands=swe_commands,
                                        reads=swe_reads, private_tmp=True,

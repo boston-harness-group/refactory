@@ -149,6 +149,11 @@ class Task:
     #: it reads them (`nn.core_ops`). Default: none declared, so a take-over of any name
     #: is taken (the Task may score it).
     graded_files: tuple[str, ...] = ()
+    #: The facts that hold the path of a file a step is to write: ``{fact: file}``, the
+    #: file by the name the step's ``writes`` declares (``{"output_path": "output.xlsx"}``).
+    #: An operator puts such a fact into a step's prompt only when the step writes that
+    #: file (`nn.core_ops`). Default: none declared, so every fact a step sees is put in.
+    output_paths: Mapping[str, str] = MappingProxyType({})
     #: The files ``setup`` lays into each item's pass, by role: ``{role: path}``, each
     #: path relative to the pass and the same for every item (``item/input.xlsx``: keep
     #: the extension a reader needs). The data node declares each in its ``writes`` (rule
@@ -523,28 +528,42 @@ def check_laid_item_files(task: Task | None, workspace: Path) -> None:
                             "setup must lay it into the pass as a file of its own")
 
 
-def graded_files(state: Mapping[str, Any]) -> tuple[str, ...] | None:
-    """The files the state's Tasks score (``Task.graded_files``), or ``None`` when one of
-    its data nodes' Tasks declares none (any file a pass leaves may then be scored)."""
+def _task_classes(state: Mapping[str, Any]) -> list[type | None]:
+    """The Task class of each of the state's data nodes, ``None`` for one that is model
+    written (never imported here), cannot be imported or is no class."""
     nodes = ((state.get("graph") or {}).get("nodes") or {}).values()
     refs = sorted({str(n.get("task_ref")) for n in nodes
                    if n.get("kind") == "data" and n.get("task_ref")})
-    out: list[str] = []
+    out: list[type | None] = []
     for ref in refs:
         if _model_written(ref):
-            return None  # never imported here: any file a pass leaves may be scored
+            out.append(None)
+            continue
         _guard()
         module_name, _, attribute = ref.partition(":")
         try:
             cls = (getattr(importlib.import_module(module_name), attribute, None) if attribute
                    else TASKS.get(ref))
         except ImportError:
-            return None
-        declared = tuple(getattr(cls, "graded_files", ()) or ()) if isinstance(cls, type) else ()
-        if not declared:
-            return None
-        out += [str(name) for name in declared]
-    return tuple(out) if refs else None
+            cls = None
+        out.append(cls if isinstance(cls, type) else None)
+    return out
+
+
+def graded_files(state: Mapping[str, Any]) -> tuple[str, ...] | None:
+    """The files the state's Tasks score (``Task.graded_files``), or ``None`` when one of
+    its data nodes' Tasks declares none (any file a pass leaves may then be scored)."""
+    declared = [tuple(getattr(cls, "graded_files", ()) or ()) for cls in _task_classes(state)]
+    if not declared or not all(declared):
+        return None
+    return tuple(str(name) for names in declared for name in names)
+
+
+def output_paths(state: Mapping[str, Any]) -> dict[str, str]:
+    """The facts the state's Tasks declare to hold an output file's path, each with that
+    file (``Task.output_paths``)."""
+    return {str(fact): str(name) for cls in _task_classes(state)
+            for fact, name in dict(getattr(cls, "output_paths", None) or {}).items()}
 
 
 def grader_secrets(state: dict[str, Any], *, part: str | None = None) -> set[str]:

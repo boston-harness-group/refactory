@@ -327,6 +327,17 @@ def _heading(name: str) -> str:
     return name.replace("_", " ").strip().capitalize() or name
 
 
+def _without_others_paths(facts: Sequence[str], state: Mapping[str, Any],
+                          files: Collection[str]) -> list[str]:
+    """``facts`` less each that holds the path of an output file (`task.output_paths`) not
+    among ``files``, those the step writes: a section with it would tell the step to write
+    a file that is another step's. A slot the step's own text names is filled all the same."""
+    from refactory_dsh.task import output_paths
+
+    paths = output_paths(state)
+    return [fact for fact in facts if fact not in paths or paths[fact] in files]
+
+
 def _with_sections(text: str, facts: Sequence[str], *,
                    avail_at: set[tuple[str, str]] | None = None,
                    shown: Collection[str] = (), knobs: Collection[str] = ()) -> str:

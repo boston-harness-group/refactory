@@ -59,7 +59,9 @@ class MyTask(tasks.Task):
 
 **Class attributes** (read by the validator from the class, not the instance):
 `graded_files`, `grader_outputs`, `item_files`, `grader_fields`,
-`item_metadata`, `item_context`, `tool_environment`.
+`item_metadata`, `item_context`, `tool_environment`, `output_paths` (`{fact: file}`: the facts
+that hold the path of a file a step is to write. A step an operator adds is told such a path
+only when it writes that file).
 
 When `grader_fields` is **not set** on the subclass, it is auto-computed:
 every item field not in `inputs` (and not `id`) is hidden, including `path`.

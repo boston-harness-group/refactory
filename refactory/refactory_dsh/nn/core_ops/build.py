@@ -10,7 +10,7 @@ from refactory_dsh.nn.graph import TEXT_FIELDS, Graph, Node
 
 from ._common import NEUTRAL_STEP, STEP_KINDS, _IN_PROPOSAL, _PROPOSAL_PARENT, _PROPOSAL_SLOTS, _Refused, _default_wired, _edits, verdict_rule
 from .state import _forks_naming, _fresh, _kind_of, _knob_values, _sealed, _text_of, _uses_tools
-from .visibility import UNFILLED_FIX, _strip_unseen, _with_sections
+from .visibility import UNFILLED_FIX, _strip_unseen, _with_sections, _without_others_paths
 
 
 #: What to do about a slot inside a sentence of a prompt a new step copies.
@@ -528,9 +528,6 @@ def _step_nodes(graph: Graph, state: Mapping[str, Any], spec: dict, node_id: str
         context, anchor_knobs = "", []
         if anchor is not None and spec.get("sees") is None:
             context, anchor_knobs = _anchor_instructions(anchor, state)
-        # A fact the quote already shows gets no section of its own.
-        text = _with_sections(text, facts, shown=_quoted_names(context, state),
-                              knobs=state.get("knobs") or {})
         reply, named = f"{node_id}.txt", list(spec.get("writes") or ())
         if verdict:
             written = [reply]
@@ -545,6 +542,10 @@ def _step_nodes(graph: Graph, state: Mapping[str, Any], spec: dict, node_id: str
         else:
             written = named or [reply]  # without tools it has only its reply
         written += [name for name in _handed(taken) if name not in written]
+        # A fact the quote already shows gets no section of its own.
+        text = _with_sections(text, _without_others_paths(facts, state, written),
+                              shown=_quoted_names(context, state),
+                              knobs=state.get("knobs") or {})
         if len(written) > 1:  # only a step with tools has more than its reply (V15)
             text = f"{text}\n\n{WRITES_MARK}"
         if context:
