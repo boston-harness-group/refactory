@@ -116,11 +116,18 @@ def _clone_agent(node: Node, state: Mapping[str, Any], copy_id: str
     tunes them. A text ``node`` holds in its declaration stays so in the copy: the copy has
     no knob ``node`` lacks (its add_node is ``_exact``). Returns the primitive steps
     declaring those knobs, and the copy's node state."""
+    from refactory_dsh.workspace import is_session_log
+
     knobs = state.get("knobs") or {}
     copy = node.to_state()
     copy["id"] = copy_id
     if node.writes:
         copy["writes"] = [f"{copy_id}.txt", *(f"{copy_id}_{name}" for name in node.writes[1:])]
+        # Sent the same text, the copy leaves its files under the names that text says:
+        # each is recorded under the copy's own (the session's facts are kept by folder).
+        own = {name: f"{copy_id}_{name}" for name in node.writes[1:] if not is_session_log(name)}
+        if own and not (node.renames or {}).get("files"):
+            copy["renames"] = {**dict(node.renames or {}), "files": own}
     if node.produces:
         copy["produces"] = [copy_id, *(f"{copy_id}_{name}" for name in node.produces[1:])]
     steps: list[dict] = []
