@@ -24,6 +24,11 @@ from test_spreadsheetbench_agent import AGENT_ROUTE, needs_spine
 from test_spreadsheetbench_v2 import VAL, fake_lo, sb2_data, sb2_env  # noqa: F401 - fixtures
 from test_spreadsheetbench_v2_swe import office  # noqa: F401 - fixture
 import test_spreadsheetbench_v2_steps as steps_tests
+import item_files_ops
+import structure_fuzz as sf
+from test_crashed_livemath import ITEMS
+from test_crashed_step_retry import Scripted
+from test_livemath_bare_insert import _on_spine
 
 needs_linux = steps_tests.needs_linux
 #: Each step of the shipped mode that a later step reads, with the file its prompt names.
@@ -88,8 +93,9 @@ def test_a_step_that_was_taken_over_is_copied_with_the_names_it_leaves_its_files
     assert nodes[step]["renames"]["files"] == {
         f"{step}_reply.txt": f"{step}.txt", **{name: f"{step}_own_{name}" for name in left}}
     for copy in (f"{step}_copy1", f"{step}_copy2"):
-        assert nodes[copy]["renames"] == {
-            "files": {name: f"{copy}_{step}_own_{name}" for name in left}}
+        assert nodes[copy]["renames"] == {"files": {
+            f"{step}_reply.txt": f"{copy}.txt",
+            **{name: f"{copy}_{step}_own_{name}" for name in left}}}
         assert set(nodes[copy]["renames"]["files"].values()) < set(nodes[copy]["writes"])
         assert set(nodes[copy]["renames"]["files"].values()) < set(nodes["merge"]["reads"])
 
@@ -159,3 +165,47 @@ def test_each_copys_file_reaches_the_next_step_on_the_spine(tmp_path, sb2_env, o
     (implement,) = [c for c in calls if c["step"] == "implement"]
     (pass_dir,) = {p.parent for p in (tmp_path / "spine").rglob("final.json")}
     _plans_reached_implement(implement["files"], pass_dir, merged)
+
+
+# ── a step that leaves only its reply, taken over and then copied ─────────────
+
+AGAIN = {"op": "insert", "after": "solve_draft", "kind": "agent", "id": "again",
+         "takes_over": "solve_draft", "text": "Write the draft again, better."}
+REPLIES = {"Write the draft again, better.": ["<answer>B</answer>"], "": ["DRAFT-reply"]}
+
+
+@pytest.mark.parametrize("mode, step", [(livemath_mode.SolverVerify, "solve_draft"),
+                                        (livemath_mode.SolverVerify, "verify"),
+                                        (item_files_ops.AgentPass, "solve")])
+def test_a_reply_only_step_that_was_taken_over_is_copied(mode, step):
+    """Refused before (E-shape): with no file of its own the copy kept the step's table."""
+    out = _attempt([{**AGAIN, "after": step, "takes_over": step},
+                    {"op": "parallelize", "steps": [step], "copies": 2}], mode=mode())
+    assert isinstance(out, Candidate), out
+    nodes = out.state["graph"]["nodes"]
+    (left,) = nodes[step]["renames"]["files"]
+    for copy in (f"{step}_copy1", f"{step}_copy2"):
+        assert nodes[copy]["writes"] == [f"{copy}.txt"]
+        assert nodes[copy]["renames"] == {"files": {left: f"{copy}.txt"}}
+        assert f"{copy}.txt" in nodes["again"]["reads"]
+
+
+@pytest.mark.parametrize("runtime", ["walker", pytest.param("spine", marks=needs_spine)])
+def test_each_copys_reply_reaches_the_step_that_took_over(tmp_path, runtime):
+    seed = sf.Seed("solver_verify", livemath_mode.SolverVerify, livemath=True)
+    applier = sf.Applier(seed)
+    out = applier.attempt(applier.seed_candidate(), AGAIN, set())
+    out = applier.attempt(out, {"op": "parallelize", "steps": ["solve_draft"], "copies": 2}, set())
+    assert not isinstance(out, list), out
+    dsh = Scripted(tmp_path / "dsh", REPLIES)
+    if runtime == "walker":
+        result = sf.run_walker(seed, out.state, tmp_path / "walker", model=dsh.client())
+        assert result.exit_ok, result.error
+        records = result.facts["item_scores"]
+    else:
+        records = _on_spine(out.state, dsh, tmp_path)
+    assert len(records) == ITEMS
+    assert all(r["error_kind"] is None and r["error_text"] is None for r in records), records
+    received = dsh.prompts("Write the draft again, better.")
+    assert len(received) == ITEMS
+    assert all(prompt.count("DRAFT-reply") == 3 for prompt in received), received[0]

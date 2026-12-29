@@ -131,6 +131,8 @@ def _clone_agent(node: Node, state: Mapping[str, Any], copy_id: str
                    ((node.renames or {}).get("files") or {}).items() if name is not None}
         own = {left_as.get(name, name): f"{copy_id}_{name}" for name in node.writes[1:]
                if not is_session_log(name)}
+        if node.writes[0] in left_as:  # its reply too, also when that is all it leaves
+            own[left_as[node.writes[0]]] = f"{copy_id}.txt"
         if own:
             copy["renames"] = {**dict(node.renames or {}), "files": own}
     if node.produces:
