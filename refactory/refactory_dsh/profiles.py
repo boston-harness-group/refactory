@@ -515,6 +515,23 @@ def resumable(previous: dict[str, Any], snapshot: dict[str, Any]) -> bool:
     return digest(context) == previous.get("context_hash")
 
 
+def what_changed(previous: dict[str, Any], snapshot: dict[str, Any]) -> str:
+    """The parts of the evaluation context that differ between two launch snapshots, by
+    name, for a refusal's line; for the code a run is scored by (``dependencies``: its
+    Tasks and steps) and its ``inputs``, the entries that differ. Names only, no value."""
+    was, now = ((s.get("evaluation_context") or {}) for s in (previous, snapshot))
+    parts = []
+    for key in sorted(set(was) | set(now)):
+        old, new = was.get(key), now.get(key)
+        if old == new:
+            continue
+        inner = (sorted(k for k in set(old) | set(new) if old.get(k) != new.get(k))
+                 if isinstance(old, dict) and isinstance(new, dict) else [])
+        parts.append("the code behind " + ", ".join(inner) if key == "dependencies" and inner
+                     else f"{key} ({', '.join(inner)})" if inner else key)
+    return "; ".join(parts)
+
+
 def resolve(project: Path, mode_id: str, *, name: str = "", version: int | None = None,
             overrides: dict[str, Any] | None = None, validate_settings: bool = True,
             recipe: dict[str, Any] | None = None, model_client: Any = None) -> dict[str, Any]:

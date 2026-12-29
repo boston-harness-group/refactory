@@ -152,7 +152,11 @@ class _ResumeMixin:
                     raise LoopError(
                         "this run was started before scores stopped including "
                         "the size penalty; start a new run")
-                raise LoopError("evaluation context changed; start a new run instead of reusing cached scores")
+                differs = profiles.what_changed(previous, snapshot)
+                raise LoopError("evaluation context changed" + (
+                    f" (what differs from the run's record: {differs}; scores from before "
+                    "and after would not measure the same thing)" if differs else "")
+                    + "; start a new run instead of reusing cached scores")
             if snapshot.get("profile") and (snapshot.get("evaluation_context", {}).get("routing") or {}).get("status") == "runtime_defaults_unresolved":
                 raise LoopError("the saved profile's inherited model route is unresolved; start a new run with an explicit model before reusing evidence")
         self.config.resolved_profile = snapshot

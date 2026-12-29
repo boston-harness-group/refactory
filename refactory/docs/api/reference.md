@@ -1419,6 +1419,7 @@ Versioned search recipes and immutable, resolved run snapshots.
 | function | `resumable` | `(previous: 'dict[str, Any]', snapshot: 'dict[str, Any]') -> 'bool'` |
 | function | `runtime_identity` | `(settings: 'dict[str, Any]', project: 'Path', *, uses_models: 'bool', model_client: 'Any' = None) -> 'dict[str, Any]'` |
 | function | `save` | `(project: 'Path', name: 'str', spec: 'dict[str, Any]') -> 'dict[str, Any]'` |
+| function | `what_changed` | `(previous: 'dict[str, Any]', snapshot: 'dict[str, Any]') -> 'str'` |
 
 - **`ProfileError`** — A profile cannot be resolved without changing its declared contract.
 - **`add_arguments`** — Every setting as a flag, for the console's ``start`` and ``profile-resolve``: the
@@ -1431,6 +1432,7 @@ Versioned search recipes and immutable, resolved run snapshots.
 - **`resumable`** — Whether a run whose launch snapshot is ``previous`` may resume under ``snapshot``:
 - **`runtime_identity`** — Read nonsecret effective configuration; this is not authentication evidence.
 - **`save`** — Save a new immutable version. Editing a recipe always creates a version.
+- **`what_changed`** — The parts of the evaluation context that differ between two launch snapshots, by
 
 
 <a id="refactory_dsh-items"></a>

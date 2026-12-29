@@ -523,10 +523,11 @@ The Task reports two metrics for every item, from the counts V2's grader already
 
 A run's score is the mean of `cells`. Reports show the files passed beside it: the run
 report's line "Items the winner passed", and `passed` in the clean run's `test.json`.
-Records graded before this change hold `accuracy` as their score. Do not resume a run
-started before it: the loop does not refuse that, and the candidates it had scored keep
-the old number, which is never above their cell score, so later candidates would win
-against them unfairly (a clean run stops by itself: its code moved). Scores of runs from
+Records graded before this change hold `accuracy` as their score. A run started
+before it cannot be resumed: the run records a digest of its Task's code, the resume is
+refused with "evaluation context changed" and the Task named, and a new run is started
+instead (the candidates it had scored hold the old number, never above their cell score,
+so later ones would win against them unfairly). Scores of runs from
 before and after are not comparable either; compare such runs on files passed.
 
 How it runs differs, never what it decides:
