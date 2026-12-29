@@ -246,11 +246,30 @@ def search_ended(run: Path) -> bool:
     return bool(bounds) and bounds[-1] in ends and (Path(run) / "report.json").is_file()
 
 
+def session_calls(run: Path) -> int:
+    """The model calls a search's proposer sessions made, one cut off included: the distinct
+    model messages in each session's transcript (a message's parts share its id). A session
+    whose backend keeps no such transcript counts as one."""
+    made = 0
+    for worker in (Path(run) / "proposer" / "sessions").glob("*/.refactory/workers/worker-*.json"):
+        replies = set()
+        transcript = worker.with_name(worker.stem + ".transcript.jsonl")
+        for line in transcript.read_text().splitlines() if transcript.is_file() else ():
+            try:
+                event = json.loads(line)
+            except ValueError:  # a line a stop cut short
+                continue
+            if isinstance(event, dict) and event.get("type") == "assistant":
+                replies.add((event.get("message") or {}).get("id"))
+        made += max(1, len(replies))
+    return made
+
+
 def used(run: Path) -> dict[str, Any]:
     """What a search's folder says it really used: the rollouts of the search itself and
     of each scoring after it (``rescore``), the model calls of its pipelines' steps (the
     exchanges its item records hold) and of its proposer (the calls its optimizer trace
-    holds, and its proposer sessions)."""
+    holds, and those its proposer sessions made: `session_calls`)."""
     search, scorings, last, scoring = 0, [], 0, False
     sessions = 0
     for event in journal(run):
@@ -273,7 +292,9 @@ def used(run: Path) -> dict[str, Any]:
             pass
     trace = Path(run) / "optimizer_trace.jsonl"
     calls = trace.read_text().splitlines() if trace.is_file() else []
-    proposer = len(calls)
+    # A line of the trace is one call when it holds what was asked (``prompt``). The others
+    # say how something ended, and an agent session has one, however many calls it made.
+    proposer = sum('"prompt": ' in line for line in calls) + session_calls(run)
     return {"search_rollouts": search, "scoring_rollouts": scorings,
             "step_model_calls": step_calls, "proposer_model_calls": proposer,
             "proposer_sessions": sessions,
