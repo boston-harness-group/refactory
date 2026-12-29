@@ -278,21 +278,26 @@ _NO_FILE = ("facts", "knobs", "knob", "verdicts", "iteration", "attempt", "node_
             "write_text", "append_text", "write_json")
 #: The context's methods that take in the one file their first argument names.
 _ONE_FILE = ("read_text", "read_json", "exists")
+#: Calls that look into the working directory, or start a program there, whatever their
+#: first argument names.
+_IN_FOLDER = ("glob", "iglob", "rglob", "iterdir", "listdir", "scandir", "walk", "cwd", "getcwd",
+              "run", "Popen", "call", "check_call", "check_output", "system")
 
 
-def callable_may_read(fn: Callable[..., Any], files: Collection[str]) -> bool:
-    """Whether an op's or gate's callable may take in one of ``files`` once its node
-    declares it. False only when its source shows it cannot: each use it makes of its
-    context opens no file or names another one. Any other use (``ctx.declared_reads``,
-    ``ctx.workdir``, the context handed to a function, a computed name), and a callable
-    whose source cannot be read, may."""
+def callable_may_read(fn: Callable[..., Any], files: Collection[str]) -> bool | None:
+    """Whether an op's or gate's callable takes in one of ``files`` once its node declares
+    it: True when its code names one, False when its source shows it cannot (it opens no
+    file, or names another one), None when that cannot be told: ``ctx.declared_reads``,
+    ``ctx.workdir``, the context handed to a function, a computed name, a look into the
+    working directory (`_IN_FOLDER`), a call of another plain function of its module, or a
+    source that cannot be read."""
     try:
         (body,) = ast.parse(textwrap.dedent(inspect.getsource(fn))).body
     except (OSError, TypeError, ValueError, SyntaxError):
-        return True
+        return None
     if not isinstance(body, ast.FunctionDef) or hasattr(fn, "__wrapped__") \
             or len(body.args.args) != 1:
-        return True
+        return None
     ctx, nodes = body.args.args[0].arg, list(ast.walk(body))
     if any(_text(node) in files for node in nodes):
         return True
@@ -312,5 +317,13 @@ def callable_may_read(fn: Callable[..., Any], files: Collection[str]) -> bool:
             use = parents[node]
             attr = use.attr if isinstance(use, ast.Attribute) else ""
             if attr not in _NO_FILE and not (attr in _ONE_FILE and opens_another(parents[use])):
-                return True
+                return None
+        if isinstance(node, ast.Call):
+            called = _called(node)
+            if called in _IN_FOLDER or isinstance(node.func, ast.Name) \
+                    and inspect.isfunction(fn.__globals__.get(called)):
+                return None
+            # ``read`` is of a file already opened.
+            if called != "read" and _opens(called) and not opens_another(node):
+                return None
     return False

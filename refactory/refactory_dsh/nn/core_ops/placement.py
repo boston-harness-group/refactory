@@ -158,8 +158,9 @@ def _knob_owner(graph: Graph, state: Mapping[str, Any], to: str,
         code="E-wiring")
 
 
-def _may_read(node: Node, files: Sequence[str]) -> bool:
-    """Whether a gate's own callable may take in ``files`` (`code_reads.callable_may_read`).
+def _may_read(node: Node, files: Sequence[str]) -> bool | None:
+    """Whether a gate's own callable takes in ``files``, None when that cannot be told
+    (`code_reads.callable_may_read`).
     The verdict gate and a fallback's are the platform's: they read what they are for."""
     from refactory_dsh.nn.graph import FALLBACK_GATE_CALL
     from refactory_dsh.nn.resolve import resolve
@@ -172,7 +173,7 @@ def _may_read(node: Node, files: Sequence[str]) -> bool:
     try:
         return callable_may_read(resolve(node.evaluator), files)
     except Exception:  # noqa: BLE001 - an unresolvable call is V8's to report
-        return True
+        return None
 
 
 def _refuse_no_reader(graph: Graph, state: Mapping[str, Any], to: str,
@@ -187,7 +188,7 @@ def _refuse_no_reader(graph: Graph, state: Mapping[str, Any], to: str,
 
     node = graph.nodes[to]
     if node.kind in ("agent", "op") or node.code or _fills(node, state) \
-            or _may_read(node, files):
+            or _may_read(node, files) is not False:
         return
     judges = sorted(n.id for n in graph.nodes.values()
                     if n.kind == "agent" and set(n.writes) & set(node.reads))

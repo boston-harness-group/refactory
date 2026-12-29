@@ -13,7 +13,7 @@ from ._common import CORE_OPS, LOOP_ITERATIONS, MAP_MAX, TASK, TOOLS_HINTS, _DEF
 from .state import _available, _consumed, _data_ends, _downstream, _is_code, _knob_owners, _knob_values, _outputs, _task_knob, _uses_tools
 from .visibility import _readable
 from .build import _Steps, _respec, _simulate
-from .placement import _filled_text_knobs, _readers_from, dead_text_knobs
+from .placement import _filled_text_knobs, _may_read, _readers_from, dead_text_knobs
 from .checks import _upstream
 from .insert import _expand_insert, _pre_insert
 from .remove import _expand_remove, _pre_remove
@@ -1111,6 +1111,16 @@ def wiring_notes(edit: Mapping[str, Any], before: Mapping[str, Any],
                   f"{', '.join(outputs)}, which no step reads)"
                   for name, (op, outputs) in sorted(dead_text_knobs(after).items())
                   if name not in was_dead and (still is None or name in still)]
+        graph = _edits()._graph(final)
+        for node_id in sorted((set(old) & set(new)) & set(graph.nodes)):
+            node = graph.nodes[node_id]
+            gained = (set(new[node_id].get("reads") or ()) & set(node.reads)) \
+                - set(old[node_id].get("reads") or ())
+            unseen = [f"`{name}`" for name in sorted(gained)
+                      if not node.code and _may_read(node, [name]) is None]
+            if unseen:
+                parts.append(f"gate {node_id} has the file(s) {', '.join(unseen)}, but its code "
+                             "was not seen to open them")
     except Exception:  # noqa: BLE001 - a note, never a refusal
         pass
     return [f"{edit.get('op')}: " + "; ".join(parts)] if parts else []
