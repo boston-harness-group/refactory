@@ -523,16 +523,19 @@ The Task reports two metrics for every item, from the counts V2's grader already
 
 On train items the mismatch lines are ordered by where they start (`sources.by_source`):
 a wrong cell whose formula in the output reads no other wrong cell is a source (a typed or
-blank cell is one), cells of one row with the same formula are one source, and each says
-how many further wrong cells depend on it, for example
-"RentRoll!C16:F16 (`=C6*(G6-F6)*12`): answer=-13500, output=-14400; 21 further wrong cells
-depend on it", then "N further wrong cells follow from these". It shows the cells and
-values the lines already held and the output's own formula, nothing else of the answer,
-and at most as many sources as mismatches were shown (20). Val and test feedback, the
-score, `passed` and `fail_reason` are unchanged. The lines stay as they were when nothing
-follows from another cell, the output cannot be read, formulas form a circle, a formula
-computes its references (`INDIRECT`, `OFFSET`), there are more than 5,000 mismatches, or
-following them takes more than 10 million steps (cells looked at; a count and no clock,
+blank cell is one, on a line of its own), cells of one row with the same formula and the
+same kind of mismatch are one source, and each says how many further wrong cells depend on
+it, for example "RentRoll!C16:F16 (`=C6*(G6-F6)*12`): answer=-13500, output=-14400; 21
+further wrong cells depend on it", then "N further wrong cells follow from these".
+References and sheet names are read without case. The lines hold cells and values of the
+grader's own mismatches and the output's own formula. Which mismatches are shown differs
+from the first 20: a source further down the list is shown, so a train answer value can
+appear that the cut-off list left out. At most 20 sources are shown. Val and test
+feedback, the score, `passed` and `fail_reason` are unchanged. The lines stay as they
+were when nothing follows from another cell, the output cannot be read, formulas form a
+circle, a formula holds what is not followed (a defined name, a table reference,
+`INDIRECT`, `OFFSET`), there are more than 5,000 mismatches, or following them takes more
+than 3 million steps (cells looked at and links between wrong cells; a count and no clock,
 so one output reads the same however busy the machine is).
 
 A run's score is the mean of `cells`. Reports show the files passed beside it: the run

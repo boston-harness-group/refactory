@@ -346,7 +346,6 @@ class SpreadsheetBenchV2Task(Task):
                                 prediction=f"## Eval Result: FAIL\n{text[:500]}",
                                 components=NOTHING_GRADED)
         report = evaluation_port.feedback(g)
-        # On train, the same mismatches by where they start (`sources`); else as they were.
         ordered = part == "train" and sources.by_source(g.errors, Path(workspace) / PRED, 20)
         report = "\n".join([*report.split("\n")[:3], *ordered]) if ordered else report
         if note:

@@ -65,8 +65,50 @@ def test_the_sources_come_first_with_what_depends_on_them(tmp_path):
         "... 1 more sources", "8 further wrong cells follow from these"]
 
 
+@pytest.mark.parametrize("formula", ["=a1*2", "=$a$1*2", "='my data'!A1*2", "=SUM(a:a)*2",
+                                     '=IF(TRUE,A1*2,"x")', "=_xlfn.STDEV.S(A1:A2)*2+1E0"])
+def test_a_reference_in_any_case_is_followed(tmp_path, formula):
+    """Excel reads cell and sheet names without case; a function or TRUE is no name."""
+    g, pred = _graded(tmp_path, {"A1": 5, "B1": _f(formula, 10), "C1": _f("=B1", 10)},
+                      {"A1": 6, "B1": 12, "C1": 12})
+    assert sources.by_source(g.errors, pred, 20) == [
+        f"Modification error at {SHEET}!A1 (no formula): answer=6, output=5; "
+        "2 further wrong cells depend on it", "2 further wrong cells follow from these"]
+
+
+def test_typed_cells_keep_a_line_each_and_the_two_kinds_are_never_merged(tmp_path):
+    """Three typed cells of one row with three answers; and one formula across a row where
+    the first cell must stay as it was (Regression) and the next must change."""
+    g, pred = _graded(tmp_path, {"A5": 1, "B5": 2, "C5": 3, "D5": _f("=SUM(A5:C5)", 6),
+                                 "A1": _f("=F1+1", 2), "B1": _f("=G1+1", 2), "C1": _f("=A1+B1", 4)},
+                      {"A5": 10, "B5": 20, "C5": 30, "D5": 60, "A1": 1, "B1": 9, "C1": 10})
+    lines = sources.by_source(g.errors, pred, 20)
+    assert sorted(line.split(";")[0] for line in lines[:-1]) == sorted([
+        f"Modification error at {SHEET}!A5 (no formula): answer=10, output=1",
+        f"Modification error at {SHEET}!B5 (no formula): answer=20, output=2",
+        f"Modification error at {SHEET}!C5 (no formula): answer=30, output=3",
+        f"Regression error at {SHEET}!A1 (`=F1+1`): answer=1, output=2",
+        f"Modification error at {SHEET}!B1 (`=G1+1`): answer=9, output=2"])
+
+
+def test_work_that_would_take_long_is_not_started(tmp_path):
+    """1,500 cells that each read all the others: millions of links, shown as before."""
+    book = openpyxl.Workbook()
+    book.active.title = "Roll"
+    book.active["A1"] = 5
+    errors = ["Modification error at Roll!A1: answer=6, output=5"]
+    for row in range(1, 1501):
+        book.active[f"B{row}"] = "=SUM(A:B)"
+        errors.append(f"Modification error at Roll!B{row}: answer=1, output=2")
+    book.save(tmp_path / "dense.xlsx")
+    started = time.monotonic()
+    assert sources.by_source(errors, tmp_path / "dense.xlsx", 20) is None
+    assert time.monotonic() - started < 10
+
+
 def test_nothing_of_the_answer_is_added(tmp_path):
-    """Every value in the new text is in today's text; the rest is the output's formula."""
+    """Every value in the new text is in the mismatch messages (all of them: a source may
+    be one today's first 20 lines left out); the rest is the output's formula."""
     g, pred = _graded(tmp_path, OUT, GOLD)
     today = "\n".join(g.errors)
     for line in sources.by_source(g.errors, pred, 20)[:-1]:
@@ -82,6 +124,9 @@ def test_nothing_of_the_answer_is_added(tmp_path):
     ({"A1": 5, "C1": 5, "B1": _f('=INDIRECT("A1")+C1', 10)},                    # computed
      {"A1": 6, "C1": 6, "B1": 12}),
     ({"A1": 5}, {"A1": 6}),                                                     # one mismatch
+    ({"A1": 5, "C1": 5, "B1": _f("=Rate*2+C1", 10)}, {"A1": 6, "C1": 6, "B1": 12}),   # a name
+    ({"A1": 5, "C1": 5, "B1": _f("=SUM(Table1[Rent])+C1", 10)},                       # a table
+     {"A1": 6, "C1": 6, "B1": 12}),
 ])
 def test_what_cannot_be_ordered_is_shown_as_before(tmp_path, out, gold):
     g, pred = _graded(tmp_path, out, gold)
@@ -107,9 +152,9 @@ def test_the_steps_running_out_part_way_is_shown_as_before(tmp_path, monkeypatch
     """Two sources of one cell: the steps run out after the first was followed."""
     g, pred = _graded(tmp_path, {"A1": 5, "A2": 5, "C1": _f("=A1+A2", 10)},
                       {"A1": 6, "A2": 6, "C1": 12})
-    monkeypatch.setattr(sources, "STEPS", 6)  # two references, then two cells per source
+    monkeypatch.setattr(sources, "STEPS", 12)  # two references (3 each), two cells a source
     assert len(sources.by_source(g.errors, pred, 20)) == 3
-    monkeypatch.setattr(sources, "STEPS", 4)
+    monkeypatch.setattr(sources, "STEPS", 10)
     assert sources.by_source(g.errors, pred, 20) is None
 
 
@@ -126,13 +171,13 @@ def test_a_slow_machine_reads_the_same_output_the_same(tmp_path, monkeypatch):
 
 
 def test_a_large_workbook_is_ordered_in_bounded_time(tmp_path):
-    """One wrong input, 2,400 cells that follow from it through cells, ranges and columns."""
+    """One wrong input, 1,800 cells that follow from it through cells, ranges and columns."""
     book = openpyxl.Workbook()
     sheet = book.active
     sheet.title = "Roll"
     sheet["A1"] = 5
     errors = ["Modification error at Roll!A1: answer=6, output=5"]
-    for row in range(2, 802):
+    for row in range(2, 602):
         for col, formula in zip("ABC", (f"=A{row - 1}+1", f"=SUM(A$1:A{row})", "=SUM(A:A)")):
             sheet[f"{col}{row}"] = formula
             errors.append(f"Modification error at Roll!{col}{row}: answer=1, output=2")
@@ -144,8 +189,8 @@ def test_a_large_workbook_is_ordered_in_bounded_time(tmp_path):
     few = [sources.STEPS // 20]
     assert sources._by_source(errors, tmp_path / "large.xlsx", 20, few) is None and few[0] < 0
     assert lines == ["Modification error at Roll!A1 (no formula): answer=6, output=5; "
-                     "2400 further wrong cells depend on it",
-                     "2400 further wrong cells follow from these"]
+                     "1800 further wrong cells depend on it",
+                     "1800 further wrong cells follow from these"]
 
 
 def _verify(tmp_path: Path, part: str | None):
