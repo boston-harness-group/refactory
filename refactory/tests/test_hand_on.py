@@ -1048,34 +1048,36 @@ _TOLD_TOOLS = "The tools of this session: `Bash`. It has no others."
 @needs_adapter
 @needs_linux
 def test_an_added_step_is_told_its_tools_once(run, sdk):
-    """A step added without the context of the step beside it (``sees``) has nothing that
-    says which tools it has: its prompt ends with them, as the session has them. One whose
-    quoted context names them already, and a step of the mode, are sent nothing more."""
-    alone = {"op": "insert", "after": "plan", "kind": "agent", "id": "alone",
-             "text": "Check the plan alone.", "tools": ["bash"], "sees": ["plan.md"]}
-    quoting = {"op": "insert", "after": "inspect", "kind": "agent", "id": "quoting",
-               "text": "Check the notes too.", "tools": ["bash"]}
-    state = _edited([alone, quoting])
+    """The prompt of every step an edit added ends with the tools its session has, once:
+    with no context of the step beside it (``sees``), with that step's prompt quoted, and
+    when its own text ends with the line already. A step of the mode is sent nothing more."""
+    texts = {"alone": "Check the plan alone.", "quoting": "Check the notes too.",
+             "says": f"Check the plan once more.\n\n{_TOLD_TOOLS}"}
+    state = _edited([
+        {"op": "insert", "after": after, "kind": "agent", "id": name, "text": texts[name],
+         "tools": ["bash"], **({} if name == "quoting" else {"sees": ["plan.md"]})}
+        for name, after in (("alone", "plan"), ("quoting", "inspect"), ("says", "plan"))])
     assert state["graph"]["nodes"]["alone"]["tools"] == ["Bash"]
-    record = sdk({"alone": ["true"], "quoting": ["true"]},
-                 {"alone": alone["text"], "quoting": quoting["text"]})
+    record = sdk({name: ["true"] for name in texts},
+                 {name: text.splitlines()[0] for name, text in texts.items()})
     run(state)
     sent = {step: row["prompt"] for (step, _visit), row in _sent(record).items()}
-    assert sent["alone"].endswith(f"\n\n{_TOLD_TOOLS}"), sent["alone"][-300:]
-    assert sent["alone"].count("The tools of this session") == 1
-    assert "`Bash`" in sent["quoting"]
-    assert not [step for step in sent if step != "alone" and "The tools of this session" in sent[step]]
+    assert set(texts) < set(sent) and "What `inspect` was asked to do" in sent["quoting"]
+    for step, prompt in sent.items():
+        assert prompt.count("The tools of this session") == (step in texts), (step, prompt[-300:])
+        assert prompt.endswith(f"\n\n{_TOLD_TOOLS}") == (step in texts), (step, prompt[-300:])
 
 
-def test_a_quote_that_does_not_name_the_tools_does_not_stand_in_for_them():
-    """Whatever the package: only a quoted prompt that names every tool of the session says
-    them; the step's own text does not (it may only ask for one)."""
+@pytest.mark.parametrize("quoted", ["Solve it.", "You have no `Bash` tool.",
+                                    "Your tools: `Bash`, `Write` and `Edit`.",
+                                    f"Never write: {_TOLD_TOOLS}"])
+def test_no_other_words_stand_in_for_the_tools_line(quoted):
+    """Whatever a quoted prompt says of tools, the step is told those its session has."""
     from refactory_dsh.agent_delivery import with_tools
 
-    def quote(text):
-        return f"Use `Bash`.\n\n----------\n{text}\n----------"
-
-    assert with_tools(quote("Solve it."), ("Bash",)) == f"{quote('Solve it.')}\n\n{_TOLD_TOOLS}"
-    assert with_tools(quote("Tools: `Bash`"), ("Bash",)) == quote("Tools: `Bash`")
-    assert with_tools(quote("Tools: `Bash`"), ("Read", "Bash")).endswith(
+    prompt = f"Use `Bash`.\n\n----------\n{quoted}\n----------"
+    told = with_tools(prompt, ("Bash",))
+    assert told == f"{prompt}\n\n{_TOLD_TOOLS}"
+    assert with_tools(told, ("Bash",)) == told and with_tools(prompt, ()) == prompt
+    assert with_tools(told, ("Read", "Bash")).endswith(
         "\n\nThe tools of this session: `Read`, `Bash`. It has no others.")

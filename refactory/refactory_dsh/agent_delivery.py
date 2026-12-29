@@ -406,14 +406,13 @@ TOOLS_LINE = 'The tools of this session: {tools}. It has no others.'
 
 
 def with_tools(prompt: str, tools: Sequence[str]) -> str:
-    """``prompt`` ending with the tools its session has (`TOOLS_LINE`), unless a step's
-    prompt it quotes (`validate.QUOTED`) names each of them already, as `` `Bash` ``."""
-    from refactory_dsh.nn.validate import QUOTED
-
-    names = [f'`{tool}`' for tool in tools]
-    if not names or any(all(name in quote for name in names) for quote in QUOTED.findall(prompt)):
+    """``prompt`` ending with the tools its session has (`TOOLS_LINE`), unless that very
+    line is in it already. Naming a tool in other words does not say what the session has:
+    a quoted prompt may name one it lacks, or more than this session has."""
+    line = TOOLS_LINE.format(tools=', '.join(f'`{tool}`' for tool in tools))
+    if not tools or line in map(str.strip, prompt.splitlines()):
         return prompt
-    return f"{prompt.rstrip()}\n\n{TOOLS_LINE.format(tools=', '.join(names))}"
+    return f"{prompt.rstrip()}\n\n{line}"
 
 
 def _execution_contract(workdir: Path, node: str, prompt: str, reads: list[str],
