@@ -1114,6 +1114,7 @@ The steps a mode uses to change a repository: where it works, what lands, how it
 |---|---|---|
 | function | `apply_emission` | `(answer: 'str', found: 'worktree.Worktree', workdir: 'Path', *, from_worktree: 'bool' = False) -> 'tuple[dict[Path, str], tuple[Path, ...], str, list[str]]'` |
 | function | `check_steps` | `(ctx: 'Any', command: 'str', run: 'Any', *, beside_reviews: 'bool') -> 'Any'` |
+| function | `generate_unset` | `(path: 'Path') -> 'str'` |
 | function | `knob_names` | `(*, clone_option: 'bool' = True) -> 'tuple[str, ...]'` |
 | function | `knobs` | `(*, clone_option: 'bool' = True) -> 'dict[str, Knob]'` |
 | function | `locate` | `(ctx: 'Any', name: 'str', task: 'dict[str, Any]', *, in_worktree: 'bool \| None' = None, needs_worktree: 'tuple[str, ...]' = (), output_only: 'tuple[str, ...]' = (), record: 'bool' = True, clone_git_target: 'bool \| None' = None) -> 'dict[str, Any]'` |
@@ -1134,6 +1135,7 @@ The steps a mode uses to change a repository: where it works, what lands, how it
 
 - **`apply_emission`** — Parse emit.txt and resolve edits against the run worktree, read-only.
 - **`check_steps`** — Run ``command`` once through ``run`` (a `run_check` call), as its marker script when
+- **`generate_unset`** — What a run with no generate step is told when ``path``'s package.json pairs a
 - **`knob_names`** — The knobs `knobs` declares, for the prepare node's ``knobs``.
 - **`knobs`** — The knobs that say where a run works.
 - **`locate`** — Where the run works, as facts for the mode's prepare op to return.
