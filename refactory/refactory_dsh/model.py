@@ -1149,6 +1149,9 @@ class DshModelClient:
         self._cwd: Path | None = None
         self._env_overrides: dict[str, str | None] = {}
         self._confine = False
+        #: Whether that is a prepared clone whose working tree is the node's answer, which
+        #: its shell may not set aside (`attempt_guard`).
+        self._clone = False
         #: A confined run's folder, for its run fence, and whether the agent works in the
         #: run itself rather than a workspace (`run_confine`).
         self._run_fence: Path | None = None
@@ -1642,7 +1645,7 @@ class DshModelClient:
     def complete(
         self, prompt: str, *, system: str = "", workdir: Path | None = None,
         cwd: Path | None = None, env: dict[str, str | None] | None = None,
-        confine: bool = False, seal: dict[str, Any] | None = None,
+        confine: bool = False, seal: dict[str, Any] | None = None, clone: bool = False,
     ) -> str:
         """One completion. ``workdir`` is the run directory: the worker's receipt and
         patch are written there, and the run's worktree environment is found from it.
@@ -1651,7 +1654,9 @@ class DshModelClient:
         removing the name; ``confine`` makes DSH's sandbox policy workspace-write, rooted
         at ``cwd`` (`workers.permission_patch`). ``seal`` (``tools``, ``runner``) runs
         the agent sealed (`refactory_dsh.seal`): only those tools, each command under
-        that runner (`workers.write_patch`).
+        that runner (`workers.write_patch`). ``clone`` says ``cwd`` is a prepared clone
+        whose working tree is the node's answer (`workspace.collect`): its shell may not
+        set that tree aside (`attempt_guard`).
         """
         from refactory_dsh import workers
         scratch = Path(os.environ.get("REFACTORY_MODEL_SCRATCH", "/tmp")) / "refactory-model"
@@ -1704,6 +1709,7 @@ class DshModelClient:
         client._cwd = Path(cwd).expanduser().resolve() if cwd is not None else None
         client._env_overrides = dict(env or {})
         client._confine = bool(confine and cwd is not None)
+        client._clone = bool(clone and cwd is not None)
         if seal is not None and (cwd is None or self._worker_backend != (
                 "claude_code" if seal.get("backend") == "claude_code" else "dsh")):
             raise ValueError("a sealed agent runs in a workspace, on the dsh worker backend, or "
@@ -1828,6 +1834,7 @@ class DshModelClient:
                         run_fence=getattr(self, "_run_fence", None),
                         run_shield=getattr(self, "_run_shield", None),
                         tools_cover=getattr(self, "_tools_cover", None),
+                        attempt_guard=cwd if getattr(self, "_clone", False) else None,
                         dsh_home=self._dsh_home)
             cmd += ["--patch", str(patch)]
         else:

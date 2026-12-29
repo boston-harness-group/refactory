@@ -6,7 +6,8 @@
  * the overlay's own bash configuration) under the guard. The scripted model calls `bash`
  * once per command in the request; reported are the result each call returned, how long
  * it took, and the command a later hook (`tools/post-execute`) saw, which must be the one
- * the model wrote.
+ * the model wrote. An overlay that also inserts `refactory-attempt-guard` gets that guard
+ * too (`test_attempt_guard.py`).
  */
 import assert from 'node:assert/strict'
 import { readFileSync, readdirSync } from 'node:fs'
@@ -46,6 +47,9 @@ await ctx.plugin(await load('dsh-bash-local'), { cwd: request.cwd, ...configOf('
 await ctx.plugin(await load('dsh-tool-bash'), configOf('tool-bash'))
 const plugin = await import(pathToFileURL(quietRow.name).href)
 plugin.apply(ctx, quietRow.config)
+// The attempt guard too, when the overlay inserts it (`test_attempt_guard.py`).
+const guardRow = entries.find(row => row.id === 'refactory-attempt-guard')
+if (guardRow) (await import(pathToFileURL(guardRow.name).href)).apply(ctx, guardRow.config)
 const started = new Map()
 const results = []
 ctx.on('tools/pre-execute', (exec, next) => { started.set(exec.callId, Date.now()); return next() })

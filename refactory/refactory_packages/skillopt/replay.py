@@ -661,6 +661,7 @@ class ReplayClient:
         env: Any = None,
         confine: bool = False,
         seal: Any = None,
+        clone: bool = False,
     ) -> str:
         """Answer a request from A's recordings."""
         # Every strategy call is an optimizer call, made inside trace.ask (which
