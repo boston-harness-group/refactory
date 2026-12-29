@@ -540,6 +540,18 @@ def test_limits_are_not_applied_on_test_whose_values_are_reported(tmp_path, monk
     assert "| err | 2 | 1 | 1.5 | 9 |" in (loop.root / "report.md").read_text()
 
 
+def test_the_report_shows_the_items_passed_beside_the_score(tmp_path, monkeypatch):
+    """A Task may score an item it does not pass (a share of it right): the report says
+    how many items the winner passed on each part, beside its score."""
+    _script(monkeypatch, {0: (0.5, 1.0)}, {0: (0.5, 1.0)}, {0: (1.0, 1.0)})
+    loop, report = _run(tmp_path, monkeypatch, [], epochs=1, test=True)
+    assert report["best_score"] == 0.5
+    assert report["items_passed"] == {"val": [0, len(VAL_IDS)], "test": [len(TEST_IDS), len(TEST_IDS)]}
+    head = (loop.root / "report.md").read_text().split("## Held-out audit")[0]
+    assert (f"Items the winner passed (the Task's own verdict, beside the score): val 0 of "
+            f"{len(VAL_IDS)}, test {len(TEST_IDS)} of {len(TEST_IDS)}.") in head
+
+
 def test_the_report_header_states_the_objective(tmp_path, monkeypatch):
     _script(monkeypatch, {0: (0.5, 1.0)}, {0: (0.5, 1.0)})
     loop, report = _run(tmp_path, monkeypatch, [], epochs=1, objective=LIMIT)

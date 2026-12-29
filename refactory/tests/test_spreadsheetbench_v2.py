@@ -794,7 +794,10 @@ def test_a_failed_items_reason_names_a_mismatch_of_a_part_that_failed(tmp_path, 
     monkeypatch.setattr(tasks.SpreadsheetBenchV2Task, "grade", lambda self, item, pred: (allowed, ""))
     verdict = task.verify(None, tmp_path)
     assert verdict.details == f"eval-mismatch: {mod}"
-    assert (verdict.passed, verdict.score) == (False, 0.0)
+    # V2's verdict is a failed file; the score is its 208 of 213 cells (4 spoiled in
+    # 44,769 are within V2's tolerance).
+    assert (verdict.passed, verdict.score) == (False, 208 / 213)
+    assert verdict.metrics == {"cells": 208 / 213, "accuracy": 0.0}
     assert verdict.components == {"modification": 0.9765, "regression": 1.0}
     assert verdict.prediction == ev.feedback(allowed)
 

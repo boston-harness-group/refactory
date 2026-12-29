@@ -101,7 +101,9 @@ def _base(record: dict[str, Any]) -> dict[str, Any]:
         "task_type": meta.get("task_type", ""),
         "task_description": meta.get("instruction", ""),
         "hard": 1 if passed else 0,
-        "soft": 1.0 if passed else 0.0,
+        # The item's own score: the share of its cells right where the Task counts cells
+        # (SpreadsheetBench 2), 0 for a failed item where it does not.
+        "soft": 1.0 if passed else float(record.get("score") or 0.0),
         "fail_reason": "" if passed else str(record.get("fail_reason")
                                               or record.get("error_text") or ""),
         "n_turns": 0,

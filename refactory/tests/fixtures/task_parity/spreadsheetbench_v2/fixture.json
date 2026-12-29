@@ -40,18 +40,22 @@
     ],
     "objective": {
       "metrics": {
-        "accuracy": {
-          "description": "1 when the output matches the gold workbook on every answer cell the task changes and on at least 99.8% of those it must leave alone (two numbers match within 1%), else 0; with no cell of either kind it is 0; an output LibreOffice cannot recalculate is graded as written",
+        "cells": {
+          "description": "share of the answer cells the task changes that the output matches, less one such cell for each cell to leave alone that it spoiled (none when at least 99.8% of those match); never below 0; exactly 1 when accuracy is 1, below 1 otherwise; 0 with no cell of either kind or no gradable output",
           "direction": "maximize",
           "components": {
             "modification": "share of the answer cells whose gold value differs from the input's that the output matches, to 4 places; 0 when there are none",
             "regression": "share of the answer cells whose gold value equals the input's that the output matches, to 4 places; 0.998 or more is 1; 0 when there are none"
           }
+        },
+        "accuracy": {
+          "description": "1 when the output matches the gold workbook on every answer cell the task changes and on at least 99.8% of those it must leave alone (two numbers match within 1%), else 0; with no cell of either kind it is 0; an output LibreOffice cannot recalculate is graded as written",
+          "direction": "maximize"
         }
       },
       "constraints": {},
       "objective": {
-        "primary": "accuracy",
+        "primary": "cells",
         "limits": {}
       },
       "per_item": true
@@ -85,12 +89,12 @@
       },
       "verify": {
         "sb2-synth-001": {
-          "empty": "358112c437a5f9d1f23d02c52c5985f218f380be8694f50f6b6bba292738a9e1",
-          "gold_pred": "26ad3e040873b6d3be389e572f061d251936226835c1c8b95a2189c67dbe17da",
-          "wrong_pred": "3ea859f8d2a760aa1fe9d62edbd99c97844d63856c9efbe3a4712b0276e10201"
+          "empty": "4c502cf36f177053e25f476226308726cbdb1bad4d866156bdecc41fccf403fc",
+          "gold_pred": "c67c7423db07314f024705dd91e0f90d8eb36f5d3f57ae4e0e27d228f846954a",
+          "wrong_pred": "532236b8414e5ce346acbcec73ce41088cd84f3d5f12c23d81cf1d780612180f"
         },
         "sb2-synth-002": {
-          "empty": "02800a75421207f0411b3bff541b6632577222002ba9652d070f25b419302410"
+          "empty": "8a1f585b9e46d74a8cf296a29d63a7d81e40f893118cd486814c395709390007"
         }
       }
     },
@@ -121,12 +125,12 @@
       },
       "verify": {
         "sb2-synth-002": {
-          "empty": "02800a75421207f0411b3bff541b6632577222002ba9652d070f25b419302410"
+          "empty": "8a1f585b9e46d74a8cf296a29d63a7d81e40f893118cd486814c395709390007"
         },
         "sb2-synth-001": {
-          "empty": "358112c437a5f9d1f23d02c52c5985f218f380be8694f50f6b6bba292738a9e1",
-          "gold_pred": "26ad3e040873b6d3be389e572f061d251936226835c1c8b95a2189c67dbe17da",
-          "wrong_pred": "3ea859f8d2a760aa1fe9d62edbd99c97844d63856c9efbe3a4712b0276e10201"
+          "empty": "4c502cf36f177053e25f476226308726cbdb1bad4d866156bdecc41fccf403fc",
+          "gold_pred": "c67c7423db07314f024705dd91e0f90d8eb36f5d3f57ae4e0e27d228f846954a",
+          "wrong_pred": "532236b8414e5ce346acbcec73ce41088cd84f3d5f12c23d81cf1d780612180f"
         }
       }
     },
@@ -147,7 +151,7 @@
       },
       "verify": {
         "sb2-synth-003": {
-          "empty": "5e7370028408266f34a3deaddd84599db702f83c1133f8bec084a98ddcef67d2"
+          "empty": "94fa6412ea65989891f1340b47cf0d04e98d272e2ed71967952cf6bf504ac8a1"
         }
       }
     },
@@ -168,7 +172,7 @@
       },
       "verify": {
         "sb2-synth-003": {
-          "empty": "5e7370028408266f34a3deaddd84599db702f83c1133f8bec084a98ddcef67d2"
+          "empty": "94fa6412ea65989891f1340b47cf0d04e98d272e2ed71967952cf6bf504ac8a1"
         }
       }
     },
@@ -189,7 +193,7 @@
       },
       "verify": {
         "sb2-synth-004": {
-          "empty": "d92f68423c34c585e201ed46038cef46423e269d54978aee6750761b7143d646"
+          "empty": "11a9336c9a28b9c3c9bb6449e685ea33f02087597fb96de20ab9803e718295bf"
         }
       }
     },
@@ -210,7 +214,7 @@
       },
       "verify": {
         "sb2-synth-004": {
-          "empty": "d92f68423c34c585e201ed46038cef46423e269d54978aee6750761b7143d646"
+          "empty": "11a9336c9a28b9c3c9bb6449e685ea33f02087597fb96de20ab9803e718295bf"
         }
       }
     }

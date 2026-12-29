@@ -28,8 +28,8 @@ PRIMARY = {
     "livemath/solver_judge": "exact_match", "livemath/solver_self_check": "exact_match",
     "livemath/solver_verify": "exact_match", "loop_mode/loop": "inner_best",
     "review_pack/review": "published_chars", "spreadsheetbench/agent": "solved",
-    "spreadsheetbench/solver": "solved", "spreadsheetbench_v2/agent": "accuracy",
-    "spreadsheetbench_v2/steps": "accuracy", "spreadsheetbench_v2/swe": "accuracy",
+    "spreadsheetbench/solver": "solved", "spreadsheetbench_v2/agent": "cells",
+    "spreadsheetbench_v2/steps": "cells", "spreadsheetbench_v2/swe": "cells",
     "sympy_pack/exact": "identities_verified",
 }
 #: The scored modes whose data pass is bound to no Task: they declare on the mode.
@@ -120,7 +120,7 @@ def test_spreadsheetbench_v2_reports_v2s_two_ratios_as_components(tmp_path, monk
     for cls in (tasks.SpreadsheetBenchV2Task, tasks.SpreadsheetBenchV2SweTask,
                 tasks.SpreadsheetBenchV2StepsTask):
         declared = objective.declaration(cls)
-        assert declared.primary == "accuracy"
+        assert declared.primary == "cells" and set(declared.metrics) == {"cells", "accuracy"}
         assert declared.components() == ("modification", "regression")
     task = tasks.SpreadsheetBenchV2SweTask.__new__(tasks.SpreadsheetBenchV2SweTask)
     instance = TaskInstance(id="t1", metadata={})
@@ -136,18 +136,22 @@ def test_spreadsheetbench_v2_reports_v2s_two_ratios_as_components(tmp_path, monk
     half = grade({"correct": 10, "total": 10}, {"correct": 1, "total": 2})
     monkeypatch.setattr(tasks.SpreadsheetBenchV2Task, "grade", lambda self, i, pred: (half, ""))
     said = objective.graded(task, task.verify(instance, tmp_path))
-    assert said["score"] == said["metrics"]["accuracy"] == 0.0 and not said["passed"]
+    # Half the cells right: the score says so, V2's verdict is still a failed file.
+    assert said["score"] == said["metrics"]["cells"] == 0.5
+    assert said["metrics"]["accuracy"] == 0.0 and not said["passed"]
     assert said["components"] == {"modification": 0.5, "regression": 1.0}
     whole = grade({"correct": 999, "total": 1000}, {"correct": 2, "total": 2})
     monkeypatch.setattr(tasks.SpreadsheetBenchV2Task, "grade", lambda self, i, pred: (whole, ""))
     said = objective.graded(task, task.verify(instance, tmp_path))
     assert said["passed"] and said["score"] == 1.0
+    assert said["metrics"] == {"cells": 1.0, "accuracy": 1.0}
     assert said["components"] == {"modification": 1.0, "regression": 1.0}
     # No gradable output (the code never ran cleanly, or the output cannot be opened or
     # recalculated): nothing matched, under the same names.
     (tmp_path / tasks.FINAL).write_text(json.dumps({"fail_reason": "exec-error"}))
     said = objective.graded(task, task.verify(instance, tmp_path))
     assert said["score"] == 0.0 and said["components"] == {"modification": 0.0, "regression": 0.0}
+    assert said["metrics"] == {"cells": 0.0, "accuracy": 0.0} and not said["passed"]
     (tmp_path / tasks.FINAL).write_text(json.dumps({}))
     for failure in (tasks.OutputUnrecalculable("hangs"), evaluation_port.OutputUnreadable("bad")):
         def raising(self, i, pred, failure=failure):  # type: ignore[no-untyped-def]
@@ -155,6 +159,52 @@ def test_spreadsheetbench_v2_reports_v2s_two_ratios_as_components(tmp_path, monk
         monkeypatch.setattr(tasks.SpreadsheetBenchV2Task, "grade", raising)
         said = objective.graded(task, task.verify(instance, tmp_path))
         assert said["components"] == {"modification": 0.0, "regression": 0.0}
+        assert said["metrics"] == {"cells": 0.0, "accuracy": 0.0} and not said["passed"]
+
+
+def test_the_tuning_view_of_a_failed_item_carries_its_score():
+    """SkillOpt's ``soft`` is the item's score: the cells of a failed SpreadsheetBench 2
+    file, 0 for a failed file of a Task that scores pass or fail."""
+    from refactory_packages.spreadsheetbench.skillopt_view import _base
+
+    assert (_base({"passed": False, "score": 0.25})["hard"],
+            _base({"passed": False, "score": 0.25})["soft"]) == (0, 0.25)
+    assert _base({"passed": False, "score": 0.0})["soft"] == 0.0
+    assert _base({"passed": False, "score": None})["soft"] == 0.0
+    assert (_base({"passed": True, "score": 1.0})["hard"],
+            _base({"passed": True, "score": 1.0})["soft"]) == (1, 1.0)
+
+
+def _counts(right: int, to_change: int, kept_right: int, kept: int) -> Any:
+    from refactory_packages.spreadsheetbench_v2 import evaluation_port
+
+    regression = {"correct": kept_right, "total": kept}
+    modification = {"correct": right, "total": to_change}
+    reg, mod, accuracy = evaluation_port.score(regression, modification)
+    return evaluation_port.Grade(exact=accuracy == 1.0, error_message="", regression=regression,
+                                 modification=modification, regression_accuracy=reg,
+                                 modification_accuracy=mod, accuracy=accuracy)
+
+
+@pytest.mark.parametrize("counts, cells", [
+    ((5, 10, 100, 100), 0.5),          # half the cells to change are right
+    ((5, 10, 999, 1000), 0.5),         # one spoiled in 1000 is within V2's tolerance
+    ((5, 10, 98, 100), 0.3),           # two spoiled cost two cells
+    ((5, 10, 90, 100), 0.0),           # spoiling as many as it got right is worth nothing
+    ((2, 10, 50, 100), 0.0),           # never below 0
+    ((10, 10, 100, 100), 1.0),
+    ((10, 10, 999, 1000), 1.0),        # V2 passes it
+    ((29999, 30000, 5, 5), 1.0),       # V2's rounding passes it, so it is 1
+    ((30000, 30000, 1, 2), 29999 / 30000),  # V2 fails it: below 1, never rounded up
+    ((3, 3, 0, 0), 0.0), ((0, 0, 5, 5), 0.0),  # no cell of a kind: 0, as V2's
+])
+def test_the_cell_score_counts_cells_right_less_cells_spoiled(counts, cells):
+    from refactory_packages.spreadsheetbench_v2 import tasks
+
+    g = _counts(*counts)
+    assert tasks.cell_score(g) == pytest.approx(cells, abs=1e-12)
+    assert (tasks.cell_score(g) == 1.0) == (g.accuracy == 1.0)
+    assert 0.0 <= tasks.cell_score(g) <= 1.0
 
 
 def test_spreadsheetbench_reports_one_metric_solved(tmp_path, monkeypatch):
@@ -238,8 +288,9 @@ def test_a_declared_modes_card_hash_covers_what_it_declares():
     assert "Metrics:\n  closeness: maximize\n" in card.to_plain()
     task_bound = contract.Contract.from_mode(
         registry.resolve(Path("."), "spreadsheetbench_v2/swe")[1], "spreadsheetbench_v2")
-    assert ("Metrics:\n  accuracy: maximize (components: modification, regression)\n"
-            in task_bound.to_plain())
+    assert ("Metrics:\n  cells: maximize (components: modification, regression)\n"
+            "  accuracy: maximize\n" in task_bound.to_plain())
+    assert "Objective:\n  maximize cells; no limits\n" in task_bound.to_plain()
 
 
 def test_a_shielded_child_answers_what_its_modes_tasks_declare():
@@ -397,14 +448,20 @@ def test_the_spreadsheet_descriptions_state_their_graders_rules():
     from refactory_packages.spreadsheetbench_v2 import evaluation_port
     from refactory_packages.spreadsheetbench_v2.tasks import SpreadsheetBenchV2Task
 
-    v2 = objective.declaration(SpreadsheetBenchV2Task).metrics["accuracy"]
+    declared = objective.declaration(SpreadsheetBenchV2Task).metrics
+    v2, cells = declared["accuracy"], declared["cells"]
+    for said in ("less one such cell for each cell to leave alone that it spoiled",
+                 "none when at least 99.8% of those match", "never below 0",
+                 "exactly 1 when accuracy is 1, below 1 otherwise",
+                 "0 with no cell of either kind or no gradable output"):
+        assert said in cells.description, said
     for said in ("at least 99.8% of those it must leave alone", "two numbers match within 1%",
                  "with no cell of either kind it is 0",
                  "cannot recalculate is graded as written"):
         assert said in v2.description, said
-    assert "0.998 or more is 1" in v2.components["regression"]
-    assert "0 when there are none" in v2.components["modification"]
-    assert "0 when there are none" in v2.components["regression"]
+    assert "0.998 or more is 1" in cells.components["regression"]
+    assert "0 when there are none" in cells.components["modification"]
+    assert "0 when there are none" in cells.components["regression"]
     assert evaluation_port.compare_cell_value(100, 100.9)
     assert not evaluation_port.compare_cell_value(100, 102)
     full, none = {"correct": 2, "total": 2}, {"correct": 0, "total": 0}

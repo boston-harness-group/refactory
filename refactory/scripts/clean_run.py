@@ -1063,14 +1063,20 @@ class Driver:
         def mean(scores: Mapping[str, float]) -> float | None:
             return round(statistics.fmean(scores.values()), 4) if scores else None
 
+        def passed(which: Mapping[str, Any]) -> int:
+            """The items the Task itself passed in that scoring (its own verdict, beside
+            the score: a Task may score an item it does not pass)."""
+            held = scorings(Path(which["run"]), str(which["candidate"]), "test", items)
+            return sum(1 for _item, flag, _repeat in held[0].get("item_passed") or () if flag)
+
         same = hashes(original) == hashes(final)
         start_items = score("original", original)
         final_items = start_items if same else score("final", final)
         out: dict[str, Any] = {
             "original": {"mode": self.s["original"], "score": mean(start_items),
-                         "items": len(start_items)},
+                         "items": len(start_items), "passed": passed(original)},
             "final": {"pipeline": report["final_start"], "score": mean(final_items),
-                      "items": len(final_items),
+                      "items": len(final_items), "passed": passed(original if same else final),
                       **({"same_as_original": True,
                           "note": "the final pipeline is the original start: scored once"}
                          if same else {})},

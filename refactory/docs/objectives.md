@@ -194,7 +194,8 @@ candidate's mean against its bound. The item table shows each item's component v
 - **The contract card** (`refactory mode card <package>/<mode>`) shows `Metrics`,
   `Constraints` and `Objective` for a scored mode. See [Contracts](contracts.md).
 - **The run report** states the objective at the top and marks infeasible candidates in
-  its leaderboard.
+  its leaderboard. Beside the score it says how many items the winner passed on each
+  part: a Task may score an item it does not pass (a share of it right).
 - **Item records** carry `metrics`, `components` and `constraints_broken` on both
   runtimes.
 - **Create mode** checks that every scored mode of a new package declares its metrics.
