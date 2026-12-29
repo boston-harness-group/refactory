@@ -1419,7 +1419,7 @@ class _LiveSignatureClient(FakeClient):
     sends fails here as it failed live (#493 G30)."""
 
     def complete(self, prompt, *, system="", workdir=None, cwd=None, env=None, confine=False,  # type: ignore[no-untyped-def]
-                 seal=None):
+                 seal=None, clone=False):
         return super().complete(prompt, system=system)
 
 

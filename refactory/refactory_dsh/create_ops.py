@@ -4077,7 +4077,7 @@ def repair(ctx: Any, findings: list[str], *, kind: str = "check",
         return _repair_full(ctx, findings, kind=kind, early_stop=early_stop)
     except BuildLoopStop as exc:
         notice = input_guard.stop_notice(ctx.workdir)
-        if not notice:
+        if not notice or notice[1:].rstrip(". ") in str(exc):  # said already
             raise
         raise BuildLoopStop(f"{notice}{exc}") from exc
 
@@ -4265,7 +4265,7 @@ def smoke_failure(ctx: Any, exc: Exception, *, guard: Path | None = None,
                 f"{input_guard.stop_notice(ctx.workdir)}"
                 f"your input {path_str} was written again after the build went back for a "
                 f"fix ({'; '.join(exc.changes[:3])}), so the fix did not stop it (or "
-                "something else wrote there); restore it from your own copy and rerun"
+                f"something else wrote there); {input_guard.what_to_do(exc.changes)}"
             ) from exc
         # Named by the window that caught it (`package_check.WINDOWS`): the smoke's, the
         # empty-input run's or the adversarial cases'; ``who`` when the caller knows better

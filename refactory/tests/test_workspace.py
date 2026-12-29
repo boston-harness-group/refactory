@@ -194,6 +194,7 @@ def test_a_scratch_solver_works_in_a_new_empty_folder_and_its_answer_is_collecte
             "timeoutMs": DEFAULT_BACKSTOP_S * 1000, "maxTimeoutMs": DEFAULT_BACKSTOP_S * 1000}} in rows
         assert {"id": "tool-bash", "config": {
             "enableRunInBackground": False, "promoteOnTimeout": False}} in rows
+    assert _attempt_guards(workdir) == [], "a scratch folder's files are collected, not its tree"
 
 
 
@@ -320,6 +321,8 @@ def test_a_clone_builder_edits_and_runs_there_and_its_diff_is_what_materialise_c
     assert git(clone, "config", "core.hooksPath") == "/dev/null" and git(clone, "remote") == ""
     assert (tmp_path / "ran.txt").read_text() == "changed\ntool\n", "the builder ran its change in the clone"
     assert (Path(found.path) / "app.py").read_text() == "print('app')\n", "the run's worktree is untouched"
+    # Its shell may not set the clone's working tree, its answer, aside (`attempt_guard`).
+    assert _attempt_guards(run) == [{"workspace": str(clone)}]
     emission = (run / "emit.txt").read_text()
     assert emission == ("===FILE: app.py===\nprint('changed')\n"
                         "===DELETE: gone.py===\n"
@@ -334,6 +337,15 @@ def test_a_clone_builder_edits_and_runs_there_and_its_diff_is_what_materialise_c
     for name in ("app.py", "tool.py"):
         assert git(Path(advanced.path), "show", f"{advanced.head}:{name}") + "\n" == (clone / name).read_text()
     assert clones.tree_of(clone) == git(clone, "rev-parse", f"{advanced.head}^{{tree}}")
+
+
+def _attempt_guards(run: Path) -> list[dict]:
+    """The attempt guards (`attempt_guard.plugin_row`) the run's worker patches insert, by config."""
+    from refactory_dsh import attempt_guard
+
+    return [entry["config"] for path in sorted((run / ".refactory" / "workers").glob("*.patch.yml"))
+            for row in json.loads(path.read_text()) for entry in row.get("insert", [])
+            if entry["id"] == attempt_guard.PLUGIN_ID]
 
 
 def _workspace_with(tmp_path: Path, files: dict[str, str] | None = None):
@@ -375,6 +387,36 @@ def test_a_refusal_never_outlives_the_emission_it_was_about(tmp_path):
     workspace.collect(place, run, ["emit.txt"])
     assert workspace.refusal_for(run, "emit.txt", (run / "emit.txt").read_text()) is None
     assert (run / "emit.txt").read_text() == "===FILE: ok.py===\nok = 1\n"
+
+
+def test_a_clone_holding_a_stash_is_refused_and_keeps_the_attempt_for_the_next_dispatch(tmp_path):
+    """A builder stashed its attempt to rerun the tests on the base, and its session ended
+    there with a little more written: its diff is neither collected as no change nor as the
+    little more. Collection is refused with the reason (`attempt_guard.stash_refusal`),
+    nothing is committed, and the next dispatch keeps the clone, stash and all: popping it
+    gives the whole attempt back."""
+    run, place = _workspace_with(tmp_path)
+    (place.path / "app.py").write_text("print('attempt')\n")
+    (place.path / "new.py").write_text("x = 1\n")
+    git(place.path, "stash", "push", "-u", "-q")
+    (place.path / "half.py").write_text("y = 2\n")
+    summary = workspace.collect(place, run, ["emit.txt"])
+    assert summary["refused"] == ["stash"]
+    refusal = workspace.refusal_for(run, "emit.txt", (run / "emit.txt").read_text()) or ""
+    assert refusal.startswith("your workspace holds 1 stash entry (stash@{0}: ")
+    assert "`git stash pop`" in refusal
+    assert refusal in _materialise(run)["emission_refused"]
+    found = worktree.recorded(run)
+    assert found.head == found.base, "nothing of it is committed"
+    again = workspace.prepare(run, "emit", {"kind": "clone", "collect": "diff"}, facts={})
+    assert again.synced == "kept" and git(again.path, "stash", "list").startswith("stash@{0}: ")
+    git(again.path, "stash", "pop", "-q")
+    workspace.collect(again, run, ["emit.txt"])
+    assert workspace.refusal_for(run, "emit.txt", (run / "emit.txt").read_text()) is None
+    assert (run / "emit.txt").read_text() == ("===FILE: app.py===\nprint('attempt')\n"
+                                              "===FILE: half.py===\ny = 2\n"
+                                              "===FILE: new.py===\nx = 1\n")
+    assert "emission_refused" not in _materialise(run)
 
 
 def test_the_environments_and_refactorys_own_folder_are_never_collected(tmp_path):
