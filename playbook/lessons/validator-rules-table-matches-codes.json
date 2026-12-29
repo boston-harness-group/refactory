@@ -1,0 +1,24 @@
+{
+  "id": "validator-rules-table-matches-codes",
+  "scope": {
+    "paths": [
+      "refactory/refactory_dsh/nn/validate.py"
+    ],
+    "phases": [
+      "implement",
+      "test"
+    ]
+  },
+  "claim": "Add a new validator rule to the RULES table in the same change that emits its code; the validator refuses and never repairs.",
+  "why": "test_integrity asserts the RULES table and the emitted codes are the same set in both directions, so an unpublished rule fails the suite, and a repair would hide the edit that caused the problem.",
+  "anchors": [
+    "refactory/refactory_dsh/nn/validate.py::RULES"
+  ],
+  "evidence": [
+    "refactory/docs/contributing.md#a-candidate-is-judged-before-it-costs-anything"
+  ],
+  "helpful": 0,
+  "harmful": 0,
+  "last_verified_sha": "34b42cca122a6a13d56412a900bc061940b10bdf",
+  "status": "active"
+}

@@ -970,6 +970,72 @@ def build_parser() -> argparse.ArgumentParser:
     graph_path.add_argument("end", help="the second function or symbol name")
     graph_path.add_argument("--graph", default=argparse.SUPPRESS, help=graph_help)
 
+    # ── the coding-agent playbook (refactory_dsh/playbook_*.py) ──
+    from refactory_dsh.playbook_items import CONDITIONS as _PLAYBOOK_CONDITIONS
+    from refactory_dsh.playbook_items import PHASES as _PLAYBOOK_PHASES
+
+    playbook_group = sub.add_parser(
+        "playbook", help="query, check and update the coding-agent playbook (guides and lessons)",
+    )
+    root_help = "the repository root (default: the git top level of the current folder)"
+    # Accepted before or after the subcommand, as graph's --graph is.
+    playbook_group.add_argument("--root", default="", help=root_help)
+    playbook_sub = playbook_group.add_subparsers(dest="playbook_command", required=True)
+    pb_query = playbook_sub.add_parser(
+        "query", help="the area guides and the 3-5 lessons that apply to some paths and a phase")
+    pb_query.add_argument("paths", nargs="*", help="the paths you will change (repository-relative)")
+    pb_query.add_argument("--changed", nargs="?", const="", default=None, metavar="BASE",
+                          help="add the paths changed since BASE (default: origin/main, else main)")
+    pb_query.add_argument("--phase", choices=_PLAYBOOK_PHASES, default=None,
+                          help="the task phase; lessons scoped to other phases are left out")
+    pb_query.add_argument("--limit", type=int, choices=(3, 4, 5), default=5,
+                          help="the most lessons to print (default 5)")
+    pb_query.add_argument("--graph", default="", metavar="DIR",
+                          help="a code-graph directory; print how to ask it about structure")
+    pb_query.add_argument("--root", default=argparse.SUPPRESS, help=root_help)
+    pb_verify = playbook_sub.add_parser(
+        "verify", help="fail on broken lessons, anchors, evidence, guide links or rule copies; "
+                       "report stale lessons")
+    pb_verify.add_argument("--stamp", action="append", default=[], metavar="ID",
+                           help="mark a re-read lesson verified at the merge base (repeatable)")
+    pb_verify.add_argument("--base", default="", metavar="REF",
+                           help="the base branch --stamp uses (default: origin/main, else main)")
+    pb_verify.add_argument("--root", default=argparse.SUPPRESS, help=root_help)
+    pb_render = playbook_sub.add_parser(
+        "render", help="generate .claude/rules copies from the area guides")
+    pb_render.add_argument("--check", action="store_true",
+                           help="write nothing; exit 1 when a copy differs from a fresh render")
+    pb_render.add_argument("--root", default=argparse.SUPPRESS, help=root_help)
+    pb_propose = playbook_sub.add_parser(
+        "propose", help="print lesson updates, deprecations and additions for a merged PR as a diff")
+    pb_propose.add_argument("sha", help="the merged commit (its title ends in (#N))")
+    pb_propose.add_argument("--add", action="store_true",
+                            help="also draft a new lesson citing the PR (its claim is yours to write)")
+    pb_propose.add_argument("--feedback", action="store_true",
+                            help="fold the local helpful/harmful tally into the counters")
+    pb_propose.add_argument("--root", default=argparse.SUPPRESS, help=root_help)
+    pb_feedback = playbook_sub.add_parser(
+        "feedback", help="record locally whether a lesson helped or misled")
+    pb_feedback.add_argument("id", nargs="?", default="", help="the lesson id")
+    vote = pb_feedback.add_mutually_exclusive_group(required=True)
+    vote.add_argument("--helpful", action="store_true", help="the lesson helped")
+    vote.add_argument("--harmful", action="store_true", help="the lesson misled")
+    vote.add_argument("--clear", action="store_true",
+                      help="zero the tally (one lesson, or all) after propose's diff was merged")
+    pb_feedback.add_argument("--root", default=argparse.SUPPRESS, help=root_help)
+    pb_eval = playbook_sub.add_parser(
+        "eval", help="replay merged PRs under the four playbook conditions (calls a model)")
+    pb_eval.add_argument("--commit", action="append", default=[], metavar="SHA",
+                         help="a merged commit to replay (repeatable; default: the last --last PRs)")
+    pb_eval.add_argument("--last", type=int, default=20, help="how many recent merged PRs (default 20)")
+    pb_eval.add_argument("--seeds", type=int, default=3, help="trials per case and condition (default 3)")
+    pb_eval.add_argument("--condition", action="append", choices=_PLAYBOOK_CONDITIONS, default=[],
+                         help="a condition to run (repeatable; default: all four)")
+    pb_eval.add_argument("--model", default="", help="the model the agent uses (required)")
+    pb_eval.add_argument("--provider", default="", help="the provider route")
+    pb_eval.add_argument("--out", default="", metavar="FILE", help="also write the JSON report here")
+    pb_eval.add_argument("--root", default=argparse.SUPPRESS, help=root_help)
+
     ui = sub.add_parser("ui", help="the Web GUI (the tool, the panel, the conversation)")
     ui.add_argument("--port", type=int, default=0, help="default: the launcher's own")
     ui.add_argument("--no-open", action="store_true", help="do not open a browser")
@@ -1190,6 +1256,9 @@ def _main(argv: list[str] | None = None) -> int:
     if args.verb == "graph":
         from refactory_dsh.code_graph import cli_graph
         return cli_graph(args)
+    if args.verb == "playbook":
+        from refactory_dsh.playbook_cli import cli_playbook
+        return cli_playbook(args)
     if args.verb == "task":
         return _cmd_task(args)
     if args.verb == "mode":
@@ -1614,7 +1683,6 @@ def _replay_verifier_checkout(run_dir: Path, commit: str | None) -> tuple[Path, 
     repository or no commit to check out.
     """
     import subprocess
-    import tempfile
 
     source: Path | None = None
     head: str | None = None
@@ -1642,9 +1710,9 @@ def _replay_verifier_checkout(run_dir: Path, commit: str | None) -> tuple[Path, 
     target = commit or head
     if not target:
         raise ValueError("no commit to check out: give --commit")
-    checkout = Path(tempfile.mkdtemp(prefix="refactory-replay-verifier-")) / "worktree"
-    subprocess.run(["git", "-C", str(source), "worktree", "add", "--detach", str(checkout), target],
-                   check=True, capture_output=True, timeout=60)
+    from refactory_dsh import detached_worktree
+
+    checkout = detached_worktree.add(source, target, prefix="refactory-replay-verifier-")
     return checkout, source
 
 
@@ -1657,7 +1725,6 @@ def _cmd_replay_verifier(args: argparse.Namespace) -> int:
     touched (`_replay_verifier_checkout`).
     """
     import subprocess
-    import tempfile
 
     run_flag = getattr(args, "run_flag", None)
     run_dir_flag = getattr(args, "run_dir_flag", None)
@@ -1794,14 +1861,9 @@ def _cmd_replay_verifier(args: argparse.Namespace) -> int:
         if temp_worktree is not None and git_source is not None:
             # Removed from the repository it was added to, which is not necessarily
             # the one the command was started in.
-            try:
-                subprocess.run(["git", "-C", str(git_source), "worktree", "remove", "--force",
-                                str(temp_worktree)], capture_output=True, timeout=30)
-            except (OSError, subprocess.SubprocessError):
-                pass
-            import shutil as _shutil
+            from refactory_dsh import detached_worktree
 
-            _shutil.rmtree(temp_worktree.parent, ignore_errors=True)
+            detached_worktree.remove(git_source, temp_worktree)
 
 
 def _cmd_final_eval(args: argparse.Namespace) -> int:
