@@ -15,7 +15,7 @@ the two cells' formulas instead (:298, :324), so a golden ``#DIV/0!`` (from ``=A
 never equals an output's ``"N/A"`` text (parity case ``not_meaningful``). The rule only
 applies between texts such as ``"N/A"`` and ``"-"``, or inside that formula comparison.
 
-Two things differ in how it runs, never in what it decides (the parity fixture
+Three things differ in how it runs, never in what it decides (the parity fixture
 ``tests/fixtures/spreadsheetbench_v2_grader_parity.json`` was recorded by calling V2's own
 functions):
 
@@ -31,6 +31,14 @@ functions):
   `GraderFailed` (a harness incident, with its message) when it is the prepared input or
   golden, or when memory ran out; an output the model wrote that cannot be opened is the
   model's failure, scored 0 with the reason (V2 scores it 0 too, :372-373).
+
+- **A workbook with iterative calculation starts from formulas alone.** With circular
+  references the recalculated values depend on the saved values the calculation starts
+  from. V2 recalculates the release's input and golden from their saved values, while an
+  output saved by openpyxl holds formulas without values, so a correct answer could fail
+  against its own golden. `prepare` saves such an input and golden as an output is saved
+  before recalculating them, and checks that every golden passes so (`prepare.as_an_output`).
+  The comparison rules are V2's, unchanged; a workbook without iteration is prepared as before.
 
 Not ported: the ``with_font_color`` and ``with_formula`` modes (:276-279, :431-436), which
 V2 turns on for the Debugging "Color" and "Embedded" inputs alone. Those 20 tasks are

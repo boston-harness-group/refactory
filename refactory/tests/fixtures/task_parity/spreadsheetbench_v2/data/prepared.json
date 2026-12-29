@@ -15,6 +15,7 @@
     "tasks_sha256": "76f2c93afa3803d316c2654824bf23189caf21682c496eb583159a22cac54a85",
     "graded": 4,
     "gold_fails": [],
-    "input_passes": []
+    "input_passes": [],
+    "as_outputs": true
   }
 }

@@ -9,7 +9,10 @@ names another), and writes ``OUT``:
 - each kept task's input as ``<Category>/<group>/<id>/input.xlsx`` (so a Debugging input's
   name no longer names its planted error) and each golden once, under its group,
   both recalculated by LibreOffice as V2's ``open_spreadsheet.py`` does (`open_spreadsheet`)
-  -- V2's README asks for this before any run, and the grader reads cached values;
+  -- V2's README asks for this before any run, and the grader reads cached values. A
+  workbook with iterative calculation on (circular references) is first saved as every
+  output is, formulas without values (`as_an_output`): its result depends on the values
+  the calculation starts from, so input and golden start where an output starts;
 - ``tasks.json``: the kept tasks with V2's instruction and answer position;
 - ``prepared.json``: the sha256 of ``manifest.json``, ``tasks.json`` and every file
   written, and the LibreOffice version. The Task refuses data that does not match it.
@@ -20,7 +23,9 @@ it, naming the file.
 
 ``check OUT`` verifies the checksums; ``check --grades OUT`` also grades, with V2's grader,
 each task's golden against itself (it must pass) and its input (it must fail), one task
-at a time, and records any that do not in ``prepared.json`` (``sanity``).
+at a time, and records any that do not in ``prepared.json`` (``sanity``). It also saves
+each golden as an output is, recalculates it and grades it: a correct answer must pass,
+so one that does not stops the check, naming the task.
 
 ``manifest SOURCE`` (maintainers) rebuilds ``manifest.json`` from the release: the drops,
 the grouped split and the source checksums.
@@ -33,7 +38,10 @@ import hashlib
 import json
 import os
 import random
+import re
 import sys
+import tempfile
+import zipfile
 from pathlib import Path
 from typing import Any
 
@@ -227,6 +235,23 @@ def _source_rows(source: Path, manifest: dict[str, Any]) -> dict[str, dict[str, 
     return rows
 
 
+def iterates(path: Path) -> bool:
+    """Whether the workbook has iterative calculation on (``calcPr iterate``): then what
+    a recalculation gives depends on the saved values it starts from."""
+    with zipfile.ZipFile(path) as book:
+        text = book.read("xl/workbook.xml").decode("utf-8", "replace")
+    return re.search(r"<(\w+:)?calcPr\b[^>]*\biterate=\"(1|true)\"", text) is not None
+
+
+def as_an_output(src: Path, dst: Path) -> None:
+    """``src`` saved as a pipeline's output is: by openpyxl, formulas without values."""
+    import openpyxl
+
+    book = openpyxl.load_workbook(src)
+    book.save(dst)
+    book.close()
+
+
 def _log(message: str) -> None:
     print(message, file=sys.stderr, flush=True)
 
@@ -247,8 +272,11 @@ def prepare(source: Path, out: Path, *, recalculate=None) -> dict[str, Any]:
     progress_path = out / PROGRESS_FILE
     # Resume from an earlier prepare: its record, then an interrupted run's progress.
     progress: dict[str, str] = {}
+    redo = False  # an earlier version's iterative workbooks started from saved values
     if (out / PREPARED_FILE).exists():
-        progress.update(json.loads((out / PREPARED_FILE).read_text()).get("files", {}))
+        earlier = json.loads((out / PREPARED_FILE).read_text())
+        progress.update(earlier.get("files", {}))
+        redo = earlier.get("iterative_from") != "formulas"
     if progress_path.exists():
         progress.update(json.loads(progress_path.read_text()))
     files: dict[str, str] = {}
@@ -269,17 +297,24 @@ def prepare(source: Path, out: Path, *, recalculate=None) -> dict[str, Any]:
                         "input": input_rel, "golden": golden_rel})
     for n, (rel, (src, expected)) in enumerate(sorted(jobs.items()), 1):
         dst = out / rel
-        if rel in progress and dst.exists() and sha256(dst) == progress[rel]:
+        if rel in progress and dst.exists() and sha256(dst) == progress[rel] \
+                and not (redo and iterates(src)):
             files[rel] = progress[rel]
             continue
         if sha256(src) != expected:
             raise PrepareError(f"{src} is not the release's file (sha256 differs from manifest.json)")
         _log(f"[{n}/{len(jobs)}] recalculating {rel}")
         dst.parent.mkdir(parents=True, exist_ok=True)
+        start = dst.with_name(f".start-{dst.name}") if iterates(src) else src
         try:
-            ok, why = recalculate(str(src), str(dst))
+            if start != src:
+                as_an_output(src, start)
+            ok, why = recalculate(str(start), str(dst))
         except open_spreadsheet.RecalcError as exc:
             ok, why = False, str(exc)
+        finally:
+            if start != src:
+                start.unlink(missing_ok=True)
         if not ok:
             raise PrepareError(f"LibreOffice could not recalculate {src}: {why}")
         files[rel] = sha256(dst)
@@ -288,6 +323,7 @@ def prepare(source: Path, out: Path, *, recalculate=None) -> dict[str, Any]:
     tasks_path = out / TASKS_FILE
     tasks_path.write_text(json.dumps(entries, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
     record = {"manifest_sha256": manifest_sha256(), "tasks_sha256": sha256(tasks_path),
+              "iterative_from": "formulas",
               "libreoffice": open_spreadsheet.version(),
               "prepared_at": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
               "files": dict(sorted(files.items()))}
@@ -324,14 +360,19 @@ def _gold_fail_reason(g: Any) -> str:
             f"{g.error_message[:200]}")
 
 
-def sanity_grades(out: Path, *, grade=None) -> dict[str, Any]:
+def sanity_grades(out: Path, *, grade=None, recalculate=None) -> dict[str, Any]:
     """V2's grade of each task's golden against itself and of its input, one task at a
     time: the tasks whose golden fails (excluded by the Task, `excluded_ids`) and those
     whose input already passes (kept, listed). A grader failure (an unreadable file, memory
-    running out) stops the check: it is the machine's, never a reason to drop a task."""
-    from . import evaluation_port
+    running out) stops the check: it is the machine's, never a reason to drop a task.
+    So does a golden that passes as prepared but fails once saved as an output is
+    (`as_an_output`) and recalculated: no correct answer could pass that task."""
+    from . import evaluation_port, open_spreadsheet
 
     grade = grade or evaluation_port.grade
+    recalculate = recalculate or open_spreadsheet.recalculate
+    work = tempfile.TemporaryDirectory(prefix="sb2-golden-")
+    saved, again, last = f"{work.name}/saved.xlsx", f"{work.name}/again.xlsx", None
     out = Path(out)
     gold_fails, input_passes = [], []
     tasks = json.loads((out / TASKS_FILE).read_text(encoding="utf-8"))
@@ -342,19 +383,33 @@ def sanity_grades(out: Path, *, grade=None) -> dict[str, Any]:
             g = grade(inp, gold, gold, task["answer_position"])
             if not g.passed:
                 gold_fails.append({"id": task["id"], "reason": _gold_fail_reason(g)})
+            else:
+                if gold != last:
+                    as_an_output(Path(gold), Path(saved))
+                    ok, why = recalculate(saved, again)
+                    if not ok:
+                        raise PrepareError(f"LibreOffice could not recalculate {gold}: {why}")
+                    last = gold
+                g = grade(inp, gold, again, task["answer_position"])
+                if not g.passed:
+                    raise PrepareError(
+                        f"{task['id']}: its golden, saved as an output is and recalculated, "
+                        f"fails its own grade ({_gold_fail_reason(g)}); prepare {out} again")
             if grade(inp, gold, inp, task["answer_position"]).passed:
                 input_passes.append(task["id"])
         except evaluation_port.GraderFailed as exc:
             raise PrepareError(f"the grader failed on {task['id']}: {exc}") from exc
-    return {"tasks_sha256": sha256(out / TASKS_FILE), "graded": len(tasks),
+        except open_spreadsheet.RecalcError as exc:
+            raise PrepareError(f"LibreOffice failed on {task['id']}'s golden: {exc}") from exc
+    return {"tasks_sha256": sha256(out / TASKS_FILE), "graded": len(tasks), "as_outputs": True,
             "gold_fails": gold_fails, "input_passes": input_passes}
 
 
-def check_grades(out: Path, *, grade=None) -> dict[str, Any]:
+def check_grades(out: Path, *, grade=None, recalculate=None) -> dict[str, Any]:
     """`check`, then `sanity_grades`, recorded in ``prepared.json`` (``sanity``): what the
     Task requires before it runs (`excluded_ids`)."""
     record = check(out)
-    record["sanity"] = sanity_grades(out, grade=grade)
+    record["sanity"] = sanity_grades(out, grade=grade, recalculate=recalculate)
     (Path(out) / PREPARED_FILE).write_text(json.dumps(record, indent=1) + "\n")
     return record
 
@@ -364,7 +419,8 @@ def excluded_ids(record: dict[str, Any], manifest: dict[str, Any]) -> dict[str, 
     lab's check, committed) and this directory's own ``check --grades`` (``sanity``), whose
     goldens fail against themselves. Refuses a directory with no current check."""
     sanity = record.get("sanity")
-    if not isinstance(sanity, dict) or sanity.get("tasks_sha256") != record.get("tasks_sha256"):
+    if not isinstance(sanity, dict) or sanity.get("tasks_sha256") != record.get("tasks_sha256") \
+            or not sanity.get("as_outputs"):
         raise PrepareError("the prepared directory has no current `check --grades` (run "
                            "`python -m refactory_packages.spreadsheetbench_v2.prepare check "
                            "--grades OUT`): each golden must be graded against itself first")
