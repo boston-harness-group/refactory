@@ -158,17 +158,36 @@ def _knob_owner(graph: Graph, state: Mapping[str, Any], to: str,
         code="E-wiring")
 
 
-def _refuse_no_reader(graph: Graph, state: Mapping[str, Any], to: str) -> None:
+def _may_read(node: Node, files: Sequence[str]) -> bool:
+    """Whether a gate's own callable may take in ``files`` (`code_reads.callable_may_read`).
+    The verdict gate and a fallback's are the platform's: they read what they are for."""
+    from refactory_dsh.nn.graph import FALLBACK_GATE_CALL
+    from refactory_dsh.nn.resolve import resolve
+    from refactory_dsh.snippet import VERDICT
+
+    from .code_reads import callable_may_read
+
+    if node.kind != "gate" or not node.evaluator or node.evaluator in (VERDICT, FALLBACK_GATE_CALL):
+        return False
+    try:
+        return callable_may_read(resolve(node.evaluator), files)
+    except Exception:  # noqa: BLE001 - an unresolvable call is V8's to report
+        return True
+
+
+def _refuse_no_reader(graph: Graph, state: Mapping[str, Any], to: str,
+                      files: Sequence[str] = ()) -> None:
     """Refuse a 'to' naming a step that takes nothing in: a fork, a join, a data pass, or
     a verdict step, which reads one reply and never what is put beside it (one with code of
     its own reads what the code names, `catalog._outputs_read`; a callable that fills facts
-    into a prompt takes them there). 'to' is taken as it
+    into a prompt takes them there, and one that may read ``files`` gets them, `_may_read`). 'to' is taken as it
     stands, never as a neighbour of what it names, so the refusal names the judge whose
     reply the verdict step reads, the step that can be told of the output."""
     from refactory_dsh.snippet import VERDICT
 
     node = graph.nodes[to]
-    if node.kind in ("agent", "op") or node.code or _fills(node, state):
+    if node.kind in ("agent", "op") or node.code or _fills(node, state) \
+            or _may_read(node, files):
         return
     judges = sorted(n.id for n in graph.nodes.values()
                     if n.kind == "agent" and set(n.writes) & set(node.reads))
@@ -344,7 +363,7 @@ def _wire_files(build: _Steps, files: list[str], *, after: str,
         return
     target_id: str | None = None
     if to is not None and to in graph.nodes:
-        _refuse_no_reader(graph, build.state, to)
+        _refuse_no_reader(graph, build.state, to, files)
         target_id = to
     elif owner is not None:
         target_id = owner

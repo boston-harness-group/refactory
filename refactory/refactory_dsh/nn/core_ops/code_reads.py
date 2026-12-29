@@ -5,9 +5,12 @@ it takes in."""
 from __future__ import annotations
 
 import ast
+import inspect
+import textwrap
 from dataclasses import dataclass, field
 from functools import lru_cache
-from typing import Mapping
+from pathlib import PurePosixPath
+from typing import Any, Callable, Collection, Mapping
 
 #: The two collections ``main(inp)`` is handed, by the kind of name each holds.
 _COLLECTIONS = {"files": "file", "facts": "fact"}
@@ -268,3 +271,46 @@ def _use(found: _Found, kind: str, node: ast.AST, parent: ast.AST | None,
         found.whole.add(kind)  # handed whole to a call (``json.dumps``, ``dict``, ``str``)
         return
     found.dynamic.add(kind)
+
+
+#: What a callable gets from its context (`executor.OpContext`) that opens no file.
+_NO_FILE = ("facts", "knobs", "knob", "verdicts", "iteration", "attempt", "node_id", "set_fact",
+            "write_text", "append_text", "write_json")
+#: The context's methods that take in the one file their first argument names.
+_ONE_FILE = ("read_text", "read_json", "exists")
+
+
+def callable_may_read(fn: Callable[..., Any], files: Collection[str]) -> bool:
+    """Whether an op's or gate's callable may take in one of ``files`` once its node
+    declares it. False only when its source shows it cannot: each use it makes of its
+    context opens no file or names another one. Any other use (``ctx.declared_reads``,
+    ``ctx.workdir``, the context handed to a function, a computed name), and a callable
+    whose source cannot be read, may."""
+    try:
+        (body,) = ast.parse(textwrap.dedent(inspect.getsource(fn))).body
+    except (OSError, TypeError, ValueError, SyntaxError):
+        return True
+    if not isinstance(body, ast.FunctionDef) or hasattr(fn, "__wrapped__") \
+            or len(body.args.args) != 1:
+        return True
+    ctx, nodes = body.args.args[0].arg, list(ast.walk(body))
+    if any(_text(node) in files for node in nodes):
+        return True
+    parents = {child: parent for parent in nodes for child in ast.iter_child_nodes(parent)}
+    stored = {n.id for n in nodes if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)}
+
+    def opens_another(call: ast.AST | None) -> bool:
+        arg = call.args[0] if isinstance(call, ast.Call) and call.args else None
+        name = _text(arg)
+        if isinstance(arg, ast.Name) and arg.id not in stored:
+            name = fn.__globals__.get(arg.id)  # a constant of its module
+        return isinstance(name, str) and not any(
+            PurePosixPath(file).is_relative_to(PurePosixPath(name)) for file in files)
+
+    for node in nodes:
+        if isinstance(node, ast.Name) and node.id == ctx:
+            use = parents[node]
+            attr = use.attr if isinstance(use, ast.Attribute) else ""
+            if attr not in _NO_FILE and not (attr in _ONE_FILE and opens_another(parents[use])):
+                return True
+    return False
