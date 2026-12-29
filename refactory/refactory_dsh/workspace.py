@@ -291,6 +291,8 @@ class Workspace:
             "path": str(self.path), **({"base": self.base} if self.base else {}),
             **({"sealed": True, "tools": list(self.tools)} if self.runner else {}),
             **({"backend": self.backend} if self.runner and self.backend == "claude_code" else {}),
+            **({"added": True} if self.hand_on is not None and self.backend == "claude_code"
+               else {}),
             **({"whole_step_cap": self.whole_step_cap[0], "cap": self.whole_step_cap[1]}
                if self.runner and self.whole_step_cap is not None else {}),
             **({"cgroup": self.cgroup} if self.runner and self.cgroup else {}),

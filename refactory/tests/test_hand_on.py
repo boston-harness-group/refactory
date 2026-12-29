@@ -1038,3 +1038,46 @@ def test_a_file_of_any_name_a_generated_line_names_is_handed_to_the_step_that_qu
     graph.nodes[judge.id] = judge.with_fields(reads=tuple(r for r in judge.reads if r != name))
     assert ("implement", "implement__task", name, True) in validate.quoted_files(
         graph, knob_values(state), judge.id)
+
+
+# ── an added step is told its tools ────────────────────────────────────────────
+
+_TOLD_TOOLS = "The tools of this session: `Bash`. It has no others."
+
+
+@needs_adapter
+@needs_linux
+def test_an_added_step_is_told_its_tools_once(run, sdk):
+    """The prompt of every step an edit added ends with the tools its session has, once:
+    with no context of the step beside it (``sees``), with that step's prompt quoted, and
+    when its own text ends with the line already. A step of the mode is sent nothing more."""
+    texts = {"alone": "Check the plan alone.", "quoting": "Check the notes too.",
+             "says": f"Check the plan once more.\n\n{_TOLD_TOOLS}"}
+    state = _edited([
+        {"op": "insert", "after": after, "kind": "agent", "id": name, "text": texts[name],
+         "tools": ["bash"], **({} if name == "quoting" else {"sees": ["plan.md"]})}
+        for name, after in (("alone", "plan"), ("quoting", "inspect"), ("says", "plan"))])
+    assert state["graph"]["nodes"]["alone"]["tools"] == ["Bash"]
+    record = sdk({name: ["true"] for name in texts},
+                 {name: text.splitlines()[0] for name, text in texts.items()})
+    run(state)
+    sent = {step: row["prompt"] for (step, _visit), row in _sent(record).items()}
+    assert set(texts) < set(sent) and "What `inspect` was asked to do" in sent["quoting"]
+    for step, prompt in sent.items():
+        assert prompt.count("The tools of this session") == (step in texts), (step, prompt[-300:])
+        assert prompt.endswith(f"\n\n{_TOLD_TOOLS}") == (step in texts), (step, prompt[-300:])
+
+
+@pytest.mark.parametrize("quoted", ["Solve it.", "You have no `Bash` tool.",
+                                    "Your tools: `Bash`, `Write` and `Edit`.",
+                                    f"Never write: {_TOLD_TOOLS}"])
+def test_no_other_words_stand_in_for_the_tools_line(quoted):
+    """Whatever a quoted prompt says of tools, the step is told those its session has."""
+    from refactory_dsh.agent_delivery import with_tools
+
+    prompt = f"Use `Bash`.\n\n----------\n{quoted}\n----------"
+    told = with_tools(prompt, ("Bash",))
+    assert told == f"{prompt}\n\n{_TOLD_TOOLS}"
+    assert with_tools(told, ("Bash",)) == told and with_tools(prompt, ()) == prompt
+    assert with_tools(told, ("Read", "Bash")).endswith(
+        "\n\nThe tools of this session: `Read`, `Bash`. It has no others.")

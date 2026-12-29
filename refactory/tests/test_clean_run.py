@@ -1733,3 +1733,30 @@ def test_two_runs_at_once_share_nothing_writable(world, tmp_path):
     assert left == []
     assert {str(p): p.read_bytes() for p in sorted(world.rglob("*")) if p.is_file()} == before
     assert sorted(p.name for p in tmp_path.iterdir()) == ["a", "b", "home"]
+
+
+def test_the_proposer_s_model_calls_are_the_calls_it_made(tmp_path):
+    """A call of the trace is one; a session is as many as its transcript holds, not the
+    trace's one line, and one a stop cut off (no line in the trace) counts what it made; a
+    line that says how something ended is no call."""
+    def session(number, *ids, torn=""):
+        workers = tmp_path / f"proposer/sessions/{number}/.refactory/workers"
+        workers.mkdir(parents=True)
+        (workers / "worker-a.json").write_text("{}")
+        if ids:
+            (workers / "worker-a.transcript.jsonl").write_text("".join(
+                json.dumps(event) + "\n" for event in (
+                    {"type": "system"}, *({"type": "assistant", "message": {"id": i}} for i in ids),
+                    {"type": "user", "message": {}}, {"type": "result"})) + torn)
+
+    (tmp_path / "optimizer_trace.jsonl").write_text("".join(json.dumps(row) + "\n" for row in (
+        {"kind": "analyst_failure", "prompt": "p"}, {"kind": "proposal", "prompt": "p"},
+        {"kind": "agentic_session", "session": "proposer/sessions/1"},
+        {"kind": "agentic_session", "session": "proposer/sessions/2"},
+        {"kind": "repair_outcome", "accepted": True})))
+    session(1, "m1", "m1", "m2", "m3")   # three calls: one message came in two parts
+    session(2)                           # a backend that keeps no transcript
+    assert clean_run.used(tmp_path)["proposer_model_calls"] == 2 + 3 + 1
+    session(3, "m4", "m5", torn='{"type": "assis')   # cut off: in no line of the trace
+    assert clean_run.used(tmp_path)["proposer_model_calls"] == 2 + 3 + 1 + 2
+    assert clean_run.used(tmp_path)["analyst_model_calls"] == 1

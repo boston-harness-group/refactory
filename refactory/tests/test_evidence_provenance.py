@@ -88,33 +88,45 @@ def test_every_model_step_says_how_it_runs_once_under_its_first_heading(view):
     assert "Eval: 22/22 correct" in text, "the reply is shown as it was written"
 
 
-def test_a_step_with_tools_says_which_and_that_its_calls_are_not_recorded():
-    """The tools a step was given come from its graph; how many it called is not recorded
-    anywhere the loop reads (the worker record keeps the tools permitted, not the calls),
-    so the count is said as not recorded, never guessed."""
+def test_a_step_with_tools_says_which_and_that_its_calls_are_not_counted():
+    """The tools a step was given come from its graph, which does not hold how many it
+    called: the line says it does not count them, never a guess, and never that the run
+    did not record them."""
     sources = evidence.step_sources(NODES)
     assert sources == {
         "solve": "model reply · tools: none · real tool calls: 0",
-        "probe": "model reply · tools: bash (sealed workspace) · real tool calls: not recorded",
+        "probe": "model reply · tools: bash (sealed workspace) · real tool calls: not counted here",
         "explore": "model reply · tools: the backend's own (run dir) · real tool calls: "
-                   "not recorded",
+                   "not counted here",
         "edit": "model reply · tools: the backend's own (own workspace) · real tool calls: "
-                "not recorded"}
+                "not counted here"}
     # A list of node states (`ProposalContext.node_states`) reads the same.
     assert evidence.step_sources(list(NODES.values())) == sources
+
+
+def test_an_item_that_lists_a_step_s_calls_never_says_they_were_not_recorded():
+    """The analysts read the calls the run kept (``step_visits``) under the item, so no
+    line of that item may say that they were not recorded."""
+    record = {**_record(), "exchanges": [{"node": "probe", "prompt": "p", "response": "r"}],
+              "step_visits": [{"step": "probe", "visit": 1, "tool_calls": [
+                  {"tool": "Bash", "input": "ls", "output": "a.txt"}]}]}
+    text = analysts.item_text(_annotated(record))
+    assert "Ran as: model reply · tools: bash (sealed workspace)" in text
+    assert analysts.TOOL_CALLS in text and '"input": "ls"' in text
+    assert "not recorded" not in text
 
 
 def test_each_tool_policy_says_how_its_step_runs():
     """Every policy `tool_policy` defines has its own line (a new one cannot go unsaid):
     ``refused`` offers Claude Code's tools and refuses each call needing permission, so a
-    read-only call may run and the count is not recorded; never "the backend's own"."""
+    read-only call may run and its calls are not counted; never "the backend's own"."""
     from refactory_dsh import tool_policy
 
     assert set(evidence.POLICY_SOURCES) == set(tool_policy.POLICIES)
     refused = evidence.step_source({"id": "solve", "kind": "agent", "tool_policy": "refused"})
     assert refused == evidence.POLICY_SOURCES["refused"]
     assert "Claude Code's own" in refused and "refused" in refused
-    assert "real tool calls: not recorded" in refused and "backend's own" not in refused
+    assert "real tool calls: not counted here" in refused and "backend's own" not in refused
     assert evidence.step_source({"id": "s", "kind": "agent", "tool_policy": "bogus"}) == \
         "model reply · tools: not known here"
 
@@ -199,7 +211,7 @@ def test_a_workspace_the_validator_refuses_reads_as_the_run_dir():
     """A step's label never stops a request: a workspace declaration the validator
     refuses (a replayed run's, say) is said as the run dir's, not raised."""
     assert evidence.step_source({"id": "x", "kind": "agent", "workspace": {"kind": "gone"}}) \
-        == "model reply · tools: the backend's own (run dir) · real tool calls: not recorded"
+        == "model reply · tools: the backend's own (run dir) · real tool calls: not counted here"
 
 
 # -- 4. The lines count against every room; the looped-step markers still read back -----

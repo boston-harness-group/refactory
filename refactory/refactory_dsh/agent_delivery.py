@@ -401,6 +401,20 @@ def get_skip_receipt() -> Any | None:
     return _skip_receipt
 
 
+#: What a step an operator added is told of its session's tools (`with_tools`).
+TOOLS_LINE = 'The tools of this session: {tools}. It has no others.'
+
+
+def with_tools(prompt: str, tools: Sequence[str]) -> str:
+    """``prompt`` ending with the tools its session has (`TOOLS_LINE`), unless that very
+    line is in it already. Naming a tool in other words does not say what the session has:
+    a quoted prompt may name one it lacks, or more than this session has."""
+    line = TOOLS_LINE.format(tools=', '.join(f'`{tool}`' for tool in tools))
+    if not tools or line in map(str.strip, prompt.splitlines()):
+        return prompt
+    return f"{prompt.rstrip()}\n\n{line}"
+
+
 def _execution_contract(workdir: Path, node: str, prompt: str, reads: list[str],
                         writes: list[str], model_context: dict[str, Any] | None,
                         *, set_aside: dict[str, str] | None = None,
@@ -422,10 +436,13 @@ def _execution_contract(workdir: Path, node: str, prompt: str, reads: list[str],
     prompt alone says what to do and which files to leave (a harness's own workspace
     contract, sent as that harness sends it), its reply is captured as its first output,
     and the files it leaves are collected under its other outputs' names
-    (`workspace.collect`); a second contract would change the prompt it was given.
+    (`workspace.collect`); a second contract would change the prompt it was given. One an
+    operator added has no harness that wrote its prompt: it is told its tools (`with_tools`).
     """
     if no_effect(tool_policy) or ((workspace or {}).get('sealed')
                                   and (workspace or {}).get('backend') == 'claude_code'):
+        if (workspace or {}).get('added'):
+            prompt = with_tools(prompt, workspace.get('tools') or ())
         return (prompt, {})
     context = model_context or {}
     # Absolute path to refactory's own Python, for nested dispatch (worker_node,

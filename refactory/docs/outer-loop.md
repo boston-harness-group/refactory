@@ -3600,12 +3600,11 @@ from the record and the graph alone, never by reading a reply:
   step's node in the graph the records came from (`evidence.step_source`). A step with
   `tool_policy: none`, which its worker enforces, made no tool call. A step with tools says
   which (`tools: bash (sealed workspace)`, `tools: the backend's own (run dir)`) and
-  `real tool calls: not recorded`: the worker record (`.refactory/workers/worker-*.json`)
-  keeps the policy it enforced and the tools it permitted, not how many it called, so the
-  count is never guessed. A step under a declared `tool_policy` is said as that policy runs
+  `real tool calls: not counted here`: the line is said from the graph, which does not hold
+  how many it called. Where the run kept the calls, the analysts read them under the item. A step under a declared `tool_policy` is said as that policy runs
   it (`evidence.POLICY_SOURCES`, one line for each of `tool_policy.POLICIES`): `refused`
   offers Claude Code's own tools in a fresh empty folder and refuses every call needing
-  permission (a read-only one may run), so its calls are not recorded either. A record
+  permission (a read-only one may run), so its calls are not counted either. A record
   with no graph says `tools: not known here`. Like any text, the line is said once: at the
   step's first run in the request (`evidence.said_once`: through `evidence.dedup` for the
   analysts and memory, in turn over a reader's group and the proposer's items in full,
