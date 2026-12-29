@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from typing import Any
 
+import pytest
+
 from refactory_dsh import nn
 from refactory_dsh.task import node_item
 from refactory_dsh.tasks import ScorerOutput, Verdict
@@ -38,10 +40,13 @@ def test_solver_fractions_needed():
 
 def test_solver_total_solvable():
     """1362 of 1820 multisets of 4 numbers from 1..13 are solvable."""
-    from refactory_packages.game24.solver import all_multisets, solve
+    from refactory_packages.game24.solver import all_multisets
+    from refactory_packages.game24.tasks import _ensure_solved
 
-    solvable = sum(1 for combo in all_multisets() if solve(combo)[1] > 0)
-    assert solvable == 1362
+    # Solved once for this file: the task keeps it, and the tests after this one use it.
+    solved = _ensure_solved()
+    assert len(all_multisets()) == 1820
+    assert len(solved) == sum(1 for _combo, _solution, count in solved if count > 0) == 1362
 
 
 def test_solver_determinism():
@@ -300,7 +305,41 @@ class _SolverModel:
         return c
 
 
-def test_walker_correct_answer(tmp_path):
+@pytest.fixture
+def ten_items(monkeypatch) -> None:
+    """The task cut to its first ten puzzles, so a run walks ten items and not all 120;
+    the test below takes every puzzle."""
+    from refactory_packages.game24 import tasks
+
+    items = tasks._select_hard()[:10]
+    monkeypatch.setattr(tasks, "_select_hard", lambda: items)
+
+
+def test_every_puzzle_is_asked_and_scored(tmp_path):
+    """All 120, through the mode's own prepare step, prompt and scorer in this process:
+    the numbers are in the prompt, the solution scores 1 and a wrong expression 0."""
+    from refactory_dsh.nn.executor import RunContext, render
+    from refactory_packages.game24 import ops
+    from refactory_packages.game24.mode import Solve
+    from refactory_packages.game24.tasks import Game24Task
+
+    task, model = Game24Task(), _SolverModel()
+    solve = Solve().graph().nodes["solve"]
+    knobs = {name: knob.default for name, knob in Solve.declare().items()}
+    scores = []
+    for inst in task.instances():
+        item = {"id": inst.id, **inst.metadata}
+        ctx = RunContext(tmp_path, knobs=knobs)
+        ctx.write_json("current_item.json", node_item(item, task))
+        ctx.facts.update(ops.prepare(ctx))
+        prompt = render(solve.prompt_template, ctx)
+        assert item["numbers_str"] in prompt, inst.id
+        scores.append([_score(item, reply).score
+                       for reply in (model.complete(prompt), "1 + 2 + 3")])
+    assert scores == [[1.0, 0.0]] * 120
+
+
+def test_walker_correct_answer(tmp_path, ten_items):
     """A known-good expression scores 1.0."""
     from refactory_packages.game24.mode import Solve
 
@@ -309,10 +348,10 @@ def test_walker_correct_answer(tmp_path):
     result = mode.evaluate(tmp_path, model=model)
     assert result.exit_ok, result.error
     scores = [e["score"] for e in result.facts.get("item_scores", [])]
-    assert all(s == 1.0 for s in scores), f"not all scores 1.0: {scores}"
+    assert scores == [1.0] * 10, f"not all scores 1.0: {scores}"
 
 
-def test_walker_wrong_answer(tmp_path):
+def test_walker_wrong_answer(tmp_path, ten_items):
     """A wrong expression scores 0.0."""
     from refactory_packages.game24.mode import Solve
 
@@ -321,7 +360,7 @@ def test_walker_wrong_answer(tmp_path):
     result = mode.evaluate(tmp_path, model=model)
     assert result.exit_ok, result.error
     scores = [e["score"] for e in result.facts.get("item_scores", [])]
-    assert all(s == 0.0 for s in scores), f"unexpected non-zero scores: {scores}"
+    assert scores == [0.0] * 10, f"unexpected non-zero scores: {scores}"
 
 
 def test_scorer_wrong_numbers_reach_24():
@@ -384,7 +423,7 @@ def test_solve_node_has_no_tools():
     assert solve.tool_policy == "none"
 
 
-def test_walker_runs_with_tool_policy_none(tmp_path):
+def test_walker_runs_with_tool_policy_none(tmp_path, ten_items):
     """Walker evaluation works with tool_policy='none' on the solve node."""
     from refactory_packages.game24.mode import Solve
 

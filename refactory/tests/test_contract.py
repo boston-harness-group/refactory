@@ -956,13 +956,19 @@ class TestItemFieldsComplete:
                 f"{pkg_name}/{mode_cls.name} has undeclared item_fields"
             )
 
-    def test_declared_fields_match_items(self):
+    def test_declared_fields_match_items(self, monkeypatch):
         """For Tasks that can build items without external data, declared fields match actual items."""
+        # Only each Task's first item is looked at: game24 makes its puzzles from three
+        # sets of numbers, not all 1820, which `test_game24` solves.
+        monkeypatch.setattr("refactory_packages.game24.tasks._SOLVED", None)
+        monkeypatch.setattr("refactory_packages.game24.tasks.all_multisets",
+                            lambda: [(1, 5, 5, 5), (3, 3, 8, 8), (4, 7, 8, 8)])
         from refactory_dsh.task import Task as BaseTask, _task_class, node_item
 
         can_build = {
             "banking77", "dataset_probe", "game24", "discovery_math",
         }
+        checked: set[str] = set()
         for pkg_name, mode_cls, pkg_root in self._modes_with_data():
             if pkg_name not in can_build:
                 continue
@@ -984,12 +990,14 @@ class TestItemFieldsComplete:
                 if not items:
                     continue
                 first = {"id": items[0].id, **items[0].metadata}
+                checked.add(pkg_name)
                 visible = node_item(first, task)
                 actual = {k for k in visible if k != "id"}
                 assert declared == actual, (
                     f"{pkg_name}/{mode_cls.name} task {node.task_ref}: "
                     f"declared={sorted(declared)}, actual={sorted(actual)}"
                 )
+        assert "game24" in checked, checked
 
     def test_item_fields_cover_dataset_inputs(self):
         """item_fields must be a superset of Dataset.inputs for every tasks.Task subclass.
