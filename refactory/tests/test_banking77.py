@@ -206,7 +206,43 @@ class _CorrectModel:
         return {"model": "fake", "max_turns": 1}
 
 
-def test_walker_correct_answer(tmp_path):
+@pytest.fixture
+def one_item_per_intent(monkeypatch) -> list[str]:
+    """The task cut to its first item of each intent, so a run walks 12 items (more than
+    its 8 at a time) and not all 480; the test below takes every item."""
+    from refactory_packages.banking77 import tasks
+
+    first: dict[str, dict[str, Any]] = {}
+    for row in tasks._load_rows():
+        first.setdefault(row["answer"], row)
+    monkeypatch.setattr(tasks, "_load_rows", lambda: tuple(first.values()))
+    return sorted(row["id"] for row in first.values())
+
+
+def test_every_item_is_asked_about_and_scored(tmp_path):
+    """All 480, through the mode's own prepare step, prompt and scorer in this process:
+    the message is in the prompt, its answer scores 1 and a wrong one 0."""
+    from refactory_dsh.nn.executor import RunContext, render
+    from refactory_packages.banking77 import ops
+    from refactory_packages.banking77.mode import Route
+    from refactory_packages.banking77.tasks import Banking77Task
+
+    task, model = Banking77Task(), _CorrectModel()
+    solve, instruction = Route().graph().nodes["solve"], Route.declare()["instruction"].default
+    scores = []
+    for inst in task.instances():
+        item = {"id": inst.id, **inst.metadata}
+        ctx = RunContext(tmp_path, knobs={"instruction": instruction})
+        ctx.write_json("current_item.json", node_item(item, task))
+        ctx.facts.update(ops.prepare(ctx))
+        prompt = render(solve.prompt_template, ctx)
+        assert item["message"] in prompt, inst.id
+        scores.append([answer_match(item, ScorerOutput(reply=reply, files={})).score
+                       for reply in (model.complete(prompt), "wrong_intent")])
+    assert scores == [[1.0, 0.0]] * 480
+
+
+def test_walker_correct_answer(tmp_path, one_item_per_intent):
     from refactory_packages.banking77.mode import Route
 
     mode = Route()
@@ -214,10 +250,11 @@ def test_walker_correct_answer(tmp_path):
     result = mode.evaluate(tmp_path, model=model)
     assert result.exit_ok, result.error
     scores = [e["score"] for e in result.facts.get("item_scores", [])]
-    assert all(s == 1.0 for s in scores), f"not all scores 1.0: {scores}"
+    assert scores == [1.0] * 12, f"not all scores 1.0: {scores}"
+    assert sorted(e["id"] for e in result.facts["item_scores"]) == one_item_per_intent
 
 
-def test_walker_wrong_answer(tmp_path):
+def test_walker_wrong_answer(tmp_path, one_item_per_intent):
     from refactory_packages.banking77.mode import Route
 
     mode = Route()
@@ -225,7 +262,7 @@ def test_walker_wrong_answer(tmp_path):
     result = mode.evaluate(tmp_path, model=model)
     assert result.exit_ok, result.error
     scores = [e["score"] for e in result.facts.get("item_scores", [])]
-    assert all(s == 0.0 for s in scores), f"unexpected non-zero scores: {scores}"
+    assert scores == [0.0] * 12, f"unexpected non-zero scores: {scores}"
 
 
 def test_instruction_lists_every_intent():

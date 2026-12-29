@@ -2381,10 +2381,13 @@ def test_every_window_is_checked_so_a_write_before_the_smokes_baseline_is_kept(
 
     ctx = _run(tmp_path, monkeypatch, plate_files(NAME, REFUSES), plates)
     case_wrote = threading.Event()
+    prepass: list[bool] = []
     real_smoke = create_ops.smoke
 
     def smoke_after_the_case(*args, **kwargs):
-        assert case_wrote.wait(60)
+        # The one-sample run comes before every case: waiting there could only time out.
+        prepass.append(Path(kwargs["guard"]).name == "prepass-smoke")
+        assert prepass[-1] or case_wrote.wait(60)
         return real_smoke(*args, **kwargs)
 
     monkeypatch.setattr(create_ops, "smoke", smoke_after_the_case)
@@ -2393,10 +2396,14 @@ def test_every_window_is_checked_so_a_write_before_the_smokes_baseline_is_kept(
         (plates / "early.csv").write_text("well,value\nC1,1\n")
         case_wrote.set()
 
-    _ordered_runs(monkeypatch, on_smoke=lambda workdir: (plates / "late.csv").write_text(
-        "well,value\nD1,1\n"), on_case=case)
+    def smoke(workdir):
+        if not prepass[-1]:
+            (plates / "late.csv").write_text("well,value\nD1,1\n")
+
+    _ordered_runs(monkeypatch, on_smoke=smoke, on_case=case)
     result = package_check.check(ctx, attempt="a1" + package_check.SELF_CHECK)
-    assert not result.ok
+    assert prepass == [True, False]
+    assert not result.ok and "modified the person's input" in result.stdout
     assert sorted(input_guard.damage(ctx.workdir)) == [f"added: {plates / 'early.csv'}",
                                                        f"added: {plates / 'late.csv'}"]
 
