@@ -240,10 +240,11 @@ def test_a_new_step_s_file_with_no_reader_is_refused_with_the_reason():
     from refactory_dsh.nn.core_ops._common import _Refused
     from refactory_dsh.nn.core_ops.build import _Steps
     from refactory_dsh.nn.core_ops.placement import _wire_files
+    from refactory_dsh.nn.edits import EditError
 
     with pytest.raises(_Refused, match="no step reads 'unreadable.md'.*no model step runs after 'ship'"):
         _wire_files(_Steps(seed_state), ["unreadable.md"], after="ship")
-    with pytest.raises(_Refused, match="'to' 'nonexistent' is neither a step nor a prompt knob"):
+    with pytest.raises(EditError, match="'to' 'nonexistent' is neither a step nor a prompt knob"):
         _wire_files(_Steps(seed_state), ["unreadable.md"], after="ship", to="nonexistent")
     # A file a later step already reads has its reader: nothing to wire, nothing refused.
     _wire_files(_Steps(seed_state), ["final.txt"], after="finalize")

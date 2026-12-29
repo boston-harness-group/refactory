@@ -52,13 +52,14 @@ def _pre_map(edit: dict, state: dict) -> str | None:
     _map_max(edit)
     if edit.get("text") is not None and not isinstance(edit.get("text"), str):
         raise _Refused("'text' is a string: what to do with one element")
+    # Refused when it is no route, or a 'system' or a 'to' that is no text.
+    _spec({"kind": "agent", "route": edit.get("route"), "system": edit.get("system"),
+           "to": edit.get("to")})
     combine = _combine_spec(edit)
     if combine.get("to") is not None and edit.get("to") is not None \
             and combine["to"] != edit["to"]:
         raise _Refused("the map and its combine each name a 'to'; name it once: the combine "
                        "writes the map's one output")
-    # Refused when it is no route, or a 'system' that is no text.
-    _spec({"kind": "agent", "route": edit.get("route"), "system": edit.get("system")})
     base = edit.get("id")
     if base is not None and not isinstance(base, str):
         raise _Refused("'id' is a string")

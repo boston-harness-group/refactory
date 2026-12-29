@@ -5,9 +5,12 @@ it takes in."""
 from __future__ import annotations
 
 import ast
+import inspect
+import textwrap
 from dataclasses import dataclass, field
 from functools import lru_cache
-from typing import Mapping
+from pathlib import PurePosixPath
+from typing import Any, Callable, Collection, Mapping
 
 #: The two collections ``main(inp)`` is handed, by the kind of name each holds.
 _COLLECTIONS = {"files": "file", "facts": "fact"}
@@ -268,3 +271,59 @@ def _use(found: _Found, kind: str, node: ast.AST, parent: ast.AST | None,
         found.whole.add(kind)  # handed whole to a call (``json.dumps``, ``dict``, ``str``)
         return
     found.dynamic.add(kind)
+
+
+#: What a callable gets from its context (`executor.OpContext`) that opens no file.
+_NO_FILE = ("facts", "knobs", "knob", "verdicts", "iteration", "attempt", "node_id", "set_fact",
+            "write_text", "append_text", "write_json")
+#: The context's methods that take in the one file their first argument names.
+_ONE_FILE = ("read_text", "read_json", "exists")
+#: Calls that look into the working directory, or start a program there, whatever their
+#: first argument names.
+_IN_FOLDER = ("glob", "iglob", "rglob", "iterdir", "listdir", "scandir", "walk", "cwd", "getcwd",
+              "run", "Popen", "call", "check_call", "check_output", "system")
+
+
+def callable_may_read(fn: Callable[..., Any], files: Collection[str]) -> bool | None:
+    """Whether an op's or gate's callable takes in one of ``files`` once its node declares
+    it: True when its code names one, False when its source shows it cannot (it opens no
+    file, or names another one), None when that cannot be told: ``ctx.declared_reads``,
+    ``ctx.workdir``, the context handed to a function, a computed name, a look into the
+    working directory (`_IN_FOLDER`), a call of another plain function of its module, or a
+    source that cannot be read."""
+    try:
+        (body,) = ast.parse(textwrap.dedent(inspect.getsource(fn))).body
+    except (OSError, TypeError, ValueError, SyntaxError):
+        return None
+    if not isinstance(body, ast.FunctionDef) or hasattr(fn, "__wrapped__") \
+            or len(body.args.args) != 1:
+        return None
+    ctx, nodes = body.args.args[0].arg, list(ast.walk(body))
+    if any(_text(node) in files for node in nodes):
+        return True
+    parents = {child: parent for parent in nodes for child in ast.iter_child_nodes(parent)}
+    stored = {n.id for n in nodes if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)}
+
+    def opens_another(call: ast.AST | None) -> bool:
+        arg = call.args[0] if isinstance(call, ast.Call) and call.args else None
+        name = _text(arg)
+        if isinstance(arg, ast.Name) and arg.id not in stored:
+            name = fn.__globals__.get(arg.id)  # a constant of its module
+        return isinstance(name, str) and not any(
+            PurePosixPath(file).is_relative_to(PurePosixPath(name)) for file in files)
+
+    for node in nodes:
+        if isinstance(node, ast.Name) and node.id == ctx:
+            use = parents[node]
+            attr = use.attr if isinstance(use, ast.Attribute) else ""
+            if attr not in _NO_FILE and not (attr in _ONE_FILE and opens_another(parents[use])):
+                return None
+        if isinstance(node, ast.Call):
+            called = _called(node)
+            if called in _IN_FOLDER or isinstance(node.func, ast.Name) \
+                    and inspect.isfunction(fn.__globals__.get(called)):
+                return None
+            # ``read`` is of a file already opened.
+            if called != "read" and _opens(called) and not opens_another(node):
+                return None
+    return False
