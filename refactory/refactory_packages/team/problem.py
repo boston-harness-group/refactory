@@ -1,0 +1,75 @@
+"""What every team stage is shown of the problem: the open knobs and a candidate's train
+results.
+
+The team writes the mode's open text and code knobs (``text_knobs``), so the problem a
+stage reads is those knobs -- each with its kind, the description the mode declares and
+its value now, byte-exact (``evidence.exact_block``), since a build copies from it -- and
+the evidence it reads is a candidate's results on train: each item's score and its
+grader's text (``result_lines``), from ``Run.item_records``, which gives train records
+only, never a val or test item. Domain-free: a value per knob, a score and a text per item.
+
+This module has one job: those renderings, shared by the build call (``build.py``) and
+the research, strategize and review calls (``stages.py``), so each stage reads the
+problem in the same words.
+"""
+
+from __future__ import annotations
+
+from typing import Any, Mapping, Sequence
+
+from refactory_dsh.optim.base import fmt_score
+from refactory_dsh.optim.evidence import clip, exact_block, quoted
+
+#: Train items one request shows, and the characters of one item's grader text.
+ITEMS_SHOWN = 20
+FEEDBACK_CHARS = 400
+
+
+def text_knobs(state: Mapping[str, Any]) -> list[str]:
+    """The knobs the team writes: every open ``str`` or ``code`` knob (one the mode does
+    not declare frozen), in declared order."""
+    knobs = state.get("knobs") or {}
+    return [str(name) for name, entry in knobs.items()
+            if (spec := (entry or {}).get("spec") or {}).get("kind") in ("str", "code")
+            and not spec.get("frozen")]
+
+
+def setting(state: Mapping[str, Any], knob: str) -> list[str]:
+    """``knob`` of the candidate whose state this is: its kind and description, then its
+    value byte-exact."""
+    entry = (state.get("knobs") or {})[knob]
+    spec = entry.get("spec") or {}
+    kind = "Python code" if spec.get("kind") == "code" else "text"
+    about = f" ({spec['description']})" if spec.get("description") else ""
+    return [f"The pipeline's setting `{knob}`{about} is {kind}. Its value now:", "",
+            *exact_block(entry.get("value"))]
+
+
+def settings(state: Mapping[str, Any], knobs: Sequence[str]) -> list[str]:
+    """Every one of ``knobs`` as ``setting`` shows it, a blank line between them."""
+    lines: list[str] = []
+    for knob in knobs:
+        lines += ([""] if lines else []) + setting(state, knob)
+    return lines
+
+
+def results_summary(records: Sequence[Mapping[str, Any]]) -> str:
+    """How many train items ``records`` hold and their mean score, in a phrase."""
+    scores = [r["score"] for r in records
+              if isinstance(r.get("score"), (int, float)) and not isinstance(r.get("score"), bool)]
+    mean = fmt_score(sum(scores) / len(scores)) if scores else "n/a"
+    return f"{len(records)} items, mean score {mean}"
+
+
+def result_lines(records: Sequence[Mapping[str, Any]]) -> list[str]:
+    """One line per train item -- its id, its score and its grader's text, cut to
+    ``FEEDBACK_CHARS`` -- for the first ``ITEMS_SHOWN``, then how many more there were."""
+    lines = []
+    for record in records[:ITEMS_SHOWN]:
+        feedback = clip(record.get("fail_reason") or record.get("error_text") or "",
+                        FEEDBACK_CHARS)
+        lines.append(f"- {record.get('id', '?')}: score {fmt_score(record.get('score'))}"
+                     + (f": {quoted(feedback)}" if feedback else ""))
+    if len(records) > ITEMS_SHOWN:
+        lines.append(f"- and {len(records) - ITEMS_SHOWN} more items")
+    return lines

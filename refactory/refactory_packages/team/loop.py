@@ -65,6 +65,7 @@ from refactory_dsh.strategy_trace import TraceRecorder, ask
 
 from refactory_packages.team import build
 from refactory_packages.team.board import Board
+from refactory_packages.team.problem import text_knobs
 
 #: The version of the strategy state this code writes and reads: 2 holds the board (#4);
 #: 1, written before it, is refused rather than resumed with a board missing its entries.
@@ -151,7 +152,7 @@ class TeamLoop(OuterLoop):
             raise ValueError(f"team: the validation gate needs val items, but "
                              f"{run.empty_part_reason('val')}; give the run a parts manifest "
                              "with a val part")
-        knobs = build.text_knobs(run.seed().state)
+        knobs = text_knobs(run.seed().state)
         if not knobs:
             raise ValueError("team: a build writes an open text or code knob, and the mode "
                              "declares none")
