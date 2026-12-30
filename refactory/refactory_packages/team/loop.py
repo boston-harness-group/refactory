@@ -4,40 +4,52 @@ The smallest working loop the team method (akashgit/refactory#1) grows from. It 
 only through ``Run``'s public API and composes the core blocks; each round:
 
 1. **Build.** One model call writes a new value for one of the mode's open text or code
-   knobs, taken in turn, from its current value and the current candidate's train results
-   (``build.py``; ``strategy_trace.ask``, call key ``("build", round, 0, 0)``). This is the
-   placeholder a later task replaces with the team's stages on a shared board.
+   knobs, taken in turn, from its current value, the current candidate's train results
+   and the board's build view (``build.py``; ``strategy_trace.ask``, call key
+   ``("build", round, 0, 0)``). This is the placeholder the team's stages replace (#5).
 2. **Attempt.** The value becomes a ``set_knob`` proposal, and ``Run.attempt`` validates it
    before anything is spent; a refusal is recorded with its reasons.
 3. **Evaluate.** ``Run.evaluate_many`` rolls the child out on train (the next build's
    feedback) and on val (the gate's score), with the run's seed.
 4. **Gate.** ``ValidationGate`` accepts the child only on a strictly higher val score than
-   the current candidate's. An accepted child is kept (``Run.keep``) and is the next
-   round's parent; a rejected one is not kept.
+   the current candidate's. An accepted child is the next round's parent. Every judged
+   child is kept (``Run.keep``), accepted or not, and added to the board.
 
-The seed is rolled out the same way first. The search ends when the run's budget is spent
-(``Run.budget_left``: evaluations, rollouts, time or tokens), a person stops it, or
-``IDLE_ROUNDS`` rounds in a row make no candidate (a failed or unreadable build call, or a
-refused proposal, spends no evaluation, so this bounds a search that would otherwise never
-spend its budget). When every one of those rounds' build calls failed, the run failed
-(``run_error``) and is not scored on test. Otherwise ``FinalEvaluation`` scores the seed,
-the best and the final candidate on test with the run's seed (skipped, with the reason,
-when the parts manifest has no test part or a person aborted).
+The seed is rolled out the same way first, and is the board's first candidate. The search
+ends when the run's budget is spent (``Run.budget_left``: evaluations, rollouts, time or
+tokens), a person stops it, or ``IDLE_ROUNDS`` rounds in a row make no candidate (a failed
+or unreadable build call, or a refused proposal, spends no evaluation, so this bounds a
+search that would otherwise never spend its budget). When every one of those rounds' build
+calls failed, the run failed (``run_error``) and is not scored on test. Otherwise
+``FinalEvaluation`` scores the seed, the best and the final candidate on test with the
+run's seed (skipped, with the reason, when the parts manifest has no test part or a person
+aborted).
+
+**The board** (``board.py``) is the team's shared state. Here it holds the seed (author
+``seed``, mode ``seed``) and each judged child (author ``builder-1`` until the scheduler
+brings agents, #7; mode ``refine``; its parent the gate's current; the build's rationale).
+It never holds a score: the build view is given each board candidate's train score from
+the run (``Candidate.score``), never a val one. So a rejected child is kept too: the run
+must hold every candidate the board names, through a resume, and the journal holds a
+candidate only once it is kept (a resumed run counts an evaluation only of a candidate it
+holds, so this also keeps its evaluation budget right). Notes, strategies and reviews
+have no producer yet (#5).
 
 Every model call and every decision goes to ``team_trace.jsonl`` (``TraceRecorder``): the
 start (knobs, options), the seed's scores, each round's outcome (``build_failed``,
 ``build_unreadable``, ``refused`` with its reasons, or ``judged`` with the child's train
 and val scores, the incumbent's and the verdict), the stop and its reason, then the final
-evaluation's own decisions. The strategy state is journaled
-(``Run.save_strategy_state``) after the seed and after every round, so a resumed run
-starts the next round from the gate it saved; an unfinished round is made again. A run
-resumed after its search ended only finishes the final evaluation.
+evaluation's own decisions. The strategy state -- the gate, the board and the counters --
+is journaled (``Run.save_strategy_state``) after the seed and after every round, so a
+resumed run starts the next round from the gate and the board it saved, and makes the same
+build request; an unfinished round is made again. A run resumed after its search ended
+only finishes the final evaluation.
 
 Options: ``agents``, ``layout``, ``stages`` and ``knobs`` are accepted, so a run or a
 profile can already name them, and recorded (``config.json``, the trace's ``start`` and
 the report's ``options``), but they have no effect yet: there is one builder, no board
-layout, no stages, and every open text or code knob is written. The board, the stages,
-the scheduler and the build sessions give them their meaning (#4-#7).
+layout, no stages, and every open text or code knob is written. The stages, the
+scheduler and the build sessions give them their meaning (#5-#7).
 """
 
 from __future__ import annotations
@@ -52,13 +64,17 @@ from refactory_dsh.outerloop import (
 from refactory_dsh.strategy_trace import TraceRecorder, ask
 
 from refactory_packages.team import build
+from refactory_packages.team.board import Board
 
-#: The version of the strategy state this code writes and reads.
-STATE_VERSION = 1
+#: The version of the strategy state this code writes and reads: 2 holds the board (#4);
+#: 1, written before it, is refused rather than resumed with a board missing its entries.
+STATE_VERSION = 2
 #: The trace file, in the run's directory.
 TRACE = "team_trace.jsonl"
 #: Rounds in a row that make no candidate before the search ends.
 IDLE_ROUNDS = 3
+#: The board's author of every build, until the scheduler brings agents (#7).
+BUILDER = "builder-1"
 
 
 class TeamLoop(OuterLoop):
@@ -83,6 +99,7 @@ class TeamLoop(OuterLoop):
         """The state before the seed is scored, every rollout seeded by ``seed``."""
         self.base_seed = int(seed)
         self.gate = ValidationGate(seed=self.base_seed)
+        self.board = Board()
         self.final = FinalEvaluation(label="team")
         self.knobs: list[str] = []
         self.round = 0
@@ -147,6 +164,7 @@ class TeamLoop(OuterLoop):
                      options=dict(self.options))
         self._roll_out(run, seed)
         score = self.gate.start(run, seed)
+        self.board.add_candidate(seed.id, author="seed", mode="seed")
         self._decide("seed", candidate=seed.id, train=seed.score, val=score)
         self.started = True
         self._save(run)
@@ -194,8 +212,9 @@ class TeamLoop(OuterLoop):
             raise OuterLoopError(f"team: the search does not hold the gate's current "
                                  f"candidate {self.gate.current_id!r}")
         knob = self.knobs[(self.round - 1) % len(self.knobs)]
+        board = self.board.build_view(self._train_scores(run), parent=parent.id)
         raw = ask(self.model, self._trace, "build",
-                  build.request(parent.state, knob, run.item_records(parent)),
+                  build.request(parent.state, knob, run.item_records(parent), board),
                   system=build.SYSTEM, call_key=("build", self.round, 0, 0))
         if raw is None:
             self.last_failure = self._trace.optimizer_failures[-1]
@@ -220,12 +239,26 @@ class TeamLoop(OuterLoop):
         except OuterLoopError as exc:
             raise _Refused(str(exc)) from exc
         verdict = self.gate.judge(run, child)
-        if verdict.accepted:
-            run.keep(child)
+        # Kept accepted or not: the board names it, and its train score is the run's.
+        run.keep(child)
+        self.board.add_candidate(child.id, author=BUILDER, mode="refine", parents=(parent.id,),
+                                 rationale=rationale)
         self._decide("judged", parent=parent.id, child=child.id, knob=knob, train=child.score,
                      val=verdict.score, incumbent=verdict.incumbent, accepted=verdict.accepted,
                      best=verdict.best)
         return "accepted" if verdict.accepted else "rejected"
+
+    def _train_scores(self, run: Run) -> dict[str, float | None]:
+        """Each board candidate's train score, from the run: the board holds no score, and
+        what it shows a model is train only (never ``gate.cache``, which is val)."""
+        scores: dict[str, float | None] = {}
+        for entry in self.board.candidates:
+            held = run.candidate(entry.id)
+            if held is None:
+                raise OuterLoopError(f"team: the board names candidate {entry.id}, which the "
+                                     "run does not hold")
+            scores[entry.id] = held.score
+        return scores
 
     def _roll_out(self, run: Run, candidate: Candidate) -> None:
         """The candidate on train and val in one batch; its val score cached for the gate."""
@@ -275,6 +308,7 @@ class TeamLoop(OuterLoop):
             "best_val": self.gate.best_score if self.gate.best_id else None,
             "current_val": self.gate.current_score if self.gate.current_id else None,
             "test_eval": result.get("status") or "not_run",
+            "board": self.board.snapshot(),
             **{f"count_{k}": v for k, v in sorted(self.stats.items())},
         }
         if result.get("reason"):
@@ -315,6 +349,7 @@ class TeamLoop(OuterLoop):
             "stopped_by": self.stopped_by,
             "stats": dict(self.stats),
             "run_error": self._run_error,
+            "board": self.board.state_dict(),
             **self.gate.state_dict(),
             **self.final.state_dict(),
         }
@@ -322,10 +357,20 @@ class TeamLoop(OuterLoop):
     def load_strategy_state(self, data: dict[str, Any]) -> None:
         if not data:
             return
-        if data.get("team_state_version") != STATE_VERSION:
-            raise ValueError(f"team: cannot resume strategy state version "
-                             f"{data.get('team_state_version')!r}; this code reads {STATE_VERSION}")
+        version = data.get("team_state_version")
+        if version != STATE_VERSION:
+            raise ValueError(f"team: cannot resume strategy state version {version!r}; this "
+                             f"code reads {STATE_VERSION}" + (
+                                 " (version 1 was written before the board, "
+                                 "akashgit/refactory#4: start a new run)" if version == 1 else ""))
+        if "board" not in data:
+            raise ValueError("team: cannot resume a strategy state without its board")
+        try:
+            board = Board.from_state_dict(data["board"])
+        except ValueError as exc:
+            raise ValueError(f"team: cannot resume the board: {exc}") from exc
         self._fresh(int(data.get("base_seed", 0)))
+        self.board = board
         self.knobs = [str(k) for k in data.get("knobs") or ()]
         self.round = int(data.get("round", 0))
         self.idle = int(data.get("idle", 0))

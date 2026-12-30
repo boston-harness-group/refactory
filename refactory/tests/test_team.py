@@ -4,9 +4,11 @@
 accepted (and change nothing yet) and any other is refused. End to end, through
 ``refactory optimize`` on the walker with a scripted model: each round's build call
 becomes a ``set_knob`` proposal, the validation gate decides, and the final evaluation
-scores the seed and the best on test. The toy mode is GEPA's planted task
-(``tests/gepa_ops.py``): an instruction that says ALPHA passes the A items, one that says
-BETA the B items. Each test fails when the behaviour it names is reverted.
+scores the seed and the best on test. The board records the seed and every judged child,
+feeds each build its candidates' train scores and rationales (never a val score), and is
+journaled, so a resumed run makes the same next build request. The toy mode is GEPA's
+planted task (``tests/gepa_ops.py``): an instruction that says ALPHA passes the A items,
+one that says BETA the B items. Each test fails when the behaviour it names is reverted.
 """
 
 from __future__ import annotations
@@ -14,6 +16,7 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -24,7 +27,7 @@ from refactory_dsh import cli, profiles, registry, strategies
 from refactory_dsh import model as model_module
 from refactory_dsh.loop import LoopConfig
 
-from refactory_packages.team.loop import IDLE_ROUNDS, TRACE, TeamLoop
+from refactory_packages.team.loop import IDLE_ROUNDS, STATE_VERSION, TRACE, TeamLoop
 from test_gepa import MODE_ID, FakeClient, OneKnob, _patch_mode
 
 ALPHA, BETA = "Always answer ALPHA.", "Say BETA."
@@ -36,24 +39,27 @@ def _no_retry_waits(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def _writes(*texts: str) -> FakeClient:
-    """A build model that writes ``texts`` in turn, one per round, keyed by the round."""
+    """A build model that writes ``texts`` in turn, one per round, keyed by the round, with
+    the rationale ``why round <n>``."""
     return FakeClient(lambda _prompt, key: json.dumps(
-        {"value": texts[key[1] - 1], "rationale": "scripted"}))
+        {"value": texts[key[1] - 1], "rationale": f"why round {key[1]}"}))
 
 
-def _parts(root: Path, *, val: bool = True) -> Path:
+def _parts(root: Path, *, val: bool = True, val_ids: list[str] | None = None) -> Path:
     root.mkdir(parents=True, exist_ok=True)
     path = root / "parts.json"
     path.write_text(json.dumps({"train": gepa_ops.TRAIN_IDS, "test": gepa_ops.TEST_IDS,
-                                **({"val": gepa_ops.VAL_IDS} if val else {})}))
+                                **({"val": val_ids or gepa_ops.VAL_IDS} if val else {})}))
     return path
 
 
 def _run(tmp_path: Path, client: Any, *, options: dict[str, Any] | None = None,
-         resume: bool = False, val: bool = True, max_evaluations: int = 3) -> dict[str, Any]:
+         resume: bool = False, val: bool = True, val_ids: list[str] | None = None,
+         max_evaluations: int = 3) -> dict[str, Any]:
     """A team run through the Python API (``strategies.create``)."""
+    parts = _parts(tmp_path, val=val, val_ids=val_ids)
     config = LoopConfig(epochs=2, batch_size=1, optimizer="random", seed=1,
-                        runs_root=tmp_path / "run", parts_manifest=str(_parts(tmp_path, val=val)),
+                        runs_root=tmp_path / "run", parts_manifest=str(parts),
                         max_evaluations=max_evaluations, holdout=0.0, resume=resume)
     with _patch_mode(OneKnob):
         loop = strategies.create("team", MODE_ID, config, strategy_options=options,
@@ -68,6 +74,16 @@ def _decisions(root: Path) -> list[dict[str, Any]]:
 
 def _steps(root: Path) -> list[str]:
     return [entry["step_type"] for entry in _decisions(root)]
+
+
+def _journal(root: Path) -> list[dict[str, Any]]:
+    return [json.loads(line) for line in (root / "journal.jsonl").read_text().splitlines()
+            if line.strip()]
+
+
+def _strategy_state(root: Path) -> dict[str, Any]:
+    """The strategy state the run journaled last."""
+    return [e["state"] for e in _journal(root) if e.get("event") == "strategy_state"][-1]
 
 
 # ── selectable by name ─────────────────────────────────────────────────────
@@ -238,3 +254,99 @@ def test_a_run_without_val_items_is_refused_before_any_call_or_rollout(tmp_path)
     with pytest.raises(ValueError, match="team: the validation gate needs val items"):
         _run(tmp_path, client, val=False)
     assert client.calls == [] and not (tmp_path / "run" / TRACE).exists()
+
+
+# ── the board ──────────────────────────────────────────────────────────────
+
+
+def test_the_seed_and_every_judged_child_go_on_the_board_and_feed_the_next_build(tmp_path):
+    """Round 1's child (accepted) and round 2's (rejected) both go on the board, and both
+    are kept by the run, which holds their train scores; the second build is shown the
+    seed and the first child with their train scores and the first build's rationale."""
+    client = _writes(ALPHA, BETA)
+    report = _run(tmp_path, client)
+    root = tmp_path / "run"
+    seed, first, second = [d for d in _decisions(root) if d["step_type"] in ("seed", "judged")]
+    assert (first["accepted"], second["accepted"]) == (True, False)
+    board = _strategy_state(root)["board"]
+    assert [(c["id"], c["author"], c["mode"], c["parents"], c["rationale"])
+            for c in board["candidates"]] == [
+        (seed["candidate"], "seed", "seed", [], ""),
+        (first["child"], "builder-1", "refine", [seed["candidate"]], "why round 1"),
+        (second["child"], "builder-1", "refine", [first["child"]], "why round 2")]
+    assert "score" not in json.dumps(board), "the board holds no score; the run does"
+    kept = {e["id"] for e in _journal(root) if e.get("event") == "candidate"}
+    assert {seed["candidate"], first["child"], second["child"]} <= kept, "rejected, yet kept"
+    assert report["strategy_report"]["board"] == {
+        "notes": 0, "strategies": 0, "candidates": 3, "reviews": 0}
+
+    before, after = (call["prompt"] for call in client.calls)
+    assert f"- {seed['candidate']} (this build's parent): train 0, the seed" in before
+    assert first["child"] not in before
+    assert (f"- {first['child']} (this build's parent): train 0.5, refine by builder-1 from "
+            f"{seed['candidate']}; why: why round 1") in after
+    assert f"- {seed['candidate']}: train 0, the seed" in after
+
+
+def test_the_build_request_shows_train_scores_and_never_a_val_score(tmp_path):
+    """On a val part of three A items and one B item, ALPHA scores 0.75 on val and 0.5 on
+    train: the gate decides on 0.75, the next build is shown 0.5 only."""
+    client = _writes(ALPHA, BETA)
+    _run(tmp_path, client, val_ids=["v1", "v3", "v5", "v2"])
+    first = next(d for d in _decisions(tmp_path / "run") if d["step_type"] == "judged")
+    assert (first["train"], first["val"], first["accepted"]) == (0.5, 0.75, True)
+    prompt = client.calls[1]["prompt"]
+    assert f"- {first['child']} (this build's parent): train 0.5," in prompt
+    assert "0.75" not in prompt and not re.search(r"\bval(idation)?\b", prompt, re.I)
+
+
+def test_a_resume_mid_run_makes_the_same_next_build_request_as_an_uninterrupted_run(tmp_path):
+    """A run that dies in round 3's build call, resumed, asks round 3 with the same request
+    and call key as a run that never stopped -- the board, with round 2's rejected child,
+    comes back from the journal -- and ends the same."""
+    texts = (ALPHA, BETA, "Answer ALPHA.")
+    whole = _writes(*texts)
+    whole_report = _run(tmp_path / "whole", whole, max_evaluations=4)
+
+    def dies_in_round_three(prompt: str, key: tuple) -> str:
+        if key[1] == 3:
+            raise _Crash
+        return _writes(*texts).policy(prompt, key)
+
+    with pytest.raises(_Crash):
+        _run(tmp_path / "cut", FakeClient(dies_in_round_three), max_evaluations=4)
+    resumed = _writes(*texts)
+    report = _run(tmp_path / "cut", resumed, resume=True, max_evaluations=4)
+
+    assert [c["call_key"] for c in resumed.calls] == [("build", 3, 0, 0)]
+    assert whole.calls[2]["call_key"] == ("build", 3, 0, 0)
+    assert resumed.calls[0]["prompt"] == whole.calls[2]["prompt"]
+    assert "why round 2" in resumed.calls[0]["prompt"], "the rejected child is on the board"
+    assert _strategy_state(tmp_path / "cut" / "run")["board"] == _strategy_state(
+        tmp_path / "whole" / "run")["board"]
+    assert report["evaluations"] == whole_report["evaluations"] == 4
+    assert report["best"]["id"] == whole_report["best"]["id"]
+
+
+def test_a_strategy_state_without_a_well_formed_board_is_refused(tmp_path):
+    _run(tmp_path, _writes(ALPHA, BETA))
+    state = _strategy_state(tmp_path / "run")
+    assert state["team_state_version"] == STATE_VERSION == 2
+
+    def load(data: dict[str, Any]) -> TeamLoop:
+        loop = TeamLoop()
+        loop.configure(model=object())
+        loop.load_strategy_state(data)
+        return loop
+
+    assert load(state).board.state_dict() == state["board"]
+    with pytest.raises(ValueError, match=r"cannot resume strategy state version 1; this code "
+                                         r"reads 2 \(version 1 was written before the board"):
+        load({**state, "team_state_version": 1})
+    with pytest.raises(ValueError, match="cannot resume a strategy state without its board"):
+        load({k: v for k, v in state.items() if k != "board"})
+    malformed = json.loads(json.dumps(state))
+    malformed["board"]["candidates"][1]["score"] = 0.5
+    with pytest.raises(ValueError, match=r"team: cannot resume the board: board: candidates\[1\] "
+                                         r"has fields .* \(unknown \['score'\]\)"):
+        load(malformed)
