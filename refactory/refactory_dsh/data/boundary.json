@@ -137,6 +137,7 @@
     "refactory_dsh.package_rewrite",
     "refactory_dsh.paths",
     "refactory_dsh.pin",
+    "refactory_dsh.prices",
     "refactory_dsh.profiles",
     "refactory_dsh.quiet_guard",
     "refactory_dsh.reach_scan",
