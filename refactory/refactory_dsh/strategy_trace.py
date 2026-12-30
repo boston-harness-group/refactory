@@ -14,8 +14,9 @@ outage: ``started_at``, ``ended_at``, ``waited_s``, ``error``, ``outcome``).
 
 The call key is never sent to the model client: an optimizer call uses the
 client protocol the walker uses, ``complete(prompt, *, system=...)``, so any
-client works (refactory's live ``DshModelClient`` takes no other keyword;
-#493 G30). While a call is in flight its key is readable through
+client works (#493 G30); only an agent session's own keywords (``cwd``,
+``confine``, ``seal``: :func:`ask`'s ``session``) go beside it, for a client that
+runs agents in a folder. While a call is in flight its key is readable through
 :func:`current_call_key`, for clients that observe calls (the F20 replay picks
 an optimizer call's attempts by it; test doubles key canned replies by it).
 """
@@ -24,7 +25,7 @@ from __future__ import annotations
 
 import json
 import time
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
@@ -175,6 +176,8 @@ def ask(
     *,
     system: str,
     call_key: tuple[str, int, int, int],
+    attempts: int = OPTIMIZER_ATTEMPTS,
+    session: Mapping[str, Any] | None = None,
 ) -> str | None:
     """One optimizer call, retried as SkillOpt retries it, every attempt recorded
     in the trace; ``None`` when every attempt fails.
@@ -203,6 +206,14 @@ def ask(
     The client is called as the walker calls it, ``complete(user, system=...)``;
     ``call_key`` goes to the trace and to :func:`current_call_key` only.
 
+    An agent session -- a call whose agent works with tools in a folder of its own --
+    is one too: ``session`` holds its keywords (``cwd``, ``confine``, ``seal``:
+    `DshModelClient.complete`), given to ``complete`` beside ``system``, and
+    ``attempts`` how many it makes (a session asks for one: the client already retries
+    a transport failure inside it, and its own failure, a timeout included, is no
+    transient reply worth a second paid session). The trace and the listener take it
+    as any call.
+
     A network, DNS or credential-refresh outage is not one of these attempts: the
     model client waits it out inside one ``complete`` and asks again
     (``DshModelClient._wait_for_network``), so an attempt here fails only for a reason
@@ -211,11 +222,11 @@ def ask(
     """
     from refactory_dsh.model import observe_network_waits
 
-    for attempt in range(1, OPTIMIZER_ATTEMPTS + 1):
+    for attempt in range(1, max(1, int(attempts)) + 1):
         with observe_network_waits() as waits:
             try:
                 with optimizer_call(call_key):
-                    output = client.complete(user, system=system)
+                    output = client.complete(user, system=system, **dict(session or {}))
             except _fatal() as exc:
                 error = f"{type(exc).__name__}: {exc}"
                 trace.record_model_call(step_type, system, user, None, call_key=call_key,
