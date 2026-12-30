@@ -893,12 +893,19 @@ class Loop(_ResumeMixin, _PartsMixin, _ForwardMixin, _EvaluateMixin, _IncidentsM
     def _sealed_answer(self, model: Any) -> tuple[bool, str]:
         """Whether a new step may run its tools sealed in this run, and why not: off when
         the run turns new steps' tools off (``new_step_tools``), else whether the seal can
-        run here (`workspace.sealed_steps`)."""
+        run here (`workspace.sealed_steps`) or a sealed step of the mode can: a new step beside
+        it runs with its tools, on its route. An attempt then judges each new step on its own
+        (``sealed_check``)."""
         if not self.config.new_step_tools:
             return False, NEW_STEP_TOOLS_OFF
-        from refactory_dsh.workspace import sealed_steps
+        from refactory_dsh.workspace import is_sealed, sealed_step, sealed_steps
 
-        return sealed_steps(model)
+        ok, why = sealed_steps(model)
+        nodes = {} if ok else self.mode.state_dict()["graph"]["nodes"]
+        if any(node["kind"] == "agent" and is_sealed(node) and sealed_step(model, name, node)[0]
+               for name, node in nodes.items()):
+            return True, ""
+        return ok, why
 
     def _tools_not_offered(self) -> str:
         """Why the request offers no tool step, for the run's start summary and journal; empty

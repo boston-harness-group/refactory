@@ -1215,3 +1215,43 @@ def test_a_seal_started_without_sbin_on_path_still_runs(tmp_path, monkeypatch):
     assert any(arg.endswith("/pivot_root") for arg in place.runner), place.runner
     done = _sealed(place, "cat input.txt")
     assert done.returncode == 0 and done.stdout == "THE-INPUT", done
+
+
+@pytest.mark.parametrize("permission_mode", ["skip", "dontAsk"])
+def test_a_new_step_beside_claude_code_s_tools_needs_no_dsh_provider(tmp_path, permission_mode):
+    """A worker model no DSH provider lists (an open model behind Claude Code): a new step runs
+    as the mode's own sealed steps do, on the run's route, so it is offered and taken; one
+    with DSH's tools is still refused, and so is every one where those steps cannot run."""
+    _sealable()
+    from refactory_dsh.loop import Loop, LoopConfig
+    from refactory_dsh.optim import Candidate, Proposal
+    from test_pipeline_view import _mode
+
+    name = "spreadsheetbench_v2/steps"
+    mode = _mode(name)
+    seed = seed_candidate(mode)
+    claude = tmp_path / "claude"
+    claude.write_text(f"#!/bin/sh\necho '{mode.claude_code_versions()['plan']} (Claude Code)'\n")
+    claude.chmod(0o755)
+    client = _claude_code_client(tmp_path, dsh_cli="/bin/true", model="glm-5-3",
+                                 permission_mode=permission_mode, claude_executable=str(claude))
+    loop = Loop(name, LoopConfig(runs_root=tmp_path / "runs"), project=Path("."), model=client)
+    runs = permission_mode == "skip"
+    assert loop._tools_offered() is runs
+    assert ("no DSH provider" in loop._tools_not_offered()) is not runs
+
+    def attempt(node_id, **edit):
+        out = loop.optimizer.attempt(Proposal(edits=[{
+            "op": "insert", "after": "plan", "to": "implement", "kind": "agent", "id": node_id,
+            "text": "Check the plan against the workbook.", **edit}]),
+            seed, mode.invariants(), True, (), protected=mode.edit_protected())
+        return out.state["graph"]["nodes"][node_id]["tools"] if isinstance(out, Candidate) else out[0]
+
+    beside = attempt("checked", tools=["bash"])
+    if runs:
+        assert beside == ["Bash"]
+    else:
+        assert beside.startswith("E-new-node-tools") and "no DSH provider" in beside
+    node = {"kind": "agent", "role": "solver", "tools": ["bash"], "workspace": {"kind": "scratch"}}
+    ok, why = loop.optimizer.sealed_check("on_dsh", node)
+    assert not ok and "no DSH provider" in why
