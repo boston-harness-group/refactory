@@ -1,60 +1,87 @@
-"""TeamLoop: the team strategy's skeleton, a gated loop over the core blocks.
+"""TeamLoop: the team strategy, a gated loop of stage tasks over the core blocks.
 
-The smallest working loop the team method (akashgit/refactory#1) grows from. It works
-only through ``Run``'s public API and composes the core blocks; each round:
+The loop the team method (akashgit/refactory#1) grows from. It works only through
+``Run``'s public API and composes the core blocks. The seed is rolled out on train and
+val first and is the board's first candidate; then each step is one **task** of one
+stage, which the stage policy chooses (``policy.rules``: research once, keep two
+strategies open, review about one elite per three builds, otherwise build):
 
-1. **Build.** One model call writes a new value for one of the mode's open text or code
-   knobs, taken in turn, from its current value, the current candidate's train results
-   and the board's build view (``build.py``; ``strategy_trace.ask``, call key
-   ``("build", round, 0, 0)``). This is the placeholder the team's stages replace (#5).
-2. **Attempt.** The value becomes a ``set_knob`` proposal, and ``Run.attempt`` validates it
-   before anything is spent; a refusal is recorded with its reasons.
-3. **Evaluate.** ``Run.evaluate_many`` rolls the child out on train (the next build's
-   feedback) and on val (the gate's score), with the run's seed.
-4. **Gate.** ``ValidationGate`` accepts the child only on a strictly higher val score than
-   the current candidate's. An accepted child is the next round's parent. Every judged
-   child is kept (``Run.keep``), accepted or not, and added to the board.
+- **Research** (``stages.py``) writes notes for the builders from the open knobs, the
+  current candidate's train results and the notes already on the board.
+- **Strategize** writes one strategy: an approach a builder can carry out in one build,
+  meaningfully different from the strategies on the board.
+- **Review** diagnoses one elite -- the best board candidates by val mean, one per
+  lineage, chosen here and never shown to a model -- from its knobs and its train
+  evidence: what limits it, what to keep, what to try next.
+- **Build** (``build.py``) writes a new value for one of the mode's open text or code
+  knobs, taken in turn, from the current candidate's value and train results and the
+  board's build view, which holds the strategy the build follows and the parent's latest
+  review, so notes, strategies and reviews reach the builds. The value becomes a
+  ``set_knob`` proposal; ``Run.attempt`` validates it before anything is spent (a refusal
+  is recorded with its reasons); ``Run.evaluate_many`` rolls the child out on train (the
+  next tasks' evidence) and val (the gate's score), with the run's seed; and
+  ``ValidationGate`` accepts it only on a strictly higher val score than the current
+  candidate's. An accepted child is the next build's parent. Every judged child is kept
+  (``Run.keep``), accepted or not, and added to the board with the strategy it followed.
 
-The seed is rolled out the same way first, and is the board's first candidate. The search
-ends when the run's budget is spent (``Run.budget_left``: evaluations, rollouts, time or
-tokens), a person stops it, or ``IDLE_ROUNDS`` rounds in a row make no candidate (a failed
-or unreadable build call, or a refused proposal, spends no evaluation, so this bounds a
-search that would otherwise never spend its budget). When every one of those rounds' build
-calls failed, the run failed (``run_error``) and is not scored on test. Otherwise
-``FinalEvaluation`` scores the seed, the best and the final candidate on test with the
-run's seed (skipped, with the reason, when the parts manifest has no test part or a person
-aborted).
+**Calls.** Every model call goes through ``strategy_trace.ask``, which makes up to three
+attempts, with the call key ``(stage, task, read, 0)``: ``task`` counts every task of
+every stage from 1, and ``read`` is 0, or 1 when a reply that could not be read is asked
+for again (``READS``, as refactory-swarm asks twice for a reply it cannot parse). A call
+that failed every attempt, or a reply still unreadable, is the task's failure: recorded
+(``<stage>_failed``, ``<stage>_unreadable``), never raised. Each stage's calls go to the
+run's model routed for the stage's node (``NODES``, role ``optimizer``:
+``DshModelClient.for_node``), so a profile's ``node_routes`` choose the model and effort
+of each stage, over the run's optimizer route.
 
-**The board** (``board.py``) is the team's shared state. Here it holds the seed (author
-``seed``, mode ``seed``) and each judged child (author ``builder-1`` until the scheduler
-brings agents, #7; mode ``refine``; its parent the gate's current; the build's rationale).
-It never holds a score: the build view is given each board candidate's train score from
-the run (``Candidate.score``), never a val one. So a rejected child is kept too: the run
-must hold every candidate the board names, through a resume, and the journal holds a
-candidate only once it is kept (a resumed run counts an evaluation only of a candidate it
-holds, so this also keeps its evaluation budget right). Notes, strategies and reviews
-have no producer yet (#5).
+**The end.** The search ends when the run's budget is spent (``Run.budget_left``:
+evaluations, rollouts, time or tokens), a person stops it, ``IDLE_BUILDS`` builds in a
+row make no candidate (a failed or unreadable build, or a refused proposal, spends no
+evaluation), or ``FAILED_TASKS`` tasks in a row fail. Research, strategize and review
+spend tokens only, so they neither count as nor break a run of idle builds, and the
+policy gives them at most ``policy.MOST_BETWEEN_BUILDS`` tasks in a row: the team always
+builds again. ``FAILED_TASKS`` is one more than that, so a run of failed tasks always
+holds a failed build: a model whose builds work is never stopped for its other replies.
+When the model failed every task of such a run, or every build of the idle run, the run
+failed (``run_error``) and is not scored on test. Otherwise ``FinalEvaluation`` scores
+the seed, the best and the final candidate on test with the run's seed (skipped, with
+the reason, when the parts manifest has no test part or a person aborted).
+
+**The board** (``board.py``) is the team's shared state: the seed (author ``seed``,
+mode ``seed``), each judged child (author ``builder-1`` until the scheduler brings agents,
+#7; mode ``refine``; its parent the gate's current; the strategy it followed; the build's
+rationale), and the notes, strategies and reviews the other stages write (authors
+``researcher-1``, ``strategist-1``, ``reviewer-1``). It never holds a score: a stage's
+view is given each board candidate's train score from the run (``Candidate.score``) and
+train feedback from ``Run.item_records``, never a val one. So a rejected child is kept
+too: the run must hold every candidate the board names, through a resume, and the journal
+holds a candidate only once it is kept (a resumed run counts an evaluation only of a
+candidate it holds, so this also keeps its evaluation budget right).
 
 Every model call and every decision goes to ``team_trace.jsonl`` (``TraceRecorder``): the
-start (knobs, options), the seed's scores, each round's outcome (``build_failed``,
-``build_unreadable``, ``refused`` with its reasons, or ``judged`` with the child's train
-and val scores, the incumbent's and the verdict), the stop and its reason, then the final
-evaluation's own decisions. The strategy state -- the gate, the board and the counters --
-is journaled (``Run.save_strategy_state``) after the seed and after every round, so a
-resumed run starts the next round from the gate and the board it saved, and makes the same
-build request; an unfinished round is made again. A run resumed after its search ended
-only finishes the final evaluation.
+start (knobs, options), the seed's scores, each task's outcome with its ``stage``, its
+``task`` number and the board entries it ``landed`` (``research`` with its notes,
+``strategize`` with its strategy, ``review`` with its review and candidate, a build's
+``judged`` with the child's train and val scores, the incumbent's and the verdict, or
+``refused`` with its reasons, or a stage's ``_failed`` / ``_unreadable`` with its error),
+the stop and its reason, then the final evaluation's own decisions. The strategy state --
+the gate, the board, the task counter and the per-stage counts -- is journaled
+(``Run.save_strategy_state``) after the seed and after every task, so a resumed run
+chooses the same next task and makes the same request with the same call key; an
+unfinished task is made again. A run resumed after its search ended only finishes the
+final evaluation. The report counts each stage's tasks (``stage_tasks``) and each
+outcome (``count_<outcome>``).
 
 Options: ``agents``, ``layout``, ``stages`` and ``knobs`` are accepted, so a run or a
 profile can already name them, and recorded (``config.json``, the trace's ``start`` and
-the report's ``options``), but they have no effect yet: there is one builder, no board
-layout, no stages, and every open text or code knob is written. The stages, the
-scheduler and the build sessions give them their meaning (#5-#7).
+the report's ``options``), but they have no effect yet: there is one agent, no board
+layout, the stages are the rules policy's, and every open text or code knob is written.
+The scheduler and the build sessions give them their meaning (#6, #7).
 """
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Callable, NoReturn
 
 from refactory_dsh.budgets import BudgetExhausted
 from refactory_dsh.optim import Candidate, Proposal
@@ -63,23 +90,36 @@ from refactory_dsh.outerloop import (
 )
 from refactory_dsh.strategy_trace import TraceRecorder, ask
 
-from refactory_packages.team import build
+from refactory_packages.team import build, policy, stages
 from refactory_packages.team.board import Board
+from refactory_packages.team.policy import Task
 from refactory_packages.team.problem import text_knobs
 
-#: The version of the strategy state this code writes and reads: 2 holds the board (#4);
-#: 1, written before it, is refused rather than resumed with a board missing its entries.
-STATE_VERSION = 2
+#: The version of the strategy state this code writes and reads: 3 holds the task counter
+#: and the per-stage counts (#5); 2 (the board, #4) and 1 (before it) are refused rather
+#: than resumed without them.
+STATE_VERSION = 3
 #: The trace file, in the run's directory.
 TRACE = "team_trace.jsonl"
-#: Rounds in a row that make no candidate before the search ends.
-IDLE_ROUNDS = 3
-#: The board's author of every build, until the scheduler brings agents (#7).
-BUILDER = "builder-1"
+#: Builds in a row that make no candidate before the search ends.
+IDLE_BUILDS = 3
+#: Tasks in a row that fail before the search ends, failed: enough to hold a build.
+FAILED_TASKS = policy.MOST_BETWEEN_BUILDS + 1
+#: Replies a task asks for when one cannot be read.
+READS = 2
+#: The model-route node of each stage's calls, and their role: a profile's ``node_routes``
+#: route a stage by its node.
+NODES = {"research": "team_research", "strategize": "team_strategize",
+         "build": "team_build", "review": "team_review"}
+ROLE = "optimizer"
+#: The board's author of each stage's entries, until the scheduler brings agents (#7).
+AUTHORS = {"research": "researcher-1", "strategize": "strategist-1",
+           "build": "builder-1", "review": "reviewer-1"}
+BUILDER = AUTHORS["build"]
 
 
 class TeamLoop(OuterLoop):
-    """The team outer-loop strategy, as its skeleton (see the module docstring)."""
+    """The team outer-loop strategy (see the module docstring)."""
 
     name = "team"
     requires_model = True
@@ -103,10 +143,16 @@ class TeamLoop(OuterLoop):
         self.board = Board()
         self.final = FinalEvaluation(label="team")
         self.knobs: list[str] = []
-        self.round = 0
-        #: Rounds in a row with no candidate, and with a failed build call.
+        #: Tasks so far (the last task's number), and each stage's, in all and since the
+        #: last build: the policy's counts.
+        self.task = 0
+        self.stage_tasks: dict[str, int] = {}
+        self.since_build: dict[str, int] = {}
+        #: Builds in a row with no candidate, tasks in a row that failed, and builds in a
+        #: row that failed; the last failure, said.
         self.idle = 0
         self.failed = 0
+        self.failed_builds = 0
         self.last_failure = ""
         self.started = False
         self.searched = False
@@ -122,7 +168,7 @@ class TeamLoop(OuterLoop):
             self._fresh(run.run_seed())
             self.knobs = knobs
         self._trace = TraceRecorder(run.root / TRACE)
-        # Every build call counts as a proposal round in the run report, so a run whose
+        # Every model call counts as a proposal round in the run report, so a run whose
         # model never answered says so (``Loop._proposer_health``).
         self._trace.listener = run.record_proposal_round
         self.final.record = self._trace.record_decision
@@ -135,11 +181,11 @@ class TeamLoop(OuterLoop):
                     self._start(run)
                 self._search(run)
             except (BudgetStopped, BudgetExhausted) as exc:
-                # A time or token budget stopped an evaluation or the build call.
+                # A time or token budget stopped an evaluation or a model call.
                 run.stop(getattr(exc, "reason", "") or str(exc))
             self.searched = True
             self.stopped_by = str(run.stopped or "")
-            self._decide("stop", reason=self.stopped_by, rounds=self.round)
+            self._decide("stop", reason=self.stopped_by, tasks=self.task)
             self._save(run)
         self._final_evaluation(run)
 
@@ -147,7 +193,7 @@ class TeamLoop(OuterLoop):
         """Refuse, before anything is spent, a run this loop cannot search; the knobs a
         build may write."""
         if self.model is None:
-            raise OuterLoopError("team: the build step asks a model, and the run has none")
+            raise OuterLoopError("team: the team's stages ask a model, and the run has none")
         if not run.has_part("val"):
             raise ValueError(f"team: the validation gate needs val items, but "
                              f"{run.empty_part_reason('val')}; give the run a parts manifest "
@@ -178,59 +224,127 @@ class TeamLoop(OuterLoop):
 
                 run.stop(PERSON_ABORT if ctrl == "abort" else PERSON_STOP)
                 return
-            if self.failed >= IDLE_ROUNDS:
-                self._run_error = (f"every build call failed in {self.failed} rounds in a row: "
-                                   f"{self.last_failure}")
-                run.log(f"team: {self._run_error}")
-                run.stop(self._run_error)
+            if self.failed >= FAILED_TASKS:
+                self._fail(run, f"the model failed {self.failed} tasks in a row: "
+                                f"{self.last_failure}")
                 return
-            if self.idle >= IDLE_ROUNDS:
-                run.stop(f"no new candidate in {self.idle} rounds in a row")
+            if self.idle >= IDLE_BUILDS:
+                if self.failed_builds >= IDLE_BUILDS:
+                    self._fail(run, f"the model failed {self.failed_builds} builds in a row: "
+                                    f"{self.last_failure}")
+                else:
+                    run.stop(f"no new candidate in {self.idle} builds in a row")
                 return
             if run.budget_left() <= 0:
                 run.stop(_spent(run))
                 return
-            self.round += 1
-            self._trace.set_epoch(self.round)
+            task = self._next_task()
+            self.task += 1
+            self._trace.set_epoch(self.task)
             try:
-                outcome = self._round(run)
+                outcome = self._do(run, task)
             except _Refused as exc:
-                # The harness refused the round's rollouts (a rollout budget too small
+                # The harness refused the build's rollouts (a rollout budget too small
                 # for them): the search ends on it.
                 self._decide("evaluation_refused", reason=str(exc))
                 run.stop(str(exc))
                 return
-            self.stats[outcome] = self.stats.get(outcome, 0) + 1
-            judged = outcome in ("accepted", "rejected")
-            self.idle = 0 if judged else self.idle + 1
-            self.failed = self.failed + 1 if outcome == "build_failed" else 0
+            self._tally(task, outcome)
             self._save(run)
 
-    def _round(self, run: Run) -> str:
-        """One build, attempt, evaluation and gate decision; what came of it."""
+    def _fail(self, run: Run, error: str) -> None:
+        """End the search as failed: the run is not scored on test."""
+        self._run_error = error
+        run.log(f"team: {error}")
+        run.stop(error)
+
+    def _next_task(self) -> Task:
+        """The policy's next task. The elites a review may take are chosen here, by val
+        mean (the gate's cache, on the selection side), and named to the policy by id."""
+        elites = [entry.id for entry in self.board.elites(self.gate.cache, policy.ELITE_K)]
+        return policy.rules(self.board, stage_tasks=self.stage_tasks,
+                            since_build=self.since_build, elites=elites)
+
+    def _do(self, run: Run, task: Task) -> str:
+        """Make ``task``; what came of it (its outcome)."""
         parent = run.candidate(self.gate.current_id or "")
         if parent is None:
             raise OuterLoopError(f"team: the search does not hold the gate's current "
                                  f"candidate {self.gate.current_id!r}")
-        knob = self.knobs[(self.round - 1) % len(self.knobs)]
-        board = self.board.build_view(self._train_scores(run), parent=parent.id)
-        raw = ask(self.model, self._trace, "build",
-                  build.request(parent.state, knob, run.item_records(parent), board),
-                  system=build.SYSTEM, call_key=("build", self.round, 0, 0))
-        if raw is None:
-            self.last_failure = self._trace.optimizer_failures[-1]
-            self._decide("build_failed", parent=parent.id, knob=knob, error=self.last_failure)
-            return "build_failed"
+        stage: dict[str, Callable[[Run, Task, Candidate], str]] = {
+            "research": self._research, "strategize": self._strategize,
+            "review": self._review, "build": self._build}
         try:
-            value, rationale = build.read(raw)
-        except ValueError as exc:
-            self._decide("build_unreadable", parent=parent.id, knob=knob, error=str(exc))
-            return "build_unreadable"
+            return stage[task.stage](run, task, parent)
+        except _TaskFailed as exc:
+            return exc.outcome
+
+    def _tally(self, task: Task, outcome: str) -> None:
+        """Count ``task`` and its outcome: the policy's counts and the search's ends."""
+        self.stats[outcome] = self.stats.get(outcome, 0) + 1
+        self.stage_tasks[task.stage] = self.stage_tasks.get(task.stage, 0) + 1
+        failed = outcome in (f"{task.stage}_failed", f"{task.stage}_unreadable")
+        self.failed = self.failed + 1 if failed else 0
+        if task.stage == "build":
+            self.since_build = {}
+            self.idle = 0 if outcome in ("accepted", "rejected") else self.idle + 1
+            self.failed_builds = self.failed_builds + 1 if failed else 0
+        else:
+            self.since_build[task.stage] = self.since_build.get(task.stage, 0) + 1
+
+    # ── the stages ────────────────────────────────────────────────────────
+
+    def _research(self, run: Run, task: Task, parent: Candidate) -> str:
+        """Notes for the builders, from the current candidate's knobs and train results."""
+        request = stages.research_request(parent.state, self.knobs, run.item_records(parent),
+                                          self.board.research_view())
+        notes = self._ask(task, request, stages.SYSTEM, stages.read_research, parent=parent.id)
+        landed = [self.board.add_note(kind="research", author=AUTHORS["research"], **note).id
+                  for note in notes]
+        self._decide_task("research", task, landed, parent=parent.id)
+        return "researched"
+
+    def _strategize(self, run: Run, task: Task, parent: Candidate) -> str:
+        """One new strategy, from the current candidate's knobs and the board."""
+        request = stages.strategize_request(parent.state, self.knobs,
+                                            self.board.strategize_view(self._train_scores(run)))
+        answer = self._ask(task, request, stages.SYSTEM, stages.read_strategy,
+                           parent=parent.id)
+        strategy = self.board.add_strategy(title=answer["title"], approach=answer["approach"],
+                                           rationale=answer["rationale"],
+                                           author=AUTHORS["strategize"])
+        self._decide_task("strategize", task, [strategy.id], title=strategy.title,
+                          differs_from=answer["differs_from"])
+        return "strategized"
+
+    def _review(self, run: Run, task: Task, _parent: Candidate) -> str:
+        """A review of the elite the policy chose, from its knobs and train evidence."""
+        target = run.candidate(task.target or "")
+        if target is None:
+            raise OuterLoopError(f"team: the board names candidate {task.target!r} to review, "
+                                 "which the run does not hold")
+        view = self.board.review_view(target.id, self._train_scores(run), feedback={
+            target.id: stages.feedback(run.item_records(target))})
+        answer = self._ask(task, stages.review_request(target.state, self.knobs, view),
+                           stages.SYSTEM, stages.read_review, candidate=target.id)
+        review = self.board.add_review(candidate=target.id, author=AUTHORS["review"], **answer)
+        self._decide_task("review", task, [review.id], candidate=target.id)
+        return "reviewed"
+
+    def _build(self, run: Run, task: Task, parent: Candidate) -> str:
+        """One build, attempt, evaluation and gate decision."""
+        knob = self.knobs[self.stage_tasks.get("build", 0) % len(self.knobs)]
+        board = self.board.build_view(self._train_scores(run), parent=parent.id,
+                                      strategy=task.strategy)
+        request = build.request(parent.state, knob, run.item_records(parent), board,
+                                strategy=task.strategy)
+        context = {"parent": parent.id, "knob": knob, "strategy": task.strategy}
+        value, rationale = self._ask(task, request, build.SYSTEM, build.read, **context)
         proposal = Proposal(edit={"op": "set_knob", "name": knob, "value": value},
                             parent=parent.id, rationale=rationale)
         outcome = run.attempt(proposal, parent)
         if isinstance(outcome, list):
-            self._decide("refused", parent=parent.id, knob=knob, reasons=outcome)
+            self._decide_task("refused", task, [], **context, reasons=outcome)
             return "refused"
         child = outcome
         try:
@@ -243,11 +357,43 @@ class TeamLoop(OuterLoop):
         # Kept accepted or not: the board names it, and its train score is the run's.
         run.keep(child)
         self.board.add_candidate(child.id, author=BUILDER, mode="refine", parents=(parent.id,),
-                                 rationale=rationale)
-        self._decide("judged", parent=parent.id, child=child.id, knob=knob, train=child.score,
-                     val=verdict.score, incumbent=verdict.incumbent, accepted=verdict.accepted,
-                     best=verdict.best)
+                                 strategy=task.strategy, rationale=rationale)
+        self._decide_task("judged", task, [child.id], **context, child=child.id,
+                          train=child.score, val=verdict.score, incumbent=verdict.incumbent,
+                          accepted=verdict.accepted, best=verdict.best)
         return "accepted" if verdict.accepted else "rejected"
+
+    def _ask(self, task: Task, request: str, system: str, reader: Callable[[str], Any],
+             **context: Any) -> Any:
+        """``task``'s call, on its stage's route, and its reply as ``reader`` reads it. A
+        reply that cannot be read is asked for again, ``READS`` times in all; a call that
+        failed every attempt, or a reply still unreadable, is recorded as the task's
+        failure (``_TaskFailed``), with ``context``."""
+        client = self._client(task.stage)
+        errors: list[str] = []
+        for read in range(READS):
+            raw = ask(client, self._trace, task.stage, request, system=system,
+                      call_key=(task.stage, self.task, read, 0))
+            if raw is None:
+                self._task_failed(task, "failed", self._trace.optimizer_failures[-1], context)
+            try:
+                return reader(raw)
+            except ValueError as exc:
+                errors.append(str(exc))
+        self._task_failed(task, "unreadable", errors[-1], {**context, "errors": errors})
+
+    def _client(self, stage: str) -> Any:
+        """The run's model on ``stage``'s route (``NODES``); a client that routes no node
+        (a test's) as it is."""
+        route = getattr(self.model, "for_node", None)
+        return route(NODES[stage], role=ROLE) if callable(route) else self.model
+
+    def _task_failed(self, task: Task, kind: str, error: str, context: dict[str, Any]
+                     ) -> NoReturn:
+        step = f"{task.stage}_{kind}"
+        self.last_failure = f"{step}: {error}"
+        self._decide_task(step, task, [], error=error, **context)
+        raise _TaskFailed(step)
 
     def _train_scores(self, run: Run) -> dict[str, float | None]:
         """Each board candidate's train score, from the run: the board holds no score, and
@@ -296,12 +442,14 @@ class TeamLoop(OuterLoop):
         return ""
 
     def report(self, run: Run) -> dict[str, Any]:
-        """The search's figures, then the test evaluation's: ``test_eval`` (``done``,
-        ``skipped``, ``incomplete``, ``not_run``) with ``test_eval_reason``, and the
-        ``baseline_test``, ``best_test``, ``final_test`` scores and their deltas."""
+        """The search's figures -- its tasks, each stage's (``stage_tasks``) and each
+        outcome's (``count_<outcome>``) -- then the test evaluation's: ``test_eval``
+        (``done``, ``skipped``, ``incomplete``, ``not_run``) with ``test_eval_reason``, and
+        the ``baseline_test``, ``best_test``, ``final_test`` scores and their deltas."""
         result = self.final.result
         report: dict[str, Any] = {
-            "rounds": self.round,
+            "tasks": self.task,
+            "stage_tasks": {stage: self.stage_tasks.get(stage, 0) for stage in policy.STAGES},
             "knobs": list(self.knobs),
             "options": dict(self.options),
             "seed": self.base_seed,
@@ -333,6 +481,10 @@ class TeamLoop(OuterLoop):
         if self._trace is not None:
             self._trace.record_decision(step, **fields)
 
+    def _decide_task(self, step: str, task: Task, landed: list[str], **fields: Any) -> None:
+        """A task's decision: its stage, its number and the board entries it landed."""
+        self._decide(step, stage=task.stage, task=self.task, landed=landed, **fields)
+
     def _save(self, run: Run) -> None:
         run.save_strategy_state()
 
@@ -341,9 +493,12 @@ class TeamLoop(OuterLoop):
             "team_state_version": STATE_VERSION,
             "base_seed": self.base_seed,
             "knobs": list(self.knobs),
-            "round": self.round,
+            "task": self.task,
+            "stage_tasks": dict(self.stage_tasks),
+            "since_build": dict(self.since_build),
             "idle": self.idle,
             "failed": self.failed,
+            "failed_builds": self.failed_builds,
             "last_failure": self.last_failure,
             "started": self.started,
             "searched": self.searched,
@@ -360,22 +515,27 @@ class TeamLoop(OuterLoop):
             return
         version = data.get("team_state_version")
         if version != STATE_VERSION:
+            before = {1: "before the board, akashgit/refactory#4",
+                      2: "before the stage tasks, akashgit/refactory#5"}
             raise ValueError(f"team: cannot resume strategy state version {version!r}; this "
                              f"code reads {STATE_VERSION}" + (
-                                 " (version 1 was written before the board, "
-                                 "akashgit/refactory#4: start a new run)" if version == 1 else ""))
+                                 f" (version {version} was written {before[version]}: start "
+                                 "a new run)" if version in before else ""))
         if "board" not in data:
             raise ValueError("team: cannot resume a strategy state without its board")
         try:
             board = Board.from_state_dict(data["board"])
         except ValueError as exc:
             raise ValueError(f"team: cannot resume the board: {exc}") from exc
+        counts = {key: _stage_counts(data.get(key), key) for key in ("stage_tasks", "since_build")}
         self._fresh(int(data.get("base_seed", 0)))
         self.board = board
         self.knobs = [str(k) for k in data.get("knobs") or ()]
-        self.round = int(data.get("round", 0))
+        self.task = int(data.get("task", 0))
+        self.stage_tasks, self.since_build = counts["stage_tasks"], counts["since_build"]
         self.idle = int(data.get("idle", 0))
         self.failed = int(data.get("failed", 0))
+        self.failed_builds = int(data.get("failed_builds", 0))
         self.last_failure = str(data.get("last_failure") or "")
         self.started = bool(data.get("started", False))
         self.searched = bool(data.get("searched", False))
@@ -387,7 +547,26 @@ class TeamLoop(OuterLoop):
 
 
 class _Refused(Exception):
-    """The harness refused a round's rollouts: the search ends."""
+    """The harness refused a build's rollouts: the search ends."""
+
+
+class _TaskFailed(Exception):
+    """A task's call failed, or its reply could not be read; recorded already."""
+
+    def __init__(self, outcome: str) -> None:
+        super().__init__(outcome)
+        self.outcome = outcome
+
+
+def _stage_counts(value: Any, key: str) -> dict[str, int]:
+    """A saved per-stage count: stage names of ``policy.STAGES`` to whole numbers; anything
+    else is refused, not repaired."""
+    if not isinstance(value, dict) or any(
+            stage not in policy.STAGES or isinstance(count, bool) or not isinstance(count, int)
+            or count < 0 for stage, count in value.items()):
+        raise ValueError(f"team: cannot resume the strategy state's {key}: {value!r} is not "
+                         f"a count per stage of {', '.join(policy.STAGES)}")
+    return dict(value)
 
 
 def _spent(run: Run) -> str:

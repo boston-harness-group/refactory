@@ -33,9 +33,10 @@ shows as many whole lines as fit and says how many it left out. ``research_view`
 ..., strategies ``s1``, ..., reviews ``r1``, ..., in the order added; a candidate entry
 has its run candidate's id.
 
-Who writes what, today: the team loop adds the seed and every judged child (``loop.py``).
-Notes, strategies and reviews have their add and render APIs but no producer yet: the
-research, strategize and review stages (akashgit/refactory#5) write them.
+Who writes what, today (``loop.py``): the team loop adds the seed and every judged child,
+with the strategy it followed; the research stage adds research notes, the strategize
+stage strategies and the review stage reviews (akashgit/refactory#5). Lessons, migrations
+and superseding strategies have no producer yet.
 """
 
 from __future__ import annotations

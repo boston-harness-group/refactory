@@ -6,10 +6,12 @@ contributes it through ``Package.strategies``, so ``strategies.resolve("team")``
 ``--strategy team`` on the command line) finds it by package discovery; it is not in the
 library's own ``STRATEGIES`` table.
 
-What ships now is the skeleton (akashgit/refactory#3): a gated loop over the core blocks
-whose proposals come from one model call a round, and the team's shared board (#4,
-``board.py``), which records every candidate and feeds the next build. The stages and the
-scheduler replace that proposer (#5-#7); see ``loop.py``.
+What ships now: a gated loop over the core blocks (akashgit/refactory#3) whose steps are
+the team's stage tasks (#5) -- research, strategize, review and build, one at a time,
+chosen by the swarm's rules policy (``policy.py``), each one model call (``stages.py``,
+``build.py``) -- on the team's shared board (#4, ``board.py``), which records every note,
+strategy, candidate and review and feeds the next task. The build sessions and the
+scheduler come next (#6, #7); see ``loop.py``.
 
 Boundary: ``core`` (``refactory_dsh/data/boundary.json``). The pack holds the team
 *method* -- the outer-loop strategy and its board, and later its scheduler and engine --
@@ -25,7 +27,7 @@ from refactory_packages.team.loop import TeamLoop
 
 PACKAGE = Package(
     name="team",
-    description="Team outer-loop strategy: a team of agents on a shared board (skeleton).",
+    description="Team outer-loop strategy: a team of agents on a shared board.",
     modes=(),
     strategies=(TeamLoop,),
 )
