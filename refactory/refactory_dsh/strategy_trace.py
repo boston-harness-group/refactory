@@ -7,7 +7,9 @@ below is SkillOpt's, cited where it is applied.
 Each line is a JSON object with ``type`` (``model_call`` or ``decision``),
 ``timestamp``, ``epoch``, ``step_type``, and an optional ``call_key`` (the
 stable 4-tuple ``[step_type, epoch, group_index, call_order]`` that names the
-call site). A ``model_call`` made by :func:`ask` also has ``attempt`` (from 1):
+call site). ``timestamp`` is when the line was written, or, for a call a strategy
+writes after it ended (made on another thread, written in the strategy's own order),
+when the call ended. A ``model_call`` made by :func:`ask` also has ``attempt`` (from 1):
 an optimizer call is retried as SkillOpt retries it, one line per attempt; an
 attempt that waited out a network outage also has ``network_waits`` (one entry per
 outage: ``started_at``, ``ended_at``, ``waited_s``, ``error``, ``outcome``).
@@ -90,10 +92,14 @@ class TraceRecorder:
         error: str | None = None,
         attempt: int | None = None,
         network_waits: list[dict[str, Any]] | None = None,
+        timestamp: float | None = None,
     ) -> None:
+        """One model call's line. ``timestamp`` is when the call ended, for a caller that
+        writes it later than that (a strategy that makes calls on other threads and
+        writes them in its own order); now, when not given."""
         entry: dict[str, Any] = {
             "type": "model_call",
-            "timestamp": time.time(),
+            "timestamp": time.time() if timestamp is None else float(timestamp),
             "epoch": self._epoch,
             "step_type": step_type,
             "system_prompt": system,

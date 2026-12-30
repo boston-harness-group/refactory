@@ -1,13 +1,17 @@
-"""``strategy_trace.ask``'s keywords for an agent session: ``session`` and ``attempts``.
+"""``strategy_trace``'s keywords: ``ask``'s for an agent session (``session`` and
+``attempts``), and ``TraceRecorder.record_model_call``'s ``timestamp``.
 
 A text call is made as the walker makes it, ``complete(user, system=...)``, and retried
 ``OPTIMIZER_ATTEMPTS`` times. An agent session passes its own keywords (``cwd``,
 ``confine``, ``seal``) beside ``system`` and may ask for fewer attempts: a session that
-failed is a paid session, not a transient reply.
+failed is a paid session, not a transient reply. A call written after it ended (a
+strategy's call on another thread, written in the strategy's own order) keeps the time
+it ended.
 """
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any
 
@@ -65,3 +69,16 @@ def test_without_attempts_a_failing_call_is_retried_as_before(tmp_path: Path) ->
     assert ask(client, TraceRecorder(tmp_path / "t.jsonl"), "reflect", "u", system="s",
                call_key=("reflect", 1, 0, 0)) is None
     assert len(client.calls) == OPTIMIZER_ATTEMPTS
+
+
+def test_a_call_written_later_keeps_the_time_it_ended(tmp_path: Path) -> None:
+    trace = TraceRecorder(tmp_path / "t.jsonl")
+    trace.record_model_call("build", "s", "u", "done", call_key=("build", 2, 0, 0),
+                            attempt=1, timestamp=1234.5)
+    trace.record_model_call("build", "s", "u", "done", call_key=("build", 3, 0, 0), attempt=1)
+    held, now = [json.loads(line) for line in trace.path.read_text().splitlines()]
+    assert held["timestamp"] == 1234.5
+    assert now["timestamp"] > 1234.5
+    assert {k: v for k, v in held.items() if k != "timestamp"} == {
+        "type": "model_call", "epoch": 0, "step_type": "build", "system_prompt": "s",
+        "user_prompt": "u", "raw_output": "done", "call_key": ["build", 2, 0, 0], "attempt": 1}
