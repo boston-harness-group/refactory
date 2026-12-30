@@ -32,7 +32,10 @@ that failed every attempt, or a reply still unreadable, is the task's failure: r
 (``<stage>_failed``, ``<stage>_unreadable``), never raised. Each stage's calls go to the
 run's model routed for the stage's node (``NODES``, role ``optimizer``:
 ``DshModelClient.for_node``), so a profile's ``node_routes`` choose the model and effort
-of each stage, over the run's optimizer route.
+of each stage, over the run's optimizer route. Every call is a prompt in and JSON out,
+so the routed client is made text only (``random_optimizer.text_only``: tool policy
+``none``, and a reply that writes tool calls instead of JSON is corrected once): on an
+agentic route a stage never gets tools in a working directory beside the run's records.
 
 **The end.** The search ends when the run's budget is spent (``Run.budget_left``:
 evaluations, rollouts, time or tokens), a person stops it, ``IDLE_BUILDS`` builds in a
@@ -85,6 +88,7 @@ from typing import Any, Callable, NoReturn
 
 from refactory_dsh.budgets import BudgetExhausted
 from refactory_dsh.optim import Candidate, Proposal
+from refactory_dsh.optim.random_optimizer import text_only
 from refactory_dsh.outerloop import (
     BudgetStopped, EvalRequest, FinalEvaluation, OuterLoop, OuterLoopError, Run, ValidationGate,
 )
@@ -383,10 +387,10 @@ class TeamLoop(OuterLoop):
         self._task_failed(task, "unreadable", errors[-1], {**context, "errors": errors})
 
     def _client(self, stage: str) -> Any:
-        """The run's model on ``stage``'s route (``NODES``); a client that routes no node
-        (a test's) as it is."""
+        """The run's model on ``stage``'s route (``NODES``; a client that routes no node,
+        a test's, as it is), text only (``text_only``): the call has no tools."""
         route = getattr(self.model, "for_node", None)
-        return route(NODES[stage], role=ROLE) if callable(route) else self.model
+        return text_only(route(NODES[stage], role=ROLE) if callable(route) else self.model)
 
     def _task_failed(self, task: Task, kind: str, error: str, context: dict[str, Any]
                      ) -> NoReturn:

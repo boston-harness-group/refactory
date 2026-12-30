@@ -184,12 +184,13 @@ def test_the_planned_options_are_recorded_and_change_nothing_yet(tmp_path):
 
 class _Routed:
     """A scripted model that routes as ``DshModelClient.for_node`` does -- the core's
-    ``resolve_route`` over the route maps it was made with -- each call answered by
-    ``team`` and recorded with the node, model and effort it ran on."""
+    ``resolve_route`` over the route maps it was made with -- and takes a tool policy as
+    ``DshModelClient.with_tool_policy`` does; each call is answered by ``team`` and
+    recorded with the node, model, effort and tool policy it ran on."""
 
     def __init__(self, team: Team, route: dict[str, str], role_routes: dict[str, Any],
-                 node_routes: dict[str, Any], node: str = "") -> None:
-        self.team, self._route, self.node = team, route, node
+                 node_routes: dict[str, Any], node: str = "", tool_policy: str = "") -> None:
+        self.team, self._route, self.node, self.tool_policy = team, route, node, tool_policy
         self.role_routes, self.node_routes = role_routes, node_routes
 
     def route(self) -> dict[str, str]:
@@ -198,12 +199,18 @@ class _Routed:
     def for_node(self, node: str, role: str = "worker") -> "_Routed":
         route = resolve_route(self._route, node=node, role=role, role_routes=self.role_routes,
                               node_routes=self.node_routes)
-        return _Routed(self.team, route, self.role_routes, self.node_routes, node)
+        return _Routed(self.team, route, self.role_routes, self.node_routes, node,
+                       self.tool_policy)
+
+    def with_tool_policy(self, policy: str) -> "_Routed":
+        return _Routed(self.team, self._route, self.role_routes, self.node_routes, self.node,
+                       policy)
 
     def complete(self, prompt: str, *, system: str = "") -> str:
         reply = self.team.complete(prompt, system=system)
         self.team.calls[-1].update(node=self.node, model=self._route.get("model"),
-                                   effort=self._route.get("effort"))
+                                   effort=self._route.get("effort"),
+                                   tool_policy=self.tool_policy)
         return reply
 
 
@@ -287,10 +294,11 @@ def test_optimize_refuses_an_option_team_does_not_read_before_anything_runs(tmp_
     assert client.calls == [] and not (tmp_path / "run" / TRACE).exists()
 
 
-def test_a_profile_routes_each_stage_by_its_node(tmp_path, monkeypatch):
+def test_a_profile_routes_each_stage_by_its_node_on_a_text_only_client(tmp_path, monkeypatch):
     """A profile's ``node_routes`` name the stage nodes (``team_research``, ...): each
     stage's calls run on its node's route, over the run's optimizer route (``role_routes``
-    ``optimizer``); a stage with no node route keeps that one."""
+    ``optimizer``); a stage with no node route keeps that one. Every call of every stage
+    runs with tool policy ``none``: a prompt in and JSON out, never tools."""
     client = Team(ALPHA, BETA)
     routes = {"role_routes": {"optimizer": {"model": "m-optimizer", "effort": "low"}},
               "node_routes": {"team_research": {"model": "m-research", "effort": "high"},
@@ -301,13 +309,34 @@ def test_a_profile_routes_each_stage_by_its_node(tmp_path, monkeypatch):
     assert code == 0, err
     assert json.loads((tmp_path / "run" / "config.json").read_text())["node_routes"] == (
         routes["node_routes"])
-    assert [(c["call_key"][0], c["node"], c["model"], c["effort"]) for c in client.calls] == [
-        ("research", "team_research", "m-research", "high"),
-        ("strategize", "team_strategize", "m-optimizer", "low"),
-        ("strategize", "team_strategize", "m-optimizer", "low"),
-        ("build", "team_build", "m-optimizer", "medium"),
-        ("review", "team_review", "m-review", "low"),
-        ("build", "team_build", "m-optimizer", "medium")]
+    assert [(c["call_key"][0], c["node"], c["model"], c["effort"], c["tool_policy"])
+            for c in client.calls] == [
+        ("research", "team_research", "m-research", "high", "none"),
+        ("strategize", "team_strategize", "m-optimizer", "low", "none"),
+        ("strategize", "team_strategize", "m-optimizer", "low", "none"),
+        ("build", "team_build", "m-optimizer", "medium", "none"),
+        ("review", "team_review", "m-review", "low", "none"),
+        ("build", "team_build", "m-optimizer", "medium", "none")]
+
+
+def test_a_reply_that_writes_a_tool_call_is_corrected_within_the_same_call(tmp_path):
+    """A stage call has no tools; a research reply that writes a tool call instead of its
+    JSON is answered at once, within the same call and key, with the correction that it
+    has none, and the corrected reply's notes land."""
+    team = Team(ALPHA, BETA)
+
+    def answer(prompt: str, key: tuple) -> str:
+        if key[0] == "research" and "You have no tools in this call" not in prompt:
+            return '<tool_call>{"name": "read_file", "arguments": {"path": "data"}}</tool_call>'
+        return team.answer(prompt, key)
+
+    client = FakeClient(answer)
+    _run(tmp_path, client)
+    assert _keys(client)[:2] == [("research", 1, 0, 0), ("research", 1, 0, 0)]
+    assert client.calls[1]["prompt"].startswith(client.calls[0]["prompt"])
+    assert "You have no tools in this call" in client.calls[1]["prompt"]
+    research = next(d for d in _decisions(tmp_path / "run") if d.get("task") == 1)
+    assert (research["step_type"], research["landed"]) == ("research", ["n1", "n2"])
 
 
 # ── the stages on the board ────────────────────────────────────────────────
