@@ -3,8 +3,8 @@
 Add-only, with deterministic ids; a save/load round trip through its versioned state, and
 a load that refuses malformed data rather than repairing it; no score or feedback stored
 (the run holds those); renderings that show only the train scores and feedback they are
-given, each within its character bound. Each test fails when the behaviour it names is
-reverted.
+given, each within its character bound; and the board as it was at a mark, which renders
+as it did then. Each test fails when the behaviour it names is reverted.
 """
 
 from __future__ import annotations
@@ -63,6 +63,34 @@ def _views(board: Board, train: dict[str, Any], feedback: dict[str, str] | None 
 
 
 # ── the state: a round trip, and a load that refuses ───────────────────────
+
+
+def test_the_board_at_a_mark_is_the_board_as_it_was_then_and_renders_the_same():
+    """A scheduler rebuilds a task's request from the board it was chosen on: the board
+    ``until`` a mark taken then renders exactly as the board did, whatever was added
+    since; the board itself is unchanged."""
+    board = Board()
+    board.add_note(kind="research", title="Known bound", body="0.9.", author="researcher-1")
+    board.add_strategy(title="Spell it out", approach="List each.", author="strategist-1")
+    board.add_strategy(title="Briefly", approach="One line each.", author="strategist-1")
+    board.add_candidate(SEED, author="seed", mode="seed")
+    board.add_candidate(A, author="builder-1", mode="refine", parents=[SEED])
+    mark = board.snapshot()
+    then = _views(board, TRAIN)
+    whole = _board()
+    for kind in ("notes", "strategies", "candidates", "reviews"):
+        assert getattr(whole.until(whole.snapshot()), kind) == getattr(whole, kind)
+    board.add_review(candidate=A, author="reviewer-1", diagnosis="Misses B.")
+    board.add_candidate(B, author="builder-2", mode="fresh", strategy="s1")
+    board.add_note(kind="refusal", title="Refused", body="Too long.", author="builder-1")
+    at = board.until(mark)
+    assert _views(at, TRAIN) == then
+    assert at.snapshot() == mark and at.get(B) is None and at.lineage(A) == SEED
+    assert board.snapshot() == {"notes": 2, "strategies": 2, "candidates": 3, "reviews": 1}
+    for bad in [{**mark, "notes": 3}, {**mark, "reviews": -1}, {"notes": 1}, None,
+                {**mark, "candidates": True}]:
+        with pytest.raises(ValueError, match="board: a mark is a count of each"):
+            board.until(bad)
 
 
 def test_a_board_saved_and_loaded_is_the_same_board():

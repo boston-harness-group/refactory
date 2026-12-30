@@ -314,9 +314,30 @@ class Board:
                 and (max_builds is None or len(self.builds_of(s.id)) < max_builds)]
 
     def snapshot(self) -> dict[str, int]:
-        """How many entries of each kind the board holds (for a report)."""
+        """How many entries of each kind the board holds (for a report, and the mark
+        ``until`` takes)."""
         return {"notes": len(self._notes), "strategies": len(self._strategies),
                 "candidates": len(self._candidates), "reviews": len(self._reviews)}
+
+    def until(self, mark: Mapping[str, int]) -> "Board":
+        """The board as it was when it held ``mark``'s entries of each kind (a
+        ``snapshot``): add-only, so the first that many of each, the same entries (a
+        scheduler rebuilds a task's request from the board it was chosen on). Refused
+        (``ValueError``) for a mark that is not a count of each kind it holds."""
+        kinds = {"notes": self._notes, "strategies": self._strategies,
+                 "candidates": self._candidates, "reviews": self._reviews}
+        if not isinstance(mark, Mapping) or set(mark) != set(kinds) or any(
+                isinstance(mark[k], bool) or not isinstance(mark[k], int)
+                or not 0 <= mark[k] <= len(entries) for k, entries in kinds.items()):
+            raise ValueError(f"board: a mark is a count of each of {', '.join(kinds)} up to "
+                             f"what the board holds ({self.snapshot()}), not {mark!r}")
+        board = Board()
+        board._notes = self._notes[:mark["notes"]]
+        board._strategies = self._strategies[:mark["strategies"]]
+        board._candidates = self._candidates[:mark["candidates"]]
+        board._reviews = self._reviews[:mark["reviews"]]
+        board._by_id = {entry.id: entry for entry in board._candidates}
+        return board
 
     def _entry(self, candidate_id: str) -> CandidateEntry:
         entry = self._by_id.get(candidate_id)
