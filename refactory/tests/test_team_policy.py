@@ -1,7 +1,12 @@
-"""The team's stage policy (``refactory_packages/team/policy.py``): the swarm's rules.
+"""The team's stage policies (``refactory_packages/team/policy.py``): the swarm's rules,
+fixed shares and adaptive shares.
 
-Research once, keep two strategies open, review about one elite per three builds,
-otherwise build, following the open strategy built fewest times. Every rule is bounded by
+Rules: research once, keep two strategies open, review about one elite per three builds,
+otherwise build, following the open strategy built fewest times. With tasks in flight
+(``Busy``) a stage in flight is not taken again, a fresh build in flight counts as a build
+of its strategy, and reviews count the builds done. Fixed and adaptive: research and a
+strategy first, then the feasible stage furthest below its share; adaptive shares move
+with stalls and invalid builds, the swarm's to the last bit. Every policy is bounded by
 the tasks taken, never by what landed on the board, so even when every other stage fails
 the team builds again within ``MOST_BETWEEN_BUILDS`` tasks. Each test fails when the
 behaviour it names is reverted.
@@ -13,9 +18,13 @@ import random
 from collections import Counter
 from typing import Callable
 
+import pytest
+
 from refactory_packages.team.board import Board
 from refactory_packages.team.policy import (
-    ELITE_K, MIN_OPEN_STRATEGIES, MOST_BETWEEN_BUILDS, REVIEW_RATIO, STRATEGY_BUILDS, Task, rules,
+    DEFAULT_SHARES, ELITE_K, INVALID_WINDOW, MIN_BUILD_SHARE, MIN_OPEN_STRATEGIES,
+    MOST_BETWEEN_BUILDS, REVIEW_RATIO, STRATEGY_BUILDS, Busy, Shares, Task, by_shares,
+    normalize, parse_shares, rules, shares_from_ratings,
 )
 
 SEED = "c0"
@@ -29,12 +38,14 @@ def _board(*, strategies: int = 0) -> Board:
     return board
 
 
-def _next(board: Board, elites: list[str] = (), **counts: int) -> Task:  # type: ignore[assignment]
+def _next(board: Board, elites: list[str] = (), busy: Busy = Busy(),  # type: ignore[assignment]
+          **counts: int) -> Task:
     """The rules' next task, with ``counts`` as ``stage_tasks`` (``research=1`` by default)
-    and ``since_<stage>`` ones as ``since_build``."""
+    and ``since_<stage>`` ones as ``since_build``, and ``busy`` in flight."""
     stage_tasks = {"research": 1, **{k: v for k, v in counts.items() if not k.startswith("since_")}}
     since = {k[len("since_"):]: v for k, v in counts.items() if k.startswith("since_")}
-    return rules(board, stage_tasks=stage_tasks, since_build=since, elites=list(elites))
+    return rules(board, stage_tasks=stage_tasks, since_build=since, elites=list(elites),
+                 busy=busy)
 
 
 def test_research_is_the_first_task_and_is_not_tried_again():
@@ -162,3 +173,149 @@ def test_when_everything_lands_the_mix_is_mostly_builds():
     assert counts["review"] < REVIEW_RATIO * counts["build"] + 2
     assert counts["build"] > counts["strategize"] + counts["review"]
     assert counts["strategize"] <= counts["build"] // STRATEGY_BUILDS + MIN_OPEN_STRATEGIES
+
+
+# ── tasks in flight ────────────────────────────────────────────────────────
+
+
+def test_a_research_or_review_in_flight_is_not_taken_again():
+    board = _board(strategies=2)
+    board.add_candidate("c1", author="builder-1", mode="fresh", strategy="s1")
+    board.add_candidate("c2", author="builder-1", mode="fresh", strategy="s2")
+    # Research in flight: stage_tasks counts it, so the next agent strategizes or builds.
+    assert rules(board, stage_tasks={"research": 1}, since_build={}, elites=[],
+                 busy=Busy(stages={"research": 1})).stage != "research"
+    elites = ["c2", "c1"]
+    busy = Busy(stages={"review": 1}, reviewing={"c2"})
+    assert _next(board, elites, build=4, review=1, busy=busy) == Task("review", target="c1")
+    busy = Busy(stages={"review": 2}, reviewing={"c2", "c1"})
+    assert _next(board, elites, build=4, review=2, busy=busy).stage == "build"
+
+
+def test_strategize_counts_the_strategies_in_flight():
+    board = _board(strategies=1)
+    assert _next(board).stage == "strategize"
+    assert _next(board, busy=Busy(stages={"strategize": 1})).stage == "build", (
+        "one open and one being written make two")
+
+
+def test_a_fresh_build_in_flight_counts_as_a_build_of_its_strategy():
+    board = _board(strategies=2)
+    board.add_candidate("c1", author="builder-1", mode="fresh", strategy="s1")
+    # s1 has one build done; one more in flight closes it, so the next follows s2.
+    assert _next(board, build=1) == Task("build", strategy="s2")
+    assert _next(board, build=2, busy=Busy(stages={"build": 1}, building={"s2": 1})) == (
+        Task("build", strategy="s1")), "s2's build in flight makes it built as often as s1"
+    busy = Busy(stages={"build": 2}, building={"s1": 1, "s2": 1})
+    assert _next(board, build=3, busy=busy).stage == "strategize", (
+        "s1 and s2 each have their last build in flight: none is open")
+
+
+def test_reviews_count_the_builds_done_not_those_in_flight():
+    board = _board(strategies=2)
+    board.add_candidate("c1", author="builder-1", mode="fresh", strategy="s1")
+    elites = ["c1"]
+    assert _next(board, elites, build=3, review=2).stage == "review"
+    assert _next(board, elites, build=3, review=2,
+                 busy=Busy(stages={"build": 1})).stage == "build", (
+        "two builds done allow two reviews; the third build is still in flight")
+
+
+# ── fixed and adaptive shares ──────────────────────────────────────────────
+
+
+def _shared(board: Board, shares: dict[str, float] | None = None, elites: list[str] = (),
+            busy: Busy = Busy(), **counts: int) -> Task:  # type: ignore[assignment]
+    stage_tasks = {k: v for k, v in counts.items() if not k.startswith("since_")}
+    since = {k[len("since_"):]: v for k, v in counts.items() if k.startswith("since_")}
+    return by_shares(board, normalize(shares or DEFAULT_SHARES), stage_tasks=stage_tasks,
+                     since_build=since, elites=list(elites), busy=busy)
+
+
+def test_shares_research_and_strategize_first_then_the_stage_furthest_below_its_share():
+    board = _board()
+    assert _shared(board) == Task("research")
+    assert _shared(board, research=1, since_research=1) == Task("strategize")
+    assert _shared(board, research=1, strategize=1, since_research=1,
+                   since_strategize=1) == Task("build"), "one strategize before a build"
+    board.add_strategy(title="S1", approach="A.", author="strategist-1")
+    # 1 research, 1 strategize, 8 builds of 10 taken: research (0.05 - 1/11) and
+    # strategize (0.10 - 1/11) are nearer their shares than build (0.70 - 8/11) is...
+    assert _shared(board, research=1, strategize=1, build=8) == Task("strategize")
+    # ... and with no strategize share, build is furthest below.
+    assert _shared(board, {"research": 0.05, "build": 0.95}, research=1, strategize=1,
+                   build=8) == Task("build", strategy="s1")
+
+
+def test_shares_review_an_unreviewed_elite_by_its_share():
+    board = _board(strategies=1)
+    board.add_candidate("c1", author="builder-1", mode="fresh", strategy="s1")
+    counts = {"research": 1, "strategize": 1, "build": 6}
+    assert _shared(board, elites=["c1"], **counts) == Task("review", target="c1")
+    assert _shared(board, elites=["c1"], busy=Busy(stages={"review": 1}, reviewing={"c1"}),
+                   review=1, **counts).stage != "review", "c1 is being reviewed"
+    assert _shared(board, {"build": 1.0}, elites=["c1"], **counts).stage == "build"
+
+
+def test_shares_are_held_to_the_rules_bound_on_tasks_between_builds():
+    board = _board(strategies=1)
+    shares = {"research": 0.5, "strategize": 0.3, "build": 0.2}
+    assert _shared(board, shares, research=1, build=1, since_research=MOST_BETWEEN_BUILDS
+                   ).stage == "build"
+    assert _shared(board, shares, research=1, build=1, since_research=1) == Task("strategize")
+
+
+def test_shares_are_checked_and_normalized():
+    assert parse_shares("build:7,review:3") == {"research": 0.0, "strategize": 0.0,
+                                                 "build": 0.7, "review": 0.3}
+    assert parse_shares({"build": 1}) == {"research": 0.0, "strategize": 0.0, "build": 1.0,
+                                          "review": 0.0}
+    for bad, says in [("build:0.7,plan:0.3", "plan, which is not a stage"),
+                      ("review:1", "the build share must be above 0"),
+                      ("build:-1", "a number of 0 or more"),
+                      ("build=0.7", "is not one"), ("build:0.5,build:0.5", "more than once"),
+                      ("", "stage:share pairs"), (7, "stage:share pairs")]:
+        with pytest.raises(ValueError, match=says):
+            parse_shares(bad)
+
+
+def test_adaptive_shares_are_the_swarms_to_the_last_bit():
+    """Pinned from refactory-swarm ``stages.py`` (``shares_from_ratings``,
+    ``StageState.shares``), and compared with it on 2,000 random histories (0 mismatches)
+    when the port was written."""
+    assert normalize(DEFAULT_SHARES) == DEFAULT_SHARES
+    assert shares_from_ratings({"research": 3, "strategize": 0, "build": 2, "review": 1}) == {
+        "research": 0.08888888888888892, "strategize": 0.03333333333333333,
+        "build": 0.7777777777777778, "review": 0.1}
+    assert shares_from_ratings({}) == DEFAULT_SHARES
+    shares = Shares("adaptive")
+    for made, valid in [(1, 0), (1, 1), (0, 0), (1, 1), (1, 1), (1, 0)]:
+        shares.record_build(False, made, valid)
+    assert shares.shares() == {"research": 0.0929368029739777,
+                               "strategize": 0.1858736059479554,
+                               "build": 0.5204460966542751, "review": 0.20074349442379183}
+    stalled = Shares("adaptive")
+    for _ in range(20):
+        stalled.record_build(False, 1, 0)
+    assert stalled.shares() == {"research": 0.1142857142857143,
+                                "strategize": 0.2285714285714286, "build": MIN_BUILD_SHARE,
+                                "review": 0.2571428571428571}
+    stalled.record_build(True, 1, 1)
+    assert stalled.since_improvement == 0 and len(stalled.recent_invalid) == INVALID_WINDOW
+    assert Shares("fixed", base={"research": 0.0, "strategize": 0.0, "build": 1.0,
+                                 "review": 0.0}).shares()["build"] == 1.0
+
+
+def test_shares_state_round_trips_exactly_and_refuses_anything_else():
+    shares = Shares("adaptive", base=shares_from_ratings({"research": 3}))
+    for made, valid in [(1, 0), (1, 1), (0, 0)]:
+        shares.record_build(False, made, valid)
+    again = Shares.from_state_dict(shares.state_dict())
+    assert again.state_dict() == shares.state_dict() and again.shares() == shares.shares()
+    for bad in [None, {}, {**shares.state_dict(), "mode": "rules"},
+                {**shares.state_dict(), "recent_invalid": [2]},
+                {**shares.state_dict(), "since_improvement": -1},
+                {**shares.state_dict(), "base": {"build": 1.0}},
+                {**shares.state_dict(), "extra": 1}]:
+        with pytest.raises(ValueError, match="shares: "):
+            Shares.from_state_dict(bad)
