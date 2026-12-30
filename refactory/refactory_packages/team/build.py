@@ -20,9 +20,10 @@ loop grades what the session leaves, after it stops), and the swarm's mode texts
 What it is shown is train evidence only: each parent's train score (``Candidate.score``)
 and its results per train item (``problem.result_lines``), the first parent's train items
 in full in ``workdir.ITEMS_FILE`` (``problem.item_traces``), and the board's build view,
-which the caller gives train scores only. Never a val or test score or item, nor a path
-into the run (V17). The reply is the build's rationale: one or two sentences, which the
-board keeps.
+which the caller gives train scores only, and, on the islands layout, the island's angle
+of attack (``problem.framing_lines``). Never a val or test score or item, nor a path into
+the run (V17). The reply is the build's rationale: one or two sentences, which the board
+keeps.
 
 This module has one job: the request. The loop picks the mode and parents
 (``bandit.py``), makes the folder, runs the session and reads the files back.
@@ -35,7 +36,7 @@ from typing import Any, Mapping, Sequence
 
 from refactory_dsh.optim.base import fmt_score
 
-from refactory_packages.team.problem import result_lines, results_summary
+from refactory_packages.team.problem import framing_lines, result_lines, results_summary
 from refactory_packages.team.workdir import ITEMS_FILE, OTHER, TASK_FILE
 
 #: The session's system prompt: the stages' framing, the builder's folder and its tool.
@@ -66,16 +67,17 @@ class Parent:
 
 def request(mode: str, state: Mapping[str, Any], files: Mapping[str, str],
             parents: Sequence[Parent], board: str, *, best: Any = None,
-            strategy: str | None = None) -> str:
+            strategy: str | None = None, framing: str = "") -> str:
     """The build request: ``mode`` (``ASKS``), the knob ``files`` (knob to file name) of
     the first parent, whose state is ``state``, the ``parents`` (two for a crossover),
     ``board`` (the board's build view, train scores only), ``best`` (the board's best
-    train score) and, for a fresh build, the ``strategy`` it follows."""
+    train score), for a fresh build the ``strategy`` it follows, and the island's
+    ``framing``, if any (``problem.framing_lines``)."""
     if mode not in ASKS:
         raise ValueError(f"a build's mode is one of {', '.join(ASKS)}, not {mode!r}")
     first = parents[0]
     entries = state.get("knobs") or {}
-    lines = [f"TASK: BUILD ({mode})", "",
+    lines = [f"TASK: BUILD ({mode})", "", *framing_lines(framing),
              f"Your folder holds this task ({TASK_FILE}) and one file per setting of the "
              "pipeline you may rewrite. Each file is the setting's whole value, byte for "
              "byte:"]

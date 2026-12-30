@@ -19,6 +19,10 @@ full. Train records only, never a val or test one.
 The knobs the team writes are the mode's open text and code knobs, or those of them the
 ``knobs`` option names (``editable``), checked before anything is spent.
 
+On the islands layout (akashgit/refactory#7) each island's tasks are also shown the
+island's angle of attack (``framing_lines``), the swarm's island framing; a flat team has
+none, and its requests do not mention one.
+
 This module has one job: those renderings and that choice, shared by the build session
 (``build.py``) and the research, strategize and review calls (``stages.py``), so each
 stage reads the problem in the same words.
@@ -137,3 +141,12 @@ def item_traces(records: Sequence[Mapping[str, Any]]) -> str:
     if len(records) > TRACES_SHOWN:
         blocks.append(f"(and {len(records) - TRACES_SHOWN} more items)")
     return "\n\n".join(blocks)
+
+
+def framing_lines(framing: str) -> list[str]:
+    """An island's angle of attack as each of its requests shows it, under the task line,
+    with a blank line after it; nothing when there is none (a flat team)."""
+    if not framing:
+        return []
+    return [f"Your island's angle of attack (the team works in islands, each on its own "
+            f"angle; stay within yours): {framing}", ""]

@@ -1,10 +1,13 @@
-"""The team's research, strategize and review calls (``refactory_packages/team/stages.py``).
+"""The team's research, strategize and review calls, and its frame and assess calls
+(``refactory_packages/team/stages.py``).
 
 Each request shows the open knobs (description, kind, value byte-exact), the train
 evidence it is given and the board's view for its stage, and ends with the JSON object it
-wants; each reader takes the reply's last object with its keys, keeps what the board
-accepts, and refuses anything else with a ``ValueError`` saying what is wrong. Each test
-fails when the behaviour it names is reverted.
+wants; on the islands layout it also shows the island's angle of attack, and a flat
+team's shows none. Each reader takes the reply's last object with its keys, keeps what the
+board (or the island, or the policy) accepts, and refuses anything else with a
+``ValueError`` saying what is wrong. Each test fails when the behaviour it names is
+reverted.
 """
 
 from __future__ import annotations
@@ -14,7 +17,7 @@ from typing import Any
 
 import pytest
 
-from refactory_packages.team import stages
+from refactory_packages.team import build, stages
 from refactory_packages.team.board import Board
 from refactory_packages.team.problem import ITEMS_SHOWN
 
@@ -159,6 +162,71 @@ def test_what_a_reader_gives_the_board_accepts_as_it_is():
     board.add_review(candidate=SEED, author="reviewer-1", **stages.read_review(
         json.dumps({"diagnosis": "D.", "next_steps": ["S."]})))
     assert board.snapshot() == {"notes": 1, "strategies": 1, "candidates": 1, "reviews": 1}
+
+
+def test_each_request_shows_the_islands_angle_and_a_flat_teams_none():
+    angle = "Rules first: one rule per label."
+    board = _board()
+    requests = {
+        "research": lambda f: stages.research_request(STATE, KNOBS, RECORDS,
+                                                      board.research_view(), framing=f),
+        "strategize": lambda f: stages.strategize_request(STATE, KNOBS,
+                                                          board.strategize_view(TRAIN), framing=f),
+        "review": lambda f: stages.review_request(STATE, KNOBS, board.review_view(CHILD, TRAIN),
+                                                  framing=f),
+        "build": lambda f: build.request("refine", STATE, {"instruction": "instruction.txt"},
+                                         [build.Parent(CHILD, 1 / 3, RECORDS)], "", framing=f),
+    }
+    line = (f"Your island's angle of attack (the team works in islands, each on its own angle; "
+            f"stay within yours): {angle}")
+    for stage, make in requests.items():
+        flat, framed = make(""), make(angle)
+        assert "angle of attack" not in flat, stage
+        head, _blank, body = flat.partition("\n\n")
+        assert head.startswith("TASK: ") and framed == f"{head}\n\n{line}\n\n{body}", stage
+
+
+def test_the_frame_and_assess_requests_show_the_settings_and_the_seeds_results():
+    frame = stages.frame_request(STATE, KNOBS, RECORDS, 3)
+    assess = stages.assess_request(STATE, KNOBS, [])
+    for request in (frame, assess):
+        _shows_the_settings(request)
+    assert frame.startswith("TASK: FRAME\n") and "Propose 3 genuinely different angles" in frame
+    assert "the instruction must say BETA" in frame
+    assert assess.startswith("TASK: ASSESS\n") and "The pipeline has no training results yet." in assess
+    assert '"framings": [{"title"' in frame and '"research": <0-3>' in assess
+
+
+def test_a_frame_reply_gives_one_angle_per_island_and_an_assess_reply_its_ratings():
+    reply = json.dumps({"framings": [{"title": f"T{i}", "description": f"D{i}."}
+                                     for i in range(1, 5)]})
+    assert stages.read_frame(reply, 3) == ["T1: D1.", "T2: D2.", "T3: D3."]
+    ratings = {"research": 3, "strategize": 0, "build": 2, "review": 1}
+    assert stages.read_assess(json.dumps({**ratings, "rationale": "Why."})) == {
+        "ratings": ratings, "rationale": "Why."}
+    assert stages.read_assess(json.dumps(ratings))["rationale"] == ""
+
+
+@pytest.mark.parametrize("read, reply, says", [
+    (lambda r: stages.read_frame(r, 3), '{"framings": [{"title": "T", "description": "D."}]}',
+     "the reply has 1 framings, not one for each of the 3 islands"),
+    (lambda r: stages.read_frame(r, 1), '{"framings": [{"title": "T"}]}',
+     "the reply's framing 1's description is missing"),
+    (lambda r: stages.read_frame(r, 1), '{"framings": "angles"}',
+     "the reply's framings are a text, not a list"),
+    (stages.read_assess, '{"research": 3, "strategize": 0, "build": 2}',
+     r"has the keys \['research', 'strategize', 'build', 'review'\]"),
+    (stages.read_assess, '{"research": 4, "strategize": 0, "build": 2, "review": 1}',
+     "the reply's research rating is 4, not a whole number from 0 to 3"),
+    (stages.read_assess, '{"research": true, "strategize": 0, "build": 2, "review": 1}',
+     "the reply's research rating is True"),
+    (stages.read_assess, '{"research": 1, "strategize": 0, "build": 2.5, "review": 1}',
+     "the reply's build rating is 2.5"),
+])
+def test_a_malformed_frame_or_assess_reply_is_refused_saying_what_is_wrong(read: Any, reply: str,
+                                                                          says: str):
+    with pytest.raises(ValueError, match=says):
+        read(reply)
 
 
 @pytest.mark.parametrize("read, reply, says", [
