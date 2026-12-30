@@ -8,10 +8,13 @@ library's own ``STRATEGIES`` table.
 
 What ships now: a gated loop over the core blocks (akashgit/refactory#3) whose steps are
 the team's stage tasks (#5) -- research, strategize, review and build, one at a time,
-chosen by the swarm's rules policy (``policy.py``), each one model call (``stages.py``,
-``build.py``) -- on the team's shared board (#4, ``board.py``), which records every note,
-strategy, candidate and review and feeds the next task. The build sessions and the
-scheduler come next (#6, #7); see ``loop.py``.
+chosen by the swarm's rules policy (``policy.py``) -- on the team's shared board (#4,
+``board.py``), which records every note, strategy, candidate, review and refused build and
+feeds the next task. Research, strategize and review are one text-only model call each
+(``stages.py``); a build is an agent session sealed to a folder of knob files
+(``build.py``, ``workdir.py``, #6), in the mode the swarm's bandit picks (``bandit.py``:
+a fresh line, a refinement or a crossover), whose changed files become the proposal. The
+scheduler comes next (#7); see ``loop.py``.
 
 Boundary: ``core`` (``refactory_dsh/data/boundary.json``). The pack holds the team
 *method* -- the outer-loop strategy and its board, and later its scheduler and engine --

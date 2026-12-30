@@ -13,16 +13,30 @@ strategies open, review about one elite per three builds, otherwise build):
 - **Review** diagnoses one elite -- the best board candidates by val mean, one per
   lineage, chosen here and never shown to a model -- from its knobs and its train
   evidence: what limits it, what to keep, what to try next.
-- **Build** (``build.py``) writes a new value for one of the mode's open text or code
-  knobs, taken in turn, from the current candidate's value and train results and the
-  board's build view, which holds the strategy the build follows and the parent's latest
-  review, so notes, strategies and reviews reach the builds. The value becomes a
-  ``set_knob`` proposal; ``Run.attempt`` validates it before anything is spent (a refusal
-  is recorded with its reasons); ``Run.evaluate_many`` rolls the child out on train (the
-  next tasks' evidence) and val (the gate's score), with the run's seed; and
-  ``ValidationGate`` accepts it only on a strictly higher val score than the current
-  candidate's. An accepted child is the next build's parent. Every judged child is kept
-  (``Run.keep``), accepted or not, and added to the board with the strategy it followed.
+- **Build** is an agent session (``build.py``, akashgit/refactory#6). The build-mode
+  bandit (``bandit.py``, the swarm's) chooses a **fresh** line (from the seed, following
+  the open strategy the policy names), a **refinement** of an elite or a **crossover** of
+  two, on the elites by val mean (selection side, never shown); its reward is the child's
+  val score against the best before it and against its first parent's, and every build's
+  outcome feeds its mode. The session works in a fresh folder outside the run
+  (``workdir.py``) holding one file per knob the team may edit, with the first parent's
+  value (and, for a crossover, the second parent's beside them), the task (the board's
+  build view -- the notes, a fresh build's strategy, the parent's latest review, the
+  refused builds, the candidates with their train scores -- and each parent's train
+  results) and the first parent's train items in full. It rewrites the files of the
+  knobs it changes and stops; its reply is the build's rationale. The files are read back
+  byte-exact (``workdir.read_back``): each changed one is a ``set_knob`` with the knob's
+  whole new value, several make one compound proposal (``Proposal.edits``, applied and
+  judged as one candidate, and refused beyond the core's edit limit), and none is a
+  failed build (``build_unchanged``). ``Run.attempt`` validates the proposal before
+  anything is spent; a refused proposal, or a knob file that cannot be a value, goes on
+  the board as a refusal note with its reasons, which later builds see. ``Run.
+  evaluate_many`` rolls the child out on train (the next tasks' evidence) and val (the
+  gate's score), with the run's seed; and ``ValidationGate`` accepts it only on a
+  strictly higher val score than the current candidate's. Every judged child is kept
+  (``Run.keep``), accepted or not, and added to the board with its mode, its parents (two
+  for a crossover; ``Proposal.parent`` is the first, which is all the run's lineage
+  holds until core lineage takes several, akashgit/refactory#8) and its strategy.
 
 **Calls.** Every model call goes through ``strategy_trace.ask``, which makes up to three
 attempts, with the call key ``(stage, task, read, 0)``: ``task`` counts every task of
@@ -32,14 +46,30 @@ that failed every attempt, or a reply still unreadable, is the task's failure: r
 (``<stage>_failed``, ``<stage>_unreadable``), never raised. Each stage's calls go to the
 run's model routed for the stage's node (``NODES``, role ``optimizer``:
 ``DshModelClient.for_node``), so a profile's ``node_routes`` choose the model and effort
-of each stage, over the run's optimizer route. Every call is a prompt in and JSON out,
-so the routed client is made text only (``random_optimizer.text_only``: tool policy
-``none``, and a reply that writes tool calls instead of JSON is corrected once): on an
-agentic route a stage never gets tools in a working directory beside the run's records.
+of each stage, over the run's optimizer route. A research, strategize or review call is a
+prompt in and JSON out, so its routed client is made text only
+(``random_optimizer.text_only``: tool policy ``none``, and a reply that writes tool calls
+instead of JSON is corrected once): on an agentic route it never gets tools in a working
+directory beside the run's records.
+
+**The build session** gets tools on purpose, and only sealed ones: its routed client is
+moved onto the sealed route (``workspace.for_sealed_step``: the dsh backend in ``skip``
+mode with the run's model) and its one tool is DSH's shell, each command of which runs
+under ``seal.runner_command`` for its folder -- it reads and writes that folder only
+(beside the system's programs and libraries, read only), has no network and none of the
+run's variables, and DSH's in-process file and web tools are not offered. So it cannot
+read the run's records, val or test data, whatever path it guesses; and the folder and
+the request hold no path into the run. A run whose machine or route cannot seal a
+session is refused before anything is spent (``workspace.sealed_steps``). The session is
+one ``strategy_trace.ask`` attempt (``attempts=1``: the client retries a transport
+failure inside it, and a failed session is a failed build, ``build_failed``) with the
+call key ``("build", task, 0, 0)``, bounded by ``BUILD_WALL_S`` (``with_wall``; a session
+that reaches it is a failed build), and charged to the run's token budget as every call
+of the run's client is (``DshModelClient.complete`` accounts its worker's usage).
 
 **The end.** The search ends when the run's budget is spent (``Run.budget_left``:
 evaluations, rollouts, time or tokens), a person stops it, ``IDLE_BUILDS`` builds in a
-row make no candidate (a failed or unreadable build, or a refused proposal, spends no
+row make no candidate (a failed or unchanged build, or a refused proposal, spends no
 evaluation), or ``FAILED_TASKS`` tasks in a row fail. Research, strategize and review
 spend tokens only, so they neither count as nor break a run of idle builds, and the
 policy gives them at most ``policy.MOST_BETWEEN_BUILDS`` tasks in a row: the team always
@@ -50,59 +80,72 @@ failed (``run_error``) and is not scored on test. Otherwise ``FinalEvaluation`` 
 the seed, the best and the final candidate on test with the run's seed (skipped, with
 the reason, when the parts manifest has no test part or a person aborted).
 
-**The board** (``board.py``) is the team's shared state: the seed (author ``seed``,
-mode ``seed``), each judged child (author ``builder-1`` until the scheduler brings agents,
-#7; mode ``refine``; its parent the gate's current; the strategy it followed; the build's
-rationale), and the notes, strategies and reviews the other stages write (authors
-``researcher-1``, ``strategist-1``, ``reviewer-1``). It never holds a score: a stage's
-view is given each board candidate's train score from the run (``Candidate.score``) and
-train feedback from ``Run.item_records``, never a val one. So a rejected child is kept
-too: the run must hold every candidate the board names, through a resume, and the journal
-holds a candidate only once it is kept (a resumed run counts an evaluation only of a
-candidate it holds, so this also keeps its evaluation budget right).
+**The board** (``board.py``) is the team's shared state: the seed (author ``seed``, mode
+``seed``), each judged child (author ``builder-1`` until the scheduler brings agents, #7;
+its build mode and parents; a fresh build's strategy; the build's rationale), a refusal
+note for each refused build, and the notes, strategies and reviews the other stages write
+(authors ``researcher-1``, ``strategist-1``, ``reviewer-1``). It never holds a score: a
+stage's view is given each board candidate's train score from the run
+(``Candidate.score``) and train feedback from ``Run.item_records``, never a val one. So a
+rejected child is kept too: the run must hold every candidate the board names, through a
+resume, and the journal holds a candidate only once it is kept (a resumed run counts an
+evaluation only of a candidate it holds, so this also keeps its evaluation budget right).
 
 Every model call and every decision goes to ``team_trace.jsonl`` (``TraceRecorder``): the
 start (knobs, options), the seed's scores, each task's outcome with its ``stage``, its
 ``task`` number and the board entries it ``landed`` (``research`` with its notes,
 ``strategize`` with its strategy, ``review`` with its review and candidate, a build's
 ``judged`` with the child's train and val scores, the incumbent's and the verdict, or
-``refused`` with its reasons, or a stage's ``_failed`` / ``_unreadable`` with its error),
-the stop and its reason, then the final evaluation's own decisions. The strategy state --
-the gate, the board, the task counter and the per-stage counts -- is journaled
-(``Run.save_strategy_state``) after the seed and after every task, so a resumed run
-chooses the same next task and makes the same request with the same call key; an
-unfinished task is made again. A run resumed after its search ended only finishes the
-final evaluation. The report counts each stage's tasks (``stage_tasks``) and each
-outcome (``count_<outcome>``).
+``refused`` with its reasons and its refusal note, or a stage's ``_failed`` /
+``_unreadable`` / ``build_unchanged`` with its error); a build's decision also names its
+mode, parents and strategy, the knobs it changed (``changed``: each knob's file, the
+sha256 and size of its new value), the files the session wrote that were ignored, and its
+reply, clipped. Then the stop and its reason, then the final evaluation's own decisions.
+The strategy state -- the gate, the board, the bandit's windows, the task counter and the
+per-stage counts -- is journaled (``Run.save_strategy_state``) after the seed and after
+every task, so a resumed run chooses the same next task and makes the same request with
+the same call key (a build in the same mode, from the same parents); an unfinished task is
+made again. A run resumed after its search ended only finishes the final evaluation. The
+report counts each stage's tasks (``stage_tasks``) and each outcome (``count_<outcome>``),
+and the bandit's windows (``build_modes``).
 
-Options: ``agents``, ``layout``, ``stages`` and ``knobs`` are accepted, so a run or a
+Options: ``knobs`` names the knobs the team may edit (comma-separated; default every
+open text or code knob), checked against the mode before anything is spent
+(``problem.editable``). ``agents``, ``layout`` and ``stages`` are accepted, so a run or a
 profile can already name them, and recorded (``config.json``, the trace's ``start`` and
 the report's ``options``), but they have no effect yet: there is one agent, no board
-layout, the stages are the rules policy's, and every open text or code knob is written.
-The scheduler and the build sessions give them their meaning (#6, #7).
+layout, and the stages are the rules policy's. The scheduler gives them their meaning
+(#7).
 """
 
 from __future__ import annotations
 
+import hashlib
+from pathlib import Path
 from typing import Any, Callable, NoReturn
 
+from refactory_dsh import seal
 from refactory_dsh.budgets import BudgetExhausted
 from refactory_dsh.optim import Candidate, Proposal
+from refactory_dsh.optim.evidence import clip
 from refactory_dsh.optim.random_optimizer import text_only
 from refactory_dsh.outerloop import (
     BudgetStopped, EvalRequest, FinalEvaluation, OuterLoop, OuterLoopError, Run, ValidationGate,
 )
+from refactory_dsh.seal import SEALED_TOOLS
 from refactory_dsh.strategy_trace import TraceRecorder, ask
+from refactory_dsh.workspace import for_sealed_step, sealed_steps
 
-from refactory_packages.team import build, policy, stages
+from refactory_packages.team import bandit, build, policy, stages, workdir
+from refactory_packages.team.bandit import Bandit, Pick
 from refactory_packages.team.board import Board
 from refactory_packages.team.policy import Task
-from refactory_packages.team.problem import text_knobs
+from refactory_packages.team.problem import editable, item_traces
 
-#: The version of the strategy state this code writes and reads: 3 holds the task counter
-#: and the per-stage counts (#5); 2 (the board, #4) and 1 (before it) are refused rather
-#: than resumed without them.
-STATE_VERSION = 3
+#: The version of the strategy state this code writes and reads: 4 holds the bandit's
+#: windows (#6); 3 (the stage tasks, #5), 2 (the board, #4) and 1 (before it) are refused
+#: rather than resumed without them.
+STATE_VERSION = 4
 #: The trace file, in the run's directory.
 TRACE = "team_trace.jsonl"
 #: Builds in a row that make no candidate before the search ends.
@@ -111,6 +154,20 @@ IDLE_BUILDS = 3
 FAILED_TASKS = policy.MOST_BETWEEN_BUILDS + 1
 #: Replies a task asks for when one cannot be read.
 READS = 2
+#: What a failed task's outcome says after its stage: its call failed, its reply could not
+#: be read, or (a build) its session changed no knob file.
+FAILURES = ("failed", "unreadable", "unchanged")
+#: The longest a build session runs (seconds). A session reads its task and rewrites a few
+#: knob files; it runs neither the pipeline nor an evaluation, so half an hour is room for
+#: a model that thinks long and edits several files, and a stuck session costs a run that
+#: long at most, not the four hours of the harness's backstop (`DEFAULT_BACKSTOP_S`, which
+#: a repository builder that installs and tests gets).
+BUILD_WALL_S = 1800
+#: The characters of a build's rationale (its reply) on the board, of its reply in a
+#: decision, and of a refusal note's body.
+RATIONALE_CHARS = 600
+REPLY_CHARS = 2000
+REFUSAL_CHARS = 1200
 #: The model-route node of each stage's calls, and their role: a profile's ``node_routes``
 #: route a stage by its node.
 NODES = {"research": "team_research", "strategize": "team_strategize",
@@ -131,7 +188,8 @@ class TeamLoop(OuterLoop):
     required_ops = ("set_knob",)
     text_only = ("the team writes new values for the mode's open text and code knobs with "
                  "set_knob; it never changes the graph")
-    #: Accepted and recorded, with no effect yet (see the module docstring).
+    #: ``knobs`` names the knobs the team may edit; the others are accepted and recorded,
+    #: with no effect yet (see the module docstring).
     accepted_options = ("agents", "knobs", "layout", "stages")
 
     def configure(self, *, model: Any = None, model_name: str = "", provider: str = "auto",
@@ -145,6 +203,7 @@ class TeamLoop(OuterLoop):
         self.base_seed = int(seed)
         self.gate = ValidationGate(seed=self.base_seed)
         self.board = Board()
+        self.bandit = Bandit()
         self.final = FinalEvaluation(label="team")
         self.knobs: list[str] = []
         #: Tasks so far (the last task's number), and each stage's, in all and since the
@@ -194,18 +253,31 @@ class TeamLoop(OuterLoop):
         self._final_evaluation(run)
 
     def _check(self, run: Run) -> list[str]:
-        """Refuse, before anything is spent, a run this loop cannot search; the knobs a
-        build may write."""
+        """Refuse, before anything is spent, a run this loop cannot search: no model, no
+        val part, no knob the team may edit (or a ``knobs`` option that names one it may
+        not), or no sealed build session on this machine and route. The knobs a build may
+        write."""
         if self.model is None:
             raise OuterLoopError("team: the team's stages ask a model, and the run has none")
         if not run.has_part("val"):
             raise ValueError(f"team: the validation gate needs val items, but "
                              f"{run.empty_part_reason('val')}; give the run a parts manifest "
                              "with a val part")
-        knobs = text_knobs(run.seed().state)
-        if not knobs:
-            raise ValueError("team: a build writes an open text or code knob, and the mode "
-                             "declares none")
+        state = run.seed().state
+        try:
+            knobs = editable(state, self.options.get("knobs"))
+            if not knobs:
+                raise ValueError("a build writes an open text or code knob, and the mode "
+                                 "declares none")
+            workdir.file_names(state, knobs)
+        except ValueError as exc:
+            raise ValueError(f"team: {exc}") from exc
+        ok, why = sealed_steps(self._routed("build"))
+        if not ok:
+            raise ValueError("team: a build is an agent session whose shell is sealed to its "
+                             "own folder (it reads and writes that folder only, with no "
+                             "network), so it never reads the run's records; this run cannot "
+                             f"seal one: {why}")
         return knobs
 
     def _start(self, run: Run) -> None:
@@ -287,7 +359,7 @@ class TeamLoop(OuterLoop):
         """Count ``task`` and its outcome: the policy's counts and the search's ends."""
         self.stats[outcome] = self.stats.get(outcome, 0) + 1
         self.stage_tasks[task.stage] = self.stage_tasks.get(task.stage, 0) + 1
-        failed = outcome in (f"{task.stage}_failed", f"{task.stage}_unreadable")
+        failed = outcome in {f"{task.stage}_{kind}" for kind in FAILURES}
         self.failed = self.failed + 1 if failed else 0
         if task.stage == "build":
             self.since_build = {}
@@ -335,21 +407,76 @@ class TeamLoop(OuterLoop):
         self._decide_task("review", task, [review.id], candidate=target.id)
         return "reviewed"
 
-    def _build(self, run: Run, task: Task, parent: Candidate) -> str:
-        """One build, attempt, evaluation and gate decision."""
-        knob = self.knobs[self.stage_tasks.get("build", 0) % len(self.knobs)]
-        board = self.board.build_view(self._train_scores(run), parent=parent.id,
-                                      strategy=task.strategy)
-        request = build.request(parent.state, knob, run.item_records(parent), board,
-                                strategy=task.strategy)
-        context = {"parent": parent.id, "knob": knob, "strategy": task.strategy}
-        value, rationale = self._ask(task, request, build.SYSTEM, build.read, **context)
-        proposal = Proposal(edit={"op": "set_knob", "name": knob, "value": value},
-                            parent=parent.id, rationale=rationale)
-        outcome = run.attempt(proposal, parent)
+    def _build(self, run: Run, task: Task, _current: Candidate) -> str:
+        """One build: the bandit's mode and parents, the session, the read-back, the
+        attempt, the evaluation and the gate's decision. Its outcome, whatever it is, goes
+        into its mode's window (a build that made no child as 0)."""
+        pick = self._pick(task)
+        best = self.gate.best_score
+        first = None if pick.mode == "fresh" else self.gate.cache.get(pick.parents[0])
+        try:
+            outcome, score = self._build_from(run, task, pick)
+        except _TaskFailed:
+            self.bandit.record(pick.mode, 0.0)
+            raise
+        self.bandit.record(pick.mode, 0.0 if score is None
+                           else bandit.reward(score, best=best, parent=first))
+        return outcome
+
+    def _pick(self, task: Task) -> Pick:
+        """The bandit's build for ``task``: on the elites by val mean (the gate's cache, on
+        the selection side), with the open strategy the policy named for a fresh one, and
+        draws made from the run's seed and the task's number."""
+        elites = [entry.id for entry in self.board.elites(self.gate.cache, policy.ELITE_K)]
+        seed = self.board.seed()
+        if seed is None:
+            raise OuterLoopError("team: the board holds no seed to build from")
+        return self.bandit.choose(bandit.rng(self.base_seed, self.task), elites=elites,
+                                  seed=seed.id, lineage=self.board.lineage,
+                                  strategy=task.strategy)
+
+    def _build_from(self, run: Run, task: Task, pick: Pick) -> tuple[str, float | None]:
+        """``pick``'s build; its outcome, and the child's val score when it made one."""
+        parents = [self._held(run, cid) for cid in pick.parents]
+        first = parents[0]
+        context: dict[str, Any] = {"mode": pick.mode, "parents": list(pick.parents),
+                                   "strategy": pick.strategy}
+        train = self._train_scores(run)
+        top = self.board.best(train)
+        files = workdir.file_names(first.state, self.knobs)
+        request = build.request(
+            pick.mode, first.state, files,
+            [build.Parent(p.id, p.score, run.item_records(p)) for p in parents],
+            self.board.build_view(train, parent=first.id, strategy=pick.strategy),
+            best=train.get(top.id) if top is not None else None, strategy=pick.strategy)
+        notes = {workdir.TASK_FILE: request,
+                 workdir.ITEMS_FILE: item_traces(run.item_records(first))}
+        try:
+            with workdir.opened(first.state, self.knobs, notes=notes,
+                                other=parents[1].state if pick.mode == "crossover" else None
+                                ) as folder:
+                reply = self._session(task, request, folder.path, context)
+                back = workdir.read_back(folder)
+        except (OSError, UnicodeError) as exc:
+            self._task_failed(task, "failed", f"the build's folder: {type(exc).__name__}: {exc}",
+                              context)
+        rationale = clip(reply, RATIONALE_CHARS)
+        context.update(changed=[{"knob": knob, "file": files[knob], "bytes": len(data),
+                                 "sha256": hashlib.sha256(data).hexdigest()}
+                                for knob, value in back.changed.items()
+                                for data in (value.encode("utf-8"),)],
+                       ignored=back.ignored, reply=clip(reply, REPLY_CHARS))
+        if back.refusals:
+            return self._refused(task, pick, back.refusals, back.changed, rationale, context), None
+        if not back.changed:
+            self._task_failed(task, "unchanged", "the session changed none of the knob files, "
+                              "so the build made nothing", context)
+        proposal = Proposal(edits=tuple({"op": "set_knob", "name": knob, "value": value}
+                                        for knob, value in back.changed.items()),
+                            parent=first.id, rationale=rationale)
+        outcome = run.attempt(proposal, first)
         if isinstance(outcome, list):
-            self._decide_task("refused", task, [], **context, reasons=outcome)
-            return "refused"
+            return self._refused(task, pick, outcome, back.changed, rationale, context), None
         child = outcome
         try:
             self._roll_out(run, child)
@@ -360,12 +487,49 @@ class TeamLoop(OuterLoop):
         verdict = self.gate.judge(run, child)
         # Kept accepted or not: the board names it, and its train score is the run's.
         run.keep(child)
-        self.board.add_candidate(child.id, author=BUILDER, mode="refine", parents=(parent.id,),
-                                 strategy=task.strategy, rationale=rationale)
+        self.board.add_candidate(child.id, author=BUILDER, mode=pick.mode, parents=pick.parents,
+                                 strategy=pick.strategy, rationale=rationale)
         self._decide_task("judged", task, [child.id], **context, child=child.id,
                           train=child.score, val=verdict.score, incumbent=verdict.incumbent,
                           accepted=verdict.accepted, best=verdict.best)
-        return "accepted" if verdict.accepted else "rejected"
+        return ("accepted" if verdict.accepted else "rejected"), verdict.score
+
+    def _session(self, task: Task, request: str, folder: Path, context: dict[str, Any]) -> str:
+        """The build session in ``folder``, sealed to it (see the module docstring); its
+        reply, or the task's failure (``_TaskFailed``) when it could not run or failed."""
+        try:
+            client = self._session_client()
+            runner = seal.runner_command(folder)
+        except (ValueError, seal.SealError) as exc:
+            self._task_failed(task, "failed", f"{type(exc).__name__}: {exc}", context)
+        reply = ask(client, self._trace, task.stage, request, system=build.SYSTEM,
+                    call_key=(task.stage, self.task, 0, 0), attempts=1,
+                    session={"cwd": folder, "confine": True,
+                             "seal": {"tools": list(SEALED_TOOLS), "runner": list(runner)}})
+        if reply is None:
+            self._task_failed(task, "failed", self._trace.optimizer_failures[-1], context)
+        return reply
+
+    def _refused(self, task: Task, pick: Pick, reasons: list[str], changed: dict[str, str],
+                 rationale: str, context: dict[str, Any]) -> str:
+        """A build the validator refused: a refusal note on the board, for later builds,
+        and its decision with the reasons."""
+        body = (f"Changed {', '.join(changed) or 'no setting'}"
+                + (f"; why: {rationale}" if rationale else "")
+                + ". Refused: " + "; ".join(reasons))
+        note = self.board.add_note(
+            kind="refusal", author=BUILDER,
+            title=f"{pick.mode} build from {', '.join(pick.parents)} (task {self.task})",
+            body=clip(body, REFUSAL_CHARS))
+        self._decide_task("refused", task, [note.id], **context, reasons=list(reasons))
+        return "refused"
+
+    def _held(self, run: Run, candidate_id: str) -> Candidate:
+        held = run.candidate(candidate_id)
+        if held is None:
+            raise OuterLoopError(f"team: the board names candidate {candidate_id} to build from, "
+                                 "which the run does not hold")
+        return held
 
     def _ask(self, task: Task, request: str, system: str, reader: Callable[[str], Any],
              **context: Any) -> Any:
@@ -387,10 +551,26 @@ class TeamLoop(OuterLoop):
         self._task_failed(task, "unreadable", errors[-1], {**context, "errors": errors})
 
     def _client(self, stage: str) -> Any:
+        """``stage``'s routed client, text only (``text_only``): the call has no tools."""
+        return text_only(self._routed(stage))
+
+    def _routed(self, stage: str) -> Any:
         """The run's model on ``stage``'s route (``NODES``; a client that routes no node,
-        a test's, as it is), text only (``text_only``): the call has no tools."""
+        a test's, as it is)."""
         route = getattr(self.model, "for_node", None)
-        return text_only(route(NODES[stage], role=ROLE) if callable(route) else self.model)
+        return route(NODES[stage], role=ROLE) if callable(route) else self.model
+
+    def _session_client(self) -> Any:
+        """The build's routed client on the sealed route (``for_sealed_step``; a client
+        without routes, a test's, as it is), its session bounded by ``BUILD_WALL_S``, with
+        the route's own tools (``with_tool_policy("")``): a strategy's client may make its
+        calls without tools, and a build needs its shell, which the seal confines."""
+        routed = self._routed("build")
+        tools = getattr(routed, "with_tool_policy", None)
+        routed = tools("") if callable(tools) else routed
+        client = for_sealed_step(routed, NODES["build"], True, SEALED_TOOLS)
+        wall = getattr(client, "with_wall", None)
+        return wall(BUILD_WALL_S) if callable(wall) else client
 
     def _task_failed(self, task: Task, kind: str, error: str, context: dict[str, Any]
                      ) -> NoReturn:
@@ -462,6 +642,7 @@ class TeamLoop(OuterLoop):
             "current_val": self.gate.current_score if self.gate.current_id else None,
             "test_eval": result.get("status") or "not_run",
             "board": self.board.snapshot(),
+            "build_modes": self.bandit.snapshot(),
             **{f"count_{k}": v for k, v in sorted(self.stats.items())},
         }
         if result.get("reason"):
@@ -510,6 +691,7 @@ class TeamLoop(OuterLoop):
             "stats": dict(self.stats),
             "run_error": self._run_error,
             "board": self.board.state_dict(),
+            "bandit": self.bandit.state_dict(),
             **self.gate.state_dict(),
             **self.final.state_dict(),
         }
@@ -520,7 +702,8 @@ class TeamLoop(OuterLoop):
         version = data.get("team_state_version")
         if version != STATE_VERSION:
             before = {1: "before the board, akashgit/refactory#4",
-                      2: "before the stage tasks, akashgit/refactory#5"}
+                      2: "before the stage tasks, akashgit/refactory#5",
+                      3: "before the build sessions, akashgit/refactory#6"}
             raise ValueError(f"team: cannot resume strategy state version {version!r}; this "
                              f"code reads {STATE_VERSION}" + (
                                  f" (version {version} was written {before[version]}: start "
@@ -532,8 +715,13 @@ class TeamLoop(OuterLoop):
         except ValueError as exc:
             raise ValueError(f"team: cannot resume the board: {exc}") from exc
         counts = {key: _stage_counts(data.get(key), key) for key in ("stage_tasks", "since_build")}
+        try:
+            modes = Bandit.from_state_dict(data.get("bandit"))
+        except ValueError as exc:
+            raise ValueError(f"team: cannot resume the bandit: {exc}") from exc
         self._fresh(int(data.get("base_seed", 0)))
         self.board = board
+        self.bandit = modes
         self.knobs = [str(k) for k in data.get("knobs") or ()]
         self.task = int(data.get("task", 0))
         self.stage_tasks, self.since_build = counts["stage_tasks"], counts["since_build"]

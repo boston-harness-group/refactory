@@ -25,8 +25,10 @@ landed:
   tasks in a row before a build.
 - **review** the best elite that is not the seed and has no review yet, while reviews are
   fewer than ``REVIEW_RATIO`` per build plus one, at most one before a build.
-- otherwise **build**, following the open strategy built fewest times (the earliest on a
-  tie), or none when none is open.
+- otherwise **build**, with the open strategy built fewest times (the earliest on a tie),
+  or none when none is open: the strategy a fresh build follows, when the build-mode
+  bandit picks one (``bandit.py``; as in the swarm, a refinement or a crossover follows
+  none).
 
 So the other stages take at most ``MOST_BETWEEN_BUILDS`` tasks in a row and the team
 always builds again: builds are what spend the evaluation budget, so a search cannot go
@@ -58,8 +60,8 @@ MOST_BETWEEN_BUILDS = 1 + MIN_OPEN_STRATEGIES + 1
 
 @dataclass(frozen=True)
 class Task:
-    """One task for an agent: a ``stage`` in ``STAGES``; for a build, the open strategy it
-    follows (if any); for a review, the candidate it reviews."""
+    """One task for an agent: a ``stage`` in ``STAGES``; for a build, the open strategy a
+    fresh build follows (if any); for a review, the candidate it reviews."""
 
     stage: str
     strategy: str | None = None

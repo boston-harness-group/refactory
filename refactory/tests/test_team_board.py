@@ -19,8 +19,8 @@ import pytest
 
 from refactory_packages.team.board import (
     BUILD_VIEW_CHARS, CANDIDATE_CHARS, LEADERBOARD_CHARS, NONE_YET, NOTES_CHARS, RECENT_CHARS,
-    RESEARCH_VIEW_CHARS, REVIEW_CHARS, REVIEW_VIEW_CHARS, STRATEGIES_CHARS, STRATEGIZE_VIEW_CHARS,
-    STRATEGY_CHARS, Board, CandidateEntry,
+    REFUSAL_ROWS, REFUSALS_CHARS, RESEARCH_VIEW_CHARS, REVIEW_CHARS, REVIEW_VIEW_CHARS,
+    STRATEGIES_CHARS, STRATEGIZE_VIEW_CHARS, STRATEGY_CHARS, Board, CandidateEntry,
 )
 
 SEED, A, B, C, D = "seed00000000", "aaaa00000001", "bbbb00000002", "cccc00000003", "dddd00000004"
@@ -259,10 +259,30 @@ def test_no_rendering_takes_anything_but_train_scores_and_train_feedback():
                "strategy_id", "kinds", "rows", "limit"}
     renderings = [name for name in dir(Board) if name.startswith("render_")
                   or name.endswith("_view")]
-    assert len(renderings) == 11
+    assert len(renderings) == 12
     for name in renderings:
         params = set(inspect.signature(getattr(Board, name)).parameters)
         assert params <= allowed, (name, params - allowed)
+
+
+def test_a_refused_build_is_a_note_only_the_build_view_shows_the_latest_last():
+    """A refusal note is shown to the builds, apart from the findings and the latest
+    ``REFUSAL_ROWS`` last; research and strategize see the findings only."""
+    board = _board()
+    for index in range(1, REFUSAL_ROWS + 2):
+        board.add_note(kind="refusal", title=f"fresh build from {SEED} (task {index})",
+                       body=f"Changed instruction. Refused: E-reason {index}", author="builder-1")
+    views = _views(board, TRAIN)
+    refused = views["build"].split("Builds the validator refused, the latest last (each made "
+                                   "no candidate):\n", 1)[1].split("\n\n", 1)[0].splitlines()
+    assert [line.split(" ")[1] for line in refused] == ["n4", "n5", "n6"]
+    assert refused[-1] == (f"- n6 fresh build from {SEED} (task 4): Changed instruction. "
+                           "Refused: E-reason 4")
+    notes = views["build"].split("Notes:\n", 1)[1].split("\n\n", 1)[0]
+    assert "refusal" not in notes and "E-reason" not in notes
+    assert "E-reason" not in views["research"] + views["strategize"] + views["review"]
+    assert "[refusal]" in board.render_notes(), "all kinds, when asked for all"
+    assert "validator refused" not in _views(_board(), TRAIN)["build"], "none: no section"
 
 
 def test_an_empty_board_renders_as_empty():
@@ -286,6 +306,7 @@ def test_every_rendering_stays_within_its_bound_and_says_what_it_left_out():
                             strategy="s1", rationale=long)
         board.add_review(candidate=cid, author="x", diagnosis=long, keep=long,
                          next_steps=[long] * 8)
+        board.add_note(kind="refusal", title=long, body=long, author="builder-1")
     train = {cid: index / 200 for index, cid in enumerate(ids)}
     feedback = {cid: long for cid in ids}
     bounded = {
@@ -296,6 +317,7 @@ def test_every_rendering_stays_within_its_bound_and_says_what_it_left_out():
                         LEADERBOARD_CHARS),
         "recent": (board.render_recent(train, feedback=feedback, rows=200), RECENT_CHARS),
         "review": (board.render_review(ids[0]), REVIEW_CHARS),
+        "refusals": (board.render_refusals(rows=200), REFUSALS_CHARS),
         "candidate": (board.render_candidate(ids[0], train, feedback=feedback), CANDIDATE_CHARS),
         "research view": (board.research_view(), RESEARCH_VIEW_CHARS),
         "strategize view": (board.strategize_view(train), STRATEGIZE_VIEW_CHARS),
@@ -305,7 +327,7 @@ def test_every_rendering_stays_within_its_bound_and_says_what_it_left_out():
     }
     for name, (text, bound) in bounded.items():
         assert 0 < len(text) <= bound, (name, len(text), bound)
-    for name in ("notes", "strategies", "leaderboard", "recent", "review"):
+    for name in ("notes", "strategies", "leaderboard", "recent", "review", "refusals"):
         assert "more, left out to keep this list under" in bounded[name][0], name
     assert "chars omitted" in bounded["candidate"][0], "a long text is clipped"
     # A small board shows whole: nothing is said to be left out.

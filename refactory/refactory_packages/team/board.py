@@ -29,14 +29,21 @@ characters (the ``*_CHARS`` constants), its texts cut with the core helpers
 shows as many whole lines as fit and says how many it left out. ``research_view``,
 ``strategize_view``, ``build_view`` and ``review_view`` put together what each stage reads.
 
+**Refused builds.** A build the validator refused made no candidate, so it is a note of
+its own kind, ``refusal``: what the build changed and the reasons it was refused, which
+the build view shows apart from the other notes (the latest ``REFUSAL_ROWS``, under
+``REFUSALS_CHARS``), so the next builds learn what the validator refuses. The research
+and strategize views show the findings (``FINDINGS``) only.
+
 **Ids.** A run replays and resumes, so ids are deterministic: notes are ``n1``, ``n2``,
 ..., strategies ``s1``, ..., reviews ``r1``, ..., in the order added; a candidate entry
 has its run candidate's id.
 
 Who writes what, today (``loop.py``): the team loop adds the seed and every judged child,
-with the strategy it followed; the research stage adds research notes, the strategize
-stage strategies and the review stage reviews (akashgit/refactory#5). Lessons, migrations
-and superseding strategies have no producer yet.
+with the strategy it followed and its parents (two for a crossover), and a refusal note
+for every refused build (akashgit/refactory#6); the research stage adds research notes,
+the strategize stage strategies and the review stage reviews (akashgit/refactory#5).
+Lessons, migrations and superseding strategies have no producer yet.
 """
 
 from __future__ import annotations
@@ -50,8 +57,10 @@ from refactory_dsh.optim.evidence import clip, quoted
 #: The version of ``Board.state_dict`` this code writes and reads.
 BOARD_VERSION = 1
 #: What a note is: research a stage looked up, a lesson the search taught, what another
-#: board passed on, or the state of the search.
-NOTE_KINDS = ("research", "lesson", "migration", "state")
+#: board passed on, or the state of the search (the findings); or a build the validator
+#: refused, and why.
+FINDINGS = ("research", "lesson", "migration", "state")
+NOTE_KINDS = (*FINDINGS, "refusal")
 #: How a candidate was built, with the parents each mode has (fewest, most; ``None``: no
 #: most): the run's seed; a fresh line of attack (from nothing or one starting point); a
 #: refinement of one parent; a crossover of two or more.
@@ -66,21 +75,23 @@ LEADERBOARD_CHARS = 1500
 RECENT_CHARS = 1500
 REVIEW_CHARS = 1500
 CANDIDATE_CHARS = 2500
+REFUSALS_CHARS = 1500
 #: The characters of one text in a list's line: a title, a body or approach, a
 #: candidate's rationale or train feedback.
 TITLE_CHARS = 120
 TEXT_CHARS = 600
 LINE_TEXT_CHARS = 240
-#: The rows the leaderboard and the latest builds show.
+#: The rows the leaderboard, the latest builds and the latest refused builds show.
 LEADERBOARD_ROWS = 5
 RECENT_ROWS = 5
+REFUSAL_ROWS = 3
 #: The characters a stage's view adds to its parts (its headings), at most; each view's
 #: bound is its parts' bounds and these.
 HEADINGS_CHARS = 400
 RESEARCH_VIEW_CHARS = NOTES_CHARS + HEADINGS_CHARS
 STRATEGIZE_VIEW_CHARS = NOTES_CHARS + STRATEGIES_CHARS + LEADERBOARD_CHARS + HEADINGS_CHARS
-BUILD_VIEW_CHARS = (NOTES_CHARS + STRATEGY_CHARS + REVIEW_CHARS + LEADERBOARD_CHARS
-                    + RECENT_CHARS + HEADINGS_CHARS)
+BUILD_VIEW_CHARS = (NOTES_CHARS + STRATEGY_CHARS + REVIEW_CHARS + REFUSALS_CHARS
+                    + LEADERBOARD_CHARS + RECENT_CHARS + HEADINGS_CHARS)
 REVIEW_VIEW_CHARS = CANDIDATE_CHARS + REVIEW_CHARS + HEADINGS_CHARS
 
 #: What a list with nothing in it shows.
@@ -424,6 +435,14 @@ class Board:
         return _fit([self._line(entry, train_scores, feedback, parent) for entry in recent],
                     limit)
 
+    def render_refusals(self, *, rows: int = REFUSAL_ROWS, limit: int = REFUSALS_CHARS) -> str:
+        """The ``rows`` refused builds noted last, oldest first: what each changed and why
+        the validator refused it."""
+        refused = [n for n in self._notes if n.kind == "refusal"]
+        latest = refused[-rows:] if rows > 0 else []
+        return _fit([f"- {n.id} {_inline(n.title, TITLE_CHARS)}: {_inline(n.body, TEXT_CHARS)}"
+                     for n in latest], limit)
+
     def render_review(self, candidate_id: str, *, limit: int = REVIEW_CHARS) -> str:
         """The latest review of ``candidate_id``: its diagnosis, what to keep and its next
         steps, most promising first."""
@@ -454,13 +473,13 @@ class Board:
         return _fit(lines, limit)
 
     def research_view(self) -> str:
-        """What the research stage reads: the notes already on the board."""
-        return _view(("Notes already on the board:", self.render_notes()))
+        """What the research stage reads: the notes already on the board (the findings)."""
+        return _view(("Notes already on the board:", self.render_notes(FINDINGS)))
 
     def strategize_view(self, train_scores: Scores) -> str:
         """What the strategize stage reads: the notes, the strategies with how their builds
         scored on train, and the best candidates by train score."""
-        return _view(("Notes:", self.render_notes()),
+        return _view(("Notes:", self.render_notes(FINDINGS)),
                      ("Strategies so far, with how their builds scored on train:",
                       self.render_strategies(train_scores)),
                      ("The best candidates so far, by train score:",
@@ -468,16 +487,20 @@ class Board:
 
     def build_view(self, train_scores: Scores, *, parent: str | None = None,
                    strategy: str | None = None, feedback: Feedback | None = None) -> str:
-        """What the build stage reads: the notes and the strategy it follows and the
-        parent's latest review (each when there is one), the best candidates by train
-        score and the latest builds; ``parent`` is marked where it is listed."""
+        """What the build stage reads: the notes (the findings), the strategy it follows,
+        the parent's latest review and the latest refused builds (each when there is one),
+        the best candidates by train score and the latest builds; ``parent`` is marked
+        where it is listed."""
         sections: list[tuple[str, str]] = []
-        if self._notes:
-            sections.append(("Notes:", self.render_notes()))
+        if any(n.kind in FINDINGS for n in self._notes):
+            sections.append(("Notes:", self.render_notes(FINDINGS)))
         if strategy is not None:
             sections.append(("The strategy to follow:", self.render_strategy(strategy)))
         if parent is not None and self.review_of(parent) is not None:
             sections.append(("The latest review of the parent:", self.render_review(parent)))
+        if any(n.kind == "refusal" for n in self._notes):
+            sections.append(("Builds the validator refused, the latest last (each made no "
+                             "candidate):", self.render_refusals()))
         sections += [("The best candidates so far, by train score:",
                       self.render_leaderboard(train_scores, feedback=feedback, parent=parent)),
                      ("The latest builds, oldest first:",

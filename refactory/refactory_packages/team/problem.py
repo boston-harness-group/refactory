@@ -8,21 +8,36 @@ the evidence it reads is a candidate's results on train: each item's score and i
 grader's text (``result_lines``), from ``Run.item_records``, which gives train records
 only, never a val or test item. Domain-free: a value per knob, a score and a text per item.
 
-This module has one job: those renderings, shared by the build call (``build.py``) and
-the research, strategize and review calls (``stages.py``), so each stage reads the
-problem in the same words.
+A build session is also given the parent's train items in full (``item_traces``): each
+one as the core's analysts read it (`optim.analysts.fit_item`: its input, each step's
+output, the expected answer, the prediction, the score and the grader's reason), which is
+what V17 lets an optimizer see of a train item -- GEPA's reflection shows its train
+minibatch the same way, each example's inputs, outputs and feedback
+(``refactory_packages/gepa/reflection.py``), and the core proposer every train item in
+full. Train records only, never a val or test one.
+
+The knobs the team writes are the mode's open text and code knobs, or those of them the
+``knobs`` option names (``editable``), checked before anything is spent.
+
+This module has one job: those renderings and that choice, shared by the build session
+(``build.py``) and the research, strategize and review calls (``stages.py``), so each
+stage reads the problem in the same words.
 """
 
 from __future__ import annotations
 
 from typing import Any, Mapping, Sequence
 
+from refactory_dsh.optim.analysts import fit_item
 from refactory_dsh.optim.base import fmt_score
 from refactory_dsh.optim.evidence import clip, exact_block, quoted
 
 #: Train items one request shows, and the characters of one item's grader text.
 ITEMS_SHOWN = 20
 FEEDBACK_CHARS = 400
+#: Train items a build session's items file shows in full, and the characters of each.
+TRACES_SHOWN = 20
+TRACE_CHARS = 4000
 
 
 def text_knobs(state: Mapping[str, Any]) -> list[str]:
@@ -32,6 +47,43 @@ def text_knobs(state: Mapping[str, Any]) -> list[str]:
     return [str(name) for name, entry in knobs.items()
             if (spec := (entry or {}).get("spec") or {}).get("kind") in ("str", "code")
             and not spec.get("frozen")]
+
+
+def editable(state: Mapping[str, Any], option: Any = None) -> list[str]:
+    """The knobs the team may edit: the open text and code knobs (``text_knobs``), or
+    those of them the ``knobs`` option names (comma-separated, as a strategy option
+    arrives from the command line, or a list of names), in declared order. A
+    ``ValueError`` saying what is wrong when it names none, a name twice, a knob the mode
+    does not declare, or one that is not an open ``str`` or ``code`` knob."""
+    open_knobs = text_knobs(state)
+    if option is None:
+        return open_knobs
+    if isinstance(option, str):
+        names = [name.strip() for name in option.split(",")]
+    elif isinstance(option, (list, tuple)) and all(isinstance(n, str) for n in option):
+        names = [name.strip() for name in option]
+    else:
+        raise ValueError(f"the knobs option names knobs, comma-separated, not {option!r}")
+    if not names or not all(names):
+        raise ValueError(f"the knobs option {option!r} names an empty knob; it names the knobs "
+                         f"the team may edit, comma-separated, of {', '.join(open_knobs)}")
+    twice = sorted({name for name in names if names.count(name) > 1})
+    if twice:
+        raise ValueError(f"the knobs option names {', '.join(twice)} more than once")
+    declared = state.get("knobs") or {}
+    unknown = [name for name in names if name not in declared]
+    if unknown:
+        raise ValueError(f"the knobs option names {', '.join(unknown)}, which the mode does not "
+                         f"declare; the team may edit {', '.join(open_knobs) or 'none'}")
+    closed = [name for name in names if name not in open_knobs]
+    if closed:
+        said = []
+        for name in closed:
+            spec = (declared[name] or {}).get("spec") or {}
+            said.append(f"{name} ({'frozen' if spec.get('frozen') else spec.get('kind')})")
+        raise ValueError(f"the knobs option names {', '.join(said)}; the team edits open text "
+                         f"or code knobs only: {', '.join(open_knobs) or 'none'}")
+    return [knob for knob in open_knobs if knob in names]
 
 
 def setting(state: Mapping[str, Any], knob: str) -> list[str]:
@@ -73,3 +125,15 @@ def result_lines(records: Sequence[Mapping[str, Any]]) -> list[str]:
     if len(records) > ITEMS_SHOWN:
         lines.append(f"- and {len(records) - ITEMS_SHOWN} more items")
     return lines
+
+
+def item_traces(records: Sequence[Mapping[str, Any]]) -> str:
+    """The first ``TRACES_SHOWN`` train items in full, each as the core's analysts read
+    one (``fit_item``), fitted to ``TRACE_CHARS``; then how many more there were."""
+    if not records:
+        return "(no training results yet)"
+    blocks = [fit_item(dict(record), TRACE_CHARS, room_name="this file")
+              for record in records[:TRACES_SHOWN]]
+    if len(records) > TRACES_SHOWN:
+        blocks.append(f"(and {len(records) - TRACES_SHOWN} more items)")
+    return "\n\n".join(blocks)
