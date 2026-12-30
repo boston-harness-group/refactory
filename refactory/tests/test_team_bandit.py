@@ -5,8 +5,8 @@ What is open (a fresh build needs a strategy, a refinement a non-seed elite, a c
 two lineages), the epsilon-greedy choice on windowed means, each mode's parents and
 rewards, and the order of the draws are the swarm's; the choice is a function of the
 run's seed and the task, and the windows are the only state, so a resume chooses again
-what it chose. A fixed-seed trace pins the whole rule. Each test fails when the
-behaviour it names is reverted.
+what it chose. Builds in flight weigh a refinement's elite down. A fixed-seed trace pins
+the whole rule. Each test fails when the behaviour it names is reverted.
 """
 
 from __future__ import annotations
@@ -99,6 +99,20 @@ def test_a_refinement_takes_a_non_seed_elite_the_best_weighted_most(elites, weig
     non_seed = [e for e in elites if e != SEED]
     assert pick == Pick("refine", (non_seed[-1],))
     assert draw.log[-1] == ("choices", non_seed, weights)
+
+
+def test_a_refinement_weighs_an_elite_down_by_the_builds_in_flight_from_it():
+    """``Island._build_task``: each weight divided by one plus the builds in flight whose
+    first parent is that elite, so concurrent agents spread over the elites."""
+    draw = Draws(randoms=[0.0], picks=[1, 0])
+    pick = Bandit().choose(draw, elites=["a", "b", "c"], seed=SEED, lineage=LINEAGE.__getitem__,
+                           strategy="s1", busy={"a": 2, "c": 1, "seed": 4})
+    assert pick == Pick("refine", ("a",))
+    assert draw.log[-1] == ("choices", ["a", "b", "c"], [0.2, 0.2, 0.1])
+    plain = Draws(randoms=[0.0], picks=[1, 0])
+    Bandit().choose(plain, elites=["a", "b", "c"], seed=SEED, lineage=LINEAGE.__getitem__,
+                    strategy="s1", busy={})
+    assert plain.log[-1] == ("choices", ["a", "b", "c"], [0.6, 0.2, 0.2])
 
 
 def test_a_crossover_takes_the_best_or_a_drawn_elite_then_a_partner_of_another_lineage():

@@ -2,8 +2,8 @@
 
 Ported from refactory-swarm ``src/swarm/island.py`` (``IslandConfig``, ``ModeStat``,
 ``Island._build_task`` and ``Island.record_build``), faithful in its rule, its constants
-and the order of its draws, for one agent with no build in flight and no migrants
-(akashgit/refactory#6):
+and the order of its draws, with builds in flight and no migrants (akashgit/refactory#6,
+#7):
 
 - **What is open.** ``fresh`` (the swarm's ``new``) when an open strategy is there to
   follow; ``refine`` when an elite is not the seed; ``crossover`` when the partners --
@@ -13,9 +13,11 @@ and the order of its draws, for one agent with no build in flight and no migrant
   open modes, otherwise the one with the best windowed mean reward (``ModeStat.mean``:
   ``(reward + 1) / (n + 2)`` over the last ``WINDOW`` outcomes), a tie broken by a draw.
 - **The parents.** A fresh build starts from the seed and follows the strategy; a
-  refinement takes a non-seed elite, the best with weight 0.6 and the rest sharing 0.4;
-  a crossover takes the best non-seed elite with chance 0.6 (else one drawn), then a
-  partner of another lineage. The board records both of a crossover's parents.
+  refinement takes a non-seed elite, the best with weight 0.6 and the rest sharing 0.4,
+  each weight divided by one plus the builds in flight from that elite (``busy``: the
+  first parent of each), so concurrent agents spread over the elites; a crossover takes
+  the best non-seed elite with chance 0.6 (else one drawn), then a partner of another
+  lineage. The board records both of a crossover's parents.
 - **The reward** (``reward``): 1 when the child's score beats the best before the build,
   0.5 when a refinement's or a crossover's child beats its first parent's, else 0 (a
   fresh build has no parent to beat: the swarm's ``new`` task names none, though the
@@ -41,7 +43,7 @@ from __future__ import annotations
 import random
 from collections import deque
 from dataclasses import dataclass, field
-from typing import Any, Callable, Sequence
+from typing import Any, Callable, Mapping, Sequence
 
 #: The build modes, as the board names them (the swarm's ``new`` is ``fresh``).
 MODES = ("fresh", "refine", "crossover")
@@ -115,11 +117,14 @@ class Bandit:
         self.stats = {mode: ModeStat() for mode in MODES}
 
     def choose(self, draw: random.Random, *, elites: Sequence[str], seed: str,
-               lineage: Callable[[str], str], strategy: str | None) -> Pick:
+               lineage: Callable[[str], str], strategy: str | None,
+               busy: Mapping[str, int] | None = None) -> Pick:
         """The next build (``Island._build_task``): ``elites`` are candidate ids, best
         first, one per lineage, chosen on the selection side; ``seed`` the seed's id;
         ``lineage`` names an elite's lineage; ``strategy`` the open strategy a fresh build
-        would follow, or ``None`` when none is open."""
+        would follow, or ``None`` when none is open; ``busy`` counts the builds in flight
+        by their first parent."""
+        busy = busy or {}
         non_seed = [e for e in elites if e != seed]
         available: list[str] = []
         if strategy is not None:
@@ -139,8 +144,8 @@ class Bandit:
         if mode == "fresh":
             return Pick("fresh", (seed,), strategy)
         if mode == "refine":
-            weights = [BEST_WEIGHT if i == 0 else (1 - BEST_WEIGHT) / max(1, len(non_seed) - 1)
-                       for i in range(len(non_seed))]
+            weights = [(BEST_WEIGHT if i == 0 else (1 - BEST_WEIGHT) / max(1, len(non_seed) - 1))
+                       / (1 + busy.get(elite, 0)) for i, elite in enumerate(non_seed)]
             return Pick("refine", (draw.choices(non_seed, weights=weights)[0],))
         first = non_seed[0] if draw.random() < BEST_WEIGHT else draw.choice(non_seed)
         others = [c for c in partners if lineage(c) != lineage(first)]
