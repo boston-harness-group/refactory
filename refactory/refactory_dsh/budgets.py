@@ -7,6 +7,10 @@ must refuse a token-limited launch; absence is never measured zero. Only DSH's o
 sign that a worker failed to start, before any request, counts it as zero
 (``STARTUP_FAILED``); a worker a stop ended mid-request is estimated where its node's
 measured workers allow (:meth:`RunBudget.record_usage`).
+
+A cost limit (``max_cost_usd``) is checked at the same boundaries, on the dollars
+the workers' receipts come to at list prices (``prices``). A call whose price is
+unknown is refused before it starts; an unknown cost is never $0.
 """
 
 from __future__ import annotations
@@ -19,7 +23,9 @@ import math
 import os
 from pathlib import Path
 import time
-from typing import Any, Iterator
+from typing import Any, Iterator, Mapping
+
+from refactory_dsh import prices
 
 
 LEDGER = Path(".refactory/resource-usage.json")
@@ -31,7 +37,7 @@ ENV_LEDGER = "REFACTORY_BUDGET_LEDGER"
 RESERVE_RETAINED = " (final validation reserve retained)"
 #: The limits whose line :meth:`RunBudget.checkpoint` stops work at, as its stop names
 #: them (``BudgetExhausted.limit``).
-LIMITS = ("time", "tokens")
+LIMITS = ("time", "tokens", "cost")
 #: What ended a worker before it answered, as the model client names it
 #: (``workers.account_usage``'s ``ended_by``): a limit's stop (one of ``LIMITS``) or
 #: refactory's own cancel (``CANCELLED``: Ctrl-C, a fork ending its sibling branches, a
@@ -58,8 +64,8 @@ class BudgetExhausted(RuntimeError):
 
     ``limit`` names the limit (one of ``LIMITS``) when the stop is a limit reaching its
     line (:meth:`RunBudget.checkpoint`), and is ``None`` for every other refusal (usage
-    that is unknown, a backend without telemetry). Code keys off it; the message is for
-    people."""
+    or cost that is unknown, a backend without telemetry, an unpriced route). Code keys
+    off it; the message is for people."""
 
     def __init__(self, reason: str, *, limit: str | None = None) -> None:
         super().__init__(reason)
@@ -98,6 +104,9 @@ class _UnmeteredModel:
 
     def complete(self, prompt: str, *, system: str = "", workdir: Any = None, **workspace: Any) -> str:
         self._budget.require_usage_capability(False)
+        priced = getattr(self._budget, "require_priced_route", None)
+        if callable(priced):
+            priced(None)
         raise BudgetExhausted("custom model lacks shared token accounting")
 
 
@@ -113,7 +122,7 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
 
 def arguments(args: argparse.Namespace) -> dict[str, Any] | None:
     limits = ResourceLimits.from_dict(vars(args))
-    return asdict(limits) if limits.configured else None
+    return limits.to_dict() if limits.configured else None
 
 
 def cancelled_unbounded(snapshot: dict[str, Any] | None) -> int:
@@ -131,12 +140,18 @@ class ResourceLimits:
     validation_reserve_s: float = 0
     validation_reserve_tokens: int = 0
     warn_tokens: int | None = None
+    #: US dollars the run may spend at list prices (``prices``); unset, nothing is priced.
+    max_cost_usd: float | None = None
 
     def __post_init__(self) -> None:
         for name in ("max_elapsed_s", "max_tokens"):
             value = getattr(self, name)
             if value is not None and (not math.isfinite(value) or value <= 0):
                 raise ValueError(f"{name} must be positive or unset")
+        cost = self.max_cost_usd
+        if cost is not None and (isinstance(cost, bool) or not isinstance(cost, (int, float))
+                                 or not math.isfinite(cost) or cost <= 0):
+            raise ValueError("max_cost_usd must be a positive number of dollars or unset")
         for name in ("validation_reserve_s", "validation_reserve_tokens"):
             value = getattr(self, name)
             if not math.isfinite(value) or value < 0:
@@ -159,7 +174,17 @@ class ResourceLimits:
 
     @property
     def configured(self) -> bool:
-        return self.max_elapsed_s is not None or self.max_tokens is not None or self.warn_tokens is not None
+        return (self.max_elapsed_s is not None or self.max_tokens is not None
+                or self.warn_tokens is not None or self.max_cost_usd is not None)
+
+    def to_dict(self) -> dict[str, Any]:
+        """The limits as a ledger, a run file or a report records them. ``max_cost_usd`` is
+        left out while unset, so a run without a cost limit records what it did before
+        the limit existed, and an older ledger's limits still compare equal."""
+        values = asdict(self)
+        if values["max_cost_usd"] is None:
+            del values["max_cost_usd"]
+        return values
 
 
 class RunBudget:
@@ -183,7 +208,7 @@ class RunBudget:
         with ledger._locked() as state:
             if state:
                 raise ValueError("this directory already has a resource ledger; use a new run directory or explicit resume")
-            state.update({"schema": 1, "limits": asdict(limits or ResourceLimits()),
+            state.update({"schema": 1, "limits": (limits or ResourceLimits()).to_dict(),
                           "started_at": time.time(), "elapsed_before_s": 0.0,
                           "workers": {}, "phase": "work", "exhausted": False,
                           "reason": None})
@@ -196,11 +221,11 @@ class RunBudget:
             limits = ResourceLimits.from_dict(limits)
         with ledger._locked() as state:
             if not state:
-                state.update({"schema": 1, "limits": asdict(limits or ResourceLimits()),
+                state.update({"schema": 1, "limits": (limits or ResourceLimits()).to_dict(),
                               "started_at": time.time(), "elapsed_before_s": 0.0,
                               "workers": {}, "phase": "work", "exhausted": False,
                               "reason": None})
-            elif limits is not None and state["limits"] != asdict(limits):
+            elif limits is not None and state["limits"] != limits.to_dict():
                 raise ValueError("run resource limits are immutable; extend them explicitly before resume")
         return ledger
 
@@ -259,7 +284,9 @@ class RunBudget:
             "token_status": status,
             "estimated_cost_usd": sum(costs) if costs and all(cost is not None for cost in costs) else None,
             "cost_status": "estimated" if costs and all(cost is not None for cost in costs) else "unavailable",
-            "enforcement": "elapsed: node boundaries and owned process polling; tokens: usage boundaries, one in-flight request per worker may overshoot",
+            "enforcement": "elapsed: node boundaries and owned process polling; tokens: usage boundaries, one in-flight request per worker may overshoot"
+                           + ("; cost: the same boundaries, at list prices, unpriced calls refused"
+                              if state.get("limits", {}).get("max_cost_usd") is not None else ""),
         }
 
     def snapshot(self) -> dict[str, Any]:
@@ -322,6 +349,14 @@ class RunBudget:
                 elif summary["known_tokens"] >= token_limit - (limits.get("validation_reserve_tokens", 0) if work else 0):
                     reason = "token budget exhausted" + (RESERVE_RETAINED if work and limits.get("validation_reserve_tokens") else "")
                     limit = "tokens"
+            cost_limit = limits.get("max_cost_usd")
+            if cost_limit is not None:
+                if state.get("workers") and summary["cost_status"] == "unavailable":
+                    reason = "cost unavailable; cost-limited work cannot continue"
+                    limit = None
+                elif (summary["estimated_cost_usd"] or 0) >= cost_limit:
+                    reason = "cost budget exhausted"
+                    limit = "cost"
             state["exhausted"] = reason is not None
             state["reason"] = reason
         if reason:
@@ -333,7 +368,9 @@ class RunBudget:
             return None
         if callable(getattr(model, "with_budget", None)):
             return model.with_budget(self)
-        return _UnmeteredModel(model, self) if self.limits.max_tokens is not None else model
+        limits = self.limits
+        return (_UnmeteredModel(model, self)
+                if limits.max_tokens is not None or limits.max_cost_usd is not None else model)
 
     def require_usage_capability(self, available: bool) -> None:
         if self.limits.max_tokens is not None and not available:
@@ -341,6 +378,20 @@ class RunBudget:
                 state["exhausted"] = True
                 state["reason"] = "backend has no token telemetry; token-limited launch refused"
             raise BudgetExhausted("backend has no token telemetry; token-limited launch refused")
+
+    def require_priced_route(self, route: Mapping[str, Any] | None) -> None:
+        """Refuse, before it spends, a call a cost-limited run could not price: a route
+        with no price (``prices.unpriced``), or ``None`` for a client that keeps no
+        worker receipts. Without a cost limit nothing is checked."""
+        if self.limits.max_cost_usd is None:
+            return
+        why = prices.unpriced(route)
+        if why:
+            reason = f"{why}; cost-limited launch refused"
+            with self._locked() as state:
+                state["exhausted"] = True
+                state["reason"] = reason
+            raise BudgetExhausted(reason)
 
     def record_usage(self, worker_id: str, tokens: int | None, *, estimated_cost_usd: float | None = None,
                      status: str = "measured", node_id: str = "", ended_by: str | None = None) -> None:
@@ -497,7 +548,7 @@ class RunBudget:
         """
         with self._locked() as state:
             if limits is not None:
-                state["limits"] = asdict(limits)
+                state["limits"] = limits.to_dict()
             # Handle downtime based on recorded stop facts.
             stop_kind = state.get("stop_kind")
             if stop_kind == "clean":
