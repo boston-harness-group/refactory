@@ -40,6 +40,8 @@ from pathlib import Path
 CONTROL = "control.json"
 SEARCH_STATE = Path(".refactory/optimizer-status.json")
 SEARCH_LOCK = Path(".refactory/optimizer.lock")
+#: A search's report: `Loop.report` writes the pair, and a session moves it as one.
+REPORT_FILES = ("report.json", "report.md")
 
 
 def search_owner(root: Path) -> dict:
@@ -116,7 +118,10 @@ def _search_lock(root: Path):
 
 @contextmanager
 def running_search(root: Path):
-    """Exclusively own actual strategy execution and retire a terminal report."""
+    """Exclusively own actual strategy execution and retire a terminal report.
+
+    The earlier report comes back when the session ends without one of its own.
+    """
     root = Path(root)
     with _search_lock(root), _running_search(root):
         yield
@@ -138,9 +143,9 @@ def _running_search(root: Path):
         temporary.replace(path)
 
     save()
+    previous = path.parent / 'previous-reports' / record['id']
     try:
-        previous = path.parent / 'previous-reports' / record['id']
-        for name in ('report.json', 'report.md'):
+        for name in REPORT_FILES:
             old = root / name
             if old.exists():
                 previous.mkdir(parents=True, exist_ok=True)
@@ -153,6 +158,31 @@ def _running_search(root: Path):
     else:
         record.update(status="finished" if (root / 'report.json').exists() else "failed", ended=time.time())
         save()
+    finally:
+        # After the status: a session that wrote no report stays "failed".
+        _restore_report(root, previous)
+
+
+def _restore_report(root: Path, previous: Path) -> None:
+    """Put the earlier report back when the session left neither file of its own.
+
+    `Loop.report` writes report.json and then report.md, neither atomically, so a
+    session that dies while writing them can leave one file, or part of one. It keeps
+    what it wrote, and the earlier pair stays archived whole: one session's report.md
+    never sits beside another's report.json.
+    """
+    if not previous.is_dir() or any((root / name).exists() for name in REPORT_FILES):
+        return
+    try:
+        for name in REPORT_FILES:
+            if (previous / name).exists():
+                (previous / name).replace(root / name)
+        previous.rmdir()
+    except OSError:
+        # This runs in the session's `finally`, where an error would hide the session's
+        # own: a restore that fails leaves the report archived, as before this step.
+        pass
+
 
 #: The actions a caller may ask for. `resume` releases a `pause`; `stop` ends the
 #: search and runs the final test evaluation; `abort` ends the search without it.

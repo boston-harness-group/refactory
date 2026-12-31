@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import threading
 import time
+from contextlib import nullcontext
 from pathlib import Path
 
 import pytest
@@ -343,3 +344,117 @@ def test_the_live_leaderboard_marks_what_a_person_did(tmp_path):
     assert rows[board[0].id]["kept"] is True
     assert rows[board[-1].id]["rejected"] is True
     assert rows[board[1].id]["kept"] is False
+
+
+# ── a session's report ─────────────────────────────────────────────────────
+
+
+def _earlier_report(root: Path) -> dict[str, bytes]:
+    """A finished run's report pair, as the files a reader would find."""
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "report.json").write_text('{"exit_ok": true, "session": "earlier"}\n')
+    (root / "report.md").write_text("# The earlier session's report\n")
+    return {name: (root / name).read_bytes() for name in ("report.json", "report.md")}
+
+
+def _top_level(root: Path) -> dict[str, bytes]:
+    return {name: (root / name).read_bytes()
+            for name in ("report.json", "report.md") if (root / name).exists()}
+
+
+def test_a_resume_whose_budget_is_spent_keeps_the_runs_report(tmp_path):
+    """A resume that stops before it reports leaves the run as a reader found it.
+
+    Its budget is spent before the first checkpoint, so the session ends at once with
+    no report of its own; the run's earlier report stays where adopt, the panel and a
+    person look, and the session is still recorded as failed.
+    """
+    from refactory_dsh.control import search_owner
+    from refactory_dsh.loop import LoopError
+
+    Loop(MODE, _config(tmp_path, epochs=1), project=Path(".")).run()
+    earlier = _top_level(tmp_path)
+    assert set(earlier) == {"report.json", "report.md"}
+
+    with pytest.raises(LoopError, match="budget exhausted"):
+        Loop(MODE, _config(tmp_path, epochs=1, resume=True, max_elapsed_s=1e-6),
+             project=Path(".")).run()
+    assert _top_level(tmp_path) == earlier, "the resume took the run's report away"
+    assert search_owner(tmp_path)["status"] == "failed"
+
+
+@pytest.mark.parametrize("ending", ["raises", "returns"])
+def test_a_session_that_writes_no_report_puts_the_earlier_one_back(tmp_path, ending):
+    from refactory_dsh.control import running_search, search_owner
+
+    earlier = _earlier_report(tmp_path)
+    with pytest.raises(RuntimeError) if ending == "raises" else nullcontext():
+        with running_search(tmp_path):
+            assert _top_level(tmp_path) == {}, "the earlier report was not set aside"
+            if ending == "raises":
+                raise RuntimeError("the session stopped before its report")
+    assert _top_level(tmp_path) == earlier
+    assert search_owner(tmp_path)["status"] == "failed"
+    archive = tmp_path / ".refactory" / "previous-reports"
+    assert not archive.exists() or not any(archive.rglob("report.*"))
+
+
+def test_a_restore_that_fails_never_hides_the_sessions_own_error(tmp_path, monkeypatch):
+    """The restore runs in the session's `finally`: if putting the report back fails, the
+    session's own error is what propagates, and the earlier report stays archived."""
+    from pathlib import Path
+
+    from refactory_dsh.control import running_search
+
+    earlier = _earlier_report(tmp_path)
+    archive = tmp_path / ".refactory" / "previous-reports"
+    replace = Path.replace
+
+    def failing_restore(self, target):
+        if self.parent.parent == archive:
+            raise OSError("the restore failed")
+        return replace(self, target)
+
+    with pytest.raises(RuntimeError, match="the session stopped"):
+        with running_search(tmp_path):
+            monkeypatch.setattr(Path, "replace", failing_restore)
+            raise RuntimeError("the session stopped before its report")
+    monkeypatch.setattr(Path, "replace", replace)
+    assert _top_level(tmp_path) == {}
+    (session,) = archive.iterdir()
+    assert _top_level(session) == earlier
+
+
+def test_a_session_that_writes_a_report_keeps_it_and_archives_the_earlier_one(tmp_path):
+    from refactory_dsh.control import running_search, search_owner
+
+    earlier = _earlier_report(tmp_path)
+    with running_search(tmp_path):
+        (tmp_path / "report.json").write_text('{"exit_ok": true, "session": "new"}\n')
+        (tmp_path / "report.md").write_text("# The new session's report\n")
+    owner = search_owner(tmp_path)
+    assert owner["status"] == "finished"
+    assert json.loads((tmp_path / "report.json").read_text())["session"] == "new"
+    archived = tmp_path / ".refactory" / "previous-reports" / owner["id"]
+    assert _top_level(archived) == earlier
+
+
+def test_a_half_written_report_is_never_paired_with_the_earlier_one(tmp_path):
+    """A session that wrote report.json and died before report.md keeps its own file.
+
+    Putting the earlier report.md beside it would show one session's prose over another
+    session's numbers, so the earlier pair stays archived whole.
+    """
+    from refactory_dsh.control import running_search, search_owner
+
+    earlier = _earlier_report(tmp_path)
+    with pytest.raises(RuntimeError):
+        with running_search(tmp_path):
+            (tmp_path / "report.json").write_text('{"exit_ok": false, "session": "new"}\n')
+            raise RuntimeError("rendering report.md failed")
+    owner = search_owner(tmp_path)
+    assert owner["status"] == "failed"
+    assert not (tmp_path / "report.md").exists()
+    assert json.loads((tmp_path / "report.json").read_text())["session"] == "new"
+    archived = tmp_path / ".refactory" / "previous-reports" / owner["id"]
+    assert _top_level(archived) == earlier
