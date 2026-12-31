@@ -881,8 +881,11 @@ is a declaration rather than a special case in the library:
   apply. It reads `team/brief.md`, `team/grader.json` (`{"command", "rubric", "tests"}`)
   and the new tests under `team/tests/` (each at its repository path beneath it), or else
   the run's brief and `--check`. Before any model call it refuses a seed the command
-  cannot grade, and a seed that passes every test when there is no rubric (no build could
-  do better); its knobs are `team_agents`, `team_builds`, `team_time_s`
+  cannot grade, a seed that passes every test when there is no rubric (no build could
+  do better), and an approved new test the winner's change could not carry (by the
+  emission's own rules: a path with whitespace, `=` or a quote, or one under
+  `node_modules`, `.venv` or `.refactory`, or ignored by the repository's `.gitignore`);
+  its knobs are `team_agents`, `team_builds`, `team_time_s`
   (a time envelope under the op's timeout), `team_grade_s` (the wall of one grading) and
   `team_seed`;
   every model call is charged to the run's budget, and a spent budget ends it with the

@@ -101,15 +101,19 @@ def run(tmp_path: Path) -> Path:
     return make_run(tmp_path)
 
 
-def make_run(tmp_path: Path, *, calc: str = SEED_CALC) -> Path:
+def make_run(tmp_path: Path, *, calc: str = SEED_CALC,
+             files: dict[str, str] | None = None) -> Path:
     """``run``'s folder, its target's ``calc.py`` holding ``calc`` (``FIXED``: a seed
-    that passes its tests)."""
+    that passes its tests), and ``files`` (each path to its text) beside it."""
     target = tmp_path / "target"
     target.mkdir()
     git(target, "init", "-q", "-b", "main")
     (target / "calc.py").write_text(calc)
     (target / "test_calc.py").write_text(TESTS)
     (target / "notes.txt").write_text("scratch notes\n")
+    for name, text in (files or {}).items():
+        (target / name).parent.mkdir(parents=True, exist_ok=True)
+        (target / name).write_text(text)
     git(target, "add", ".")
     git(target, "commit", "-q", "-m", "a calculator")
     folder = tmp_path / "run"

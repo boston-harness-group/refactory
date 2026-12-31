@@ -429,6 +429,13 @@ def test_the_op_refuses_before_anything_is_spent(run, tmp_path):
                                          r"and calc.py is not one"):
         ops.run(_ctx(run), model)
     (run / ops.NEW_TESTS / "calc.py").unlink()
+    (run / ops.NEW_TESTS / "tests").mkdir()
+    (run / ops.NEW_TESTS / "tests" / "test new.py").write_text(SUB_TEST)
+    with pytest.raises(ValueError, match=r"the winner's change could not carry every approved "
+                                         r"new test, so the team does not start: 'tests/test "
+                                         r"new.py' has a whitespace"):
+        ops.run(_ctx(run), model)
+    (run / ops.NEW_TESTS / "tests" / "test new.py").unlink()
     (run / "brief.json").write_text(json.dumps({"name": "calc", "brief": "Do it."}))
     with pytest.raises(ValueError, match=r"runs a test command \(team/grader.json, or the "
                                          r"run's --check\)"):

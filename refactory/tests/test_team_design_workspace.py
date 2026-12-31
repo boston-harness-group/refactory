@@ -14,6 +14,8 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from _team_design_support import *  # noqa: F403  (the helpers and fixtures these tests share)
 from refactory_dsh import worktree
 
@@ -136,6 +138,37 @@ def test_the_approved_new_tests_are_in_every_build_s_clone_and_the_winner_s_emis
     assert store.files(child.sha) == ["calc.py", "notes.txt", "test_calc.py"]
     assert workspace.emission("c1") == single_agent_emission(
         run, {"calc.py": HALF, "tests/test_new.py": new})
+
+
+@pytest.mark.parametrize(("path", "why"), [
+    ("tests/test new.py", "'tests/test new.py' has a whitespace, '=', quote, backtick or "
+                          "backslash in its path"),
+    ("tests/test_a=b.py", "'tests/test_a=b.py' has a whitespace, '='"),
+    ("tests/test_'q'.py", "has a whitespace, '=', quote"),
+    ("node_modules/tests/test_x.py", "node_modules/tests/test_x.py is left out of every "
+                                     "emission"),
+    ("pkg/.venv/tests/test_x.py", "pkg/.venv/tests/test_x.py is left out of every emission"),
+    (".refactory/tests/test_x.py", ".refactory/tests/test_x.py is left out of every emission"),
+    ("generated/test_gen.py", "generated/test_gen.py is left out of every emission"),
+])
+def test_an_approved_test_no_emission_can_carry_is_refused_as_the_team_starts(
+        tmp_path, path, why):
+    """An approved new test the winner's change could never carry -- a path an emission
+    header cannot hold, one under a folder no emission carries, one the repository's
+    ``.gitignore`` ignores -- is refused as the team starts, by the emission's own rules,
+    not after every build has run."""
+    run = make_run(tmp_path, files={".gitignore": "generated/\n"})
+    with pytest.raises(ValueError, match="team_build: the winner's change could not carry "
+                                         "every approved new test") as raised:
+        _workspace(run, ApprovedTests(added={path: SUB_TEST, "tests/test_fine.py": SUB_TEST}))
+    assert why in str(raised.value) and "tests/test_fine.py" not in str(raised.value)
+
+
+def test_an_approved_test_the_seed_already_holds_needs_no_carrying(run):
+    """An approved test identical to the seed's file changes nothing, so no emission holds
+    it, and the team starts."""
+    workspace, _, _ = _workspace(run, ApprovedTests(added={"test_calc.py": TESTS}))
+    assert workspace.seed
 
 
 def test_a_commit_is_the_same_on_a_resumed_run(run):

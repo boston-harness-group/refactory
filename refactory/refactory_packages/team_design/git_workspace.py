@@ -42,7 +42,12 @@ seed's files), the grader's train-side output and the run's intent ledger.
 - **The emission** (``emission``): the winner's change from the seed in the single-agent
   emit's own format -- ``derive_emission`` of a clone at the winner with the approved new
   tests laid over it, against the seed, so it carries those tests -- which materialise
-  applies as it applies a builder's.
+  applies as it applies a builder's. ``start`` takes the seed's own emission the same way
+  before any build, so an approved new test no emission could carry -- refused by the
+  emission's rules (a path with whitespace, ``=`` or a quote in it, ...), or left out of
+  it (under ``node_modules``, ``.venv``, ``.refactory`` or another folder an emission never
+  carries, or ignored by the repository's ``.gitignore``) -- stops the op before any model
+  is asked, never after every build has run.
 """
 
 from __future__ import annotations
@@ -127,11 +132,37 @@ class GitWorkspace:
     # ── candidates ────────────────────────────────────────────────────────
 
     def start(self, commit: str) -> Candidate:
-        """The seed, ``c0``: ``commit`` (the run's last attempt), kept."""
+        """The seed, ``c0``: ``commit`` (the run's last attempt), kept; a ``ValueError``
+        when an emission could not carry every approved new test (see the module
+        docstring)."""
         seed = Candidate(SEED, commit, self.store.tree(commit))
         self.store.keep(SEED, commit)
         self.keep(seed)
+        self._carried()
         return seed
+
+    def _carried(self) -> None:
+        """Refuse approved new tests the seed's own emission -- the seed with them laid
+        over it, against the seed -- does not carry: refused by its rules, or left out
+        of it though they change the seed's files."""
+        added = self.problem.tests.added
+        if not added:
+            return
+        with clone(self.store, self.seed, outside=self.outside,
+                   refs={SEED_REF: self.seed}) as path:
+            held = {name for name, text in added.items()
+                    if (path / name).is_file() and not (path / name).is_symlink()
+                    and _same((path / name).read_text(errors="replace"), text)}
+            self.problem.tests.overlay(path)
+            emission, refused, _ = derive_emission(path, self.seed)
+        files, _ = parse_emission(emission)
+        problems = [*refused, *(
+            f"{name} is left out of every emission (under a folder an emission never "
+            "carries, such as node_modules, .venv or .refactory, or ignored by the "
+            "repository's .gitignore)" for name in added if name not in files and name not in held)]
+        if problems:
+            raise ValueError("team_build: the winner's change could not carry every approved new "
+                             f"test, so the team does not start: {'; '.join(problems)}")
 
     @property
     def seed(self) -> str:
