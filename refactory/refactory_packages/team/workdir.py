@@ -13,7 +13,10 @@ engine's.
   byte-exact as UTF-8 (a missing value is an empty file);
 - the texts the caller gives (``notes``: the task, ``TASK_FILE``, and the parent's train
   items in full, ``ITEMS_FILE``), which the caller makes from train records only;
-- for a crossover, the second parent's knob files under ``OTHER``, file for file.
+- for a crossover, the second parent's knob files under ``OTHER``, file for file;
+- the files the run's Task gives a build (``task_files``, `problem.task_files`: a problem
+  file's FILES, the instances a program is graded on), under ``TASK_FILES``, each read
+  only: task material the session reads, never a knob.
 
 No path into the run, no val or test item, no score but the train ones the caller's
 texts hold: what the session can read is what this module wrote, and its seal
@@ -28,9 +31,10 @@ is, byte-exact, never repaired:
   UTF-8 text: the build is refused, each reason said (``ReadBack.refusals``); a link is
   never followed, so a session cannot point a knob file at something outside its folder.
 
-Anything else the session wrote -- a new file, an edit to ``OTHER``'s files or to the
-notes -- is ignored and named (``ReadBack.ignored``, at most ``IGNORED_SHOWN``), except
-refactory's own folder inside it (`workspace.OWN`, where the session's DSH home lives).
+Anything else the session wrote -- a new file, an edit to ``OTHER``'s files, to the
+notes or to the task files -- is ignored and named (``ReadBack.ignored``, at most
+``IGNORED_SHOWN``), except refactory's own folder inside it (`workspace.OWN`, where the
+session's DSH home lives).
 ``remove`` deletes the folder; ``opened`` makes one and always deletes it.
 """
 
@@ -55,6 +59,8 @@ TASK_FILE = "TASK.md"
 ITEMS_FILE = "train_items.md"
 #: Where a crossover's second parent's knob files go.
 OTHER = "parent_b"
+#: Where the files the run's Task gives a build go, each read only.
+TASK_FILES = "task_files"
 #: A knob file's extension by the knob's kind.
 EXTENSIONS = {"str": ".txt", "code": ".py"}
 #: The largest knob value read back: far above any prompt or code a knob holds (a long
@@ -67,7 +73,8 @@ IGNORED_SHOWN = 50
 #: A knob name that is a plain file name on every platform.
 _NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}")
 #: Names a knob file may not take, compared case-insensitively.
-_RESERVED = {TASK_FILE.lower(), ITEMS_FILE.lower(), OTHER.lower(), OWN.lower()}
+_RESERVED = {TASK_FILE.lower(), ITEMS_FILE.lower(), OTHER.lower(), TASK_FILES.lower(),
+             OWN.lower()}
 
 
 @dataclass(frozen=True)
@@ -118,14 +125,19 @@ def file_names(state: Mapping[str, Any], knobs: Sequence[str]) -> dict[str, str]
 
 def materialise(state: Mapping[str, Any], knobs: Sequence[str], *,
                 notes: Mapping[str, str] | None = None,
-                other: Mapping[str, Any] | None = None) -> Workdir:
+                other: Mapping[str, Any] | None = None,
+                task_files: Mapping[str, bytes] | None = None) -> Workdir:
     """A fresh folder outside the run holding ``knobs``' files with their values in
-    ``state``, the ``notes`` (file name to text) and, given ``other`` (a second parent's
-    state), its knob files under ``OTHER``. Removed again if writing it fails."""
+    ``state``, the ``notes`` (file name to text), given ``other`` (a second parent's
+    state) its knob files under ``OTHER``, and the ``task_files`` (file name to bytes)
+    under ``TASK_FILES``, each read only. Removed again if writing it fails."""
     files = file_names(state, knobs)
     for name in notes or {}:
         if name.lower() in {f.lower() for f in files.values()} or not _NAME.fullmatch(name):
             raise ValueError(f"a build session's note {name!r} is no plain file name of its own")
+    for name in task_files or {}:
+        if not _NAME.fullmatch(name):
+            raise ValueError(f"a task file {name!r} is no plain file name")
     path = Path(tempfile.mkdtemp(prefix=PREFIX)).resolve()
     written: dict[str, bytes] = {}
     try:
@@ -137,6 +149,12 @@ def materialise(state: Mapping[str, Any], knobs: Sequence[str], *,
             (path / OTHER).mkdir()
             for knob, name in files.items():
                 written[f"{OTHER}/{name}"] = _write(path / OTHER / name, _value(other, knob))
+        if task_files:
+            (path / TASK_FILES).mkdir()
+            for name, data in task_files.items():
+                (path / TASK_FILES / name).write_bytes(data)
+                (path / TASK_FILES / name).chmod(0o444)
+                written[f"{TASK_FILES}/{name}"] = data
     except BaseException:
         shutil.rmtree(path, ignore_errors=True)
         raise
@@ -163,9 +181,10 @@ def remove(workdir: Workdir) -> None:
 @contextmanager
 def opened(state: Mapping[str, Any], knobs: Sequence[str], *,
            notes: Mapping[str, str] | None = None,
-           other: Mapping[str, Any] | None = None) -> Iterator[Workdir]:
+           other: Mapping[str, Any] | None = None,
+           task_files: Mapping[str, bytes] | None = None) -> Iterator[Workdir]:
     """``materialise``, removed when the block ends, however it ends."""
-    workdir = materialise(state, knobs, notes=notes, other=other)
+    workdir = materialise(state, knobs, notes=notes, other=other, task_files=task_files)
     try:
         yield workdir
     finally:

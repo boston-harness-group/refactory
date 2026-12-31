@@ -11,11 +11,13 @@ is ``TeamLoop``'s, journaled with its strategy state.
   stage is shown its open text and code knobs (the requests are ``stages.py``'s and
   ``build.py``'s); a build's place is a fresh folder outside the run holding one file per
   knob the team may edit, with the first parent's value, and for a crossover the second
-  parent's beside them (``workdir.opened``), with the build's task and the first parent's
-  train items in full; its session is sealed to that folder (``seal.runner_command``); the
-  files it changed are read back byte-exact (``workdir.read_back``) and become one
-  ``set_knob`` per knob, one compound proposal that ``Run.attempt`` validates before
-  anything is spent; and ``Run.keep`` keeps the child.
+  parent's beside them (``workdir.opened``), with the build's task, the first parent's
+  train items in full and, read only, the files the run's Task gives a build
+  (``problem.task_files``); its session is sealed to that folder
+  (``seal.runner_command``); the files it changed are read back byte-exact
+  (``workdir.read_back``) and become one ``set_knob`` per knob, one compound proposal
+  that ``Run.attempt`` validates before anything is spent; and ``Run.keep`` keeps the
+  child.
 - ``RunGrader``: the seed and each child are rolled out on train (the evidence the next
   tasks see) and val (the selection score) in one batch (``Run.evaluate_many``), with the
   run's seed, and ``ValidationGate`` decides; the train side is ``Candidate.score`` and
@@ -49,26 +51,31 @@ from refactory_packages.team.seams import Build, Graded, Left, Parent, Refused
 @dataclass(frozen=True)
 class _Plan:
     """What a build's folder is made from (``workdir.opened``): the first parent's
-    ``state``, the ``knobs`` it holds files for, the ``notes`` beside them and, for a
-    crossover, the second parent's state (``other``)."""
+    ``state``, the ``knobs`` it holds files for, the ``notes`` beside them, for a
+    crossover the second parent's state (``other``), and the Task's files
+    (``task_files``)."""
 
     state: Mapping[str, Any]
     knobs: tuple[str, ...]
     notes: Mapping[str, str]
     other: Mapping[str, Any] | None
+    task_files: Mapping[str, bytes]
 
 
 class KnobWorkspace:
     """Where a mode state's candidates live: the run (see the module docstring), the team
-    editing ``knobs``."""
+    editing ``knobs``, each build's folder holding ``task_files`` (file name to bytes) read
+    only."""
 
     system = stages.SYSTEM
     build_system = build.SYSTEM
     unchanged = "the session changed none of the knob files, so the build made nothing"
 
-    def __init__(self, run: Run, knobs: Sequence[str]) -> None:
+    def __init__(self, run: Run, knobs: Sequence[str], *,
+                 task_files: Mapping[str, bytes] | None = None) -> None:
         self.run = run
         self.knobs = list(knobs)
+        self.task_files = dict(task_files or {})
 
     def _state(self, candidate: str) -> Mapping[str, Any]:
         return _held(self.run, candidate).state
@@ -97,16 +104,19 @@ class KnobWorkspace:
               strategy: str | None, framing: str) -> Build:
         """The build's request (``build.request``) and its folder's plan: the first
         parent's knob files, the task and the first parent's train items in full
-        (``item_traces``), and for a crossover the second parent's knob files."""
+        (``item_traces``), for a crossover the second parent's knob files, and the Task's
+        files."""
         first = self._state(parents[0].id)
         request = build.request(mode, first, workdir.file_names(first, self.knobs), parents,
-                                board, best=best, strategy=strategy, framing=framing)
+                                board, best=best, strategy=strategy, framing=framing,
+                                task_files=sorted(self.task_files))
         notes = {workdir.TASK_FILE: request, workdir.ITEMS_FILE: item_traces(parents[0].records)}
         other = self._state(parents[1].id) if mode == "crossover" else None
-        return Build(request, _Plan(first, tuple(self.knobs), notes, other))
+        return Build(request, _Plan(first, tuple(self.knobs), notes, other, self.task_files))
 
     def opened(self, plan: _Plan) -> AbstractContextManager[workdir.Workdir]:
-        return workdir.opened(plan.state, plan.knobs, notes=plan.notes, other=plan.other)
+        return workdir.opened(plan.state, plan.knobs, notes=plan.notes, other=plan.other,
+                              task_files=plan.task_files)
 
     def session(self, place: workdir.Workdir) -> Mapping[str, Any]:
         """The session's keywords: its folder as its working directory, confined to it,

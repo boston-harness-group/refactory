@@ -115,7 +115,7 @@ from refactory_packages.team import island as islands_, policy, workdir
 from refactory_packages.team.engine import Engine, Shape
 from refactory_packages.team.island import Island
 from refactory_packages.team.mode_state import KnobWorkspace, RunGrader
-from refactory_packages.team.problem import editable
+from refactory_packages.team.problem import editable, task_files
 from refactory_packages.team.scheduler import MAX_AGENTS, Agents, Ticket
 
 #: The version of the strategy state this code writes and reads: 6 holds each island's
@@ -180,7 +180,7 @@ class TeamLoop(Engine, OuterLoop):
         # model never answered says so (``Loop._proposer_health``).
         trace.listener = run.record_proposal_round
         self.final.record = trace.record_decision
-        self.attach(KnobWorkspace(run, self.knobs),
+        self.attach(KnobWorkspace(run, self.knobs, task_files=task_files(run.seed().state)),
                     RunGrader(run, self.gate, self.final, seed=self.base_seed), trace)
         if self.searched:
             # Resumed after the search: it stays ended, for the reason it ended on.

@@ -23,7 +23,11 @@ On the islands layout (akashgit/refactory#7) each island's tasks are also shown 
 island's angle of attack (``framing_lines``), the swarm's island framing; a flat team has
 none, and its requests do not mention one.
 
-This module has one job: those renderings and that choice, shared by the build session
+A build's folder also holds the files the run's Task gives a build, if it gives any
+(``task_files``): task material, the same for every item, such as a problem file's FILES
+(`refactory_packages.problem_files`); never an item, its answer or a score.
+
+This module has one job: those renderings and those choices, shared by the build session
 (``build.py``) and the research, strategize and review calls (``stages.py``), so each
 stage reads the problem in the same words.
 """
@@ -35,6 +39,7 @@ from typing import Any, Mapping, Sequence
 from refactory_dsh.optim.analysts import fit_item
 from refactory_dsh.optim.base import fmt_score
 from refactory_dsh.optim.evidence import clip, exact_block, quoted
+from refactory_dsh.task import TaskError, load_task
 
 #: Train items one request shows, and the characters of one item's grader text.
 ITEMS_SHOWN = 20
@@ -42,6 +47,26 @@ FEEDBACK_CHARS = 400
 #: Train items a build session's items file shows in full, and the characters of each.
 TRACES_SHOWN = 20
 TRACE_CHARS = 4000
+
+
+def task_files(state: Mapping[str, Any]) -> dict[str, bytes]:
+    """The files the run's Task gives a build's folder: what ``build_files()`` returns
+    (file name to text or bytes) on the Task of each data node of ``state`` that defines
+    it, as bytes; none from a Task that does not (every Task but a problem file's) or
+    cannot be loaded here."""
+    nodes = ((state.get("graph") or {}).get("nodes") or {}).values()
+    refs = sorted({str(node.get("task_ref")) for node in nodes
+                   if node.get("kind") == "data" and node.get("task_ref")})
+    found: dict[str, bytes] = {}
+    for ref in refs:
+        try:
+            task = load_task(ref)
+        except (TaskError, ImportError):
+            continue
+        give = getattr(task, "build_files", None)
+        for name, data in (dict(give()) if callable(give) else {}).items():
+            found[str(name)] = data if isinstance(data, bytes) else str(data).encode("utf-8")
+    return found
 
 
 def text_knobs(state: Mapping[str, Any]) -> list[str]:

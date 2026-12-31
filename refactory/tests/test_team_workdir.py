@@ -1,11 +1,12 @@
 """A build session's folder (``refactory_packages/team/workdir.py``).
 
 The folder is made outside the run, holds one file per editable knob with the parent's
-value byte-exact, the notes the caller gives and, for a crossover, the second parent's
-files; reading it back gives the knobs whose files changed, refuses (never repairs) a
-removed, linked, oversized or non-UTF-8 knob file, and names everything else the session
-wrote, which is ignored. The seal the loop runs a session under is checked here for what
-the folder needs: a sealed command rewrites a knob file and cannot read a run's records.
+value byte-exact, the notes the caller gives, for a crossover the second parent's files
+and, read only, the Task's own files; reading it back gives the knobs whose files
+changed, refuses (never repairs) a removed, linked, oversized or non-UTF-8 knob file, and
+names everything else the session wrote, which is ignored. The seal the loop runs a
+session under is checked here for what the folder needs: a sealed command rewrites a knob
+file and cannot read a run's records.
 Each test fails when the behaviour it names is reverted.
 """
 
@@ -23,7 +24,8 @@ from shield_support import need
 
 from refactory_packages.team import workdir
 from refactory_packages.team.workdir import (
-    ITEMS_FILE, MAX_VALUE_BYTES, OTHER, TASK_FILE, file_names, materialise, opened, read_back,
+    ITEMS_FILE, MAX_VALUE_BYTES, OTHER, TASK_FILE, TASK_FILES, file_names, materialise, opened,
+    read_back,
 )
 
 PROMPT = "Solve the item.\r\n```\nThink first.\n```"
@@ -104,6 +106,31 @@ def test_files_the_session_wrote_besides_the_knob_files_are_ignored_and_named():
             (folder.path / f"extra{index:03d}.txt").write_text("x")
         ignored = read_back(folder).ignored
         assert len(ignored) == workdir.IGNORED_SHOWN + 1 and ignored[-1] == "... and 8 more"
+
+
+def test_the_tasks_files_sit_read_only_in_their_folder_and_are_never_read_back():
+    data = b"4 3\n0 2 1 3\n\x00binary"
+    given = {"vm.py": data, "j.txt": b"x"}
+    with opened(STATE, KNOBS, notes=NOTES, task_files=given) as folder:
+        held = folder.path / TASK_FILES / "vm.py"
+        assert held.read_bytes() == data
+        assert (folder.path / TASK_FILES / "j.txt").read_bytes() == b"x"
+        assert held.stat().st_mode & 0o777 == 0o444
+        assert read_back(folder).ignored == []
+        held.chmod(0o644)
+        held.write_bytes(b"edited")
+        back = read_back(folder)
+        assert back.changed == {} and back.ignored == [f"{TASK_FILES}/vm.py"]
+    with opened(STATE, KNOBS) as folder:
+        assert not (folder.path / TASK_FILES).exists()
+
+
+@pytest.mark.parametrize("name", ["../escape.py", "sub/vm.py", ".hidden", ""])
+def test_a_task_file_that_is_no_plain_file_name_is_refused_before_anything_is_written(name):
+    before = set(Path(tempfile.gettempdir()).glob(f"{workdir.PREFIX}*"))
+    with pytest.raises(ValueError, match="no plain file name"):
+        materialise(STATE, KNOBS, task_files={name: b"x"})
+    assert set(Path(tempfile.gettempdir()).glob(f"{workdir.PREFIX}*")) == before
 
 
 @pytest.mark.parametrize("damage, says", [

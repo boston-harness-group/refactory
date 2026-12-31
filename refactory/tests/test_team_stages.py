@@ -187,6 +187,17 @@ def test_each_request_shows_the_islands_angle_and_a_flat_teams_none():
         assert head.startswith("TASK: ") and framed == f"{head}\n\n{line}\n\n{body}", stage
 
 
+def test_a_build_request_names_the_tasks_files_in_its_folder_and_a_plain_one_none():
+    parents = [build.Parent(CHILD, 1 / 3, RECORDS)]
+    plain = build.request("refine", STATE, {"instruction": "instruction.txt"}, parents, "")
+    named = build.request("refine", STATE, {"instruction": "instruction.txt"}, parents, "",
+                          task_files=["j1.txt", "vm.py"])
+    line = ("`task_files/` holds the task's own files, read only (material to read, not "
+            "settings): `j1.txt`, `vm.py`.")
+    assert "task_files" not in plain and line in named
+    assert named.replace(line + "\n", "", 1) == plain
+
+
 def test_the_frame_and_assess_requests_show_the_settings_and_the_seeds_results():
     frame = stages.frame_request(STATE, KNOBS, RECORDS, 3)
     assess = stages.assess_request(STATE, KNOBS, [])

@@ -18,6 +18,9 @@ team grades what the session leaves, after it stops), and the swarm's mode texts
 - **crossover**: the files hold parent A's values, and ``workdir.OTHER`` parent B's, file
   for file; combine their strengths into one candidate that beats both.
 
+Where the run's Task gives a build files of its own (``problem.task_files``), the folder
+holds them, read only, under ``workdir.TASK_FILES``, and the request names them.
+
 What it is shown is train evidence only: each parent's train score (``Candidate.score``)
 and its results per train item (``problem.result_lines``), the first parent's train items
 in full in ``workdir.ITEMS_FILE`` (``problem.item_traces``), and the board's build view,
@@ -41,7 +44,7 @@ from refactory_dsh.optim.base import fmt_score
 
 from refactory_packages.team.problem import framing_lines, result_lines, results_summary
 from refactory_packages.team.seams import Parent
-from refactory_packages.team.workdir import ITEMS_FILE, OTHER, TASK_FILE
+from refactory_packages.team.workdir import ITEMS_FILE, OTHER, TASK_FILE, TASK_FILES
 
 #: The session's system prompt: the stages' framing, the builder's folder and its tool.
 SYSTEM = ("You are one agent in a team of agents improving a pipeline. The team shares a "
@@ -61,12 +64,14 @@ ASKS = {
 
 def request(mode: str, state: Mapping[str, Any], files: Mapping[str, str],
             parents: Sequence[Parent], board: str, *, best: Any = None,
-            strategy: str | None = None, framing: str = "") -> str:
+            strategy: str | None = None, framing: str = "",
+            task_files: Sequence[str] = ()) -> str:
     """The build request: ``mode`` (``ASKS``), the knob ``files`` (knob to file name) of
     the first parent, whose state is ``state``, the ``parents`` (two for a crossover),
     ``board`` (the board's build view, train scores only), ``best`` (the board's best
-    train score), for a fresh build the ``strategy`` it follows, and the island's
-    ``framing``, if any (``problem.framing_lines``)."""
+    train score), for a fresh build the ``strategy`` it follows, the island's
+    ``framing``, if any (``problem.framing_lines``), and the names of the Task's files in
+    the folder (``task_files``), if any."""
     if mode not in ASKS:
         raise ValueError(f"a build's mode is one of {', '.join(ASKS)}, not {mode!r}")
     first = parents[0]
@@ -80,6 +85,10 @@ def request(mode: str, state: Mapping[str, Any], files: Mapping[str, str],
         kind = "Python code" if spec.get("kind") == "code" else "text"
         about = f" ({spec['description']})" if spec.get("description") else ""
         lines.append(f"- `{name}`: the setting `{knob}`{about}, {kind}")
+    if task_files:
+        lines.append(f"`{TASK_FILES}/` holds the task's own files, read only (material to "
+                     "read, not settings): " + ", ".join(f"`{name}`" for name in task_files)
+                     + ".")
     lines.append("")
     if mode == "fresh":
         lines.append(f"They hold the seed's values (train score {fmt_score(first.score)}).")
