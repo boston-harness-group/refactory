@@ -27,17 +27,20 @@ seed's files), the grader's train-side output and the run's intent ledger.
   exactly as a single-agent emit collects a clone (``workspace.derive_emission``): each
   changed text file's whole new text (with the emission's normal ends of lines), each
   deleted file, and every refusal it names (a binary file, a symbolic link, a mode change,
-  a line an emission would read as a header) -- refused, never repaired, and a clone git cannot read is refused too. Git runs
-  there only on a git dir the op owns: ``opened`` copies the clone's git dir, before the
-  session, to a folder of the op's outside it (``Place.git``), and ``read_back`` points the
-  clone at that copy before it reads the files, so nothing the session wrote in its own git
-  dir is read (its commits, or a stash, whose work is then not in the folder and not read
-  back). The work it leaves only in git, which is not carried, is named (``Left.dropped``,
-  which the engine puts on the board and the op counts in its summary): each file in a
-  stash it left (``_stashed``), and each file it added to git though the repository's
-  ignore rules leave it out (``_ignored_added``) -- read from its git dir, moved aside
-  first, as data only, through the op's git dir. What it changed of the grader's test
-  files and the test runner's configuration
+  a line an emission would read as a header) -- refused, never repaired, and a clone git
+  cannot read is refused too. Git reads the clone through the state the op copied before
+  the session: ``opened`` copies the clone's git dir to a folder of the op's outside it
+  (``Place.git``), and ``read_back`` puts a copy of it back as the clone's git dir, a
+  folder, before it reads the files, so nothing the session wrote in its own git dir is
+  read (its commits, its index, or a stash, whose work is then not in the folder and not
+  read back); ``derive_emission`` runs git there as core runs it on every clone after a
+  session (``clone_git``, #1090). The work it leaves only in git, which is not carried, is
+  named (``Left.dropped``, which the engine puts on the board and the op counts in its
+  summary): each file in a stash it left (``_stashed``), and each file it added to git
+  though the repository's ignore rules leave it out (``_ignored_added``) -- read from its
+  git dir, moved aside first, as data only, through the op's, with core's overrides and
+  environment (``clone_git.OVERRIDES``, ``clone_git.isolated``). What it changed of the
+  grader's test files and the test runner's configuration
   (``Problem.tests``, ``approved_tests.py``) is set aside, named as ignored but for the
   approved new tests ``opened`` laid there and the session left as they were: every
   candidate holds the seed's tests.
@@ -70,7 +73,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Iterator, Mapping, Sequence
 
-from refactory_dsh import seal, worktree
+from refactory_dsh import clone_git, seal, worktree
 from refactory_dsh.create_ops import parse_emission
 from refactory_dsh.seal import SEALED_TOOLS
 from refactory_dsh.steering import Ledger, prompt_with_ledger
@@ -290,7 +293,7 @@ class GitWorkspace:
         it (see the module docstring)."""
         left = place.git.parent / LEFT
         try:
-            _point_at(place.path, place.git, left)
+            _restore(place.path, place.git, left)
             dropped = _dropped(place.path, left)
             emission, refused, approximate = derive_emission(place.path, place.base)
             files, deletes = parse_emission(emission)
@@ -382,17 +385,19 @@ class GitWorkspace:
         self._shown = {}
 
 
-def _point_at(clone: Path, git: Path, left: Path) -> None:
-    """``clone``'s git dir, whatever the session left there, replaced by a pointer to
-    ``git`` (the op's copy), so git in the clone reads that copy alone; the session's own
-    git dir, when it is a folder, moved to ``left`` (the op's), to be read as data."""
+def _restore(clone: Path, git: Path, left: Path) -> None:
+    """``clone``'s git dir, whatever the session left there, replaced by a copy of ``git``
+    (the op's, made before the session): a folder, as core reads a clone
+    (``clone_git.held``), so git in the clone reads that state alone; the session's own git
+    dir, when it is a folder, moved to ``left`` (the op's), to be read as data. A copy, so
+    ``git`` stays as it was made for a later read-back of the same place."""
     own = clone / ".git"
     if own.is_dir() and not own.is_symlink():
         shutil.rmtree(left, ignore_errors=True)
         shutil.move(str(own), str(left))
     elif own.exists() or own.is_symlink():
         own.unlink()
-    own.write_text(f"gitdir: {git}\n")
+    shutil.copytree(git, own, symlinks=True)
 
 
 def _dropped(clone: Path, left: Path) -> list[str]:
@@ -414,16 +419,15 @@ def _stashed(clone: Path, left: Path) -> list[str]:
     if not entries:
         return []
     objects = _plain(left, "objects")
-    env = {**os.environ,
-           **({"GIT_ALTERNATE_OBJECT_DIRECTORIES": str(objects)} if objects else {})}
+    env = {"GIT_ALTERNATE_OBJECT_DIRECTORIES": str(objects)} if objects else {}
     names: set[str] = set()
     try:
         for sha in entries:
-            names.update(_lines(worktree.git(clone, "diff-tree", "-r", "-z", "--name-only",
-                                             "--no-commit-id", f"{sha}^1", sha, env=env)))
+            names.update(_lines(_git(clone, "diff-tree", "-r", "-z", "--name-only",
+                                     "--no-commit-id", f"{sha}^1", sha, env=env)))
             if _has(clone, f"{sha}^3", env):
-                names.update(_lines(worktree.git(clone, "ls-tree", "-r", "-z", "--name-only",
-                                                 f"{sha}^3", env=env)))
+                names.update(_lines(_git(clone, "ls-tree", "-r", "-z", "--name-only",
+                                         f"{sha}^3", env=env)))
     except ValueError:
         count = len(entries)
         return [f"{count} stash entr{'y' if count == 1 else 'ies'} (whose files could not be "
@@ -461,9 +465,8 @@ def _ignored_added(clone: Path, left: Path) -> list[str]:
         return []
     command = ("ls-files", "-z", "--cached", "--ignored", "--exclude-standard")
     try:
-        theirs = set(_lines(worktree.git(clone, *command,
-                                         env={**os.environ, "GIT_INDEX_FILE": str(index)})))
-        ours = set(_lines(worktree.git(clone, *command)))
+        theirs = set(_lines(_git(clone, *command, env={"GIT_INDEX_FILE": str(index)})))
+        ours = set(_lines(_git(clone, *command)))
     except ValueError:
         return []
     return sorted(name for name in theirs - ours
@@ -489,10 +492,20 @@ def _read(path: Path) -> str:
 
 def _has(clone: Path, rev: str, env: Mapping[str, str]) -> bool:
     try:
-        worktree.git(clone, "rev-parse", "--verify", "--quiet", rev, env=dict(env))
+        _git(clone, "rev-parse", "--verify", "--quiet", rev, env=env)
     except ValueError:
         return False
     return True
+
+
+def _git(clone: Path, *args: str, env: Mapping[str, str] | None = None) -> str:
+    """What ``git *args`` prints in ``clone``, whose git dir is the op's copy, with ``env``
+    (the session's index, or its objects borrowed) over this process's: given core's
+    overrides and run in its isolated environment (``clone_git.OVERRIDES``,
+    ``clone_git.isolated``). Not ``clone_git.git``, which drops borrowed objects. No read
+    here compares a file's content, so no line-ending or LFS setting is carried."""
+    return worktree.git(clone, *clone_git.OVERRIDES, *args,
+                        env=clone_git.isolated({**os.environ, **(env or {})}))
 
 
 def _lines(output: str) -> list[str]:

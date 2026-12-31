@@ -283,23 +283,76 @@ def test_work_a_session_left_in_git_that_is_not_carried_is_named(run):
         "notes.txt (in a git stash the session left, not in the folder)"]
 
 
-def test_read_back_runs_nothing_the_session_set_in_its_clone_s_git_config(run, tmp_path):
-    """The session can write its clone's git dir: a ``core.fsmonitor`` it plants there
-    never runs when the op reads the clone back, which reads the clone's files with a git
-    dir the op copied before the session."""
+def test_read_back_runs_nothing_the_session_set_in_its_clone_s_git_config(
+        run, tmp_path, monkeypatch):
+    """The session can write its clone's git dir and tree: a ``core.fsmonitor``, hooks, and a
+    filter and diff driver its ``.gitattributes`` picks never run when the op reads the
+    clone back, nor does git config handed down in the op's environment, while every read
+    runs (the files, a stash's, a file added though ignored). Git reads the clone through
+    the op's copy of its git dir, a folder, as core reads every clone (#1090)."""
     workspace, _, _ = _workspace(run)
     plan = workspace.build("fresh", [_parent("c0")], "", best=0.0, strategy=None,
                            framing="").plan
     marker = tmp_path / "planted-ran"
     script = tmp_path / "planted.sh"
-    script.write_text(f"#!/bin/sh\ntouch '{marker}'\nexit 1\n")
+    script.write_text(f"#!/bin/sh\necho \"$0 $*\" >> '{marker}'\nexit 1\n")
     script.chmod(0o755)
     with workspace.opened(plan) as place:
+        (place.path / "notes.txt").write_text("first\n")
+        git(place.path, "stash", "-q")
+        (place.path / ".gitignore").write_text("*.log\n")
+        (place.path / "keep.log").write_text("kept\n")
+        git(place.path, "add", "-f", "keep.log")
         (place.path / "calc.py").write_text(HALF)
-        git(place.path, "config", "core.fsmonitor", str(script))
+        hooks = place.path / ".git" / "hooks"
+        hooks.mkdir(exist_ok=True)
+        for hook in ("post-index-change", "reference-transaction", "post-checkout"):
+            shutil.copy(script, hooks / hook)
+        for key in ("core.fsmonitor", "filter.planted.clean", "filter.planted.smudge",
+                    "filter.planted.process", "diff.planted.textconv", "diff.planted.command",
+                    "diff.external"):
+            git(place.path, "config", key, str(script))
+        (place.path / ".gitattributes").write_text("* filter=planted diff=planted\n")
+        assert not marker.exists()
+        with monkeypatch.context() as handed:
+            planted = ("core.fsmonitor", "filter.planted.clean", "diff.external")
+            handed.setenv("GIT_CONFIG_COUNT", str(len(planted)))
+            for number, key in enumerate(planted):
+                handed.setenv(f"GIT_CONFIG_KEY_{number}", key)
+                handed.setenv(f"GIT_CONFIG_VALUE_{number}", str(script))
+            left = workspace.read_back(place)
+        assert (place.path / ".git").is_dir() and not (place.path / ".git").is_symlink()
+    assert not marker.exists(), f"read-back ran a program it was handed: {marker.read_text()}"
+    assert left.refusals == []
+    assert left.changed == {"calc.py": HALF, ".gitignore": "*.log\n",
+                            ".gitattributes": "* filter=planted diff=planted\n"}
+    assert list(left.dropped) == [
+        "keep.log (added to git, though the repository's ignore rules leave it out of a "
+        "change)",
+        "notes.txt (in a git stash the session left, not in the folder)"]
+
+
+@pytest.mark.parametrize("replaced", ["a gitdir file", "a link"])
+def test_a_clone_whose_git_dir_the_session_replaced_is_read_back_through_the_op_s_copy(
+        run, tmp_path, replaced):
+    """A session that leaves its clone's ``.git`` a file naming another git dir, or a link to
+    one, is read back all the same, through the op's copy (core reads no clone whose
+    ``.git`` is not a folder, #1090), and the git dir it named is left as it was."""
+    workspace, _, _ = _workspace(run)
+    plan = workspace.build("fresh", [_parent("c0")], "", best=0.0, strategy=None,
+                           framing="").plan
+    elsewhere = tmp_path / "elsewhere.git"
+    with workspace.opened(plan) as place:
+        (place.path / "calc.py").write_text(HALF)
+        shutil.move(str(place.path / ".git"), str(elsewhere))
+        if replaced == "a link":
+            (place.path / ".git").symlink_to(elsewhere)
+        else:
+            (place.path / ".git").write_text(f"gitdir: {elsewhere}\n")
+        before = {path: path.read_bytes() for path in elsewhere.rglob("*") if path.is_file()}
         left = workspace.read_back(place)
-    assert not marker.exists(), "read-back ran a program the session named"
-    assert left.changed == {"calc.py": HALF} and left.refusals == []
+    assert (left.changed, list(left.refusals)) == ({"calc.py": HALF}, [])
+    assert {path: path.read_bytes() for path in elsewhere.rglob("*") if path.is_file()} == before
 
 
 def test_a_crossover_s_clone_holds_its_second_parent_beside_the_first(run):

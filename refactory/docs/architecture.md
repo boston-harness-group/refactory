@@ -942,11 +942,13 @@ is a declaration rather than a special case in the library:
     new tests' digest, so the earlier state matches no key.
   - A build's clone is read back without the run's generated files or skip list
     (`derive_emission` with no `generate_owned` or `skip`).
-  - A build's clone is read back by git, through the op's own copy of its git dir, so
-    what git itself does as it reads a clone still happens: a filter the machine's own
-    git setup defines (git-lfs, say) runs when a `.gitattributes` the session left names
-    it; the clone borrows the store's objects, and the read-back follows its alternates
-    to them; and a very large stash log the session leaves can stall the read-back.
+  - A build's clone is read back by git, through the op's own copy of its git dir, as
+    core reads every clone after a session (`clone_git`, #1090), so what git itself does
+    as it reads a clone still happens: the stock git-lfs filter core carries from the
+    person's own git config (`clone_git.carried`) runs when a `.gitattributes` the
+    session left names it; the clone borrows the store's objects, and the read-back
+    follows its alternates to them; and a very large stash log the session leaves can
+    stall the read-back.
 - **A plain folder is a target too, and only read (C31).** A `target` that no git
   repository holds is copied into the run as `<run>/target-snapshot/<name>` (writable,
   without `.factory`, nested `.git` directories, or the run folder when the target holds
