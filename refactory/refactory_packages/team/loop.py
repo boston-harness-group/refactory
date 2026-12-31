@@ -92,9 +92,12 @@ flight, the task counter and, under a cost limit, ``stage_costs`` -- is journale
 (``Run.save_strategy_state``) after the seed and after every task applied; the holds are
 not, as a resume clears them, and each task in flight holds again. A run resumed after its
 search ended only finishes the final evaluation. The report counts each stage's tasks
-applied (``stage_tasks``) and each outcome (``count_<outcome>``), the bandit's windows
-(``build_modes``) and, per island on the islands layout (``islands``), its board, windows,
-tasks and shares.
+started (``stage_tasks``, cut ones included) and how many the search cut or refused at the
+line before they were applied (``stage_cut``), each outcome (``count_<outcome>``), the
+bandit's windows (``build_modes``) and, per island on the islands layout (``islands``), its
+board, windows, tasks and shares. Its ``stopped_by`` is why the search stopped, a cost stop
+read again once the tasks it cut are charged (``_settled``), so it says what the run's
+bound says.
 
 Options: ``knobs`` names the knobs the team may edit (comma-separated; default every
 open text or code knob); ``agents``, ``layout`` and ``islands`` the team (above);
@@ -108,7 +111,7 @@ from __future__ import annotations
 from collections import Counter
 from typing import Any, Sequence
 
-from refactory_dsh.budgets import BudgetExhausted
+from refactory_dsh.budgets import BudgetExhausted, cost_stop
 from refactory_dsh.optim import Candidate
 from refactory_dsh.outerloop import (
     BudgetStopped, FinalEvaluation, OuterLoop, OuterLoopError, Run, ValidationGate,
@@ -206,10 +209,23 @@ class TeamLoop(Engine, OuterLoop):
                     run.stop(getattr(exc, "reason", "") or str(exc))
             self.searched = True
             self.ending = ""
-            self.stopped_by = str(run.stopped or "")
+            self.stopped_by = self._settled(run)
             self._decide("stop", reason=self.stopped_by, tasks=self.task)
             self._save()
         self._final_evaluation(run)
+
+    @staticmethod
+    def _settled(run: Run) -> str:
+        """Why the search stopped, said as the run's bound says it. A cost stop is read again
+        from the ledger (``Run.work_line_reason``) once the tasks the search cut are charged:
+        their estimates may take it past the whole limit, and then the reserve kept at the
+        line went to that work (``budgets.RESERVE_SPENT``), not to the final scoring. The
+        run stops on what it reads, so the report's ``stopped_by`` and ``bound`` agree."""
+        reason = str(run.stopped or "")
+        if cost_stop(reason):
+            reason = run.work_line_reason() or reason
+            run.stop(reason)
+        return reason
 
     def _check(self, run: Run) -> tuple[list[str], Shape]:
         """Refuse, before anything is spent, a run this loop cannot search: no model, no
@@ -374,11 +390,11 @@ class TeamLoop(Engine, OuterLoop):
         return ""
 
     def report(self, run: Run) -> dict[str, Any]:
-        """The search's figures -- its tasks, each stage's applied (``stage_tasks``) and each
-        outcome's (``count_<outcome>``), the boards and the bandits' windows -- then the test
-        evaluation's: ``test_eval`` (``done``, ``skipped``, ``incomplete``, ``not_run``)
-        with ``test_eval_reason``, and the ``baseline_test``, ``best_test``, ``final_test``
-        scores and their deltas."""
+        """The search's figures -- its tasks, each stage's started (``stage_tasks``, cut ones
+        included) and cut (``stage_cut``), each outcome's (``count_<outcome>``), the boards
+        and the bandits' windows -- then the test evaluation's: ``test_eval`` (``done``,
+        ``skipped``, ``incomplete``, ``not_run``) with ``test_eval_reason``, and the
+        ``baseline_test``, ``best_test``, ``final_test`` scores and their deltas."""
         result = self.final.result
         flat = self.shape.layout == "flat"
         totals: Counter[str] = Counter()
@@ -386,8 +402,10 @@ class TeamLoop(Engine, OuterLoop):
             totals.update(each.board.snapshot())
         report: dict[str, Any] = {
             "tasks": self.task,
-            "stage_tasks": {stage: sum(each.stage_tasks.get(stage, 0) for each in self.islands)
+            "stage_tasks": {stage: sum(each.started(stage) for each in self.islands)
                             for stage in policy.STAGES},
+            "stage_cut": {stage: sum(each.stage_cut.get(stage, 0) for each in self.islands)
+                          for stage in policy.STAGES},
             "knobs": list(self.knobs),
             "options": dict(self.options),
             "seed": self.base_seed,

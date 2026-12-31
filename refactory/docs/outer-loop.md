@@ -2228,13 +2228,17 @@ refactory optimize <package>/<mode> --strategy team --profile <profile> \
     model call starts, nor a grading whose mode calls a model, but nothing running is cut.
     A grading that calls no model (a problem-file mode's sealed program run, say) is never
     refused by the dollar limit, so a build finished on the reserve is still judged. A task
-    the line refuses is not counted, and its decision is `stopped_at_line`. The tasks in flight finish on the
-    reserve and are applied in task order. The search ends with `cost budget exhausted
-    (final validation reserve retained)`, and the final evaluation runs on what is left of
-    the reserve. The report's `reserve_spent_at_line` lists what the work running at the
-    line took. If that work reaches the whole limit, it is cut, and a final evaluation that
-    could call a model is refused, saying the reserve went to work running at the line; one
-    that calls no model still runs. Size the reserve as
+    the line refuses is not counted, and its decision is `stopped_at_line`. The tasks in
+    flight finish on the reserve and are applied in task order. The search ends with `cost
+    budget exhausted (final validation reserve retained)`, and the final evaluation runs on
+    what is left of the reserve. The report's `reserve_spent_at_line` lists what the work
+    running at the line took. If that work reaches the whole limit, it is cut, and a final
+    evaluation that could call a model is refused, saying the reserve went to work running
+    at the line; one that calls no model still runs. A cut call is charged an estimate
+    that errs high, so the ledger can read a little over the limit. The search's reason is
+    read again once the cut work is charged: past the whole limit it is `cost budget
+    exhausted (the reserve went to work running at the line: $X)`, never "reserve
+    retained", so the report's `stopped_by` and the run's `bound` say the same. Size the reserve as
     [the CLI reference](cli.md#profile-settings) says: the final scoring plus the work
     running at the line, up to one task per agent.
 - **The end.** Besides the budget, the search ends when a person stops it (`refactory
@@ -2265,11 +2269,15 @@ refactory optimize <package>/<mode> --strategy team --profile <profile> \
     its `agent`; on islands, its `island`). A build's decision also names its mode,
     parents, strategy, the knobs it `changed` (each new value's sha256 and size), the
     files it wrote that were ignored, and its reply, clipped.
-  - `report.json`: `strategy_report` holds `tasks`, `stage_tasks`, a `count_<outcome>`
-    for each outcome, `board`, `build_modes` (flat layout), `stage_shares` (flat, fixed or
-    adaptive policy) or `islands`, `stopped_by`, `best_val`, `current_val`, and the test
-    evaluation: `test_eval`, `test_eval_reason`, `baseline_test`, `best_test`,
-    `final_test` and their deltas.
+  - `report.json`: `strategy_report` holds `tasks`, `stage_tasks` (each stage's tasks
+    started, cut ones included), `stage_cut` (how many of them the search cut, or the
+    dollar work line refused, before they were applied), a `count_<outcome>` for each
+    outcome, `board`, `build_modes` (flat layout), `stage_shares` (flat, fixed or adaptive
+    policy) or `islands` (each with its own `stage_tasks` and `stage_cut`), `stopped_by`,
+    `best_val`, `current_val`, and the test evaluation: `test_eval`, `test_eval_reason`,
+    `baseline_test`, `best_test`, `final_test` and their deltas. `stage_tasks` counted
+    only the tasks applied before `stage_cut` was added; a task applied is `stage_tasks`
+    less `stage_cut`.
 
 ## Structure edits: what an accepted edit guarantees
 

@@ -130,7 +130,8 @@ meets it -- a call refused, or a build's grading -- is not counted, its decision
 finish on the reserve and are applied in task order, as at any other end (one the line
 refuses is not counted either, and decided the same way). So every task number up to the
 last has one decision, which a cut never leaves but at the tail. Should their spend reach
-the whole limit, the rest are cut. A build the grader refuses to grade (``Refused``) ends the
+the whole limit, the rest are cut. A task cut, or not counted at the line, is one of its
+stage's cut tasks (``Island.uncount``), which the report counts apart. A build the grader refuses to grade (``Refused``) ends the
 search on its reason, and is not counted, its decision ``evaluation_refused``; one the
 grader finds unfit to grade (``Unfit``) is refused as a candidate the workspace refused is,
 and the search goes on. Before a task starts, the driver holds what one of its stage is

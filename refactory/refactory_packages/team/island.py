@@ -27,7 +27,10 @@ build, and the fresh builds taken following each strategy (the swarm's
 comes of it -- a fresh build that fails, is refused or makes no candidate is still one of
 its strategy's builds -- so a task in flight is counted, and journaled counted, beside its
 ticket: a resumed run makes the journaled tasks in flight again without counting them
-twice, and a task chosen after the last journal is chosen again, and counted then.
+twice, and a task chosen after the last journal is chosen again, and counted then. A task
+the search ends before it is applied (cut, or refused at the dollar work line) goes back out
+of them, and into its stage's cut count (``stage_cut``, journaled only once one is cut), so
+the report counts every task started, cut ones included, and the cut ones apart.
 
 This module has one job: an island's state -- its board, its bandit, its counts, its
 shares and its angle -- with its (de)serialisation, journaled inside the team's strategy
@@ -71,7 +74,8 @@ class Island:
     its last build (``stage_tasks``, ``since_build``), how many fresh builds have followed
     each strategy (``strategy_builds``, by strategy id) -- the policy's counts, tasks in
     flight included -- its ``shares`` (a fixed or adaptive policy's; ``None`` under the
-    rules) and its ``framing`` (its angle of attack; empty on a flat team)."""
+    rules), its ``framing`` (its angle of attack; empty on a flat team) and how many
+    tasks of each stage the search ended before they were applied (``stage_cut``)."""
 
     index: int
     board: Board = field(default_factory=Board)
@@ -81,6 +85,7 @@ class Island:
     strategy_builds: dict[str, int] = field(default_factory=dict)
     shares: Shares | None = None
     framing: str = ""
+    stage_cut: dict[str, int] = field(default_factory=dict)
 
     def count(self, stage: str, strategy: str | None = None) -> None:
         """A task of ``stage`` taken: counted in all, and since the last build (a build
@@ -96,25 +101,32 @@ class Island:
 
     def uncount(self, stage: str, strategy: str | None = None) -> None:
         """A task of ``stage`` (a fresh build following ``strategy``) that the search ended
-        before it was applied: not counted in all (the report counts the tasks applied),
-        nor as one of its strategy's builds. The swarm has no such task: it never ends a
+        before it was applied: not counted in all, but as one of its stage's cut tasks
+        (``stage_cut``), nor as one of its strategy's builds. The swarm has no such task: it never ends a
         task it started (its tasks in flight finish), and the one build it takes back from
         a strategy is one its budget would not start, which its stage count never counted
         either (``engine.py``, ``Run._worker``). So the two counts go back together here
         too, as they were counted together. The search has ended, so no choice reads
         either again."""
         self.stage_tasks[stage] = self.stage_tasks.get(stage, 0) - 1
+        self.stage_cut[stage] = self.stage_cut.get(stage, 0) + 1
         if stage == "build" and strategy is not None:
             self.strategy_builds[strategy] = self.strategy_builds.get(strategy, 0) - 1
 
+    def started(self, stage: str) -> int:
+        """The tasks of ``stage`` started on the island: counted, and cut."""
+        return self.stage_tasks.get(stage, 0) + self.stage_cut.get(stage, 0)
+
     def report(self, agents: list[int]) -> dict[str, Any]:
-        """The island in a report: its ``agents``, angle, board, build modes, tasks per
-        stage and shares."""
+        """The island in a report: its ``agents``, angle, board, build modes, tasks started
+        per stage (``stage_tasks``) and how many of them were cut (``stage_cut``), and
+        shares."""
         out: dict[str, Any] = {
             "island": self.index, "agents": list(agents),
             "framing": self.framing[:FRAMING_CHARS],
             "board": self.board.snapshot(), "build_modes": self.bandit.snapshot(),
-            "stage_tasks": {stage: self.stage_tasks.get(stage, 0) for stage in policy.STAGES}}
+            "stage_tasks": {stage: self.started(stage) for stage in policy.STAGES},
+            "stage_cut": {stage: self.stage_cut.get(stage, 0) for stage in policy.STAGES}}
         if self.shares is not None:
             out["stage_shares"] = self.shares.snapshot()
         return out
@@ -124,15 +136,18 @@ class Island:
                 "bandit": self.bandit.state_dict(), "stage_tasks": dict(self.stage_tasks),
                 "since_build": dict(self.since_build),
                 "strategy_builds": dict(self.strategy_builds),
-                "shares": self.shares.state_dict() if self.shares is not None else None}
+                "shares": self.shares.state_dict() if self.shares is not None else None,
+                # Only once a task is cut: an island with none journals what it did before.
+                **({"stage_cut": dict(self.stage_cut)} if self.stage_cut else {})}
 
     @classmethod
     def from_state_dict(cls, index: int, data: Any) -> "Island":
         """Island ``index`` as ``state_dict`` wrote it; anything else is refused
-        (``ValueError`` saying what), never repaired."""
-        if not isinstance(data, dict) or set(data) != {"framing", "board", "bandit",
-                                                       "stage_tasks", "since_build",
-                                                       "strategy_builds", "shares"}:
+        (``ValueError`` saying what), never repaired. ``stage_cut`` is there only once a
+        task was cut."""
+        if not isinstance(data, dict) or set(data) - {"stage_cut"} != {
+                "framing", "board", "bandit", "stage_tasks", "since_build", "strategy_builds",
+                "shares"}:
             raise ValueError(f"island {index}: its state is its framing, board, bandit, "
                              f"stage and strategy counts and shares, not {data!r}")
         if not isinstance(data["framing"], str):
@@ -151,12 +166,13 @@ class Island:
             raise ValueError(f"island {index}: cannot resume the shares: {exc}") from exc
         try:
             counts = {key: stage_counts(data[key], key) for key in ("stage_tasks", "since_build")}
+            cut = stage_counts(data["stage_cut"], "stage_cut") if "stage_cut" in data else {}
             builds = strategy_counts(data["strategy_builds"], board)
         except ValueError as exc:
             raise ValueError(f"island {index}: {exc}") from exc
         return cls(index=index, board=board, bandit=bandit, stage_tasks=counts["stage_tasks"],
                    since_build=counts["since_build"], strategy_builds=builds, shares=shares,
-                   framing=data["framing"])
+                   framing=data["framing"], stage_cut=cut)
 
 
 def stage_counts(value: Any, key: str) -> dict[str, int]:

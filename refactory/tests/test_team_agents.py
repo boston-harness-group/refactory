@@ -34,7 +34,7 @@ from typing import Any, Callable
 import pytest
 
 from refactory_dsh import workers
-from refactory_dsh.budgets import LEDGER, RESERVE_RETAINED, BudgetExhausted, RunBudget
+from refactory_dsh.budgets import LEDGER, RESERVE_RETAINED, RESERVE_SPENT, BudgetExhausted, RunBudget
 from refactory_dsh.outerloop import BudgetStopped, OuterLoopError, Run
 from refactory_dsh.strategy_trace import TraceRecorder, current_call_key
 
@@ -514,8 +514,9 @@ def test_a_spent_token_budget_cuts_the_tasks_in_flight_and_ends_their_calls(tmp_
     budget, or a spend it cannot price: the same stop. The run stops on it at once: the
     calls of the tasks in flight (8-10) are ended by the agents' cancellation, written to
     the trace, and no decision is recorded for them, as for task 7; the report counts the
-    tasks applied, and a strategy the fresh builds applied (a cut one is uncounted with its
-    stage's count, ``Island.uncount``); the final evaluation still runs."""
+    tasks started, the cut ones too and apart (``stage_cut``), and a strategy the fresh
+    builds applied (a cut one is uncounted with its stage's count, ``Island.uncount``); the
+    final evaluation still runs."""
     def fault(key: tuple) -> None:
         if tuple(key[:2]) == ("build", 7):
             raise BudgetExhausted(reason)
@@ -532,8 +533,14 @@ def test_a_spent_token_budget_cuts_the_tasks_in_flight_and_ends_their_calls(tmp_
     team = report["strategy_report"]
     assert team["stopped_by"] == reason and team["tasks"] == 10
     stages_seen = [d["stage"] for d in _decisions(root) if "task" in d]
+    cut_seen = [stage for stage, task in {(line["call_key"][0], line["call_key"][1])
+                                          for line in _lines(root) if line["type"] == "model_call"
+                                          and line["call_key"][1] >= 7}]
+    assert len(cut_seen) == 4
+    stages = ("research", "strategize", "review", "build")
     assert team["stage_tasks"] == {
-        stage: stages_seen.count(stage) for stage in ("research", "strategize", "review", "build")}
+        stage: stages_seen.count(stage) + cut_seen.count(stage) for stage in stages}
+    assert team["stage_cut"] == {stage: cut_seen.count(stage) for stage in stages}
     builds = _island(root)["strategy_builds"]
     assert {k: n for k, n in builds.items() if n} == dict(_followed(root))
     assert 0 in builds.values(), "a fresh build was cut, and uncounted"
@@ -569,9 +576,10 @@ def test_a_build_the_harness_refuses_to_grade_is_decided_in_task_order_with_thos
     assert refused["task"] < applied, "the tasks in flight after it were decided"
     team = report["strategy_report"]
     assert team["stopped_by"] == refused["reason"] and team["tasks"] == applied
-    counted = Counter(d["stage"] for d in decided if d is not refused)
-    assert team["stage_tasks"] == {stage: counted[stage]
-                                   for stage in ("research", "strategize", "review", "build")}
+    started = Counter(d["stage"] for d in decided)
+    stages = ("research", "strategize", "review", "build")
+    assert team["stage_tasks"] == {stage: started[stage] for stage in stages}
+    assert team["stage_cut"] == {stage: int(stage == "build") for stage in stages}
 
 
 # ── the dollar work line ───────────────────────────────────────────────────
@@ -707,7 +715,9 @@ def test_at_the_dollar_work_line_the_tasks_in_flight_finish_on_the_reserve(tmp_p
             if c["call_key"][1] > 0} == {1, 2, 3, 4, 5, 6, 7, 8}
     team = report["strategy_report"]
     assert report["bound"] == team["stopped_by"] == STOP and team["tasks"] == 8
-    assert team["stage_tasks"] == {"research": 2, "strategize": 1, "review": 1, "build": 2}
+    # Every task started, the two builds the line refused too, and those two apart.
+    assert team["stage_tasks"] == {"research": 2, "strategize": 1, "review": 1, "build": 4}
+    assert team["stage_cut"] == {"research": 0, "strategize": 0, "review": 0, "build": 2}
     assert team["test_eval"] == "done", team
     ledger = RunBudget.from_path(root / LEDGER).snapshot()
     assert ledger["cost_status"] != "unavailable"
@@ -726,7 +736,10 @@ def test_running_work_that_reaches_the_whole_limit_is_still_cut(tmp_path, monkey
     the search is cut there -- the review and the build, answered, are applied no more
     than the research is (no decision for any of them: a cut trims the tail only, after
     task 5's ``stopped_at_line``) -- and the end-of-run scoring is refused, saying the
-    reserve went to the work running at the line."""
+    reserve went to the work running at the line. The real run this follows reported
+    ``stopped_by`` "final validation reserve retained" beside that bound, and no build
+    among its tasks: the search's reason is read again once the cut work is charged, so
+    both say the same, and every task started is counted, the cut ones apart."""
     def cost(key: tuple) -> float:
         return 1.5 if key[1] == 6 else _crossing(key)
 
@@ -739,9 +752,13 @@ def test_running_work_that_reaches_the_whole_limit_is_still_cut(tmp_path, monkey
     assert sorted(calls) == [6, 7, 8] and not calls[7] and not calls[8], calls
     assert calls[6].startswith("BudgetExhausted: cost budget exhausted"), calls
     team = report["strategy_report"]
-    assert team["stopped_by"] == STOP
+    said = "cost budget exhausted" + RESERVE_SPENT.format(
+        spent=report["reserve_spent_at_line"]["usd"])
+    assert team["stopped_by"] == report["bound"] == said
     assert team["test_eval"] != "done", team
-    assert "the reserve went to work running at the line" in team["test_eval_reason"], team
+    assert said in team["test_eval_reason"], team
+    assert team["stage_tasks"] == {"research": 2, "strategize": 1, "review": 1, "build": 4}
+    assert team["stage_cut"] == {"research": 1, "strategize": 0, "review": 1, "build": 2}
     assert _strategy_state(root)["inflight"] == []
 
 

@@ -72,6 +72,29 @@ def test_an_island_counts_a_fresh_build_as_its_strategys_when_taken_and_uncounts
     assert island.strategy_builds == {"s1": 2, "s2": 0} and island.stage_tasks["build"] == 3
 
 
+def test_an_island_counts_the_tasks_it_started_and_those_cut_apart():
+    """A task the search ended before it was applied goes back out of the policy's count
+    and into its stage's cut count: the report counts it started, and cut. The cut count
+    is journaled only once a task is cut, so an island with none saves what it did before,
+    and a state saved before it loads."""
+    island = Island(0)
+    for stage in ("research", "build", "build"):
+        island.count(stage)
+    before = island.state_dict()
+    assert "stage_cut" not in before
+    island.uncount("build")
+    assert island.stage_tasks["build"] == 1 and island.stage_cut == {"build": 1}
+    report = island.report([1])
+    assert report["stage_tasks"] == {"research": 1, "strategize": 0, "review": 0, "build": 2}
+    assert report["stage_cut"] == {"research": 0, "strategize": 0, "review": 0, "build": 1}
+    saved = json.loads(json.dumps(island.state_dict()))
+    assert saved["stage_cut"] == {"build": 1}
+    assert Island.from_state_dict(0, saved).stage_cut == {"build": 1}
+    assert Island.from_state_dict(0, before).stage_cut == {}
+    with pytest.raises(ValueError, match="stage_cut"):
+        Island.from_state_dict(0, {**saved, "stage_cut": {"build": -1}})
+
+
 def test_an_island_reports_its_agents_angle_board_windows_tasks_and_shares():
     island = _island()
     report = island.report([2, 4])
