@@ -13,7 +13,8 @@ state file under the run. So the engine's part is written and read here, once:
   ask for, islands that are not the team's, a task in flight on no agent or island of the
   team, or one whose counts its board cannot hold.
 - ``team_shape``: the team the options ask for (``agents``, ``layout``, ``islands``,
-  ``stages``, ``shares``), each checked, from a strategy's options or an op's knobs.
+  ``stages``, ``shares``), each checked, from a strategy's options or an op's knobs; and
+  ``whole``, the check of an option or knob that is a whole number.
 
 What a driver keeps around the engine (``TeamLoop``'s gate and knobs, the op's workspace
 and grader) is the driver's to journal, and so is the version of what it writes.
@@ -86,14 +87,14 @@ def load_state_dict(engine: Engine, data: Mapping[str, Any]) -> None:
 def team_shape(options: Mapping[str, Any]) -> Shape:
     """The team the options ask for (``agents``, ``layout``, ``islands``, ``stages``,
     ``shares``); a ``ValueError`` saying what is wrong with any of them."""
-    agents = _whole(options.get("agents", 1), "agents", 1, MAX_AGENTS)
+    agents = whole(options.get("agents", 1), "agents", 1, MAX_AGENTS)
     layout = options.get("layout", "flat")
     if layout not in islands_.LAYOUTS:
         raise ValueError(f"the layout option is one of {', '.join(islands_.LAYOUTS)}, not "
                          f"{layout!r}")
     count = 1
     if layout == "islands":
-        count = _whole(options.get("islands", islands_.DEFAULT_ISLANDS), "islands", 2, MAX_AGENTS)
+        count = whole(options.get("islands", islands_.DEFAULT_ISLANDS), "islands", 2, MAX_AGENTS)
         if count > agents:
             raise ValueError(f"the islands layout gives each island an agent at least: "
                              f"{agents} agent(s) cannot work {count} islands (set agents to "
@@ -114,14 +115,16 @@ def team_shape(options: Mapping[str, Any]) -> Shape:
     return Shape(agents=agents, layout=layout, islands=count, policy=name, shares=shares)
 
 
-def _whole(value: Any, name: str, least: int, most: int) -> int:
-    """An option that is a whole number from ``least`` to ``most`` (a number, or its digits
-    as the command line gives them); a ``ValueError`` otherwise."""
+def whole(value: Any, name: str, least: int, most: int | None = None, *,
+          kind: str = "option") -> int:
+    """An option (or a knob: ``kind``) that is a whole number from ``least`` to ``most`` (or
+    of at least ``least``), a number or its digits as the command line gives them; a
+    ``ValueError`` otherwise."""
     number = value if isinstance(value, int) and not isinstance(value, bool) else (
         int(value) if isinstance(value, str) and value.strip().isdigit() else None)
-    if number is None or not least <= number <= most:
-        raise ValueError(f"the {name} option is a whole number from {least} to {most}, not "
-                         f"{value!r}")
+    if number is None or number < least or (most is not None and number > most):
+        span = f"from {least} to {most}" if most is not None else f"of at least {least}"
+        raise ValueError(f"the {name} {kind} is a whole number {span}, not {value!r}")
     return number
 
 
