@@ -762,6 +762,20 @@ def test_each_limit_reaching_its_line_names_itself_on_its_stop(tmp_path, limits,
     assert (again.limit, str(again)) == (limit, reason)
 
 
+def test_an_estimate_follows_the_stops_name_not_its_words(tmp_path, monkeypatch):
+    """Reword the stop's reason and the whole limit still cuts the rollouts running at it,
+    and they are still estimated: nothing reads the reason to decide."""
+    from refactory_dsh import budgets
+
+    monkeypatch.setattr(budgets, "RESERVE_RETAINED", " (reworded: kept for the end)")
+    rollouts = _Rollouts(monkeypatch)
+    budget = RunBudget.open(tmp_path / "ledger", ResourceLimits(**SOFT))
+    outcomes = _at_the_line(rollouts, budget, tmp_path / "run", CUT_AT_THE_LIMIT, ["f"])
+    assert outcomes[CUT_AT_THE_LIMIT[0]] == "cost budget exhausted (reworded: kept for the end)"
+    assert sorted((e["basis"], round(e["usd"], 6)) for e in cost_estimates(budget.snapshot())) == [
+        (PARTIAL_BASIS, 0.65), (PEER_BASIS, 0.60)]
+
+
 @pytest.mark.parametrize("limits", [ResourceLimits(), ResourceLimits(max_tokens=10_000_000)],
                          ids=["no limit", "a token limit"])
 def test_without_a_cost_limit_a_stopped_worker_records_what_it_did_before(tmp_path, limits):
@@ -1132,4 +1146,6 @@ def test_a_search_whose_running_work_spent_the_reserve_says_so_when_scoring_is_r
     assert "cost unavailable" not in final["test_eval_reason"]
     assert sorted(e["basis"] for e in report["cost_estimates"]) == [PARTIAL_BASIS, PEER_BASIS]
     assert report["reserve_spent_at_line"]["usd"] == pytest.approx(2.45 - 0.65)
-    assert "The cost of 2 worker(s) is an estimate" in (loop.root / "report.md").read_text()
+    written = (loop.root / "report.md").read_text()
+    assert "The cost of 2 worker(s) is an estimate" in written
+    assert said.strip() in written, "report.md says where the reserve went"
