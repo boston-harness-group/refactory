@@ -1084,13 +1084,17 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     from refactory_dsh.model import ModelChoiceError
+    from refactory_dsh.run_confine import NETWORK_ENV
+    from refactory_dsh.secrets import ALLOW_SECRET_ENV
 
-    if getattr(args, "network", False):
-        os.environ["REFACTORY_RUN_NETWORK"] = "1"
-    if getattr(args, "allow_secrets", []):
-        from refactory_dsh.secrets import ALLOW_SECRET_ENV
-        os.environ[ALLOW_SECRET_ENV] = ":".join(args.allow_secrets)
+    # `--network` and `--allow-secret` reach the run through the environment, for this run
+    # only: however it ends, both are put back as they were, so a later run in this
+    # process gets no network access or secret that nobody allowed it.
+    flagged = {NETWORK_ENV: "1" if getattr(args, "network", False) else "",
+               ALLOW_SECRET_ENV: ":".join(getattr(args, "allow_secrets", []))}
+    before = {name: os.environ.get(name) for name, value in flagged.items() if value}
     workdir = Path(args.workdir) if args.workdir else None
+    os.environ.update({name: flagged[name] for name in before})
     try:
         code = run(
             args.mode,
@@ -1119,6 +1123,12 @@ def main(argv: list[str] | None = None) -> int:
         # An exception with no message still says what failed: its kind.
         print(f"refactory: {str(exc).strip() or type(exc).__name__ + ' (no message)'}", file=sys.stderr)
         return 2
+    finally:
+        for name, value in before.items():
+            if value is None:
+                os.environ.pop(name, None)
+            else:
+                os.environ[name] = value
     return code
 
 

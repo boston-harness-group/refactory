@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 from pathlib import Path
 from typing import Any
 
@@ -355,3 +356,79 @@ def test_the_spine_launcher_takes_a_runs_flags_from_here(monkeypatch):
     assert seen["approve"] == ["g=proceed", "h=stop"] and seen["setting_sources"] == "project"
     assert seen["omit_steering"] is True and seen["resume"] is True
     assert seen["resource_limits"]["max_elapsed_s"] == 60
+
+
+def _unapproved_package(root: Path) -> Path:
+    """A package a model wrote that declares a secret and the network, approved for neither."""
+    package = root / "pkg"
+    package.mkdir()
+    (package / "__init__.py").write_text('PACKAGE = "pkg"\nSECRETS = ("SLACK_TOKEN",)\nNETWORK = True\n')
+    (package / ".origin.json").write_text('{"confined": true}')
+    return package
+
+
+def test_a_runs_network_and_secrets_do_not_reach_the_next_run(monkeypatch, tmp_path):
+    """`--network` and `--allow-secret` are one run's: a second run in the same process,
+    given neither, is refused the network and the secret the first was allowed. The
+    launcher used to leave both in the process's environment, so every later run got them."""
+    from refactory_dsh import secrets
+    from refactory_dsh.run_confine import NETWORK_ENV, approved_network
+
+    monkeypatch.delenv(NETWORK_ENV, raising=False)
+    monkeypatch.delenv(secrets.ALLOW_SECRET_ENV, raising=False)
+    monkeypatch.setenv("SLACK_TOKEN", "not-a-real-token-value")
+    package = _unapproved_package(tmp_path)
+    seen: list[dict[str, str]] = []
+
+    def run(identifier, **kwargs):
+        # Where the run would start, the two checks its package passes or is refused at.
+        found = {}
+        try:
+            found["network"] = "allowed" if approved_network(package) else "off"
+        except RuntimeError:
+            found["network"] = "refused"
+        try:
+            secrets.grant_at_start(package, "pkg", dict(os.environ))
+            found["secret"] = "granted"
+        except RuntimeError:
+            found["secret"] = "refused"
+        finally:
+            secrets.cleanup()
+        seen.append(found)
+        return 0
+
+    monkeypatch.setattr(interactive, "run", run)
+    assert cli.main(["run", "pkg/probe", "--network", "--allow-secret", "SLACK_TOKEN"]) == 0
+    assert cli.main(["run", "pkg/probe"]) == 0
+    assert seen == [{"network": "allowed", "secret": "granted"}, {"network": "refused", "secret": "refused"}]
+
+
+@pytest.mark.parametrize("ending", ["finishes", "fails", "is interrupted"])
+def test_the_environment_after_a_run_is_the_one_before_it(ending, monkeypatch):
+    """However the run ends, its `--network` and `--allow-secret` leave the environment as
+    they found it: a value set before the run is put back, one that was not is removed."""
+    from refactory_dsh.run_confine import NETWORK_ENV
+    from refactory_dsh.secrets import ALLOW_SECRET_ENV
+
+    monkeypatch.delenv(NETWORK_ENV, raising=False)
+    monkeypatch.setenv(ALLOW_SECRET_ENV, "OTHER_TOKEN")
+    before = dict(os.environ)
+    during: dict[str, str | None] = {}
+
+    def run(identifier, **kwargs):
+        during.update({name: os.environ.get(name) for name in (NETWORK_ENV, ALLOW_SECRET_ENV)})
+        if ending == "fails":
+            raise RuntimeError("the run failed")
+        if ending == "is interrupted":
+            raise KeyboardInterrupt
+        return 0
+
+    monkeypatch.setattr(interactive, "run", run)
+    argv = ["pkg/mode", "--network", "--allow-secret", "SLACK_TOKEN", "--allow-secret", "A_TOKEN"]
+    if ending == "is interrupted":
+        with pytest.raises(KeyboardInterrupt):
+            interactive.main(argv)
+    else:
+        assert interactive.main(argv) == (2 if ending == "fails" else 0)
+    assert during == {NETWORK_ENV: "1", ALLOW_SECRET_ENV: "SLACK_TOKEN:A_TOKEN"}, "the run itself gets both"
+    assert dict(os.environ) == before
