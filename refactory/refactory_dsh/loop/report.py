@@ -703,25 +703,27 @@ class _ReportMixin:
                 strategy_error = strategy_error or f"the strategy's report failed: {e}"
         best = strategy_best if strategy_best is not None else (board[0] if board else None)
 
-        audit = self.audit_holdout(winner=best)
-        # When the winner has explicit val/test parts, use audit_parts for a
-        # like-with-like overfit comparison (both unseen by the optimizer).
+        # When the winner has val and test scores, audit_parts compares them, like with like
+        # (neither seen by the optimizer), with no model call. Only without them is the
+        # winner re-run on the held-out part (audit_holdout): a re-run made first and then
+        # replaced by audit_parts spent model calls and budget for nothing.
         gated = strategy is None and self.config.val_gate
-        if best is not None:
-            parts_audit = self.audit_parts(best)
-            if parts_audit is not None:
-                audit = parts_audit
-                self._progress(
-                    "holdout",
-                    val=parts_audit.get("val"),
-                    test=parts_audit.get("test"),
-                    gap=parts_audit.get("gap"),
-                    overfit=parts_audit.get("overfit"),
-                )
-                # Adopting reads holdout.json: it checks the audit the report shows, under
-                # a custom strategy as under the default loop's validation gate.
-                self.holdout_audit = parts_audit
-                self._write(HOLDOUT_FILE, parts_audit)
+        parts_audit = self.audit_parts(best) if best is not None else None
+        if parts_audit is None:
+            audit = self.audit_holdout(winner=best)
+        else:
+            audit = parts_audit
+            self._progress(
+                "holdout",
+                val=parts_audit.get("val"),
+                test=parts_audit.get("test"),
+                gap=parts_audit.get("gap"),
+                overfit=parts_audit.get("overfit"),
+            )
+            # Adopting reads holdout.json: it checks the audit the report shows, under
+            # a custom strategy as under the default loop's validation gate.
+            self.holdout_audit = parts_audit
+            self._write(HOLDOUT_FILE, parts_audit)
 
         # The integrity judge's final audit is a model call: it is made here, before the
         # payload, so the ledger the payload reads (``resources``, the selection's
@@ -902,6 +904,7 @@ class _ReportMixin:
         holdout: float | None = None
         note = ""
         status = "unavailable"
+        budget_cut = False
         if winner is None:
             note = "the run has no successfully evaluated winner to audit"
         elif not data_nodes:
@@ -921,8 +924,8 @@ class _ReportMixin:
         elif manifest is not None and self._audit_split().get("independent") is False:
             # The audit's items are the val part the search selected on: a train-vs-val
             # gap there is no overfit verdict, so none is given and nothing is rolled out.
-            # The val-vs-test audit (``audit_parts``) replaces this when there is a test
-            # part and the winner was scored on it.
+            # The val-vs-test audit (``audit_parts``) runs instead of this when there is a
+            # test part and the winner was scored on it (``report``).
             status = "not_applicable"
             note = (
                 "no independent check was possible: the audit's held-out items are the val "
@@ -944,6 +947,9 @@ class _ReportMixin:
         else:
             holdout, note = self._holdout_score(winner)
             status = "measured" if holdout is not None else "failed"
+            # A time or token budget that cut the re-run is said in the audit itself
+            # (and in its note, ``_holdout_score``), not only in the progress line.
+            budget_cut = holdout is None and bool(self.holdout_measurements.get("budget_stopped"))
 
         gap = (
             train - holdout
@@ -970,6 +976,7 @@ class _ReportMixin:
             "instances": instances,
             "winner": winner.id if winner is not None else None,
             "measurements": self.holdout_measurements,
+            **({"budget_stopped": True} if budget_cut else {}),
             **self._audit_split(),
         }
         if gap is not None and seed_winner:
@@ -992,9 +999,12 @@ class _ReportMixin:
         """Run the winner on the held-out part, in a directory of its own.
 
         Its own directory rather than the candidate's, so the score the search
-        recorded stays what it was and a reader can still see both runs.
+        recorded stays what it was and a reader can still see both runs. A re-run a time
+        or token budget cut (``budget_stopped``) is no score: its note names the budget,
+        in the val-vs-test check's words (``_missing_part_note``).
         """
         workdir = self.root / "holdout" / winner.id
+        self.holdout_measurements = {}  # this re-run's, never an earlier one's
         try:
             workdir.mkdir(parents=True, exist_ok=True)
             # The manifest travels with the audit, so its loader selects the
@@ -1007,6 +1017,10 @@ class _ReportMixin:
         except Exception as exc:  # a failed audit is recorded, not raised
             return None, f"the holdout run failed: {type(exc).__name__}: {exc}"
         if not result.exit_ok:
+            if self.holdout_measurements.get("budget_stopped"):
+                # ``_measure`` set the bound to the budget's own reason when it cut the run.
+                return None, self._missing_part_note(
+                    [(task_module.HOLDOUT, {"error": self.bound or result.error})])
             return None, f"the holdout run failed: {result.error}"
         return float(result.score), ""
 

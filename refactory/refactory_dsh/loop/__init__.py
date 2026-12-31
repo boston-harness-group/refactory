@@ -652,8 +652,9 @@ class Loop(_ResumeMixin, _PartsMixin, _ForwardMixin, _EvaluateMixin, _IncidentsM
         #: only the log.
         self.strategy_decision: dict[str, Any] = {}
         self.epochs: list[EpochSummary] = []
-        #: The held-out audit of the winner, computed once by :meth:`audit_holdout`
-        #: and reported by :meth:`report`. ``None`` means it has not been computed.
+        #: The held-out audit of the winner that :meth:`report` shows: the val-vs-test
+        #: check (:meth:`audit_parts`) when the winner has both scores, else the re-run
+        #: :meth:`audit_holdout` makes once. ``None`` means it has not been computed.
         self.holdout_audit: dict[str, Any] | None = None
         #: Wall-clock start (set by init) and end (set by report) for the run record.
         self._start_time: float | None = None

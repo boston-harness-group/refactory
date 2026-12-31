@@ -218,6 +218,49 @@ def test_the_audit_is_written_beside_the_run_and_carried_by_the_report(tmp_path)
     ] == pytest.approx(1.0)
 
 
+#: This module, by its import name: the walker runs each op in a child that imports it so.
+MODULE = "test_loop_holdout"
+
+
+def charge_the_held_item(ctx):  # type: ignore[no-untyped-def]
+    """`loop_ops.record_item`, charging the run's token ledger 5 tokens on the held-out
+    item, which only the audit's re-run of the winner meets."""
+    import uuid
+
+    from loop_ops import record_item
+
+    item = ctx.read_json("current_item.json", {}) or {}
+    if str(item.get("id")) == _held_id() and ctx.budget is not None:
+        ctx.budget.record_usage(f"held-item-{uuid.uuid4()}", 5)
+    return record_item(ctx)
+
+
+class ChargedProbe(Probe):
+    """The probe, its pass on the held-out item spending tokens."""
+
+    def build(self) -> nn.Graph:
+        graph = _probe_graph(TASK_REF)
+        graph.nodes["work"] = graph.nodes["work"].with_field("call", f"{MODULE}:charge_the_held_item")
+        return graph
+
+
+def test_a_re_run_the_token_limit_cuts_is_named_in_the_audit_and_the_report(tmp_path):
+    """The token limit runs out inside the winner's re-run on the held-out item: the audit
+    has no holdout score, says ``budget_stopped`` and names the budget in its note, and
+    report.md says so too, not only the progress line (which shows ``holdout -``)."""
+    loop, report = _run(tmp_path, mode_class=ChargedProbe, max_tokens=5)
+    root = tmp_path / "run"
+    audit = report["holdout"]
+    assert audit["status"] == "failed" and audit["holdout"] is None and audit["gap"] is None
+    assert audit.get("budget_stopped") is True, audit
+    assert audit["measurements"]["budget_stopped"] is True
+    cut = "the token budget ran out during the winner's holdout scoring"
+    assert cut in audit["note"], audit["note"]
+    assert json.loads((root / "holdout.json").read_text()) == audit
+    assert report["exit_ok"] is False and cut in report["error"]
+    assert cut in (root / "report.md").read_text()
+
+
 def test_one_instance_cannot_be_split_and_the_run_records_that(tmp_path):
     """A Task with one item is a fact about the Task, not a reason to fail the run."""
     _loop, report = _run(tmp_path, mode_class=SingleProbe)
