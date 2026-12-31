@@ -119,6 +119,23 @@ def _mode(**knobs: int) -> TeamDesignMode:
 # ── the graph ─────────────────────────────────────────────────────────────
 
 
+def test_the_design_step_is_told_builders_cannot_write_tests_so_it_must():
+    """A build's changes to test files are set aside from its grading and from the
+    delivered change, so the design step's prompt says so plainly: every test the
+    person's request asks for is written under team/tests/ as an approved test, and the
+    brief never tells the team to edit a test file."""
+    graph = TeamDesignMode().graph()
+    prompt = graph.nodes[DESIGN_STEP].prompt_template
+    for said in (
+            "The brief must not tell the team to add, change or delete a test file: builders "
+            "cannot.",
+            "Builders cannot add or change test files: a build's changes to them are set aside "
+            "from its grading and from the delivered change.",
+            f"So every test the person's request asks for is written here, under "
+            f"`{ops.NEW_TESTS}`, as an approved new test"):
+        assert said in TEAM_FILES and said in prompt, said
+
+
 def test_the_design_step_writes_new_tests_whose_ids_their_file_shows():
     """The team names every approved test from its file before any build
     (``declared_tests``), so the design step is told to write tests that way, never
