@@ -130,14 +130,15 @@ finish on the reserve and are applied in task order, as at any other end (one th
 refuses is not counted either, and decided the same way). So every task number up to the
 last has one decision, which a cut never leaves but at the tail. Should their spend reach
 the whole limit, the rest are cut. A build the grader refuses to grade (``Refused``) ends the
-search on its reason, and is not counted, its decision ``evaluation_refused``. Before a
-task starts, the driver holds what one of its stage is expected to cost (``_reserve``;
-``TeamLoop``'s, under a cost limit, the costliest task of that stage taken back so far, or
-before one, what is left under the work line shared by the agents): a task that does not
-fit does not start, and is chosen again once a task in flight has been applied, or, with
-none in flight, the search ends on the budget (``_spent``: ``TeamLoop`` names the work
-line's own reason). Each hold is settled once, as its task is taken back or cut
-(``_settle``).
+search on its reason, and is not counted, its decision ``evaluation_refused``; one the
+grader finds unfit to grade (``Unfit``) is refused as a candidate the workspace refused is,
+and the search goes on. Before a task starts, the driver holds what one of its stage is
+expected to cost (``_reserve``; ``TeamLoop``'s, under a cost limit, the costliest task of
+that stage taken back so far, or before one, what is left under the work line shared by
+the agents): a task that does not fit does not start, and is chosen again once a task in
+flight has been applied, or, with none in flight, the search ends on the budget
+(``_spent``: ``TeamLoop`` names the work line's own reason). Each hold is settled once, as
+its task is taken back or cut (``_settle``).
 
 **The end.** The search also ends when a person stops it (``_control``), ``IDLE_BUILDS``
 builds in a row make no candidate (a failed or unchanged build, or a refused one, spends
@@ -188,7 +189,7 @@ from refactory_packages.team.board import Board
 from refactory_packages.team.island import Island
 from refactory_packages.team.policy import Shares, Task
 from refactory_packages.team.scheduler import Agents, Held, Ticket, free_agent
-from refactory_packages.team.seams import Grader, Left, Parent, Refused, Workspace
+from refactory_packages.team.seams import Grader, Left, Parent, Refused, Unfit, Workspace
 
 #: Builds in a row that make no candidate before the search ends.
 IDLE_BUILDS = 3
@@ -804,7 +805,12 @@ class Engine:
         if isinstance(outcome, list):
             return self._refused(island, ticket, outcome, left.changed, rationale, context), None
         child = outcome
-        graded = self.grader.judge(child)
+        try:
+            graded = self.grader.judge(child)
+        except Unfit as exc:
+            # This build is not fit to grade; the search goes on.
+            return self._refused(island, ticket, [str(exc)], left.changed, rationale,
+                                 context), None
         # Kept accepted or not: the board names it, and its train score is the grader's.
         self.workspace.keep(child)
         island.board.add_candidate(child.id, author=_author(ticket), mode=ticket.mode or "",

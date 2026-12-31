@@ -105,6 +105,12 @@ class Refused(Exception):
     the build is not counted."""
 
 
+class Unfit(Exception):
+    """The grader refused one build, not the search (``Grader.judge``): its candidate is
+    never graded; the build is refused with this reason, a refusal note on the board as for
+    a candidate the workspace refused, and the search goes on."""
+
+
 class Workspace(Protocol):
     """Where the team's candidates live (see the module docstring)."""
 
@@ -210,7 +216,8 @@ class Grader(Protocol):
         """Grade a child ``Workspace.make`` returned and decide on it: accepted only on a
         strictly higher selection score than the current candidate's (it then becomes
         current, and best when above the best). ``Refused`` when it cannot be graded (the
-        search ends on it); a spent budget's own stop (``BudgetStopped``,
+        search ends on it); ``Unfit`` when this build is not fit to grade (the build is
+        refused, and the search goes on); a spent budget's own stop (``BudgetStopped``,
         ``BudgetExhausted``) goes on as it is, and ends the search at once."""
         ...
 
