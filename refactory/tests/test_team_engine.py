@@ -11,8 +11,10 @@ researches, strategizes, builds, reviews and stops on the fake's budget; the boa
 decisions and the kept candidates come from the seams; a request and a build show train
 evidence only; a build's place, session and read-back run on the agents' threads with only
 the plan, and everything else on the coordinator; a refused, unchanged or ungradable build
-ends as the workspace or the grader says. Each test fails when the behaviour it names is
-reverted.
+ends as the workspace or the grader says; a task starts only when the driver's hold for it
+fits, the next waiting for a settle, the search ends on the driver's reason when none fits
+and none is in flight, and every hold is settled once however its task ends. Each test
+fails when the behaviour it names is reverted.
 """
 
 from __future__ import annotations
@@ -425,3 +427,142 @@ def test_a_build_the_grader_refuses_to_grade_ends_the_search(tmp_path):
     assert steps[-1] == "evaluation_refused"
     assert team.halted == ["the grader's sandbox is gone"] and workspace.kept == []
     assert team.islands[0].stage_tasks.get("build", 0) == 0
+
+
+# ── holding a task's cost before it starts ─────────────────────────────────
+
+
+class Purse(Team):
+    """``Team`` with a purse of ``dollars`` that each task of a stage holds ``price[stage]``
+    of before it starts (``_reserve``) and gives back as it is settled (``_settle``): a task
+    that does not fit does not start. ``log`` has each hold (with the builds then in
+    flight), each misfit and each settle (whether its task was taken back, or cut); a hold
+    settled twice, or never held, fails."""
+
+    def __init__(self, *args: Any, dollars: float, price: Mapping[str, float],
+                 **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self.dollars, self.price = dollars, price
+        self.held: dict[str, float] = {}
+        self.log: list[tuple[Any, ...]] = []
+        self.made = 0
+        self.short = False
+
+    def _reserve(self, stage: str) -> str | None:
+        usd = self.price.get(stage, 0.0)
+        self.short = sum(self.held.values()) + usd > self.dollars
+        if self.short:
+            self.log.append(("misfit", stage))
+            return None
+        self.made += 1
+        hold = f"h{self.made}"
+        self.held[hold] = usd
+        self.log.append(("hold", stage, self._builds()))
+        return hold
+
+    def _settle(self, hold: str, stage: str, workers: Sequence[str] | None) -> None:
+        assert hold in self.held, f"hold {hold!r} settled twice, or never held"
+        del self.held[hold]
+        self.log.append(("settle", stage, workers is not None))
+
+    def _spent(self) -> str:
+        return "the purse" if self.short else super()._spent()
+
+
+def test_four_agents_start_only_the_builds_their_holds_fit_and_the_rest_after_a_settle(
+        tmp_path):
+    """A purse that fits two builds' holds: four agents never have more than two builds in
+    flight; a build that does not fit is chosen again only after a task is applied and its
+    hold settled, and no task number is taken by it. Every hold is settled once, as its
+    task is taken back."""
+    team = Purse(tmp_path, Scripted(), Texts(), Words(), budget=8, shape=Shape(agents=4),
+                 dollars=2.0, price={"build": 1.0})
+    team.run()
+
+    builds = [entry[2] + 1 for entry in team.log if entry[:2] == ("hold", "build")]
+    assert max(builds) == 2 and len(builds) >= 4, team.log
+    misfits = [n for n, entry in enumerate(team.log) if entry[0] == "misfit"]
+    assert misfits and all(entry == ("misfit", "build") for entry in
+                           (team.log[n] for n in misfits))
+    for n in misfits:
+        after = team.log[n + 1:]
+        start = next(i for i, entry in enumerate(after) if entry[0] in ("hold", "misfit"))
+        assert any(entry[0] == "settle" for entry in after[:start]), (n, team.log)
+    assert [task for task, _stage, _step in _tasks(tmp_path)] == list(range(1, team.task + 1))
+    assert team.made == team.task and team.held == {}
+    assert all(entry[2] for entry in team.log if entry[0] == "settle"), "none was cut"
+    assert team.halted == ["gradings"]
+
+
+def test_a_purse_too_small_for_the_next_task_ends_the_search_when_none_is_in_flight(tmp_path):
+    """The purse fits no build: research and the two strategies run, then the build the
+    policy chooses waits for them, and with nothing left in flight the search ends on the
+    driver's reason, nothing cut, no build started and every hold settled."""
+    team = Purse(tmp_path, Scripted(), Texts(), Words(), budget=8, shape=Shape(agents=4),
+                 dollars=0.5, price={"build": 1.0})
+    team.run()
+    assert _tasks(tmp_path) == [(1, "research", "research"), (2, "strategize", "strategize"),
+                                (3, "strategize", "strategize")]
+    assert team.halted == ["the purse"] and team.inflight == [] and team.held == {}
+    assert ("hold", "build") not in [entry[:2] for entry in team.log]
+    assert team.log[-1] == ("misfit", "build") and team.made == team.task == 3
+
+
+class Stopping(Words):
+    """``Words`` whose ``stop_at``-th judging finds a budget spent."""
+
+    def __init__(self, stop_at: int) -> None:
+        super().__init__()
+        self.stop_at, self.judged = stop_at, 0
+
+    def judge(self, child: Made) -> Graded:
+        from refactory_dsh.budgets import BudgetExhausted
+
+        self.judged += 1
+        if self.judged == self.stop_at:
+            raise BudgetExhausted("token budget exhausted")
+        return super().judge(child)
+
+
+def _broken(task: int, text: str, n: int) -> str:
+    """The first build writes a text the workspace refuses, the second breaks its session."""
+    if n == 0:
+        return f"{text} thorn"
+    if n == 1:
+        raise RuntimeError("the session broke")
+    return f"{text} {Scripted.WORDS[n % len(Scripted.WORDS)]}"
+
+
+@pytest.mark.parametrize("ending", ["refused and failed builds", "a build the grader refuses",
+                                    "a budget stop cuts"])
+def test_every_hold_is_settled_once_however_its_task_ends(tmp_path, ending):
+    """A refused build, a failed one, a build the grader will not grade (the tasks in flight
+    after it finish and are applied) or a budget stop that cuts the tasks in flight: each
+    task held once and settled once, a cut one as cut, and nothing is held at the end."""
+    model, grader = Scripted(), Words()
+    if ending == "refused and failed builds":
+        model = Scripted(write=_broken)
+    elif ending == "a build the grader refuses":
+        grader = Words(refuse="the grader's sandbox is gone")
+    else:
+        grader = Stopping(stop_at=2)
+    team = Purse(tmp_path, model, Texts(), grader, budget=8, shape=Shape(agents=3),
+                 dollars=100.0, price={"research": 1.0, "strategize": 1.0, "review": 1.0,
+                                       "build": 1.0})
+    if ending == "a budget stop cuts":
+        from refactory_dsh.budgets import BudgetExhausted
+
+        with pytest.raises(BudgetExhausted):
+            team.run()
+    else:
+        team.run()
+    settles = [entry for entry in team.log if entry[0] == "settle"]
+    assert team.held == {} and len(settles) == team.made == team.task
+    steps = {step for _task, _stage, step in _tasks(tmp_path)}
+    cut = [entry for entry in settles if not entry[2]]
+    if ending == "refused and failed builds":
+        assert {"refused", "build_failed"} <= steps, steps
+    elif ending == "a build the grader refuses":
+        assert "evaluation_refused" in steps and not cut
+    else:
+        assert cut, "the tasks in flight were cut, and settled so"

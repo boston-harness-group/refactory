@@ -55,6 +55,15 @@ evaluation and trace, and any helper it duplicated has been moved to core.
 - **SkillOpt** (`refactory_packages/skillopt`): its analysts, merge and slow update
   (`SkillOptProposer`), plus `ValidationGate`, `FinalEvaluation`, `TraceRecorder`
   and `Run.evaluate_many`. Its early stop is the `should_stop` hook.
+- **Team** (`refactory_packages/team`, its method in `team/loop.py`'s docstring): a
+  team of agents works in tasks of four stages around `Run.attempt`, `Run.evaluate_many`,
+  `ValidationGate`, `FinalEvaluation` and `TraceRecorder`. Under a cost limit
+  (`max_cost_usd`) each task holds what it is expected to cost before it starts
+  (`Run.reserve_cost`: the costliest task of its stage so far, or, before one, what is
+  left under the work line shared by the agents), so the team starts only the tasks that
+  fit under the work line, and the rest wait for a task in flight to be applied; when none
+  fits and none is in flight, the search ends on the line's own reason. The tasks in
+  flight at the line finish on the reserve and are applied in task order.
 
 ## A picker and a proposer in a package
 

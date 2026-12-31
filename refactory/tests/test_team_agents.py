@@ -12,7 +12,12 @@ the run that was never killed; a strategize task made again shows the builds tak
 was chosen, whatever was taken since; the budget holds room for every build in flight, and a
 spent token budget cuts the tasks in flight, ending their calls and counting none of them,
 while at the dollar work line they finish on the reserve, unless their spend reaches the
-whole cost limit. Each test fails when the behaviour it names is reverted.
+whole cost limit; a cost or unpriced stop on an agent cuts them as a token stop does. Under
+a cost limit each task holds its stage's estimate (the costliest of its own tasks' workers)
+before it starts: only the tasks that fit under the work line start, the next waits for a
+settle, a line too small ends the search on its own reason once none is in flight, a run
+killed with holds outstanding resumes with them cleared and holds again; without one nothing
+is held. Each test fails when the behaviour it names is reverted.
 """
 
 from __future__ import annotations
@@ -27,11 +32,12 @@ from typing import Any, Callable
 
 import pytest
 
+from refactory_dsh import workers
 from refactory_dsh.budgets import LEDGER, RESERVE_RETAINED, BudgetExhausted, RunBudget
 from refactory_dsh.outerloop import BudgetStopped, OuterLoopError, Run
 from refactory_dsh.strategy_trace import TraceRecorder, current_call_key
 
-from refactory_packages.team.loop import TRACE
+from refactory_packages.team.loop import TRACE, TeamLoop
 from refactory_packages.team.policy import DEFAULT_SHARES
 from refactory_packages.team.scheduler import Agents
 from test_team import (  # noqa: F401 - the fixtures, used by name
@@ -499,16 +505,19 @@ def test_no_task_starts_without_room_for_every_build_in_flight(tmp_path):
     assert _strategy_state(root)["inflight"] == []
 
 
-def test_a_spent_token_budget_cuts_the_tasks_in_flight_and_ends_their_calls(tmp_path):
-    """Task 7's call finds the token budget spent (``BudgetExhausted``). The run stops on
-    it at once: the calls of the tasks in flight (8-10) are ended by the agents'
-    cancellation, written to the trace, and no decision is recorded for them, as for task
-    7; the report counts the tasks applied, and a strategy the fresh builds applied (a cut
-    one is uncounted with its stage's count, ``Island.uncount``); the final evaluation
-    still runs."""
+@pytest.mark.parametrize("reason", [
+    "token budget exhausted", "cost budget exhausted",
+    "cost unavailable; cost-limited work cannot continue"], ids=["tokens", "cost", "unpriced"])
+def test_a_spent_token_budget_cuts_the_tasks_in_flight_and_ends_their_calls(tmp_path, reason):
+    """Task 7's call finds the token budget spent (``BudgetExhausted``), or the cost
+    budget, or a spend it cannot price: the same stop. The run stops on it at once: the
+    calls of the tasks in flight (8-10) are ended by the agents' cancellation, written to
+    the trace, and no decision is recorded for them, as for task 7; the report counts the
+    tasks applied, and a strategy the fresh builds applied (a cut one is uncounted with its
+    stage's count, ``Island.uncount``); the final evaluation still runs."""
     def fault(key: tuple) -> None:
         if tuple(key[:2]) == ("build", 7):
-            raise BudgetExhausted("token budget exhausted")
+            raise BudgetExhausted(reason)
 
     client = Keyed(_early_first, stall=lambda key: key[1] > 7, fault=fault)
     report = _run(tmp_path, client, options=TEAMS["rules"], max_evaluations=12)
@@ -520,7 +529,7 @@ def test_a_spent_token_budget_cuts_the_tasks_in_flight_and_ends_their_calls(tmp_
     assert sorted(line["call_key"][1] for line in cut) == [8, 9, 10]
     assert all(line["error"].startswith("CancelledError") for line in cut)
     team = report["strategy_report"]
-    assert team["stopped_by"] == "token budget exhausted" and team["tasks"] == 10
+    assert team["stopped_by"] == reason and team["tasks"] == 10
     stages_seen = [d["stage"] for d in _decisions(root) if "task" in d]
     assert team["stage_tasks"] == {
         stage: stages_seen.count(stage) for stage in ("research", "strategize", "review", "build")}
@@ -723,3 +732,242 @@ def test_running_work_that_reaches_the_whole_limit_is_still_cut(tmp_path, monkey
     assert team["test_eval"] != "done", team
     assert "the reserve went to work running at the line" in team["test_eval_reason"], team
     assert _strategy_state(root)["inflight"] == []
+
+
+# ── holding a task's cost before it starts ─────────────────────────────────
+
+#: A route the ledger prices, for the worker receipts a billed call begins.
+ROUTE = {"worker_backend": "dsh", "provider": "anthropic", "model": "claude-sonnet-5-5"}
+
+
+class Billed(Keyed):
+    """``Keyed`` billed as a priced worker is under a cost limit: a call is refused before it
+    starts by a start check, begins a worker receipt (``workers.begin``: its task's agent
+    notes it, ``workers.noting_workers``) and, on an agent, answers only once the
+    coordinator takes its task back (``taken``, set by ``_billed``), so while the next task
+    is chosen the tasks in flight have spent nothing, and which tasks start, and when, is
+    the same on every run. It records ``cost(key)`` dollars for its worker and checks again
+    as a running call. ``fault(key)`` may raise in place of a reply."""
+
+    def __init__(self, cost: Callable[[tuple], float], receipts: Path, *,
+                 fault: Callable[[tuple], None] = lambda key: None, budget: Any = None,
+                 cancel: threading.Event | None = None, shared: "Billed | None" = None) -> None:
+        super().__init__(fault=fault, cancel=cancel, shared=shared)
+        self.cost, self.receipts, self.budget = cost, receipts, budget
+        self.taking: dict[int, threading.Event] = {} if shared is None else shared.taking
+
+    def _copy(self, budget: Any, cancel: threading.Event | None) -> "Billed":
+        return Billed(self.cost, self.receipts, fault=self.fault, budget=budget, cancel=cancel,
+                      shared=self)
+
+    def with_budget(self, budget: Any) -> "Billed":
+        return self._copy(budget, self.cancel)
+
+    def with_cancellation(self, event: threading.Event) -> "Billed":
+        return self._copy(self.budget, event)
+
+    def taken(self, task: int) -> threading.Event:
+        with self._lock:
+            return self.taking.setdefault(task, threading.Event())
+
+    def _cancelled(self) -> None:
+        if self.cancel is not None and self.cancel.is_set():
+            raise CancelledError("model completion cancelled; not retried")
+
+    def complete(self, prompt: str, *, system: str = "", **session: Any) -> str:
+        key = current_call_key()
+        self.budget.checkpoint()
+        worker = workers.begin(self.receipts, ROUTE).stem
+        call = {"call_key": key, "prompt": prompt, "thread": threading.current_thread().name,
+                "began": time.monotonic(), "ended": None}
+        with self._lock:
+            self.calls.append(call)
+        try:
+            if key[1] > 0:
+                deadline = time.monotonic() + 30
+                while not self.taken(key[1]).wait(0.005):
+                    self._cancelled()
+                    assert time.monotonic() < deadline, f"task {key[1]} was never taken back"
+                self._cancelled()
+            self.fault(key)
+            self.budget.record_usage(worker, 1000, estimated_cost_usd=self.cost(key))
+            self.budget.checkpoint(running=True)
+            return self._reply(key, session)
+        finally:
+            call["ended"] = time.monotonic()
+
+
+#: What ``_billed`` wraps, unwrapped, so a test may make two billed runs.
+_ORIGINAL = (Agents.take, TeamLoop._reserve, TeamLoop._settle)
+
+
+def _billed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cost: Callable[[tuple], float], *,
+            fault: Callable[[tuple], None] = lambda key: None, resume: bool = False,
+            **limits: Any) -> tuple[dict[str, Any], Path, list[tuple[Any, ...]]]:
+    """A run of four agents by the rules under ``limits``, its model ``Billed`` at ``cost``:
+    its report, its run folder and its holds' log -- each hold (with the builds then in
+    flight beside it), each task that did not fit, and each settle (whether its task was
+    taken back, or cut)."""
+    client = Billed(cost, tmp_path / "receipts", fault=fault)
+    take, reserve, settle = _ORIGINAL
+
+    def taking(self: Agents, number: int) -> Any:
+        client.taken(number).set()
+        return take(self, number)
+
+    log: list[tuple[Any, ...]] = []
+
+    def reserving(self: TeamLoop, stage: str) -> str | None:
+        hold = reserve(self, stage)
+        log.append(("hold" if hold else "misfit", stage, self._builds()))
+        return hold
+
+    def settling(self: TeamLoop, hold: str, stage: str, noted: Any) -> None:
+        log.append(("settle", stage, noted is not None))
+        settle(self, hold, stage, noted)
+
+    monkeypatch.setattr(Agents, "take", taking)
+    monkeypatch.setattr(TeamLoop, "_reserve", reserving)
+    monkeypatch.setattr(TeamLoop, "_settle", settling)
+    report = _run(tmp_path, client, options=TEAMS["rules"], max_evaluations=12, resume=resume,
+                  **limits)
+    return report, tmp_path / "run", log
+
+
+def _builds_cost(build: float, other: float = 0.01) -> Callable[[tuple], float]:
+    return lambda key: build if key[0] == "build" else other
+
+
+def _first_build_costly(key: tuple) -> float:
+    """A cent a call, but task 4's build -- the first -- costs $0.30, so once it is taken
+    back every build holds $0.30, the most a build has cost."""
+    return 0.30 if tuple(key[:2]) == ("build", 4) else 0.01
+
+
+#: The costs each stage's tasks hold once one is taken back, under ``_first_build_costly``.
+LEARNED = {"research": 0.01, "strategize": 0.01, "build": 0.30, "review": 0.01}
+
+
+def _waits_for_a_settle(log: list[tuple[Any, ...]], at: int) -> bool:
+    """Whether, after the task at ``log[at]`` did not fit, a hold was settled before the
+    next task started."""
+    for entry in log[at + 1:]:
+        if entry[0] == "settle":
+            return True
+        if entry[0] == "hold":
+            return False
+    return True
+
+
+def test_under_a_cost_limit_four_agents_start_only_the_builds_whose_holds_fit_the_line(
+        tmp_path, monkeypatch):
+    """A $2.20 limit with $1 kept for the scoring: a $1.20 work line. Before a build is
+    taken back each holds what is left under the line shared by the four agents, so four
+    are in flight; once those four are taken back, the first at $0.30, each holds $0.30, so
+    never more than two are in flight (a third would cross the line, which the whole limit
+    would not stop): the third waits until a task is applied and its hold settled. Each stage's
+    estimate is what its own tasks' workers cost (no other task's), journaled; every hold
+    is settled, the line never crossed, the tasks applied in task order -- and a second run
+    starts the same tasks at the same points."""
+    limits = {"max_cost_usd": 2.2, "validation_reserve_usd": 1.0}
+    report, root, log = _billed(tmp_path / "first", monkeypatch, _first_build_costly, **limits)
+    settled = [n for n, entry in enumerate(log) if entry[:2] == ("settle", "build")]
+    before = [entry[2] + 1 for entry in log[:settled[0]] if entry[:2] == ("hold", "build")]
+    wave = settled[len(before) - 1]
+    after = [entry[2] + 1 for entry in log[wave:] if entry[:2] == ("hold", "build")]
+    assert before == [1, 2, 3, 4] and max(after) == 2 and len(after) >= 3, log
+    third = [n for n, entry in enumerate(log) if n > wave and entry == ("misfit", "build", 2)]
+    assert third and all(_waits_for_a_settle(log, n) for n in third), log
+    assert _strategy_state(root)["stage_costs"] == LEARNED
+    ledger = RunBudget.from_path(root / LEDGER).snapshot()
+    assert "cost_holds" not in ledger and ledger["estimated_cost_usd"] <= 1.2
+    assert not any(line.get("error") for line in _lines(root)), "no call refused or cut"
+    assert _assert_task_order(root) == report["strategy_report"]["tasks"]
+    assert report["strategy_report"]["test_eval"] == "done"
+    again, second, relog = _billed(tmp_path / "second", monkeypatch, _first_build_costly,
+                                   **limits)
+    assert relog == log and _lines(second) == _lines(root)
+    assert again["strategy_report"] == report["strategy_report"]
+
+
+def test_a_cost_limit_too_small_for_the_next_task_ends_the_search_once_none_is_in_flight(
+        tmp_path, monkeypatch):
+    """A $0.40 work line: once the first build is taken back at $0.30, no build fits under
+    it. The tasks in flight are applied, and with none left the search ends on the line's
+    own reason -- not "time or token budget" -- with no task cut or stopped, no call
+    refused, the line not crossed, every hold settled and the scoring run on the reserve."""
+    report, root, log = _billed(tmp_path, monkeypatch, _first_build_costly,
+                                max_cost_usd=0.8, validation_reserve_usd=0.4)
+    assert log[-1][:2] == ("misfit", "build") and all(
+        entry[0] != "hold" or entry[1] != "build" for entry in log[log.index(
+            ("settle", "build", True)):]), log
+    team = report["strategy_report"]
+    assert team["stopped_by"] == report["bound"] == STOP
+    assert _assert_task_order(root) == team["tasks"]
+    assert {d["step_type"] for d in _decisions(root) if "task" in d} <= {
+        "research", "strategize", "review", "judged"}
+    assert not any(line.get("error") for line in _lines(root)), "no call refused or cut"
+    ledger = RunBudget.from_path(root / LEDGER).snapshot()
+    assert "cost_holds" not in ledger and ledger["estimated_cost_usd"] <= 0.4
+    assert team["test_eval"] == "done" and _strategy_state(root)["inflight"] == []
+
+
+def test_a_run_killed_with_holds_outstanding_resumes_clear_and_holds_again(
+        tmp_path, monkeypatch):
+    """The process dies as task 9 is taken back, it and the tasks after it in flight
+    holding their estimates. Resumed, the ledger has cleared those holds, and the tasks made
+    again hold again first, in task order, each at its stage's journaled estimate; the run
+    ends with every hold settled and every task decided once, in order."""
+    limits = {"max_cost_usd": 2.2, "validation_reserve_usd": 1.0}
+
+    def dies(key: tuple) -> None:
+        if key[1] == 9:
+            raise _Crash
+
+    with pytest.raises(_Crash):
+        _billed(tmp_path, monkeypatch, _first_build_costly, fault=dies, **limits)
+    root = tmp_path / "run"
+    state = _strategy_state(root)
+    inflight = [(t["task"], t["stage"]) for t in state["inflight"]]
+    assert inflight[0][0] == 9 and len(inflight) >= 2, inflight
+    left = RunBudget.from_path(root / LEDGER).snapshot()["cost_holds"]
+    assert len(left) == len(inflight), "a kill leaves the holds of the tasks in flight"
+    learned = state["stage_costs"]
+    assert learned == {k: v for k, v in LEARNED.items() if k in learned} and "build" in learned
+
+    seen: list[tuple[float, int]] = []
+    reserve = RunBudget.reserve_cost
+
+    def watched(self: RunBudget, usd: float) -> str | None:
+        seen.append((usd, len(self.snapshot().get("cost_holds") or {})))
+        return reserve(self, usd)
+
+    monkeypatch.setattr(RunBudget, "reserve_cost", watched)
+    report, _root, log = _billed(tmp_path, monkeypatch, _first_build_costly, resume=True,
+                                 **limits)
+    again = len(inflight)
+    assert [entry[:2] for entry in log[:again]] == [("hold", stage) for _t, stage in inflight]
+    assert seen[0][1] == 0, "the killed session's holds were cleared"
+    assert [n for _usd, n in seen[:again]] == list(range(again)), "each holds again"
+    assert [usd for (usd, _n), (_t, stage) in zip(seen, inflight) if stage in learned] == [
+        learned[stage] for _t, stage in inflight if stage in learned]
+    assert "cost_holds" not in RunBudget.from_path(root / LEDGER).snapshot()
+    assert _assert_task_order(root) == report["strategy_report"]["tasks"]
+
+
+def test_without_a_cost_limit_nothing_is_held_priced_or_journaled(tmp_path, monkeypatch):
+    """No ``max_cost_usd``: no hold is asked for or settled, no task priced, and the state
+    journaled has no estimates -- the run journals and traces what it did before."""
+    called: list[str] = []
+    for name in ("reserve_cost", "settle_cost", "workers_cost", "work_line_reason"):
+        original = getattr(Run, name)
+
+        def spy(self: Run, *args: Any, _name: str = name, _original: Any = original) -> Any:
+            called.append(_name)
+            return _original(self, *args)
+
+        monkeypatch.setattr(Run, name, spy)
+    _run(tmp_path, Keyed(_early_first), options=TEAMS["rules"], max_evaluations=6)
+    assert called == []
+    assert not any("stage_costs" in e["state"] for e in _journal(tmp_path / "run")
+                   if e.get("event") == "strategy_state")

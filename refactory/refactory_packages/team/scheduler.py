@@ -47,6 +47,8 @@ from contextlib import ExitStack
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterable
 
+from refactory_dsh.workers import noting_workers
+
 #: The most agents a team may have: each runs a model session (a build is a sealed agent
 #: session with its own process), so a run asks for this many at most at once.
 MAX_AGENTS = 16
@@ -130,11 +132,13 @@ class Held:
     """One task's model calls, held until the coordinator applies the task: the trace
     ``strategy_trace.ask`` writes to on an agent's thread (its ``record_model_call`` and
     ``count_call``), in order, each call with the time it ended; ``failures`` are this
-    task's failed calls."""
+    task's failed calls, and ``workers`` the worker receipts its calls began
+    (``workers.noting_workers``), which price it under a cost limit."""
 
     def __init__(self) -> None:
         self._entries: list[tuple[str, Any, Any, float]] = []
         self.failures: list[str] = []
+        self.workers: list[str] = []
 
     def record_model_call(self, *args: Any, **kwargs: Any) -> None:
         self._entries.append(("call", args, kwargs, time.time()))
@@ -208,7 +212,7 @@ class Agents:
         if number in self._running:
             raise RuntimeError(f"team: task {number} is already in flight")
         held = Held()
-        self._running[number] = (held, self._pool.submit(work, held))
+        self._running[number] = (held, self._pool.submit(_noting, work, held))
 
     def take(self, number: int) -> Done:
         """Wait for task ``number``'s work and take it back: what it returned or raised,
@@ -224,3 +228,10 @@ class Agents:
                 raise
             return Done(held, error=error if future.cancelled() else future.exception())
         return Done(held, value=value)
+
+
+def _noting(work: Callable[[Held], Any], held: Held) -> Any:
+    """``work`` on its agent's thread, every worker receipt its calls begin noted in
+    ``held.workers``."""
+    with noting_workers(held.workers):
+        return work(held)

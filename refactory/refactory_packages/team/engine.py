@@ -128,7 +128,14 @@ finish on the reserve and are applied in task order, as at any other end (one th
 refuses is not counted either, and decided the same way). So every task number up to the
 last has one decision, which a cut never leaves but at the tail. Should their spend reach
 the whole limit, the rest are cut. A build the grader refuses to grade (``Refused``) ends the
-search on its reason, and is not counted, its decision ``evaluation_refused``.
+search on its reason, and is not counted, its decision ``evaluation_refused``. Before a
+task starts, the driver holds what one of its stage is expected to cost (``_reserve``;
+``TeamLoop``'s, under a cost limit, the costliest task of that stage taken back so far, or
+before one, what is left under the work line shared by the agents): a task that does not
+fit does not start, and is chosen again once a task in flight has been applied, or, with
+none in flight, the search ends on the budget (``_spent``: ``TeamLoop`` names the work
+line's own reason). Each hold is settled once, as its task is taken back or cut
+(``_settle``).
 
 **The end.** The search also ends when a person stops it (``_control``), ``IDLE_BUILDS``
 builds in a row make no candidate (a failed or unchanged build, or a refused one, spends
@@ -294,6 +301,17 @@ class Engine:
         met now ends the search without cutting the tasks in flight. Never here."""
         return False
 
+    def _reserve(self, stage: str) -> str | None:
+        """Hold what a task of ``stage`` is expected to cost, before it starts: the hold
+        (``""`` when nothing is held), or ``None`` when the budget cannot fit it, and the
+        task does not start. Nothing is held here."""
+        return ""
+
+    def _settle(self, hold: str, stage: str, workers: Sequence[str] | None) -> None:
+        """Release ``hold`` (``""``: nothing held) as its task of ``stage`` ends, once per
+        task: ``workers`` are the worker receipts its calls began when it was taken back to
+        be applied, ``None`` when it was cut. Nothing here."""
+
     def _halt(self, reason: str) -> str:
         """Stop the run for ``reason``; the reason it stopped for."""
         return reason or "stopped"
@@ -383,17 +401,25 @@ class Engine:
         if self.ending:
             # Resumed while the tasks in flight at its end were being finished.
             self._halt(self.ending)
+        #: Each task in flight's hold (``_reserve``), by number: never journaled, as a
+        #: resume clears the holds of the session that was killed.
+        self._holds: dict[int, str] = {}
         with Agents(self.shape.agents) as agents:
             self._agents = agents
             try:
                 for ticket in sorted(self.inflight, key=lambda t: t.task):
+                    # Made again on a resume: it holds again, and starts even when its hold
+                    # does not fit, being chosen already (each of its calls is still refused
+                    # at the work line).
+                    self._hold(ticket.task, self._reserve(ticket.stage))
                     self._launch(ticket)
                 while True:
                     if not self.ending:
                         self._end()
                     while (not self.ending and len(self.inflight) < self.shape.agents
                            and self._room(self._builds())):
-                        self._schedule()
+                        if not self._schedule():
+                            break  # the next task does not fit: wait for one in flight
                     if not self.inflight:
                         if not self.ending:
                             self._halt(self._spent())
@@ -437,18 +463,33 @@ class Engine:
         """The builds in flight: each must be graded when it is applied."""
         return sum(1 for ticket in self.inflight if ticket.stage == "build")
 
-    def _schedule(self) -> None:
-        """Choose the next task for the lowest free agent, on its island; number it, count
-        it (a fresh build, as one of its strategy's builds) and start it. Only here: a
-        task in flight made again on a resume was counted when it was chosen."""
+    def _schedule(self) -> bool:
+        """Choose the next task for the lowest free agent, on its island; hold what a task
+        of its stage is expected to cost (``_reserve``), number it, count it (a fresh build,
+        as one of its strategy's builds) and start it. False, with nothing numbered,
+        counted or started, when the budget cannot fit it. Only here: a task in flight made
+        again on a resume was counted when it was chosen."""
         agent = free_agent(self.shape.agents, self.inflight)
         island = self.islands[islands_.island_of(agent, len(self.islands))]
         task = self._next_task(island)
+        hold = self._reserve(task.stage)
+        if hold is None:
+            return False
         self.task += 1
         ticket = self._ticket(island, agent, task)
+        self._hold(ticket.task, hold)
         island.count(ticket.stage, ticket.strategy)
         self.inflight.append(ticket)
         self._launch(ticket)
+        return True
+
+    def _hold(self, task: int, hold: str | None) -> None:
+        if hold:
+            self._holds[task] = hold
+
+    def _release(self, ticket: Ticket, workers: Sequence[str] | None) -> None:
+        """Settle ``ticket``'s hold as it ends (``_settle``), with its calls' ``workers``."""
+        self._settle(self._holds.pop(ticket.task, ""), ticket.stage, workers)
 
     def _next_task(self, island: Island) -> Task:
         """The policy's next task on ``island``, with its counts (tasks in flight among
@@ -615,6 +656,7 @@ class Engine:
         done = self._agents.take(ticket.task)
         self._trace.set_epoch(ticket.task)
         done.held.replay(self._trace)
+        self._release(ticket, done.held.workers)
         island = self.islands[ticket.island]
         try:
             if done.error is not None:
@@ -663,6 +705,7 @@ class Engine:
                 done = agents.take(ticket.task)
                 self._trace.set_epoch(ticket.task)
                 done.held.replay(self._trace)
+                self._release(ticket, None)
             self.islands[ticket.island].uncount(ticket.stage, ticket.strategy)
         self.inflight = []
 

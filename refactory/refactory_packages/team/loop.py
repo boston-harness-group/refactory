@@ -54,6 +54,14 @@ child's rollouts are what the seed's took, ``rollout_cost``); the dollar work li
 ``Run.at_work_line``, a person's control ``Run.check_control``, and the journal
 ``Run.save_strategy_state``.
 
+**Under a cost limit** (``max_cost_usd``) each task holds what it is expected to cost
+before it starts (``Run.reserve_cost``): the costliest task of its stage taken back so far
+(``stage_costs``, from the worker receipts its calls began, ``Run.workers_cost``), or,
+before one, what is left under the work line shared by the agents. So the team starts only
+the tasks that fit under the line, and the next waits until a task in flight is applied
+and its hold settled (``Run.settle_cost``); with none in flight, the search ends on the
+line's own reason (``Run.work_line_reason``). Without a cost limit nothing is held.
+
 **After the search.** A run the engine ended as failed (the model failed every task of a
 run of failed tasks, or every build of a run of idle builds: ``run_error``) is not scored
 on test. Otherwise ``FinalEvaluation`` scores the seed, the best and the final candidate
@@ -75,11 +83,13 @@ decision also names its mode, parents and strategy, the knobs it changed (``chan
 each knob's file, the sha256 and size of its new value), the files the session wrote that
 were ignored, and its reply, clipped. Then the stop and its reason, then the final
 evaluation's own decisions. The strategy state -- the gate, each island, the tasks in
-flight, the task counter -- is journaled (``Run.save_strategy_state``) after the seed and
-after every task applied. A run resumed after its search ended only finishes the final
-evaluation. The report counts each stage's tasks applied (``stage_tasks``) and each
-outcome (``count_<outcome>``), the bandit's windows (``build_modes``) and, per island on
-the islands layout (``islands``), its board, windows, tasks and shares.
+flight, the task counter and, under a cost limit, ``stage_costs`` -- is journaled
+(``Run.save_strategy_state``) after the seed and after every task applied; the holds are
+not, as a resume clears them, and each task in flight holds again. A run resumed after its
+search ended only finishes the final evaluation. The report counts each stage's tasks
+applied (``stage_tasks``) and each outcome (``count_<outcome>``), the bandit's windows
+(``build_modes``) and, per island on the islands layout (``islands``), its board, windows,
+tasks and shares.
 
 Options: ``knobs`` names the knobs the team may edit (comma-separated; default every
 open text or code knob); ``agents``, ``layout`` and ``islands`` the team (above);
@@ -91,7 +101,7 @@ open text or code knob); ``agents``, ``layout`` and ``islands`` the team (above)
 from __future__ import annotations
 
 from collections import Counter
-from typing import Any, Mapping
+from typing import Any, Mapping, Sequence
 
 from refactory_dsh.budgets import BudgetExhausted
 from refactory_dsh.optim import Candidate
@@ -137,6 +147,10 @@ class TeamLoop(Engine, OuterLoop):
         self._agents: Agents | None = None
         #: The run ``strategy`` drives: the engine's hooks act on it.
         self._run: Run | None = None
+        #: Whether the run has a cost limit, so tasks hold their estimate before they
+        #: start (``_reserve``); and whether one did not fit since a hold was released.
+        self._capped = False
+        self._short = False
 
     def _fresh(self, seed: int, shape: Shape) -> None:
         """The state before the seed is scored, every rollout seeded by ``seed``, for the
@@ -148,6 +162,9 @@ class TeamLoop(Engine, OuterLoop):
         self.knobs: list[str] = []
         #: A child's train and val rollouts (what the seed's took), for the budget's room.
         self.rollout_cost = 0
+        #: Under a cost limit, the costliest task of each stage taken back so far, in
+        #: dollars: what the next task of that stage holds before it starts.
+        self.stage_costs: dict[str, float] = {}
 
     # ── the search ────────────────────────────────────────────────────────
 
@@ -157,6 +174,7 @@ class TeamLoop(Engine, OuterLoop):
             self._fresh(run.run_seed(), shape)
             self.knobs = knobs
         self._run = run
+        self._capped = run.remaining_cost_usd() is not None
         trace = TraceRecorder(run.root / TRACE)
         # Every model call counts as a proposal round in the run report, so a run whose
         # model never answered says so (``Loop._proposer_health``).
@@ -248,10 +266,44 @@ class TeamLoop(Engine, OuterLoop):
         left = run.rollouts_left()
         if left is not None and left <= 0:
             return "rollouts"
+        if self._capped and (self._short or run.remaining_cost_usd() == 0):
+            # The next task's hold did not fit under the dollar work line, or nothing is
+            # left under it (or a spend has no price): the line's own reason.
+            return run.work_line_reason() or "time or token budget"
         return "time or token budget"
 
     def _control(self) -> str | None:
         return self._held_run().check_control()
+
+    def _reserve(self, stage: str) -> str | None:
+        """Under a cost limit, hold what a task of ``stage`` is expected to cost under the
+        work line (``Run.reserve_cost``): the costliest of its stage taken back so far, or,
+        before one, what is left under the line shared by the agents. ``None`` when it does
+        not fit, or nothing is left; ``""`` (nothing held) without a cost limit."""
+        if not self._capped:
+            return ""
+        run = self._held_run()
+        left = run.remaining_cost_usd()
+        estimate = self.stage_costs.get(stage)
+        hold = None
+        if left:
+            hold = run.reserve_cost(left / self.shape.agents if estimate is None else estimate)
+        self._short = hold is None
+        return hold
+
+    def _settle(self, hold: str, stage: str, workers: Sequence[str] | None) -> None:
+        """Under a cost limit, learn what a task taken back cost (``Run.workers_cost`` of
+        the workers its calls began; a cut one's is not a task's), and release its hold: a
+        task that did not fit may now."""
+        if not self._capped:
+            return
+        self._short = False
+        run = self._held_run()
+        if workers is not None:
+            cost = run.workers_cost(workers)
+            if cost is not None and cost > self.stage_costs.get(stage, -1.0):
+                self.stage_costs[stage] = cost
+        run.settle_cost(hold)
 
     def _at_work_line(self) -> bool:
         return self._held_run().at_work_line()
@@ -368,6 +420,8 @@ class TeamLoop(Engine, OuterLoop):
             "run_error": self._run_error,
             "islands": [each.state_dict() for each in self.islands],
             "inflight": [ticket.state_dict() for ticket in self.inflight],
+            # Only under a cost limit: a run without one journals what it did before.
+            **({"stage_costs": dict(self.stage_costs)} if self.stage_costs else {}),
             **self.gate.state_dict(),
             **self.final.state_dict(),
         }
@@ -413,6 +467,7 @@ class TeamLoop(Engine, OuterLoop):
         self.stopped_by = str(data.get("stopped_by") or "")
         self.stats = {str(k): int(v) for k, v in (data.get("stats") or {}).items()}
         self._run_error = str(data.get("run_error") or "")
+        self.stage_costs = {str(k): float(v) for k, v in (data.get("stage_costs") or {}).items()}
         self.gate.load_state_dict(data)
         self.final.load_state_dict(data)
 
