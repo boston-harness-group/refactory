@@ -2201,6 +2201,12 @@ refactory optimize <package>/<mode> --strategy team --profile <profile> \
     `max_rollouts` the rollouts the seed's train and val evaluation took, each. The
     time, token and cost limits (`max_elapsed_s`, `max_tokens`, `max_cost_usd`) are
     checked there too.
+  - **Cost holds.** Under `max_cost_usd` a task holds what it is expected to cost before it
+    starts (`Run.reserve_cost`): the costliest task of its stage taken back so far, or,
+    before one, an even share among the agents of what is left under the dollar work line.
+    A task that does not fit does not start, and each hold settles as its task is taken
+    back to be decided or is cut (`Run.settle_cost`), so the next task may fit then; with
+    none in flight, the search ends on the line's own reason (`Run.work_line_reason`).
   - When nothing has room and nothing is in flight, the search ends. The report's
     `stopped_by` names the budget: `evaluations`, `rollouts`, or `time or token budget`.
   - A spent time, token or cost limit ends the search at once. The tasks in flight are
