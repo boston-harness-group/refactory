@@ -566,3 +566,34 @@ def test_every_hold_is_settled_once_however_its_task_ends(tmp_path, ending):
         assert "evaluation_refused" in steps and not cut
     else:
         assert cut, "the tasks in flight were cut, and settled so"
+
+
+class Walled(Scripted):
+    """A scripted model that takes a wall (``with_wall``), as the model client does: each
+    build session's wall is recorded by its task."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.walls: list[int] = []
+
+    def with_wall(self, seconds: int) -> "Walled":
+        self.walls.append(seconds)
+        return self
+
+
+def test_a_build_session_is_bounded_by_the_engine_wall_or_the_driver_s_less(tmp_path):
+    """A build session's client takes the engine's ``BUILD_WALL_S``; a driver that says it
+    has less time (``_build_wall``) bounds the session by that, in whole seconds."""
+    from refactory_packages.team.engine import BUILD_WALL_S
+
+    model = Walled()
+    Team(tmp_path / "default", model, Texts(), Words(), budget=2).run()
+    assert model.walls and set(model.walls) == {BUILD_WALL_S}
+
+    class Short(Team):
+        def _build_wall(self) -> float:
+            return 42.7
+
+    model = Walled()
+    Short(tmp_path / "short", model, Texts(), Words(), budget=2).run()
+    assert model.walls and set(model.walls) == {42}

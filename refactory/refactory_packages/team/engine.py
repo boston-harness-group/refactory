@@ -8,8 +8,9 @@ left, the new candidate, keeping it), and a ``Grader``, how they are scored (the
 side the engine chooses by, never shown; the train side, all a request shows). Whoever
 drives it gives it those two and its model, implements the hooks that are the driver's --
 the budget's room (``_room``, ``_spent``) and dollar work line (``_at_work_line``), a
-person's control (``_control``), the stop (``_halt``), the log (``_log``) and the journal
-(``_save``) -- and calls ``take_seed``, ``open`` and ``search``:
+person's control (``_control``), the stop (``_halt``), the log (``_log``), the journal
+(``_save``) and, if it bounds them below the engine's own, how long a build session may
+run (``_build_wall``) -- and calls ``take_seed``, ``open`` and ``search``:
 
 - ``TeamLoop`` (``loop.py``), the team outer-loop strategy, is an ``Engine`` over a run: a
   mode state's workspace and grader (``mode_state.py``), its hooks the run's, and around
@@ -106,8 +107,9 @@ machine or route cannot seal a session (``workspace.sealed_steps``, as ``TeamLoo
 does), and a place the workspace cannot confine is a failed build. The session is one
 ``strategy_trace.ask`` attempt (``attempts=1``: the client retries a transport failure
 inside it, and a failed session is a failed build, ``build_failed``) with the call key
-``("build", task, 0, 0)``, bounded by ``BUILD_WALL_S`` (``with_wall``; a session that
-reaches it is a failed build), and charged to the token budget as every call of the
+``("build", task, 0, 0)``, bounded by ``BUILD_WALL_S``, or less when the driver says
+(``_build_wall``: a design-run op bounds it by its time envelope) (``with_wall``; a session
+that reaches it is a failed build), and charged to the token budget as every call of the
 team's client is (``DshModelClient.complete`` accounts its worker's usage).
 
 **The budget.** No task starts without room for it: a task is chosen only while the
@@ -322,6 +324,12 @@ class Engine:
     def _save(self) -> None:
         """Journal the engine's state: after the seed, the calls before the first task, and
         every task applied. Nowhere here."""
+
+    def _build_wall(self) -> float:
+        """The longest a build session starting now may run (seconds): ``BUILD_WALL_S``
+        here; a driver with less time left says less. Read on the agent's thread, as the
+        session starts."""
+        return BUILD_WALL_S
 
     # ── the seed and the calls before the first task ──────────────────────
 
@@ -848,15 +856,17 @@ class Engine:
 
     def _session_client(self, cancel: Any = None) -> Any:
         """The build's routed client on the sealed route (``for_sealed_step``; a client
-        without routes, a test's, as it is), its session bounded by ``BUILD_WALL_S``, with
-        the route's own tools (``with_tool_policy("")``): a strategy's client may make its
-        calls without tools, and a build needs its shell, which the seal confines."""
+        without routes, a test's, as it is), its session bounded by ``BUILD_WALL_S`` or the
+        driver's less (``_build_wall``, a whole second at least), with the route's own tools
+        (``with_tool_policy("")``): a strategy's client may make its calls without tools,
+        and a build needs its shell, which the seal confines."""
         routed = self._routed("build")
         tools = getattr(routed, "with_tool_policy", None)
         routed = tools("") if callable(tools) else routed
         client = for_sealed_step(routed, NODES["build"], True, SEALED_TOOLS)
         wall = getattr(client, "with_wall", None)
-        return _cancellable(wall(BUILD_WALL_S) if callable(wall) else client, cancel)
+        seconds = max(1, int(min(BUILD_WALL_S, self._build_wall())))
+        return _cancellable(wall(seconds) if callable(wall) else client, cancel)
 
     def _task_failed(self, ticket: Ticket, kind: str, error: str, context: dict[str, Any]
                      ) -> NoReturn:
