@@ -1059,6 +1059,47 @@ def test_chain_uses_completed_nodes_from_spine(tmp_path):
     )
 
 
+def test_a_resumed_runs_first_ledger_read_judges_only_the_nodes_that_completed(tmp_path):
+    """E9: a run stopped at its strategy gate and resumed starts a new CEO session, which
+    moves `spine-status.json` aside before its first turn (the graph runner keeps only
+    status its own workflow calls write) and reads the ledger before its first `wf_next`.
+    That read still judges only what completed, from the checkpoint the owner restores:
+    `apply_corrections`, after the gate, declares `design.md`, which `design` already
+    wrote, and has not run, so it is not reported as work that cites no ledger entry."""
+    import io
+    import json
+    from contextlib import redirect_stdout
+
+    from refactory_dsh import agent_delivery, console, lowering, run_state
+
+    Ledger.seed(tmp_path, "add a history panel")
+    (tmp_path / lowering.DECLARATIONS).parent.mkdir(parents=True, exist_ok=True)
+    (tmp_path / lowering.DECLARATIONS).write_text(json.dumps({
+        "design": {"kind": "agent", "writes": ["design.md"]},
+        "apply_corrections": {"kind": "agent", "writes": ["design.md"]}}))
+    agent_delivery.begin(tmp_path, "design", "Write the design.", ["design.md"])
+    (tmp_path / "design.md").write_text("# The design\n")
+    assert agent_delivery.finish(tmp_path, "design")["status"] == "delivered"
+    completed = ["prepare", "design", "show_team"]
+    run_state.write_status(tmp_path, status="refused", nodes=["gate_strategy"],
+                           running_nodes=[{"id": "gate_strategy", "kind": "gate"}],
+                           completed=completed, runtime="spine")
+    (tmp_path / run_state.CHECKPOINT).write_text(json.dumps(
+        {"status": "refused", "state": {"cursor": ["gate_strategy"], "completed": completed}}))
+
+    def ceo_reads() -> list[str]:
+        """The ledger as the CEO's `wf_steer` reads it: `console steer --run RUN`."""
+        out = io.StringIO()
+        with redirect_stdout(out):
+            assert console.main(["steer", "--run", str(tmp_path)]) == 0
+        return json.loads(out.getvalue())["problems"]
+
+    assert ceo_reads() == []  # stopped at the gate
+    status = tmp_path / run_state.STATUS
+    status.rename(status.with_name("spine-status.previous-session-resumed.json"))
+    assert ceo_reads() == []  # the resumed session's first read, before its first wf_next
+
+
 def test_chain_skips_pending_deliveries(tmp_path):
     """E9: A node with a pending delivery has not completed yet — skip it."""
     ledger = Ledger.seed(tmp_path, "build a mode")

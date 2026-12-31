@@ -48,6 +48,9 @@ def is_alive(pid: int) -> bool:
 #: The status file both runtimes write.
 STATUS = '.refactory/spine-status.json'
 
+#: The spine's saved state, which an owner that resumes the run restores.
+CHECKPOINT = '.refactory/spine-checkpoint.json'
+
 #: A run's exit codes that mean it finished, defined here in the core so the supervisor
 #: (core) reads them without importing product modules: 0; a delivered draft (nothing
 #: installed, or a draft pull request; `package_delivery.EXIT_DELIVERED_DRAFT`); and
@@ -95,6 +98,29 @@ def _status_record(root: Path) -> dict[str, Any]:
     except (OSError, ValueError):
         return {}
     return data if isinstance(data, dict) else {}
+
+
+def completed_nodes(root: Path) -> set[str] | None:
+    """The nodes the run completed: its status file's ``completed``, else its checkpoint's,
+    or None when neither records them.
+
+    The checkpoint answers when the status does not because a CEO session starts by moving
+    the status aside, so that only its own workflow calls certify completion
+    (`packages/bundle/graph/src/index.ts`, ``run``). Until its first ``wf_next`` writes
+    a new one -- which is when the CEO reads the ledger, "before the first wf_next" -- a
+    resumed run has no status file, and the checkpoint its owner restores still says
+    what completed.
+    """
+    status = _status_record(root).get('completed')
+    if isinstance(status, list):
+        return {str(node) for node in status}
+    try:
+        checkpoint = json.loads((Path(root) / CHECKPOINT).read_text())
+    except (OSError, ValueError):
+        return None
+    state = checkpoint.get('state') if isinstance(checkpoint, dict) else None
+    saved = state.get('completed') if isinstance(state, dict) else None
+    return {str(node) for node in saved} if isinstance(saved, list) else None
 
 
 def walked(root: Path) -> bool:

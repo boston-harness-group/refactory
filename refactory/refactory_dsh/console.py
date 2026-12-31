@@ -1048,7 +1048,7 @@ def _steer(
         raise ConsoleError("Only the person can answer a question; the CEO's words cannot carry a verdict")
     # Read before the verdict is written: a live run waiting at the gate reads it within
     # a second and moves on, and then has nothing to resume (`run_state.asking`).
-    from refactory_dsh.run_state import asking as _asking
+    from refactory_dsh.run_state import asking as _asking, completed_nodes
 
     asked_live = bool(verdicts) and _asking(run_root)
     for pair in verdicts:
@@ -1061,18 +1061,10 @@ def _steer(
     # (a single mode run does; an outer-loop run keeps its candidates in subdirs).
     outputs = outputs_in(run_root) if ledger.exists() else {}
     deliveries = receipts_in(run_root)
-    # E9: read the spine's completed-nodes list so chain() and fidelity() can
-    # distinguish "has not run" from "ran and wrote nothing".
-    _completed: set[str] | None = None
-    spine_path = run_root / '.refactory' / 'spine-status.json'
-    if spine_path.exists():
-        try:
-            _spine_data = json.loads(spine_path.read_text())
-            _cl = _spine_data.get('completed')
-            if isinstance(_cl, list):
-                _completed = set(_cl)
-        except (OSError, json.JSONDecodeError):
-            pass
+    # E9: what the spine records as completed, so chain() and fidelity() can tell
+    # "has not run" from "ran and wrote nothing" -- also while a resumed run's new CEO
+    # session has not yet written its status (`run_state.completed_nodes`).
+    _completed = completed_nodes(run_root)
     payload: dict[str, Any] = {
         "run": str(run_root),
         "ledger": str(ledger.path),
