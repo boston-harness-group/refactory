@@ -49,8 +49,10 @@ has its run candidate's id.
 Who writes what, today (``engine.py``): the engine adds the seed and every judged child,
 with the strategy it followed and its parents (two for a crossover), and a refusal note
 for every refused build (akashgit/refactory#6); the research stage adds research notes,
-the strategize stage strategies and the review stage reviews (akashgit/refactory#5).
-Lessons, migrations and superseding strategies have no producer yet.
+the strategize stage strategies and the review stage reviews (akashgit/refactory#5); the
+design-run op adds a steering note for each entry a person or the CEO adds to the run's
+intent ledger while the team works (akashgit/refactory#14). Lessons, migrations and
+superseding strategies have no producer yet.
 """
 
 from __future__ import annotations
@@ -63,10 +65,11 @@ from refactory_dsh.optim.evidence import clip, quoted
 
 #: The version of ``Board.state_dict`` this code writes and reads.
 BOARD_VERSION = 1
-#: What a note is: research a stage looked up, a lesson the search taught, what another
-#: board passed on, or the state of the search (the findings); or a build the validator
-#: refused, and why.
-FINDINGS = ("research", "lesson", "migration", "state")
+#: What a note is: what a person said to the run while it worked (their steering, which
+#: the design-run op posts from the intent ledger, akashgit/refactory#14), research a stage
+#: looked up, a lesson the search taught, what another board passed on, or the state of
+#: the search (the findings); or a build the validator refused, and why.
+FINDINGS = ("steering", "research", "lesson", "migration", "state")
 NOTE_KINDS = (*FINDINGS, "refusal")
 #: How a candidate was built, with the parents each mode has (fewest, most; ``None``: no
 #: most): the run's seed; a fresh line of attack (from nothing or one starting point); a
@@ -413,10 +416,12 @@ class Board:
 
     def render_notes(self, kinds: Sequence[str] | None = None, *,
                      limit: int = NOTES_CHARS) -> str:
-        """The notes (of ``kinds``, or all): lessons and migrations first -- what the
-        search and other boards distilled -- then the rest, each in the order added."""
+        """The notes (of ``kinds``, or all): a person's steering first -- what they said
+        stands above what the team found -- then lessons and migrations -- what the search
+        and other boards distilled -- then the rest, each in the order added."""
         notes = sorted((n for n in self._notes if kinds is None or n.kind in kinds),
-                       key=lambda n: (n.kind != "lesson", n.kind != "migration"))
+                       key=lambda n: (n.kind != "steering", n.kind != "lesson",
+                                      n.kind != "migration"))
         return _fit([f"- {n.id} [{n.kind}] {_inline(n.title, TITLE_CHARS)}: "
                      f"{_inline(n.body, TEXT_CHARS)}" for n in notes], limit)
 

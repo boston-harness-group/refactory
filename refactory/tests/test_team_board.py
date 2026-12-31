@@ -19,9 +19,10 @@ from typing import Any
 import pytest
 
 from refactory_packages.team.board import (
-    BUILD_VIEW_CHARS, CANDIDATE_CHARS, LEADERBOARD_CHARS, NONE_YET, NOTES_CHARS, RECENT_CHARS,
-    REFUSAL_ROWS, REFUSALS_CHARS, RESEARCH_VIEW_CHARS, REVIEW_CHARS, REVIEW_VIEW_CHARS,
-    STRATEGIES_CHARS, STRATEGIZE_VIEW_CHARS, STRATEGY_CHARS, Board, CandidateEntry,
+    BUILD_VIEW_CHARS, CANDIDATE_CHARS, FINDINGS, LEADERBOARD_CHARS, NONE_YET, NOTES_CHARS,
+    RECENT_CHARS, REFUSAL_ROWS, REFUSALS_CHARS, RESEARCH_VIEW_CHARS, REVIEW_CHARS,
+    REVIEW_VIEW_CHARS, STRATEGIES_CHARS, STRATEGIZE_VIEW_CHARS, STRATEGY_CHARS, Board,
+    CandidateEntry,
 )
 from refactory_packages.team.policy import tried
 
@@ -215,7 +216,7 @@ def test_a_candidate_whose_references_do_not_hold_is_refused(kwargs, says):
 
 def test_notes_strategies_and_reviews_are_checked_as_they_are_added():
     board = _board()
-    with pytest.raises(ValueError, match="a note's kind is one of research, lesson"):
+    with pytest.raises(ValueError, match="a note's kind is one of steering, research, lesson"):
         board.add_note(kind="rumour", title="t", body="b", author="x")
     with pytest.raises(ValueError, match="a note's body is blank"):
         board.add_note(kind="research", title="t", body="", author="x")
@@ -345,6 +346,19 @@ def test_a_refused_build_is_a_note_only_the_build_view_shows_the_latest_last():
     assert "E-reason" not in views["research"] + views["strategize"] + views["review"]
     assert "[refusal]" in board.render_notes(), "all kinds, when asked for all"
     assert "validator refused" not in _views(_board(), TRAIN)["build"], "none: no section"
+
+
+def test_a_person_s_steering_note_is_a_finding_every_stage_sees_first():
+    """A steering note (what a person said to the run while the team worked) is one of the
+    findings research, strategize and the builds see, listed above every other note."""
+    board = _board()
+    board.add_note(kind="steering", title="A person's correction",
+                   body="Keep the command line as it is.", author="person")
+    notes = board.render_notes(FINDINGS).splitlines()
+    assert notes[0].startswith("- n3 [steering] A person's correction: Keep the command"), notes
+    views = _views(board, TRAIN)
+    for stage in ("research", "strategize", "build"):
+        assert "Keep the command line as it is." in views[stage], stage
 
 
 def test_an_empty_board_renders_as_empty():
