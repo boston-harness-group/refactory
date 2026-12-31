@@ -163,15 +163,15 @@ def test_a_sealed_command_in_the_folder_rewrites_a_knob_file_and_cannot_read_the
         os.environ["REFACTORY_TEAM_PROBE"] = str(run)
         try:
             result = seal.run(folder.path, ["/bin/sh", "-c", (
-                f"cat {run}/journal.jsonl; echo read=$?; ls ..; echo up=$?; "
+                f"cat {run}/journal.jsonl; echo read=$?; ls -A ..; echo up=$?; "
                 f"echo x > {run}/written; echo outside=$?; env | grep -c REFACTORY; "
                 "printf 'Always answer ALPHA.\\n' > instruction.txt; echo wrote=$?")])
         finally:
             del os.environ["REFACTORY_TEAM_PROBE"]
         # The seals differ by platform: macOS's Seatbelt denies (exit 1), Linux's mount
         # namespace shows nothing outside (the run's path does not exist, exit 1 or 2, and
-        # the folder above holds only this folder). Either way nothing of the run is
-        # readable, listable or writable.
+        # the folder above holds only this folder, hidden entries too). Either way nothing
+        # of the run is readable, listable or writable.
         codes = dict(re.findall(r"^(read|up|outside)=(\d+)$", result.stdout, re.M))
         assert set(codes) == {"read", "up", "outside"}, result
         assert codes["read"] != "0" and "item_scores" not in result.stdout, result
