@@ -1,0 +1,32 @@
+{
+  "id": "dollar-limit-refuses-only-model-calls",
+  "scope": {
+    "paths": [
+      "refactory/refactory_dsh/loop/**",
+      "refactory/refactory_dsh/nn/executor/**",
+      "refactory/refactory_dsh/nn/graph.py",
+      "refactory/refactory_dsh/budgets.py",
+      "refactory/refactory_dsh/op_model.py",
+      "refactory/refactory_packages/**"
+    ],
+    "phases": [
+      "implement",
+      "review"
+    ]
+  },
+  "claim": "When a budget check guards work that calls no model, pass spends=False to RunBudget.checkpoint, so the dollar limit refuses only work that can call a model; work that calls one outside an agent node must say so, by an op's uses_run_model declaration (Node.calls_model) or a client bound to the walk's ledger (budgets.charging).",
+  "why": "A team run took the ledger past max_cost_usd with builds running at the work line, and the dollar check then refused the winner's test scoring, a sealed program run that calls no model: the run ended with no test score though scoring it would have cost nothing. checkpoint defaults to spends=True, so a new check of no-model work is refused under a cost limit unless it says otherwise. Once no-model work passes, a model call the check cannot see goes unrefused: a judge scorer's own client, built in the walker's process with no ledger, ran past the line and the whole limit uncharged until budgets.charging bound it.",
+  "anchors": [
+    "refactory/refactory_dsh/budgets.py::RunBudget.checkpoint",
+    "refactory/refactory_dsh/budgets.py::charging",
+    "refactory/refactory_dsh/nn/graph.py::Node.calls_model",
+    "refactory/refactory_dsh/op_model.py::declared_at"
+  ],
+  "evidence": [
+    "refactory/docs/cli.md#profile-settings"
+  ],
+  "helpful": 0,
+  "harmful": 0,
+  "last_verified_sha": "53019f90ff323e36bcfe112f2ee1c42db1b85dce",
+  "status": "active"
+}
