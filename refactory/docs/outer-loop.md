@@ -139,7 +139,10 @@ The run writes `report.json` and `report.md` at the end. Key sections:
 - **Holdout / overfit audit.** `holdout` in the report compares the winner's
   train-vs-holdout gap. With val and test parts the gap the search added is
   (winner val - winner test) - (seed val - seed test), compared with the fixed 0.15
-  threshold. The gap's standard error is reported beside it.
+  threshold. The gap's standard error is reported beside it. A winner with val and
+  test scores is audited from them, with no model call; only one without them is run
+  again on the held-out part. A re-run a time or token budget cut has no score: the
+  audit says `budget_stopped` and its note names the budget.
 
 ## Reproducibility: the run record
 

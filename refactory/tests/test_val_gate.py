@@ -15,6 +15,7 @@ from typing import Any
 import pytest
 
 from refactory_dsh import nn
+from refactory_dsh import task as task_module
 from refactory_dsh.loop import Loop, LoopConfig, LoopError
 from refactory_dsh.optim import Candidate, Optimizer, Proposal
 from refactory_dsh.outerloop import (
@@ -25,6 +26,9 @@ from test_skillopt import (  # the toy Task and mode SkillOpt's tests run on
     INITIAL_SKILL, MODE_ID, TASK_REF, TEST_IDS, TRAIN_IDS, SkillProbe, SkillTask, _patch_mode,
     _write_parts,
 )
+
+#: This module, by its import name: the walker runs each op in a child that imports it so.
+MODULE = "test_val_gate"
 
 
 # ── ValidationGate, on a recording run ─────────────────────────────────────
@@ -213,6 +217,136 @@ def test_any_strategy_gets_the_gate_and_the_post_training_block(tmp_path, monkey
     steps = [(step, fields.get("action")) for step, fields in strategy.decisions]
     assert steps == [("final_selection_eval", "evaluated"), ("test_eval", "baseline_test"),
                      ("test_eval", "best_test"), ("test_eval", "final_test")]
+
+
+def _record_holdout_reruns(monkeypatch: Any) -> list[str]:
+    """The candidates the held-out audit ran again (``Loop._measure`` on the holdout part,
+    which with a parts manifest is the val items)."""
+    reruns: list[str] = []
+    original = Loop._measure
+
+    def measure(self, candidate, workdir, part, **kwargs):  # type: ignore[no-untyped-def]
+        if part == task_module.HOLDOUT:
+            reruns.append(candidate.id)
+        return original(self, candidate, workdir, part, **kwargs)
+
+    monkeypatch.setattr(Loop, "_measure", measure)
+    return reruns
+
+
+def _gated_toy_scores(monkeypatch: Any) -> None:
+    """The gate's val scores for GatedToy's candidates, so "A better" wins."""
+    scores = {INITIAL_SKILL: 0.5, "A better": 0.9, "B": 0.1}
+    monkeypatch.setattr(ValidationGate, "val_score",
+                        staticmethod(lambda run, cand: scores.get(_skill_of(cand), 0.0)))
+
+
+def test_a_strategy_with_a_final_evaluation_is_audited_without_a_val_re_run(tmp_path, monkeypatch):
+    """The winner has val and test scores (the gate's and the final evaluation's), so the
+    report audits val against test from them and runs the winner on nothing again: the
+    holdout re-run on val it made first, then threw away, cost a capped run real model
+    calls and its budget."""
+    _gated_toy_scores(monkeypatch)
+    reruns = _record_holdout_reruns(monkeypatch)
+    SkillTask.seen = []
+    strategy = GatedToy()
+    with _patch_mode(SkillProbe):
+        # The default holdout fraction, with which the audit would re-run the winner.
+        loop = _loop(tmp_path, strategy, holdout=task_module.DEFAULT_HOLDOUT)
+        report = loop.run()
+    assert strategy.final.result["status"] == "done"
+    assert reruns == [], "the audit re-ran the winner although it had val and test scores"
+    assert not (loop.root / "holdout").exists()
+    assert task_module.HOLDOUT not in {part for part, _seed in SkillTask.seen}
+    audit = report["holdout"]
+    assert audit["winner"] == report["best"]["id"] == strategy.gate.best_id
+    assert audit["status"] == "measured" and audit["split"] == "test", audit
+    assert audit["val"] is not None and audit["test"] is not None
+    assert json.loads((loop.root / "holdout.json").read_text()) == audit == loop.holdout_audit
+    assert report["exit_ok"] is True, report["error"]
+
+
+def charge_test_items(ctx: Any) -> dict[str, Any]:
+    """``loop_ops.record_item``, charging the run's token ledger a token for each test
+    item: only the final evaluation's test scorings spend."""
+    import uuid
+
+    from loop_ops import record_item
+
+    item = ctx.read_json("current_item.json", {}) or {}
+    if str(item.get("id")) in TEST_IDS and ctx.budget is not None:
+        ctx.budget.record_usage(f"test-item-{uuid.uuid4()}", 1)
+    return record_item(ctx)
+
+
+class ChargedSkillProbe(SkillProbe):
+    """SkillProbe, its passes on test items spending tokens."""
+
+    def build(self) -> nn.Graph:
+        graph = super().build()
+        graph.nodes["work"] = graph.nodes["work"].with_field("call", f"{MODULE}:charge_test_items")
+        return graph
+
+
+class SeedOnly(OuterLoop):
+    """Start the gate on the seed, then run the post-training block: the seed is the best
+    and the final candidate, so the test part is scored once, on the seed."""
+
+    name = "seed_only"
+    required_ops = ("set_knob",)
+
+    def configure(self, **options: Any) -> None:
+        self.gate = ValidationGate(seed=7)
+        self.final = FinalEvaluation()
+
+    def strategy(self, run: Run) -> None:
+        self.gate.start(run, run.seed())
+        self.final.run(run, self.gate, seed=7, save=run.save_strategy_state)
+        run.stop("done")
+
+    def strategy_state_dict(self) -> dict[str, Any]:
+        return {**self.gate.state_dict(), **self.final.state_dict()}
+
+    def load_strategy_state(self, state: dict[str, Any]) -> None:
+        self.gate.load_state_dict(state)
+        self.final.load_state_dict(state)
+
+    def best_candidate(self, population: list[Candidate]) -> Candidate | None:
+        return self.gate.best_in(population)
+
+
+def test_a_token_limit_that_cuts_the_final_evaluation_leaves_no_test_score(tmp_path):
+    """The final evaluation's test scorings are measured as the holdout re-run is
+    (``Loop._measure``): a limit that cuts one leaves it with no score and the evaluation
+    incomplete, never a lower score from the items that ran before the cut. The seed's
+    test scoring needs a token per item, 3 in all, and the limit is 2: its first item is
+    scored, the next two are cut."""
+    strategy = SeedOnly()
+    with _patch_mode(ChargedSkillProbe):
+        loop = _loop(tmp_path, strategy, max_tokens=2)
+        report = loop.run()
+    seed = loop.population[0]
+    result = strategy.final.result
+    assert result["status"] == "incomplete", result
+    assert result["reason"].startswith("the budget stopped"), result["reason"]
+    assert all(result.get(phase) is None for phase in FinalEvaluation.TEST_PHASES), result
+    [occasion] = loop._part_results[seed.id]["test"]
+    assert occasion["score"] is None and occasion["exit_ok"] is False, occasion
+    assert occasion["budget_stopped"] is True
+    # The cut was partial: a mean over the items as recorded would be below the 0.5
+    # every item scores when it runs, and no such score was recorded.
+    records = json.loads((loop.root / "runs" / seed.id / "occasions" / "test_0"
+                          / "item_records.json").read_text())
+    scored = [r for r in records if r.get("error_text") is None]
+    cut = [r for r in records if "BudgetExhausted" in str(r.get("error_text"))]
+    assert scored and cut and len(scored) + len(cut) == len(TEST_IDS), records
+    assert {r["score"] for r in scored} == {0.5}
+    assert sum(r["score"] or 0.0 for r in records) / len(records) < 0.5
+    audit = report["holdout"]
+    assert audit["winner"] == seed.id and audit["val"] is not None
+    assert audit["status"] == "failed" and audit["test"] is None, audit
+    assert audit["note"].startswith("test score is missing"), audit["note"]
+    assert report["exit_ok"] is False
 
 
 # ── Run.keep and Run.candidate across a resume ─────────────────────────────
@@ -818,6 +952,21 @@ def test_val_gate_runs_the_final_evaluation_and_the_audit_sees_test(tmp_path, mo
     steps = [(e["step_type"], e.get("action")) for e in _journal_events(loop, "final_evaluation")]
     assert steps == [("final_selection_eval", "reused"), ("test_eval", "baseline_test"),
                      ("test_eval", "best_test"), ("test_eval", "final_test_reused")]
+
+
+def test_the_default_loops_val_gate_audit_runs_the_winner_on_nothing_again(tmp_path, monkeypatch):
+    """The default loop's validation gate with a test part had the same waste as a
+    strategy: with a holdout fraction the audit re-ran the winner on val, then the
+    val-vs-test audit replaced it. Now nothing is re-run and the audit is the same."""
+    reruns = _record_holdout_reruns(monkeypatch)
+    loop, _, report = _gated(tmp_path, monkeypatch, [[(5, 7)], [(7, 6)]], epochs=2,
+                             holdout=task_module.DEFAULT_HOLDOUT)
+    assert report["strategy_report"]["test_eval"] == "done"
+    assert reruns == [] and not (loop.root / "holdout").exists()
+    audit = report["holdout"]
+    assert audit["status"] == "measured" and audit["test"] == pytest.approx(0.3)
+    assert json.loads((loop.root / "holdout.json").read_text()) == audit
+    assert report["exit_ok"] is True, report["error"]
 
 
 def test_val_gate_without_a_test_part_records_why_it_skipped(tmp_path, monkeypatch):
