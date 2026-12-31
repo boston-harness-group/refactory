@@ -52,7 +52,7 @@ from refactory_dsh.optim.memory import report_lines as memory_report_lines
 from refactory_dsh.outerloop import (
     BudgetStopped, EvalRequest, FinalEvaluation, OuterLoop, OuterLoopError, Run, ValidationGate, train_batch_seed,
 )
-from refactory_dsh.budgets import cost_estimates
+from refactory_dsh.budgets import cost_estimates, reserve_spent_at_line
 from refactory_dsh.paths import project_for_nodes, project_root
 from refactory_dsh.workers import StepRoutes
 
@@ -172,6 +172,19 @@ def _estimate_lines(estimates: Sequence[dict[str, Any]] | None) -> list[str]:
                 "them mid-request, so their node's measured workers priced what they spent.",
             *(f"- `{e['worker_id']}` ({e['node_id'] or 'no node'}): ${e['usd']:.4f}, {e['basis']}"
               for e in estimates)]
+
+def _spent_at_line_lines(spent: Mapping[str, Any] | None) -> list[str]:
+    """The report's say on what work running at the dollar work line took of the reserve
+    (`budgets.reserve_spent_at_line`): the total, then one line per worker."""
+    if not spent:
+        return []
+    reserve = spent.get("reserve_usd")
+    of = f" of the ${reserve:.2f} reserve" if isinstance(reserve, (int, float)) else ""
+    return ["", f"Work running when the cost passed the work line finished on the reserve: "
+                f"${spent['usd']:.4f}{of}. Size validation_reserve_usd to cover this and the "
+                "end-of-run scoring.",
+            *(f"- `{w['worker_id']}` ({w['node_id'] or 'no node'}): ${w['usd']:.4f}"
+              for w in spent.get("workers") or ())]
 
 def _incident_lines(incidents: Sequence[dict[str, Any]]) -> list[str]:
     """The report's say on harness incidents (`Loop._settle_incidents`): one line per
@@ -849,6 +862,9 @@ class _ReportMixin:
             # The workers a limit's stop ended mid-request, charged an estimate from their
             # node's measured workers (`budgets.cost_estimates`); only under a cost limit.
             **({"cost_estimates": estimates} if (estimates := cost_estimates(resources)) else {}),
+            # What work running at the dollar work line took of the reserve, worker by worker
+            # (`budgets.reserve_spent_at_line`), to size the reserve by; only when some did.
+            **({"reserve_spent_at_line": spent} if (spent := reserve_spent_at_line(resources)) else {}),
         }
         if gated and best is not None:
             payload.update(self.best_score_fields(best))
@@ -1172,6 +1188,7 @@ class _ReportMixin:
             *(["", f"**Warning: {payload['cost_limit_without_reserve']}.**"]
               if payload.get("cost_limit_without_reserve") else []),
             *_estimate_lines(payload.get("cost_estimates")),
+            *_spent_at_line_lines(payload.get("reserve_spent_at_line")),
             *(["", f"The seed's first measurement on {', '.join(payload['seed_results']['parts_reused'])} "
                f"was reused from {payload['seed_results']['source']} (--seed-results), not run again."]
               if (payload.get("seed_results") or {}).get("parts_reused") else []),

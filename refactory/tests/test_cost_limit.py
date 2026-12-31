@@ -12,8 +12,8 @@ import pytest
 
 from refactory_dsh import nn, workers
 from refactory_dsh.budgets import (
-    PARTIAL_BASIS, PEER_BASIS, RESERVE_RETAINED, BudgetExhausted, ResourceLimits, RunBudget,
-    cost_estimates,
+    PARTIAL_BASIS, PEER_BASIS, RESERVE_PART_SPENT, RESERVE_RETAINED, RESERVE_SPENT, BudgetExhausted,
+    ResourceLimits, RunBudget, cost_estimates, reserve_spent_at_line,
 )
 from refactory_dsh.model import DshModelClient
 
@@ -403,7 +403,7 @@ def test_a_search_without_a_cost_limit_records_none(tmp_path):
                                              "journal.jsonl", ".refactory/resource-usage.json")]
     for path in written:
         for name in ("max_cost_usd", "validation_reserve_usd", "largest_request_usd", "cost_basis",
-                     "cost_estimates"):
+                     "cost_estimates", "past_line_usd", "reserve_spent_at_line"):
             assert name not in path.read_text(), (path, name)
     assert "cost" not in report["resources"]["enforcement"]
 
@@ -786,119 +786,350 @@ def test_without_a_cost_limit_a_stopped_worker_records_what_it_did_before(tmp_pa
                         "largest_request_tokens": 30_000, "token_basis": PARTIAL_BASIS},
         }
     assert budget.snapshot()["workers"] == expected
-    assert cost_estimates(budget.snapshot()) == []
+    assert cost_estimates(budget.snapshot()) == [] and reserve_spent_at_line(budget.snapshot()) is None
 
 
-def _rollouts(monkeypatch) -> threading.Semaphore:  # type: ignore[no-untyped-def]
-    """``DshModelClient._complete`` as a scripted rollout of the prompt "<how>:<input>:<output>":
-    its receipt measures those tokens (nothing when 0); "answer" then answers, and "cut"
-    polls the ledger as the client does (``_checkpoint``) until a stop ends it mid-request.
-    The semaphore is released as each "cut" rollout starts polling."""
-    running = threading.Semaphore(0)
+@pytest.mark.parametrize("limits", [ResourceLimits(), ResourceLimits(max_tokens=10_000_000),
+                                    ResourceLimits(max_cost_usd=5.0, validation_reserve_usd=1.0)],
+                         ids=["no limit", "a token limit", "a cost line never reached"])
+def test_a_running_check_writes_what_a_start_check_writes_until_the_dollar_line(tmp_path, limits):
+    """Without a cost limit, or below its line, the running check records the very ledger
+    the start check does: no new bytes."""
+    def ledger(name: str, running: bool) -> dict:
+        budget = RunBudget.open(tmp_path / name, limits)
+        workers.account_usage(budget, _solve("solve-1", 100_000, 10_000), final=True)
+        budget.checkpoint(running=True) if running else budget.checkpoint()
+        state = json.loads(budget.path.read_text())
+        return {key: value for key, value in state.items()
+                if key not in ("started_at", "_last_active", "elapsed_s")}
 
-    def complete(self, prompt, *, system="", workdir=None, target_workdir=None):  # type: ignore[no-untyped-def]
-        how, given, written = prompt.split(":")
-        if int(given):
-            usage = {"status": "measured", "tokens": int(given) + int(written), "calls": 1,
-                     "input_tokens": int(given), "output_tokens": int(written),
-                     "cache_write_tokens": 0, "cache_read_tokens": 0}
-            receipt = json.loads(self._worker_receipt.read_text())
-            receipt.update(actual_route=dict(ROUTE), usage=usage, session_usage=usage)
-            self._worker_receipt.write_text(json.dumps(receipt))
-        if how == "answer":
+    assert ledger("start", False) == ledger("running", True)
+    assert "past_line_usd" not in json.dumps(ledger("again", True))
+
+
+# The dollar work line refuses starts and lets running calls finish on the reserve.
+
+#: A $1.20 limit with $0.55 of it kept for the end-of-run scoring: the work line is $0.65.
+SOFT = {"max_cost_usd": 1.2, "validation_reserve_usd": 0.55}
+
+
+def test_a_running_check_goes_on_past_the_dollar_work_line_and_a_start_does_not(tmp_path):
+    """Past the line a start is refused and the line is recorded as reached; a running
+    call's check goes on until the whole limit, which cuts it."""
+    budget = RunBudget.open(tmp_path, ResourceLimits(**SOFT))
+    budget.record_usage("w", 1, estimated_cost_usd=0.70)
+    budget.checkpoint(running=True)
+    assert (budget.snapshot()["exhausted"], budget.snapshot()["reason"]) == (True, STOP)
+    with pytest.raises(BudgetExhausted, match=f"^{STOP}$".replace("(", r"\(").replace(")", r"\)")):
+        budget.checkpoint()
+    budget.record_usage("w", 1, estimated_cost_usd=1.25)
+    with pytest.raises(BudgetExhausted, match="^cost budget exhausted"):
+        budget.checkpoint(running=True)
+
+
+@pytest.mark.parametrize("limits, usage", [
+    ({"max_elapsed_s": 10, "validation_reserve_s": 9.999}, {}),
+    ({"max_tokens": 10, "validation_reserve_tokens": 5}, {"tokens": 6}),
+    ({"max_elapsed_s": 10, "validation_reserve_s": 9.999, **SOFT}, {"cost": 0.70}),
+    ({"max_tokens": 10, "validation_reserve_tokens": 5, **SOFT}, {"tokens": 6, "cost": 0.70}),
+], ids=["time", "tokens", "time beside a cost line", "tokens beside a cost line"])
+def test_the_time_and_token_reserves_still_cut_running_work(tmp_path, limits, usage):
+    """Their lines cut a running call as before, also when the dollar line alone would let
+    it go on."""
+    budget = RunBudget.open(tmp_path, ResourceLimits(**limits))
+    budget.record_usage("w", usage.get("tokens", 1), estimated_cost_usd=usage.get("cost"))
+    time.sleep(0.01)
+    with pytest.raises(BudgetExhausted, match="budget exhausted"):
+        budget.checkpoint(running=True)
+
+
+def test_what_running_work_spends_past_the_line_is_kept_worker_by_worker(tmp_path):
+    """Of each rise of a worker's cost, the part beyond the $0.65 line is its own: the call
+    that crosses it, and those that finish after, are told apart, and their parts add up to
+    what the run spent beyond the line. The end-of-run scoring's spend is not counted, and
+    without a reserve nothing is."""
+    budget = RunBudget.open(tmp_path, ResourceLimits(**SOFT))
+    workers.account_usage(budget, _solve("solve-1", 100_000, 20_000))  # $0.40
+    workers.account_usage(budget, _solve("solve-2", 50_000, 10_000))  # $0.20, $0.60 in all
+    assert reserve_spent_at_line(budget.snapshot()) is None
+    workers.account_usage(budget, _solve("solve-3", 50_000, 10_000), final=True)  # crosses: $0.15 past
+    workers.account_usage(budget, _solve("solve-1", 125_000, 25_000), final=True)  # $0.10 more, all past
+    workers.account_usage(budget, _solve("solve-2", 75_000, 15_000), final=True)  # $0.10 more, all past
+    spent = reserve_spent_at_line(budget.snapshot())
+    assert spent is not None
+    assert spent["usd"] == pytest.approx(1.00 - 0.65) and spent["reserve_usd"] == 0.55
+    assert [(w["worker_id"], w["node_id"], round(w["usd"], 6)) for w in spent["workers"]] == [
+        ("solve-1", "solve", 0.10), ("solve-2", "solve", 0.10), ("solve-3", "solve", 0.15)]
+    budget.checkpoint("final_validation")
+    workers.account_usage(budget, _solve("scoring", 25_000, 5_000, node="score"), final=True)
+    assert reserve_spent_at_line(budget.snapshot())["usd"] == pytest.approx(0.35)
+
+    none = RunBudget.open(tmp_path / "no-reserve", ResourceLimits(max_cost_usd=0.5))
+    workers.account_usage(none, _solve("solve-1", 100_000, 20_000), final=True)
+    assert "past_line_usd" not in none.snapshot()["workers"]["solve-1"]
+
+
+@pytest.mark.parametrize("spent_usd, said", [(0.70, RESERVE_SPENT.format(spent=0.70, reserve=0.55)),
+                                              (0.20, RESERVE_PART_SPENT.format(spent=0.20, reserve=0.55))],
+                         ids=["the whole reserve", "part of it"])
+def test_the_final_scorings_refusal_says_what_the_reserve_went_to(tmp_path, spent_usd, said):
+    """Work running at the line spends the reserve, or part of it, and final validation then
+    meets the whole limit: its refusal says where the reserve went, not "cost
+    unavailable" and not a bare "cost budget exhausted"."""
+    budget = RunBudget.open(tmp_path, ResourceLimits(**SOFT))
+    budget.record_usage("work", 1, estimated_cost_usd=0.60)
+    budget.record_usage("running", 1, estimated_cost_usd=0.05 + spent_usd)  # spent_usd past the line
+    try:
+        budget.checkpoint("final_validation")
+    except BudgetExhausted:
+        pass
+    budget.record_usage("scoring", 1, estimated_cost_usd=0.40)  # the final scoring's own
+    budget.record_usage("cut", None, status="unavailable")
+    with pytest.raises(BudgetExhausted) as refused:
+        budget.checkpoint("final_validation")
+    assert (str(refused.value), refused.value.limit) == ("cost budget exhausted" + said, "cost")
+
+    plain = RunBudget.open(tmp_path / "plain", ResourceLimits(**SOFT))
+    plain.checkpoint("final_validation")
+    plain.record_usage("scoring", 1, estimated_cost_usd=1.3)
+    with pytest.raises(BudgetExhausted, match="^cost budget exhausted$"):
+        plain.checkpoint()
+
+
+def _measure(client: DshModelClient, given: int, written: int) -> None:  # type: ignore[no-untyped-def]
+    """``client``'s receipt measures these tokens on the route (nothing when ``given`` is 0)."""
+    if not given:
+        return
+    usage = {"status": "measured", "tokens": given + written, "calls": 1, "input_tokens": given,
+             "output_tokens": written, "cache_write_tokens": 0, "cache_read_tokens": 0}
+    receipt = json.loads(client._worker_receipt.read_text())
+    receipt.update(actual_route=dict(ROUTE), usage=usage, session_usage=usage)
+    client._worker_receipt.write_text(json.dumps(receipt))
+
+
+_WRITER = """import json, sys, time
+receipt, *steps = sys.argv[1:]
+for pause, given, written in zip(steps[::3], steps[1::3], steps[2::3]):
+    time.sleep(float(pause))
+    record = json.load(open(receipt))
+    usage = {"status": "measured", "tokens": int(given) + int(written), "calls": 1, "input_tokens": int(given),
+             "output_tokens": int(written), "cache_write_tokens": 0, "cache_read_tokens": 0}
+    record.update(actual_route=%r, usage=usage, session_usage=usage)
+    json.dump(record, open(receipt + ".tmp", "w")); __import__("os").replace(receipt + ".tmp", receipt)
+time.sleep(0.3)
+print("answer")
+""" % ROUTE
+
+
+@pytest.mark.parametrize("limits, steps, outcome", [
+    (SOFT, ["0.3", "175000", "35000", "0.4", "200000", "40000"], "answer"),  # $0.70, then $0.80
+    (SOFT, ["0.3", "325000", "65000"], STOP),  # $1.30: the whole limit
+    ({"max_tokens": 100_000, "validation_reserve_tokens": 50_000}, ["0.3", "50000", "10000"],
+     "token budget exhausted" + RESERVE_RETAINED),
+], ids=["past the dollar line", "at the whole limit", "past the token line"])
+def test_the_model_clients_poll_lets_a_call_finish_only_past_the_dollar_line(tmp_path, limits, steps, outcome):
+    """The real poll of a running completion (a process writing its receipt as DSH's
+    observer does): past the dollar work line it goes on, and the call is measured in full,
+    the part past the line recorded; the whole limit cuts it, and so does a token line."""
+    budget = RunBudget.open(tmp_path / "ledger", ResourceLimits(**limits))
+    client = DshModelClient(provider="anthropic", model="claude-sonnet-5-5").for_node("solve").with_budget(budget)
+    client._worker_receipt = workers.begin(tmp_path / "run", client.route(), node="solve")
+    command = [sys.executable, "-c", _WRITER, str(client._worker_receipt), *steps]
+    try:
+        result = client._run_completion(command, tmp_path / "run").stdout.strip()
+    except BudgetExhausted as error:
+        result = str(error)
+    assert result == outcome
+    if outcome == "answer":
+        client._checkpoint(final=True, running=True)
+        entry = budget.snapshot()["workers"][client._worker_receipt.stem]
+        assert entry["estimated_cost_usd"] == pytest.approx(0.80)
+        assert entry["past_line_usd"] == pytest.approx(0.15)
+
+
+class _Rollouts:
+    """``DshModelClient._complete`` as scripted ``solve`` rollouts, by prompt:
+    "answer:<input>:<output>" measures those tokens and answers; "run:<name>:<input>:<output>:
+    <input>:<output>" measures the first pair, polls as the client does while a call runs
+    (``_checkpoint(running=True)``, whose real poll the test above runs) until ``finish(name)``,
+    then measures the second pair, its total, and answers. The poll raises when a stop cuts it."""
+
+    def __init__(self, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+        self.running = threading.Semaphore(0)
+        self.released: dict[str, threading.Event] = {}
+        rollouts = self
+
+        def complete(self, prompt, *, system="", workdir=None, target_workdir=None):  # type: ignore[no-untyped-def]
+            how, *rest = prompt.split(":")
+            if how == "answer":
+                _measure(self, int(rest[0]), int(rest[1]))
+                return "answer"
+            name, given, written, total_given, total_written = rest
+            _measure(self, int(given), int(written))
+            self._checkpoint(running=True)
+            rollouts.running.release()
+            deadline = time.monotonic() + 30
+            while not rollouts.released.setdefault(name, threading.Event()).is_set():
+                assert time.monotonic() < deadline, f"rollout {name} was neither cut nor finished"
+                self._checkpoint(running=True)
+                time.sleep(0.01)
+            _measure(self, int(total_given), int(total_written))
             return "answer"
-        running.release()
-        deadline = time.monotonic() + 30
-        while time.monotonic() < deadline:
-            self._checkpoint()
-            time.sleep(0.01)
-        raise AssertionError("no stop ended the rollout")
 
-    monkeypatch.setattr(DshModelClient, "_complete", complete)
-    return running
+        monkeypatch.setattr(DshModelClient, "_complete", complete)
+
+    def finish(self, *names: str) -> None:
+        for name in names:
+            self.released.setdefault(name, threading.Event()).set()
 
 
-def _stop_mid_request(running: threading.Semaphore, budget: RunBudget, workdir: Path,
-                      cut: list[str], answers: list[str]) -> list[str]:
-    """``solve`` rollouts: the ``cut`` ones start, and while they run the ``answers`` answer
-    one after another, the last crossing the work line. The errors that ended them."""
-    errors: list[str] = []
+def _solve_call(budget: RunBudget, workdir: Path, prompt: str) -> str:
+    """A ``solve`` call's answer, or the stop that refused or cut it."""
+    client = DshModelClient(provider="anthropic", model="claude-sonnet-5-5").for_node("solve")
+    try:
+        return client.with_tool_policy("none").with_budget(budget).complete(prompt, workdir=workdir)
+    except BudgetExhausted as error:
+        return str(error)
+
+
+def _at_the_line(rollouts: _Rollouts, budget: RunBudget, workdir: Path, running: list[str],
+                 finished: list[str]) -> dict[str, str]:
+    """The ``running`` rollouts start; once each runs, three $0.20 answers follow, the last
+    crossing the $0.65 work line with the running ones' measured spend, and a fourth start
+    after them; then the ``finished`` ones are let finish. What each call came to."""
+    outcomes: dict[str, str] = {}
 
     def roll(prompt: str) -> None:
-        client = DshModelClient(provider="anthropic", model="claude-sonnet-5-5").for_node("solve")
-        try:
-            client.with_tool_policy("none").with_budget(budget).complete(prompt, workdir=workdir)
-        except BudgetExhausted as error:
-            errors.append(str(error))
+        outcomes[prompt] = _solve_call(budget, workdir, prompt)
 
-    threads = [threading.Thread(target=roll, args=(prompt,)) for prompt in cut]
+    threads = [threading.Thread(target=roll, args=(prompt,)) for prompt in running]
     for thread in threads:
         thread.start()
-    for _ in cut:
-        assert running.acquire(timeout=30)
-    for prompt in answers:
-        roll(prompt)
+    for _ in running:
+        assert rollouts.running.acquire(timeout=30)
+    outcomes["answers"] = ",".join(_solve_call(budget, workdir, "answer:50000:10000") for _ in range(3))
+    outcomes["a start past the line"] = _solve_call(budget, workdir, "answer:50000:10000")
+    rollouts.finish(*finished)
     for thread in threads:
         thread.join(timeout=60)
-    return errors
+    return outcomes
 
 
-#: Two rollouts in flight, one before any request of it was measured and one after a $0.10
-#: request; three $0.20 answers, the last of which crosses the $0.65 work line.
-CUT, ANSWERS = ["cut:0:0", "cut:25000:5000"], ["answer:50000:10000"] * 3
+#: Two rollouts running at the line, one before any request of it was measured and one after
+#: a $0.10 request; each finishes at $0.20.
+FINISHING = ["run:c:0:0:50000:10000", "run:d:25000:5000:50000:10000"]
+#: The same two, never let finish, and a third ($0.05 so far) that finishes at $0.60 and takes
+#: the run past the whole $1.20 limit.
+CUT_AT_THE_LIMIT = ["run:c:0:0:0:0", "run:d:25000:5000:0:0", "run:f:12500:2500:150000:30000"]
 
 
-def test_rollouts_the_reserve_stop_ends_mid_request_are_charged_and_the_scoring_goes_on(tmp_path, monkeypatch):
-    """The real run this follows, at the model client: the stop ends the rollouts in flight
-    with its own reason, and their cost is estimated, so final validation is not refused
-    for an unknown cost. The answer whose last check met the stop had answered, so it is
-    charged what it measured and nothing more."""
-    running = _rollouts(monkeypatch)
-    budget = RunBudget.open(tmp_path / "ledger", ResourceLimits(max_cost_usd=1.2, validation_reserve_usd=0.55))
-    assert _stop_mid_request(running, budget, tmp_path / "run", CUT, ANSWERS) == [STOP] * 3
-    estimates = cost_estimates(budget.snapshot())
-    assert sorted((e["basis"], round(e["usd"], 6), e["node_id"]) for e in estimates) == [
-        (PARTIAL_BASIS, 0.30, "solve"), (PEER_BASIS, 0.20, "solve")]
-    for estimate in estimates:
-        receipt = json.loads((tmp_path / "run" / ".refactory" / "workers"
-                              / f"{estimate['worker_id']}.json").read_text())
-        assert (receipt["state"], receipt["error"]) == ("budget_exhausted", STOP)
-    answered = [entry for entry in budget.snapshot()["workers"].values() if entry["tokens"] == 60_000]
-    assert [entry["estimated_cost_usd"] for entry in answered] == [pytest.approx(0.20)] * 3
-    assert not any("cost_basis" in entry for entry in answered)
+def test_rollouts_running_at_the_work_line_finish_on_the_reserve(tmp_path, monkeypatch):
+    """The real run this follows, at the model client: the answer that crosses the line keeps
+    it, the next start is refused with the reserve retained, and the rollouts running at the
+    line finish and are measured in full, each one's spend past the line recorded. Nothing
+    is estimated, and final validation goes on."""
+    rollouts = _Rollouts(monkeypatch)
+    budget = RunBudget.open(tmp_path / "ledger", ResourceLimits(**SOFT))
+    outcomes = _at_the_line(rollouts, budget, tmp_path / "run", FINISHING, ["c", "d"])
+    assert outcomes == {"answers": "answer,answer,answer", "a start past the line": STOP,
+                        **{prompt: "answer" for prompt in FINISHING}}
+    assert cost_estimates(budget.snapshot()) == []
+    spent = reserve_spent_at_line(budget.snapshot())
+    assert spent["usd"] == pytest.approx(1.00 - 0.65)
+    assert sorted(round(w["usd"], 6) for w in spent["workers"]) == [0.05, 0.10, 0.20]
     budget.checkpoint("final_validation")
-    assert budget.snapshot()["estimated_cost_usd"] == pytest.approx(1.10)
+    assert budget.snapshot()["estimated_cost_usd"] == pytest.approx(1.00)
 
 
-def test_a_reserve_stop_that_ends_rollouts_mid_request_still_scores_the_winner(tmp_path, monkeypatch, no_smoke):
-    """The real run this follows, as a search: the reserve stop ends rollouts in flight, the
-    end-of-run scoring proceeds on their estimates and gives the winner its test score, and
-    the report lists each estimated worker."""
-    from refactory_dsh.budgets import LEDGER
+def test_rollouts_running_when_the_whole_limit_is_reached_are_cut_and_estimated(tmp_path, monkeypatch):
+    """A rollout running at the line finishes past the whole limit: its answer is refused
+    there, and the rollouts still running are cut and estimated from their node (the
+    costliest worker for the one that measured nothing, its $0.10 plus the costliest request
+    for the other). Final validation is then refused, saying where the reserve went."""
+    rollouts = _Rollouts(monkeypatch)
+    budget = RunBudget.open(tmp_path / "ledger", ResourceLimits(**SOFT))
+    outcomes = _at_the_line(rollouts, budget, tmp_path / "run", CUT_AT_THE_LIMIT, ["f"])
+    assert outcomes == {"answers": "answer,answer,answer", "a start past the line": STOP,
+                        **{prompt: STOP for prompt in CUT_AT_THE_LIMIT}}
+    assert sorted((e["basis"], round(e["usd"], 6)) for e in cost_estimates(budget.snapshot())) == [
+        (PARTIAL_BASIS, 0.65), (PEER_BASIS, 0.60)]
+    with pytest.raises(BudgetExhausted) as refused:
+        budget.checkpoint("final_validation")
+    assert str(refused.value) == "cost budget exhausted" + RESERVE_SPENT.format(spent=2.45 - 0.65, reserve=0.55)
+
+
+def test_an_answer_at_the_work_line_is_kept_and_the_next_call_refused(tmp_path, monkeypatch):
+    """The call whose answer takes the run past the line keeps it (the check after an answer
+    is a running one); the next call is refused before it starts, with no receipt."""
+    rollouts = _Rollouts(monkeypatch)
+    budget = RunBudget.open(tmp_path / "ledger", ResourceLimits(**SOFT))
+    assert _solve_call(budget, tmp_path / "run", "answer:175000:35000") == "answer"  # $0.70
+    assert _solve_call(budget, tmp_path / "run", "answer:50000:10000") == STOP
+    (receipt,) = (tmp_path / "run" / ".refactory" / "workers").glob("*.json")
+    assert json.loads(receipt.read_text())["state"] == "completed"
+    assert reserve_spent_at_line(budget.snapshot())["usd"] == pytest.approx(0.05)
+    del rollouts
+
+
+def _during_level_7(monkeypatch, running: list[str], finished: list[str]) -> None:  # type: ignore[no-untyped-def]
+    """When the candidate at level 7 has trained, the scripted rollouts run at the work line."""
     from refactory_dsh.loop import Loop
-    from test_val_gate import _gated, _level
+    from test_val_gate import _level
 
-    running = _rollouts(monkeypatch)
-    monkeypatch.setattr(Loop, "_seed_population", lambda self, seed: None)
+    rollouts = _Rollouts(monkeypatch)
     original = Loop._measure
 
     def measure(self, candidate, workdir, part, **kwargs):  # type: ignore[no-untyped-def]
         result = original(self, candidate, workdir, part, **kwargs)
         if part == "train" and _level(candidate) == 7:
-            _stop_mid_request(running, self.budget, tmp_path / "rollouts", CUT, ANSWERS)
+            _at_the_line(rollouts, self.budget, workdir.parent / "rollouts", running, finished)
         return result
 
     monkeypatch.setattr(Loop, "_measure", measure)
-    loop, _, report = _gated(tmp_path, monkeypatch, [[(5, 7)], [(7, 8)]], epochs=2,
-                             max_cost_usd=1.2, validation_reserve_usd=0.55)
+
+
+def test_a_search_whose_rollouts_finish_on_the_reserve_scores_the_winner(tmp_path, monkeypatch, no_smoke):
+    """The real run this follows, as a search: the rollouts running at the line finish, the
+    end-of-run scoring gives the winner its test score, and the report says what the
+    reserve paid for, call by call, to size it by."""
+    from refactory_dsh.budgets import LEDGER
+    from refactory_dsh.loop import Loop
+    from test_val_gate import _gated
+
+    monkeypatch.setattr(Loop, "_seed_population", lambda self, seed: None)
+    _during_level_7(monkeypatch, FINISHING, ["c", "d"])
+    loop, _, report = _gated(tmp_path, monkeypatch, [[(5, 7)], [(7, 8)]], epochs=2, **SOFT)
     assert report["bound"] == STOP
     assert report["strategy_report"]["test_eval"] == "done", report["strategy_report"]
     assert report["holdout"].get("test") is not None, report["holdout"]
-    estimates = report["cost_estimates"]
-    assert sorted((e["basis"], round(e["usd"], 6), e["node_id"]) for e in estimates) == [
-        (PARTIAL_BASIS, 0.30, "solve"), (PEER_BASIS, 0.20, "solve")]
-    assert json.loads((loop.root / "report.json").read_text())["cost_estimates"] == estimates
+    assert "cost_estimates" not in report
+    spent = report["reserve_spent_at_line"]
+    assert spent["usd"] == pytest.approx(0.35) and len(spent["workers"]) == 3
+    assert json.loads((loop.root / "report.json").read_text())["reserve_spent_at_line"] == spent
     written = (loop.root / "report.md").read_text()
-    assert "The cost of 2 worker(s) is an estimate" in written
-    assert all(f"`{e['worker_id']}` (solve): ${e['usd']:.4f}, {e['basis']}" in written for e in estimates)
-    assert RunBudget.from_path(loop.root / LEDGER).snapshot()["estimated_cost_usd"] == pytest.approx(1.10)
+    assert f"finished on the reserve: ${spent['usd']:.4f} of the $0.55 reserve" in written
+    assert all(f"`{w['worker_id']}` (solve): ${w['usd']:.4f}" in written for w in spent["workers"])
+    assert RunBudget.from_path(loop.root / LEDGER).snapshot()["estimated_cost_usd"] == pytest.approx(1.00)
+
+
+def test_a_search_whose_running_work_spent_the_reserve_says_so_when_scoring_is_refused(
+        tmp_path, monkeypatch, no_smoke):
+    """Work running at the line takes the run past the whole limit: the rollouts still running
+    are cut and estimated, and the end-of-run scoring is refused with a reason that says the
+    reserve went to that work. The report lists the estimates and the reserve's use."""
+    from refactory_dsh.loop import Loop
+    from test_val_gate import _gated
+
+    monkeypatch.setattr(Loop, "_seed_population", lambda self, seed: None)
+    _during_level_7(monkeypatch, CUT_AT_THE_LIMIT, ["f"])
+    loop, _, report = _gated(tmp_path, monkeypatch, [[(5, 7)], [(7, 8)]], epochs=2, **SOFT)
+    said = RESERVE_SPENT.format(spent=2.45 - 0.65, reserve=0.55)
+    # The search stopped at the line; the refused scoring's reason is the last bound.
+    assert report["bound"] == "cost budget exhausted" + said
+    final = report["strategy_report"]
+    assert final["test_eval"] != "done", final
+    assert said in final["test_eval_reason"], final
+    assert "cost unavailable" not in final["test_eval_reason"]
+    assert sorted(e["basis"] for e in report["cost_estimates"]) == [PARTIAL_BASIS, PEER_BASIS]
+    assert report["reserve_spent_at_line"]["usd"] == pytest.approx(2.45 - 0.65)
+    assert "The cost of 2 worker(s) is an estimate" in (loop.root / "report.md").read_text()

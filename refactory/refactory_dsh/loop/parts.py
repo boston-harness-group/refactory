@@ -260,6 +260,9 @@ class _PartsMixin:
                     cause += "; validation_reserve_tokens keeps tokens for the end-of-run scoring"
             elif "cost budget exhausted" in error:
                 cause = f"the cost budget ran out during the winner's {part} scoring"
+                if (spent := re.search(r"\(([^()]*went to work running at the line[^()]*)\)", error)):
+                    # Work still running at the line spent the reserve (`budgets.RESERVE_SPENT`).
+                    cause += f": {spent.group(1)}"
                 if not self.config.validation_reserve_usd:
                     cause += "; validation_reserve_usd keeps dollars for the end-of-run scoring"
             else:

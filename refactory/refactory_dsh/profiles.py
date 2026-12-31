@@ -719,10 +719,11 @@ SETTING_HELP = {
                     "checked where max_tokens is; under it a route with no price is "
                     "refused before it spends (default: unset, nothing is priced)",
     "validation_reserve_usd": "US dollars of max_cost_usd the search leaves to the end-of-run "
-                              "val/test scoring, as validation_reserve_tokens does tokens: the "
-                              "search stops at max_cost_usd less this, the scoring may spend "
-                              "the rest; less than max_cost_usd, and only with it (default: "
-                              "unset, no reserve)",
+                              "val/test scoring: at max_cost_usd less this no new model call "
+                              "starts, calls already running finish on it, and the scoring may "
+                              "spend the rest; size it for the scoring plus up to one task per "
+                              "agent; less than max_cost_usd, and only with it (default: unset, "
+                              "no reserve)",
     "proposal_ranker": "which ranker chooses among K drafts when --proposal-drafts > 1: "
                        "self (the proposer's own choice), or one a package contributes "
                        "(default: self)",

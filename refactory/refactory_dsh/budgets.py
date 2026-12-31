@@ -13,10 +13,12 @@ the workers' receipts come to at list prices (``prices``). A call whose price is
 unknown is refused before it starts; an unknown cost is never $0. Work about to
 start can hold part of the limit (``RunBudget.reserve_cost``), so concurrent
 starters cannot all begin when only one more fits. ``validation_reserve_usd`` keeps
-part of it for final validation, as ``validation_reserve_tokens`` does for tokens. A
-worker a limit's own stop ends mid-request is charged an estimate from its node's
-measured workers (``RunBudget.record_usage``), so the stop does not leave final
-validation an unknown cost.
+part of it for final validation. Unlike the time and token reserves, its line, the limit
+less the reserve, starts nothing new but cuts no call already running: such a call
+finishes on the reserve, and what it spends past the line is recorded
+(``past_line_usd``); only the whole limit cuts a call mid-request. A worker a limit's own
+stop ends mid-request is charged an estimate from its node's measured workers
+(``RunBudget.record_usage``), so the stop does not leave final validation an unknown cost.
 """
 
 from __future__ import annotations
@@ -69,6 +71,11 @@ CANCELLED_UNBOUNDED = "cancelled, partial only"
 UNCAPPED_HOLD = "uncapped-"
 #: Slack for float sums of dollars: ten holds of $0.10 fit a $1 limit.
 COST_TOLERANCE = 1e-9
+#: What the whole cost limit's stop adds to its reason when work running at the dollar
+#: work line spent the reserve (``past_line_usd``), or part of it, so the final scoring
+#: found less of it than was kept: ``.format(spent=..., reserve=...)``.
+RESERVE_SPENT = " (the reserve went to work running at the line: ${spent:.2f})"
+RESERVE_PART_SPENT = " (${spent:.2f} of the ${reserve:.2f} reserve went to work running at the line)"
 
 
 class BudgetExhausted(RuntimeError):
@@ -154,7 +161,8 @@ class ResourceLimits:
     warn_tokens: int | None = None
     #: US dollars the run may spend at list prices (``prices``); unset, nothing is priced.
     max_cost_usd: float | None = None
-    #: The part of ``max_cost_usd`` work leaves to final validation; set only with it.
+    #: The part of ``max_cost_usd`` work leaves to final validation; set only with it. Its
+    #: line refuses new calls, and calls running there finish on it (``checkpoint``).
     validation_reserve_usd: float | None = None
 
     def __post_init__(self) -> None:
@@ -352,8 +360,18 @@ class RunBudget:
             phase = None
         self.checkpoint(phase)
 
-    def checkpoint(self, phase: str | None = None) -> None:
+    def checkpoint(self, phase: str | None = None, *, running: bool = False) -> None:
+        """Raise :class:`BudgetExhausted` when a limit is reached, and record why.
+
+        In the work phase each limit stops at its line, the limit less its validation
+        reserve. ``running`` says the caller checks work already running (a model call in
+        flight, or one that has just answered): the dollar work line does not cut it, and
+        only the whole ``max_cost_usd`` does, so a call running when the priced total
+        crosses the line finishes on the reserve and is measured in full. The line still
+        refuses every start (a check without ``running``), and is recorded as reached. The
+        time and token lines cut running work as before."""
         reason = limit = None
+        running_on = False
         with self._locked() as state:
             if phase is not None:
                 if phase not in ("work", "final_validation"):
@@ -386,15 +404,31 @@ class RunBudget:
                              for entry in state.get("workers", {}).values())
                 reserve = (limits.get("validation_reserve_usd") or 0) if work else 0
                 if priced >= cost_limit - reserve:
-                    reason = "cost budget exhausted" + (RESERVE_RETAINED if reserve else "")
+                    # Running work past the dollar work line, under the whole limit, and
+                    # stopped by nothing else: it goes on (``running``).
+                    running_on = running and bool(reserve) and reason is None and priced < cost_limit
+                    reason = "cost budget exhausted" + (RESERVE_RETAINED if reserve
+                                                        else self._spent_at_line(state))
                     limit = "cost"
                 elif state.get("workers") and summary["cost_status"] == "unavailable":
                     reason = "cost unavailable; cost-limited work cannot continue"
                     limit = None
             state["exhausted"] = reason is not None
             state["reason"] = reason
-        if reason:
+        if reason and not running_on:
             raise BudgetExhausted(reason, limit=limit)
+
+    @staticmethod
+    def _spent_at_line(state: dict[str, Any]) -> str:
+        """What the whole cost limit's stop adds when work running at the dollar work line
+        spent the reserve (``RESERVE_SPENT``) or part of it (``RESERVE_PART_SPENT``); else
+        nothing."""
+        spent = sum(entry.get("past_line_usd") or 0 for entry in state.get("workers", {}).values())
+        held = state["limits"].get("validation_reserve_usd") or 0
+        if spent <= 0 or not held:
+            return ""
+        return (RESERVE_SPENT if spent >= held - COST_TOLERANCE else RESERVE_PART_SPENT).format(
+            spent=spent, reserve=held)
 
     def bind_model(self, model: Any) -> Any:
         """Attach the accounting protocol or guard unsupported costly calls."""
@@ -462,7 +496,9 @@ class RunBudget:
         a limit's stop ended while it ran (``ended_by`` one of ``LIMITS``) misses the request
         in flight in its receipt, so its cost is estimated from its node's measured workers
         (:meth:`_stop_estimate`), read in the same locked step. The entry says so
-        (``cost_basis``)."""
+        (``cost_basis``). What the worker spent beyond the dollar work line is kept too
+        (``past_line_usd``, :meth:`_past_line`): the part of the reserve work running at the
+        line took."""
         if not worker_id or status not in ("measured", "estimated", "unavailable"):
             raise ValueError("usage needs a worker identity and measured/estimated/unavailable status")
         if tokens is not None and (isinstance(tokens, bool) or int(tokens) != tokens or tokens < 0):
@@ -474,6 +510,8 @@ class RunBudget:
             if receipt is not None and capped:
                 estimated_cost_usd = prices.receipt_cost(receipt)
             entries = state.setdefault("workers", {})
+            previous = entries.get(worker_id) or {}
+            priced_before = sum(other.get("estimated_cost_usd") or 0 for other in entries.values())
             entry: dict[str, Any] = {
                 "tokens": tokens, "status": status if tokens is not None else "unavailable",
                 "estimated_cost_usd": estimated_cost_usd,
@@ -484,7 +522,7 @@ class RunBudget:
                 if largest is not None:
                     entry["largest_request_tokens"] = largest
             if capped:
-                largest = self._largest_request(entries.get(worker_id) or {}, estimated_cost_usd)
+                largest = self._largest_request(previous, estimated_cost_usd)
                 if largest is not None:
                     entry["largest_request_usd"] = largest
             entries[worker_id] = entry
@@ -504,6 +542,29 @@ class RunBudget:
                 estimate = self._stop_estimate(state, worker_id, node_id, receipt)
                 if estimate is not None:
                     entry["estimated_cost_usd"], entry["cost_basis"] = estimate
+            if capped:
+                past = self._past_line(state, previous, entry, priced_before)
+                if past:
+                    entry["past_line_usd"] = past
+
+    @staticmethod
+    def _past_line(state: dict[str, Any], previous: Mapping[str, Any], entry: Mapping[str, Any],
+                   priced_before: float) -> float | None:
+        """The dollars a worker has spent beyond the dollar work line (``max_cost_usd`` less
+        ``validation_reserve_usd``) in the work phase: of each rise of its cost, the part
+        that took the run's priced total past the line. Each rise is the worker's own, so
+        workers that finish together past the line are told apart, and their parts add up
+        to what the run spent beyond it. ``None`` while it spent nothing there, and always
+        without a reserve or in final validation, whose scoring the reserve is for."""
+        kept = previous.get("past_line_usd")
+        limits = state["limits"]
+        reserve = limits.get("validation_reserve_usd") or 0
+        if not reserve or state.get("phase") == "final_validation":
+            return kept
+        rise = (entry.get("estimated_cost_usd") or 0) - (previous.get("estimated_cost_usd") or 0)
+        line = limits["max_cost_usd"] - reserve
+        past = min(rise, priced_before + rise - line) if rise > 0 else 0
+        return (kept or 0) + past if past > 0 else kept
 
     @staticmethod
     def _largest_request_tokens(previous: dict[str, Any], entry: dict[str, Any]) -> int | None:
@@ -769,6 +830,22 @@ def cost_estimates(resources: Mapping[str, Any] | None) -> list[dict[str, Any]]:
     return [{"worker_id": worker_id, "node_id": nodes.get(worker_id, ""),
              "basis": entry["cost_basis"], "usd": entry["estimated_cost_usd"]}
             for worker_id, entry in sorted(entries.items()) if entry.get("cost_basis")]
+
+
+def reserve_spent_at_line(resources: Mapping[str, Any] | None) -> dict[str, Any] | None:
+    """What work running at the dollar work line took of the reserve, from a ledger
+    snapshot (``past_line_usd``), as a report lists it so a person can size the reserve:
+    the total, the reserve, and each worker's id, node and dollars. ``None`` when no work
+    ran past the line, as in every run without a cost limit."""
+    entries = (resources or {}).get("workers") or {}
+    nodes = (resources or {}).get("node_workers") or {}
+    workers = [{"worker_id": worker_id, "node_id": nodes.get(worker_id, ""), "usd": entry["past_line_usd"]}
+               for worker_id, entry in sorted(entries.items()) if entry.get("past_line_usd")]
+    if not workers:
+        return None
+    return {"usd": sum(worker["usd"] for worker in workers),
+            "reserve_usd": ((resources or {}).get("limits") or {}).get("validation_reserve_usd"),
+            "workers": workers}
 
 
 def main(argv: list[str] | None = None) -> int:

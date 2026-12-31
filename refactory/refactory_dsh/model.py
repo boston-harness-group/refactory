@@ -1421,14 +1421,20 @@ class DshModelClient:
         client._budget = budget
         return client
 
-    def _checkpoint(self, *, final: bool = False) -> None:
+    def _checkpoint(self, *, final: bool = False, running: bool = False) -> None:
+        """Account this call's receipt and check the budget. ``running``: the call is in
+        flight or has just answered, so the dollar work line lets it finish on the reserve
+        (`RunBudget.checkpoint`); a check before a start leaves it out."""
         if self._budget is None:
             return
         if self._worker_receipt is not None and self._worker_receipt.exists():
             receipt = json.loads(self._worker_receipt.read_text())
             from refactory_dsh.workers import account_usage
             account_usage(self._budget, receipt, final=final)
-        self._budget.checkpoint()
+        if running:
+            self._budget.checkpoint(running=True)
+        else:
+            self._budget.checkpoint()
 
     def with_cancellation(self, event: threading.Event) -> DshModelClient:
         """Bind an independent client copy to one caller-owned cancellation scope.
@@ -1770,7 +1776,8 @@ class DshModelClient:
                 client._resume_session = ""
                 result = client._complete(prompt, system=system, workdir=run_dir, target_workdir=original_workdir)
             answered = True
-            client._checkpoint(final=True)
+            # An answer at the dollar work line is kept; only the whole limit refuses it.
+            client._checkpoint(final=True, running=True)
         except BaseException as error:
             state = "failed"
             if isinstance(error, (CancelledError, KeyboardInterrupt, SystemExit)):
@@ -2341,7 +2348,7 @@ class DshModelClient:
                     look_every = min(ACTIVITY_POLL_S, inactivity_s / 4) if inactivity_s else 0.0
                     while True:
                         self._raise_if_cancelled()
-                        self._checkpoint()
+                        self._checkpoint(running=True)
                         remaining = deadline - time.monotonic()
                         if remaining <= 0:
                             raise subprocess.TimeoutExpired(cmd, timeout_s)

@@ -240,7 +240,9 @@ NO_DATA_ITEMS = "scoring each candidate on the mode itself (it has no data items
 NO_COST_RESERVE = ("max_cost_usd is set without validation_reserve_usd: if the cost limit "
                    "stops this search, it ends without a test score and adopt refuses its "
                    "winner; set validation_reserve_usd to keep part of the limit for the "
-                   "end-of-run scoring")
+                   "end-of-run scoring. Size it to cover that scoring and the work still running "
+                   "when the search stops, which finishes on the reserve: up to one task per agent "
+                   "(a build session or a rollout each)")
 
 
 def cost_reserve_warning(config: Any) -> str:
