@@ -122,10 +122,12 @@ decision recorded for them, as for the task that met the end -- and ``search`` r
 on. The dollar work line alone (``_at_work_line``; ``TeamLoop``'s is
 ``Run.at_work_line``: the cost limit less its validation reserve, short of the whole
 limit) cuts nothing: it refuses every call and grading that would start, so the task that
-meets it -- a call refused, or a build's grading -- is not counted and the search ends on
-it, and the tasks in flight finish on the reserve and are applied in task order, as at any
-other end (one the line refuses is not counted either). Should their spend reach the
-whole limit, the rest are cut. A build the grader refuses to grade (``Refused``) ends the
+meets it -- a call refused, or a build's grading -- is not counted, its decision
+``stopped_at_line`` with the stop's reason, and the search ends on it; the tasks in flight
+finish on the reserve and are applied in task order, as at any other end (one the line
+refuses is not counted either, and decided the same way). So every task number up to the
+last has one decision, which a cut never leaves but at the tail. Should their spend reach
+the whole limit, the rest are cut. A build the grader refuses to grade (``Refused``) ends the
 search on its reason, and is not counted.
 
 **The end.** The search also ends when a person stops it (``_control``), ``IDLE_BUILDS``
@@ -629,9 +631,12 @@ class Engine:
             if not self._at_work_line():
                 raise
             # The dollar work line refused one of the task's calls or its grading: the
-            # search ends on it, the task is not counted (no decision, as a cut task's),
-            # and the tasks still in flight finish on the reserve.
-            self._drop(ticket, getattr(exc, "reason", "") or str(exc))
+            # search ends on it, and the task is not counted, but its decision says so,
+            # since the tasks still in flight after it finish on the reserve and are
+            # decided: a task number with no decision would read as a task lost.
+            reason = getattr(exc, "reason", "") or str(exc)
+            self._drop(ticket, reason)
+            self._decide_task("stopped_at_line", ticket, [], reason=reason)
             return
         self.inflight.remove(ticket)
         self._tally(ticket, outcome)

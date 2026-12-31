@@ -638,14 +638,18 @@ def test_at_the_dollar_work_line_the_tasks_in_flight_finish_on_the_reserve(tmp_p
     grading while research, a review and a build are in flight. The search ends on the line
     without cutting them: no call is cancelled, the research and the review are applied
     (their board entries and decisions), the build whose grading the line refuses is not
-    counted, as task 5 is not; every cost stays known, and the end-of-run scoring runs on
-    the reserve."""
+    counted, as task 5 is not, and each of the two is decided ``stopped_at_line``, so every
+    task number has its one decision, in order (cap7's trace had holes at the tasks the
+    line stopped); every cost stays known, and the end-of-run scoring runs on the reserve."""
     report, root = _at_the_line(tmp_path, monkeypatch, _crossing)
     lines = _lines(root)
     assert not any(str(line.get("error", "")).startswith("CancelledError") for line in lines)
+    assert _assert_task_order(root) == 8
     tasks = {d["task"]: d for d in _decisions(root) if "task" in d}
-    assert sorted(tasks) == [1, 2, 3, 4, 6, 7]
-    assert (tasks[6]["stage"], tasks[7]["step_type"]) == ("research", "review")
+    assert {n: (d["stage"], d["step_type"]) for n, d in tasks.items() if n > 4} == {
+        5: ("build", "stopped_at_line"), 6: ("research", "research"), 7: ("review", "review"),
+        8: ("build", "stopped_at_line")}
+    assert all((tasks[n]["reason"], tasks[n]["landed"]) == (STOP, []) for n in (5, 8))
     board = _island(root)["board"]
     assert [r["author"] for r in board["reviews"]] == [f"reviewer-{tasks[7]['agent']}"]
     assert {c["call_key"][1] for c in [line for line in lines if line["type"] == "model_call"]
@@ -669,14 +673,16 @@ def test_running_work_that_reaches_the_whole_limit_is_still_cut(tmp_path, monkey
     """The same run, but the review and the build in flight answer first, and then the
     research takes the run past the whole $2 limit: the line no longer holds alone, so
     the search is cut there -- the review and the build, answered, are applied no more
-    than the research is (no decision for any of them) -- and the end-of-run scoring is
-    refused, saying the reserve went to the work running at the line."""
+    than the research is (no decision for any of them: a cut trims the tail only, after
+    task 5's ``stopped_at_line``) -- and the end-of-run scoring is refused, saying the
+    reserve went to the work running at the line."""
     def cost(key: tuple) -> float:
         return 1.5 if key[1] == 6 else _crossing(key)
 
     report, root = _at_the_line(tmp_path, monkeypatch, cost, order=(7, 8, 6))
+    assert _assert_task_order(root, cut=IN_FLIGHT) == 5
     tasks = {d["task"]: d for d in _decisions(root) if "task" in d}
-    assert sorted(tasks) == [1, 2, 3, 4]
+    assert tasks[5]["step_type"] == "stopped_at_line"
     calls = {line["call_key"][1]: line.get("error") for line in _lines(root)
              if line["type"] == "model_call" and line["call_key"][1] in IN_FLIGHT}
     assert sorted(calls) == [6, 7, 8] and not calls[7] and not calls[8], calls
