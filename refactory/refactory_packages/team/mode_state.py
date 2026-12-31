@@ -128,14 +128,16 @@ class KnobWorkspace:
         return Left(changed=back.changed, refusals=back.refusals, ignored=back.ignored,
                     receipt=receipt)
 
-    def make(self, left: Left, parent: str, rationale: str) -> Candidate | list[str]:
+    def make(self, left: Left, parents: Sequence[str], rationale: str
+             ) -> Candidate | list[str]:
         """Each changed knob a ``set_knob`` with its whole new value, several one compound
-        proposal (``Proposal.edits``, refused beyond the core's edit limit), validated by
-        ``Run.attempt``: the child, or the reasons it is refused."""
-        first = _held(self.run, parent)
+        proposal (``Proposal.edits``, refused beyond the core's edit limit) on the first
+        parent, naming the others (a crossover's second) as ``Proposal.parents``, validated
+        by ``Run.attempt``: the child, or the reasons it is refused."""
+        first = _held(self.run, parents[0])
         proposal = Proposal(edits=tuple({"op": "set_knob", "name": knob, "value": value}
                                         for knob, value in left.changed.items()),
-                            parent=first.id, rationale=rationale)
+                            parent=first.id, parents=tuple(parents[1:]), rationale=rationale)
         return self.run.attempt(proposal, first)
 
     def keep(self, candidate: Candidate) -> None:

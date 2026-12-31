@@ -38,8 +38,8 @@ builds, otherwise build -- or ``fixed`` or ``adaptive`` shares):
   gate's score), with the run's seed; and ``ValidationGate`` accepts it only on a
   strictly higher val score than the current candidate's. Every judged child is kept
   (``Run.keep``), accepted or not, and added to its board with its mode, its parents (two
-  for a crossover; ``Proposal.parent`` is the first, which is all the run's lineage
-  holds until core lineage takes several, akashgit/refactory#8) and its strategy.
+  for a crossover; ``Proposal.parent`` is the first, the one its files hold, and
+  ``Proposal.parents`` the second, so the run's lineage holds both) and its strategy.
 
 The team at work -- its agents and layout, choosing, making and applying each task, the
 calls, the build session, the budget, the end and the board -- is the engine's

@@ -74,6 +74,7 @@ class Texts:
         self.texts = {"c0": SEED}
         self.kept: list[str] = []
         self.made = 0
+        self.made_from: list[tuple[str, ...]] = []
         self.threads: dict[str, set[str]] = {}
 
     def _on(self, name: str) -> None:
@@ -130,8 +131,9 @@ class Texts:
         return Left(changed={"text": place.text}, refusals=refusals,
                     receipt=[{"bytes": len(place.text)}])
 
-    def make(self, left: Left, parent: str, rationale: str) -> Made | list[str]:
+    def make(self, left: Left, parents: Sequence[str], rationale: str) -> Made | list[str]:
         self._on("make")
+        self.made_from.append(tuple(parents))
         text = left.changed["text"]
         if "thorn" in text.split():
             return ["the text names a thorn, which no candidate may"]
@@ -299,8 +301,8 @@ def test_the_engine_runs_end_to_end_on_a_workspace_of_texts_with_no_run(tmp_path
     """One agent by the rules: research once, two strategies, a fresh build on the first,
     a review of it, a fresh build on the second, another review and a crossover of the two
     fresh lines, and then the fake's budget of four gradings is spent. Every
-    candidate is the workspace's, graded by the grader, kept by the workspace and landed on
-    the board with its lineage; the decisions carry the grader's train and selection
+    candidate is the workspace's, made from every parent of its build (the first first),
+    graded by the grader, kept by the workspace and landed on the board with its lineage; the decisions carry the grader's train and selection
     scores; the search ends on the budget the driver names."""
     workspace, grader, model = Texts(), Words(), Scripted()
     team = Team(tmp_path, model, workspace, grader, budget=4)
@@ -317,6 +319,7 @@ def test_the_engine_runs_end_to_end_on_a_workspace_of_texts_with_no_run(tmp_path
               for d in _decisions(tmp_path) if d.get("stage") == "build"]
     assert builds == [(4, "fresh", ["c0"], "c1", True), (6, "fresh", ["c0"], "c2", False),
                       (8, "crossover", ["c1", "c2"], "c3", True)]
+    assert workspace.made_from == [("c0",), ("c0",), ("c1", "c2")], "every parent, first first"
     assert workspace.texts == {"c0": "fig", "c1": "fig apple", "c2": "fig plum",
                                "c3": "fig apple pear"}
     assert grader.current == "c3" and grader.best_score == pytest.approx(2 / 3)

@@ -183,9 +183,10 @@ class Workspace(Protocol):
         changes here, or carries them in ``Left.changed`` for ``make``."""
         ...
 
-    def make(self, left: Left, parent: str, rationale: str) -> Any:
+    def make(self, left: Left, parents: Sequence[str], rationale: str) -> Any:
         """On the coordinator: the new candidate from ``left`` (which changed something and
-        has no refusals), built on ``parent`` (the first), with the session's ``rationale``
+        has no refusals), built on the first of the build's ``parents`` (the others, a
+        crossover's second, are its further parents), with the session's ``rationale``
         -- an object with its ``id``, which this workspace's grader takes -- or a list of
         why it is refused (nothing is spent on it). Nothing is graded or kept yet."""
         ...

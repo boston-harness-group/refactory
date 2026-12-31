@@ -743,7 +743,7 @@ class Engine:
                                  context), None
         if not left.changed:
             self._task_failed(ticket, "unchanged", self.workspace.unchanged, context)
-        outcome = self.workspace.make(left, ticket.parents[0], rationale)
+        outcome = self.workspace.make(left, ticket.parents, rationale)
         if isinstance(outcome, list):
             return self._refused(island, ticket, outcome, left.changed, rationale, context), None
         child = outcome

@@ -681,7 +681,8 @@ def test_refine_and_crossover_builds_land_on_the_board_with_their_lineage(tmp_pa
     """After two fresh lines (ALPHA, BETA), a refinement of the best and a crossover of the
     two: each session is given its parents' files -- a crossover the second parent's under
     ``parent_b/`` -- and its child lands on the board with its mode and parents (both of a
-    crossover's); the run's own lineage holds the first parent (``Proposal.parent``)."""
+    crossover's); the run's own lineage holds both too: the first parent as ``parent``,
+    the one its files hold, and the second in ``parents`` (``Proposal.parents``)."""
     _forcing(monkeypatch, {
         8: lambda loop: Pick("refine", (loop.gate.best_id,)),
         9: lambda loop: Pick("crossover", tuple(c.id for c in loop.islands[0].board.candidates
@@ -717,7 +718,8 @@ def test_refine_and_crossover_builds_land_on_the_board_with_their_lineage(tmp_pa
         (judged[9]["child"], "crossover", [alpha, beta], None)]
     journaled = {e["id"]: e for e in _journal(root) if e.get("event") == "candidate"}
     crossed = journaled[judged[9]["child"]]
-    assert crossed["parent"] == alpha
+    assert (crossed["parent"], crossed["parents"]) == (alpha, [beta])
+    assert "parents" not in journaled[judged[8]["child"]], "a refinement has one parent"
     assert crossed["edits"] == [*journaled[alpha]["edits"], {
         "op": "set_knob", "name": "instruction", "value": "ALPHA, then BETA."}]
     assert report["strategy_report"]["build_modes"] == {
