@@ -172,7 +172,9 @@ an applied or refused receipt, including the resulting package directory. Readin
 `steer --run <run>` preserves that receipt across refreshes.
 If the search is explicitly resumed with more budget, controls follow the active
 optimizer. Its previous terminal report is retained under
-`.refactory/previous-reports/`; a report-only replay does not start that lifecycle.
+`.refactory/previous-reports/`, and put back if the resumed search ends without a
+report of its own (its budget already spent, say); a report-only replay does not
+start that lifecycle.
 Only one optimizer may own a run directory at a time. A concurrent launch is
 refused before changing its state; process exit releases ownership automatically.
 
