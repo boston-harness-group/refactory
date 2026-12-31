@@ -2227,7 +2227,9 @@ refactory optimize <package>/<mode> --strategy team --profile <profile> \
     profile, the line is the limit less the reserve (`Run.at_work_line`). At the line no
     model call starts, nor a grading whose mode calls a model, but nothing running is cut.
     A grading that calls no model (a problem-file mode's sealed program run, say) is never
-    refused by the dollar limit, so a build finished on the reserve is still judged. A task
+    refused by the dollar limit, so a build finished on the reserve is still judged; a
+    scorer in it that asks a judge is still checked, call by call, by its own client
+    (`budgets.charging`). A task
     the line refuses is not applied (the report counts it in `stage_cut`), and its decision
     is `stopped_at_line`. The tasks in
     flight finish on the reserve and are applied in task order. The search ends with `cost
