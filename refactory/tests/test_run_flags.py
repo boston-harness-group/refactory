@@ -23,6 +23,15 @@ from refactory_dsh.nn import RunResult
 #: A design run answered up front says how it will deliver, which asks gh for its login.
 pytestmark = pytest.mark.usefixtures("fake_gh")
 
+
+@pytest.fixture(autouse=True)
+def _no_provider_credentials(monkeypatch):
+    """These tests start runs on both runtimes: none of them may reach a real model."""
+    for name in ("ANTHROPIC_API_KEY", "ANTHROPIC_VERTEX_PROJECT_ID", "CLAUDE_CODE_USE_VERTEX", "CLOUD_ML_REGION",
+                 "GOOGLE_APPLICATION_CREDENTIALS"):
+        monkeypatch.delenv(name, raising=False)
+
+
 BRIEF = "Change tool.py to VERSION 2."
 BASE = ["--name", "tool", "--check", "true"]
 
@@ -54,12 +63,11 @@ CASES: dict[str, tuple[bool, list[str]]] = {
     "--headless": (False, ["--headless"]),
     "--omit-steering": (False, ["--omit-steering"]),
     "--unverified-ok": (False, ["--unverified-ok"]),
-    "--network": (False, ["--network"]),
-    "--allow-secret": (False, ["--allow-secret", "SLACK_TOKEN"]),
 }
 #: The flags one runtime cannot honour, and the runtime that refuses them.
 REFUSED = {"--timeout": "walker", "--intent": "both", "--source": "both", "--source-format": "both",
-           "--source-project": "both", "--repair-attempts": "both"}
+           "--source-project": "both", "--repair-attempts": "both", "--network": "walker",
+           "--allow-secret": "walker"}
 
 
 def _shared_options() -> set[str]:
@@ -187,6 +195,63 @@ def test_the_walker_refuses_a_gate_timeout_and_names_the_limit(monkeypatch, tmp_
     assert _spine(monkeypatch, False, ["--timeout", "5"])["timeout_s"] == 5
 
 
+#: Each walker main, and what it needs to start a new run.
+WALKER_MAINS = {
+    "design": (design.main, ["--brief", BRIEF, *BASE]),
+    "create": (create.main, ["--brief", BRIEF, "--name", "tool", "--single"]),
+    "edit": (edit.main, ["--brief", BRIEF, "--name", "tool", "--mode", "circle_packing/adaptive"]),
+}
+#: Why the walker refuses `--network` and `--allow-secret`, and what to use instead.
+WALKER_ACCESS = ("refactory: the walker does not pass network access or secrets on to its run, so it takes no "
+                 "--network or --allow-secret; start the run with `refactory run`, which passes both")
+
+
+@pytest.mark.parametrize("resume", [False, True], ids=["new run", "resume"])
+@pytest.mark.parametrize("flags", [["--network"], ["--allow-secret", "SLACK_TOKEN"]],
+                         ids=["--network", "--allow-secret"])
+@pytest.mark.parametrize("verb", sorted(WALKER_MAINS))
+def test_each_walker_main_refuses_the_network_and_secrets_it_cannot_pass_on(verb, flags, resume, monkeypatch,
+                                                                             tmp_path, capsys):
+    """The walker's mains parsed `--network` and `--allow-secret` and handed neither to their
+    run, which then ran without the network or the secret and said nothing. Each refuses
+    them, on a new run and on a resume, before it builds a model client."""
+    built: list[dict[str, Any]] = []
+
+    class Client:
+        def __init__(self, **kwargs):
+            built.append(kwargs)
+            raise AssertionError("a model client was built for a run given a flag it drops")
+
+    monkeypatch.setattr("refactory_dsh.model.DshModelClient", Client)
+    monkeypatch.chdir(tmp_path)
+    main, argv = WALKER_MAINS[verb]
+    with pytest.raises(SystemExit) as refused:
+        main([*(["--resume", str(tmp_path / "run")] if resume else argv), *flags])
+    assert refused.value.code == 2
+    assert WALKER_ACCESS in capsys.readouterr().err
+    assert not built
+
+
+@pytest.mark.parametrize("spine_flags", [["--check", "true"], ["--mode", "create", "--single"],
+                                         ["--mode", "edit", "--revise", "circle_packing/adaptive"]],
+                         ids=["design", "create", "edit"])
+def test_the_spine_still_gives_an_authoring_run_the_network_and_secrets(spine_flags, monkeypatch, tmp_path):
+    """`refactory run`, the command the walker's refusal points to, still puts both in its
+    authoring run's environment."""
+    from refactory_dsh.run_confine import NETWORK_ENV
+    from refactory_dsh.secrets import ALLOW_SECRET_ENV
+
+    monkeypatch.delenv(NETWORK_ENV, raising=False)
+    monkeypatch.delenv(ALLOW_SECRET_ENV, raising=False)
+    monkeypatch.chdir(tmp_path)
+    during: dict[str, str | None] = {}
+    monkeypatch.setattr(interactive, "run", lambda identifier, **kwargs: during.update(
+        {name: os.environ.get(name) for name in (NETWORK_ENV, ALLOW_SECRET_ENV)}) or 0)
+    argv = ["run", BRIEF, "--name", "tool", *spine_flags, "--network", "--allow-secret", "SLACK_TOKEN"]
+    assert cli.main(argv) == 0
+    assert during == {NETWORK_ENV: "1", ALLOW_SECRET_ENV: "SLACK_TOKEN"}
+
+
 @pytest.mark.parametrize("flag, value", [("--intent", "why"), ("--source", "items"),
                                          ("--source-format", "jsonl")])
 def test_a_mode_runs_flags_are_refused_by_both_authoring_commands(flag, value, monkeypatch, tmp_path, capsys):
@@ -244,15 +309,17 @@ def test_the_located_flags_are_refused_the_same_on_create(monkeypatch, tmp_path,
 @pytest.mark.parametrize("main", [design.main, create.main, edit.main], ids=["design", "create", "edit"])
 def test_each_walker_main_takes_every_run_flag_and_a_resume_refuses_them(main, tmp_path, capsys):
     """Every walker main parses every shared flag, and a resume refuses each one given,
-    by name, as the spine's resume refuses changes: only the resource limits may change."""
+    by name, as the spine's resume refuses changes: only the resource limits may change.
+    (`--network` and `--allow-secret` have the walker's own refusal, tested above.)"""
     values = {"--knob": "a=1", "--attempts": "2", "--repair-attempts": "1", "--role-routes": "{}",
               "--node-routes": "{}", "--model-timeout": "60", "--max-elapsed-s": "100",
               "--max-tokens": "1000", "--validation-reserve-s": "1", "--validation-reserve-tokens": "1",
               "--warn-tokens": "5", "--source-format": "jsonl", "--timeout": "5"}
     switches = {"--no-worktree", "--no-pr", "--no-graph", "--review-comments", "--finish", "--headless",
-                "--omit-steering", "--unverified-ok", "--network"}
+                "--omit-steering", "--unverified-ok"}
+    shared = _shared_options() - {"--verdict", "--network", "--allow-secret"}
     argv = ["--resume", str(tmp_path / "run")]
-    for option in sorted(_shared_options() - {"--verdict"}):
+    for option in sorted(shared):
         argv += [option] if option in switches else [option, values.get(option, "x")]
     with pytest.raises(SystemExit) as refused:
         main(argv)
@@ -261,9 +328,8 @@ def test_each_walker_main_takes_every_run_flag_and_a_resume_refuses_them(main, t
     assert run_flags.RESUME_RETAINS in err
     given = err.split("(given: ", 1)[1].split(")", 1)[0].split(", ")
     kept = {"--max-elapsed-s", "--max-tokens", "--validation-reserve-s", "--validation-reserve-tokens",
-            "--warn-tokens", "--headless", "--omit-steering", "--unverified-ok", "--network",
-            "--allow-secret"}
-    assert set(given) == _shared_options() - {"--verdict"} - kept
+            "--warn-tokens", "--headless", "--omit-steering", "--unverified-ok"}
+    assert set(given) == shared - kept
 
 
 @pytest.mark.parametrize("verb, spine_flags, walker_flags", [

@@ -41,7 +41,12 @@ ATTEMPTS = {
 #: What a resume may still be told: its resource limits, and how it is run.
 RESUME_TAKES = frozenset({"resume", "acknowledge_failure", "max_elapsed_s", "max_tokens", "validation_reserve_s",
                           "validation_reserve_tokens", "warn_tokens", "headless", "help", "omit_steering",
-                          "unverified_ok", "network", "allow_secrets"})
+                          "unverified_ok"})
+#: Why the walker refuses ``--network`` and ``--allow-secret``, on a new run and a resume:
+#: the spine's launcher puts them in its run's environment (`interactive.main`); the walker
+#: hands them to nothing.
+WALKER_ACCESS = ("refactory: the walker does not pass network access or secrets on to its run, so it takes no "
+                 "--network or --allow-secret; start the run with `refactory run`, which passes both")
 #: The message the spine's resume refuses changes with (`interactive.run`).
 RESUME_RETAINS = ("resume retains saved inputs, knobs, instructions and routes; changes require "
                   "explicit invalidation")
@@ -258,6 +263,8 @@ def refusal(args: argparse.Namespace, mode_id: str | None, *, runtime: str, labe
     if runtime == WALKER and args.timeout:
         return ("refactory: the walker does not wait at a gate (it stops there, for `refactory steer` to "
                 "answer), so it takes no --timeout; bound the run with --max-elapsed-s instead")
+    if runtime == WALKER and (args.network or args.allow_secrets):
+        return WALKER_ACCESS
     label = label or f"--mode {str(mode_id or '').split('/', 1)[-1]}"
     if args.attempts is not None:
         if mode_id not in ATTEMPTS:
@@ -285,7 +292,10 @@ def resume_refusal(parser: argparse.ArgumentParser, args: argparse.Namespace) ->
     """Why a resume cannot take these flags, or ``None``. A resumed run keeps the inputs,
     knobs, instructions and route it was saved with, as the spine's does
     (`interactive.run`), so any other flag given is refused rather than ignored; only its
-    resource limits may change."""
+    resource limits may change. ``--network`` and ``--allow-secret`` are refused as on a
+    new walker run (:data:`WALKER_ACCESS`)."""
+    if args.network or args.allow_secrets:
+        return WALKER_ACCESS
     given = [action.option_strings[0] for action in parser._actions  # noqa: SLF001
              if action.option_strings and action.dest not in RESUME_TAKES
              and getattr(args, action.dest, action.default) != action.default]
