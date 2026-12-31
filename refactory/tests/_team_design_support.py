@@ -57,15 +57,20 @@ def no_retry_waits(monkeypatch: pytest.MonkeyPatch) -> None:
 def no_real_model(monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory):
     """No team test can reach a real model: the route's credentials are gone from the
     environment (which every child process inherits), so a real client fails instead of
-    spending, and the model's scratch is a folder of the test's own, where no real worker
-    may have left a receipt by the end."""
+    spending, and the model's scratch is a folder of the test's own, where by the end no
+    worker's receipt may show a provider answering (a route it reached, or tokens it
+    measured). A scripted DSH (``DSH_CLI``) leaves receipts with neither."""
     for name in CREDENTIALS:
         monkeypatch.delenv(name, raising=False)
     scratch = tmp_path_factory.mktemp("model-scratch")
     monkeypatch.setenv("REFACTORY_MODEL_SCRATCH", str(scratch))
     yield
-    workers = sorted(path.name for path in (scratch / "refactory-model").rglob("worker-*"))
-    assert workers == [], f"a real model worker started: {workers}"
+    answered = []
+    for path in sorted((scratch / "refactory-model").rglob("worker-*.json")):
+        receipt = json.loads(path.read_text())
+        if receipt.get("actual_route") or (receipt.get("usage") or {}).get("tokens"):
+            answered.append(path.name)
+    assert answered == [], f"a real model answered these workers: {answered}"
 
 
 @pytest.fixture

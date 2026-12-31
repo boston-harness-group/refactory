@@ -666,9 +666,9 @@ def test_other_modes_declare_no_retry():
         if key == "default_pack-design":
             continue
         state = mode_cls().state_dict()
-        if key in ("default_pack-create", "default_pack-edit"):
-            # Design's build loop (`build_loop.wire_build_loop`), so design's retries: the
-            # builder's and the verifier's, and no other.
+        if key in ("default_pack-create", "default_pack-edit", "team_design-design"):
+            # Design's build loop (`build_loop.wire_build_loop`; the team variant is design's
+            # graph), so design's retries: the builder's and the verifier's, and no other.
             nodes = state["graph"]["nodes"]
             assert {k: n["retry"] for k, n in nodes.items() if "retry" in n} == design_retries
             continue

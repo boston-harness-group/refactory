@@ -589,6 +589,29 @@
       },
       "purpose": "solve Game of 24 puzzles: combine four numbers with +-\u00d7\u00f7 to make 24. Inspect declared ports and Task inputs before launch. Optimize only when scored; higher is better.",
       "reviewed_schema": "1be3837b6bec7f53aab825c6f5998af23a64798f74db571a9a35764c30bad2fa"
+    },
+    "team_design/design": {
+      "doc": "refactory/docs/architecture.md",
+      "examples": [
+        {
+          "explanation": "Design on an existing repository with a team building the first attempt: the person approves the design, team/brief.md and team/grader.json at the strategy gate; two agents build, each sealed in a clone of its own, graded by the approved test command and judge.",
+          "knobs": {
+            "brief": "Turn the calculator page into a small website with a history panel",
+            "check": "python3 -m unittest discover -s tests -t . -q",
+            "name": "calc_site",
+            "target": "/path/to/repository",
+            "pr": false,
+            "team_agents": 2
+          }
+        }
+      ],
+      "interfaces": {
+        "chat": "wf_open mode=team_design/design; use refactory help topic=team_design/design first",
+        "cli": "refactory run team_design/design",
+        "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
+      },
+      "purpose": "Design, with a team of agents building the first attempt (team_build) instead of design's single builder: the design step also writes team/brief.md and team/grader.json (a test command and an optional judge rubric), the strategy gate shows them and binds its verdict to their hash, the team's builds run sealed in clones and are graded by the command's pass fraction with the pairwise judge breaking ties, and the winner is the first attempt; every later attempt, the check, the reviews and delivery are design's. Unscored.",
+      "reviewed_schema": "4e6dec3197b57734545b2aca277ff45d8b69f20372a74ba0b7a82b7fa03c783f"
     }
   },
   "operations": {

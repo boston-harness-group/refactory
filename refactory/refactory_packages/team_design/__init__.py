@@ -1,11 +1,12 @@
 """The team for design runs: a team of agents builds a repository change, where a design
 run's single builder would.
 
-A product pack (akashgit/refactory#14). It declares no modes, only the ``team_build`` op
-(``ops.py``), which a design-run mode (akashgit/refactory#15) puts where the build loop's
-first ``emit`` is: it runs the team engine of the ``team`` pack (``team/engine.py``) over
-two seams of its own and writes the winner's change into ``emit.txt`` exactly as the single
-builder's is written, for materialise to apply.
+A product pack (akashgit/refactory#14, #15). Its op, ``team_build`` (``ops.py``), stands
+where the build loop's first ``emit`` is: it runs the team engine of the ``team`` pack
+(``team/engine.py``) over two seams of its own and writes the winner's change into
+``emit.txt`` exactly as the single builder's is written, for materialise to apply. Its
+mode, ``team_design/design`` (``design.py``), is design with that op building the first
+attempt from a brief and a grader the person approves at the strategy gate.
 
 - ``store.py``: candidates are commits in a store inside the run; a build or a grading
   works in a clone of its own outside it.
@@ -18,6 +19,10 @@ builder's is written, for materialise to apply.
 - ``driver.py``: the engine as the op drives it, with no ``Run``: its room (a build cap,
   a time envelope under the op's timeout, the run's shared budget), a person's steering
   as board notes, and its journal.
+- ``design.py``: the mode, design's graph with the team's files written by the design step
+  and read by the strategy gate, and the first attempt routed to the op.
+- ``gate_ops.py``: the mode's two small ops: the team's files on the gate's card, and the
+  route to the first attempt's builder.
 
 Boundary: ``product`` (``refactory_dsh/data/boundary.json``). It imports product modules
 (``worktree``, ``create_ops``, ``check_digest``, ``repo_change``) and the ``team`` pack, a
@@ -26,11 +31,13 @@ core pack, which never imports it; nothing in core does.
 
 from refactory_dsh.nn import Package
 
+from refactory_packages.team_design.design import TeamDesignMode
+
 PACKAGE = Package(
     name="team_design",
     description="Team build for design runs: a team of agents builds a repository change "
                 "where a design run's single builder would.",
-    modes=(),
+    modes=(TeamDesignMode,),
     ops=("refactory_packages.team_design.ops",),
     requires=("team",),
 )

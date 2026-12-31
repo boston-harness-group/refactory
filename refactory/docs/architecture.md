@@ -863,7 +863,7 @@ is a declaration rather than a special case in the library:
   and how its change lands and is checked, is `repo_change`'s, which any mode that
   changes a repository attaches (`fix_pack` is one); design is one
   such mode, not a special case of the engine.
-- **A team can build the first attempt (an op, not yet wired).** The product pack
+- **A team can build the first attempt: `team_design/design`.** The product pack
   `team_design` ships one op, `team_build`, which stands where the build loop's first
   `emit` is: the team engine of the `team` pack works on the run's worktree with no
   `Run` -- each candidate a commit in a store in the run (`team_build/store.git`), each
@@ -873,10 +873,15 @@ is a declaration rather than a special case in the library:
   `emit.txt` exactly as the single builder's is written, for materialise to apply. It
   reads `team/brief.md` and `team/grader.json` (`{"command", "rubric"}`), or else the
   run's brief and `--check`; its knobs are `team_agents`, `team_builds`, `team_time_s`
-  (a time envelope under the op's timeout) and `check_timeout_s`; every model call is
-  charged to the run's budget, and a spent budget ends it with the best candidate so
-  far. Steering the run reaches its requests and its board. A mode that wires it in
-  declares its node from `ops.READS`, `WRITES`, `PRODUCES` and `KNOBS`; until one does,
+  (a time envelope under the op's timeout), `team_seed` and design's `check_timeout_s`;
+  every model call is charged to the run's budget, and a spent budget ends it with the
+  best candidate so far. The pack's mode, `team_design/design`, is design with three
+  changes to its graph: the design step also writes the two team files, which are among
+  the strategy gate's reads (so the verdict is bound to their hash, and the card shows
+  them, `show_team`); the first arrival at the builder goes to `team_build` instead
+  (`route_build`), every later one to design's builder; and the team's knobs. A steering
+  note given while the team builds (`refactory steer --run <run> --note "..." --kind
+  constraint`) is a note on the team's boards and in every request made after it.
   `refactory design` is unchanged.
 - **A plain folder is a target too, and only read (C31).** A `target` that no git
   repository holds is copied into the run as `<run>/target-snapshot/<name>` (writable,

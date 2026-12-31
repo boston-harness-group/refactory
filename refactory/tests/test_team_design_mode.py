@@ -1,0 +1,250 @@
+"""``team_design/design`` (akashgit/refactory#15): design, with a team building the first
+attempt from a brief and a grader the person approves at the strategy gate.
+
+No model is reached: design's own agents answer from ``tests_support``'s script, in the
+walker's process; the team's calls, which the ``team_build`` op makes from a child process
+on its own client, reach ``team_design_dsh.py`` as that client's DSH (``DSH_CLI``), and the
+support's ``no_real_model`` guard removes the route's credentials and checks no real worker
+ran.
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from refactory_dsh import steering
+from refactory_dsh.design import DesignMode
+from refactory_dsh.front_end import APPROVAL, DESIGN_STEP
+from refactory_dsh.nn import validate_state
+from refactory_packages.team_design import gate_ops, ops
+from refactory_packages.team_design.design import (BUILDER, ROUTE, SHOW, TEAM, TEAM_FILES,
+                                                   TeamDesignMode)
+from tests_support import DESIGN_DOC_ANSWER, RESEARCH_ANSWER, REVIEW_ANSWERS, FakeModel
+
+from _team_design_support import *  # noqa: F403
+from _team_design_support import COMMAND, FIXED, SEED_CALC, TESTS, git
+
+#: A design run plans its delivery by asking gh for its login, so it asks the fake.
+pytestmark = pytest.mark.usefixtures("fake_gh")
+
+TEAM_BRIEF = "Make add and mul in calc.py add and multiply; leave test_calc.py as it is."
+GRADER = {"command": COMMAND, "rubric": "PRIVATE-RUBRIC: prefer the smaller change."}
+NOTE = "STEER-NOTE: keep calc.py free of imports."
+
+
+@pytest.fixture
+def target(tmp_path: Path) -> Path:
+    """A person's checkout: a calculator whose two tests fail."""
+    repo = tmp_path / "target"
+    repo.mkdir()
+    git(repo, "init", "-q", "-b", "main")
+    (repo / "calc.py").write_text(SEED_CALC)
+    (repo / "test_calc.py").write_text(TESTS)
+    git(repo, "add", ".")
+    git(repo, "commit", "-q", "-m", "a calculator")
+    return repo
+
+
+class Designer(FakeModel):
+    """Design's agents, scripted: its design step also writes the team's two files, as the
+    prompt asks (``TEAM_FILES``)."""
+
+    def __init__(self, answers: list[str], grader: dict[str, str] | None = None) -> None:
+        super().__init__(answers)
+        self.grader = dict(grader or GRADER)
+
+    def complete(self, prompt: str, *, workdir: object = None, **kwargs: Any) -> str:
+        if TEAM_FILES.strip().splitlines()[0] in prompt and workdir is not None:
+            team = Path(str(workdir)) / "team"
+            team.mkdir(parents=True, exist_ok=True)
+            (team / "brief.md").write_text(TEAM_BRIEF + "\n")
+            (team / "grader.json").write_text(json.dumps(self.grader))
+        return super().complete(prompt, workdir=workdir, **kwargs)
+
+
+#: The team's model, scripted, as the op's own client starts it (``DSH_CLI``).
+FAKE_DSH = Path(__file__).resolve().parent / "team_design_dsh.py"
+
+
+@pytest.fixture
+def fake_dsh(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    """Point the op's model client at ``team_design_dsh.py`` (``DSH_CLI``, which the
+    walker's op child inherits); returns a function that does so, given the steering note
+    the first build adds to ``run``'s ledger, and gives the log of the team's calls."""
+    folder = tmp_path / "fake-dsh"
+    folder.mkdir()
+    log = folder / "calls.jsonl"
+
+    def point(note: str = "", run: Path | None = None) -> Path:
+        exports = [f'export FAKE_TEAM_LOG="{log}"']
+        if note and run is not None:
+            exports += [f'export FAKE_TEAM_NOTE="{note}"', f'export FAKE_TEAM_RUN="{run}"']
+        launcher = folder / "dsh"
+        launcher.write_text("#!/bin/sh\n" + "\n".join(exports)
+                            + f'\nexec "{sys.executable}" "{FAKE_DSH}" "$@"\n')
+        launcher.chmod(0o755)
+        monkeypatch.setenv("DSH_CLI", str(launcher))
+        return log
+    return point
+
+
+def _calls(log: Path, node: str = "") -> list[dict[str, Any]]:
+    rows = [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+    return [row for row in rows if not node or row["node"] == node]
+
+
+def _task(target: Path, **more: str) -> dict[str, str]:
+    return {"name": "calc", "brief": "Make the calculator add and multiply.", "check": COMMAND,
+            "target": str(target), "pr": "0", **more}
+
+
+AFTER_GATE = [*REVIEW_ANSWERS[:2], REVIEW_ANSWERS[2]]
+
+
+def _mode(**knobs: int) -> TeamDesignMode:
+    """The mode with some of its knobs set, as a person sets them for a run (``--knob``)."""
+    mode = TeamDesignMode()
+    state = mode.state_dict()
+    for name, value in knobs.items():
+        state["knobs"][name]["value"] = value
+    mode.load_state_dict(state)
+    return mode
+
+
+# ── the graph ─────────────────────────────────────────────────────────────
+
+
+def test_the_mode_is_design_s_graph_with_the_team_s_files_gate_reads_and_first_build():
+    """The variant's graph is valid and design's but for: the design step's prompt and
+    writes, the gate's reads and card, the card's node before the gate, the route before
+    the builder, the team's node, and the team's knobs. Design's own graph is unchanged
+    (its lowering snapshot, ``test_lowering_smoke``, holds it byte for byte)."""
+    mode, design = TeamDesignMode(), DesignMode()
+    assert validate_state(mode.state_dict()) == []
+    graph, base = mode.graph(), design.graph()
+    assert set(graph.nodes) - set(base.nodes) == {SHOW, ROUTE, TEAM}
+    changed = {name for name in base.nodes if graph.nodes[name] != base.nodes[name]}
+    assert changed == {DESIGN_STEP, APPROVAL}
+    prompt = base.nodes[DESIGN_STEP].prompt_template
+    assert graph.nodes[DESIGN_STEP].prompt_template == prompt + TEAM_FILES
+    assert graph.nodes[DESIGN_STEP].writes[-2:] == (ops.BRIEF, ops.GRADER)
+    assert graph.nodes[APPROVAL].reads == (*base.nodes[APPROVAL].reads, ops.BRIEF, ops.GRADER)
+    assert "{{team_card}}" in graph.nodes[APPROVAL].notes
+    assert [(e.source, e.condition) for e in graph.in_edges(APPROVAL)] == [(SHOW, None)]
+    assert sorted((e.source, e.condition) for e in graph.in_edges(ROUTE)) == [
+        ("pick_corrections", "skip"), ("show_corrections", None)]
+    assert sorted((e.target, e.condition) for e in graph.out_edges(ROUTE)) == [
+        (BUILDER, "proceed"), (TEAM, "team")]
+    assert [(e.source, e.condition) for e in graph.in_edges(BUILDER)] == [
+        ("prepare_check", "fixup"), (ROUTE, "proceed")]
+    assert [e.target for e in graph.out_edges(TEAM)] == ["materialise"]
+    node = graph.nodes[TEAM]
+    assert (node.reads, node.writes, node.produces, node.knobs) == (
+        ops.READS, ops.WRITES, ops.PRODUCES, tuple(ops.KNOBS))
+    knobs = mode.parameters()
+    assert set(knobs) - set(design.parameters()) == {"team_agents", "team_builds", "team_time_s",
+                                                    "team_seed"}
+    assert {name: knobs[name].default for name in ops.KNOBS} == ops.KNOBS
+    # build() is pure: the team's knobs change no part of the graph.
+    other = TeamDesignMode()
+    state = other.state_dict()
+    state["knobs"]["team_agents"]["value"] = 4
+    other.load_state_dict(state)
+    assert other.graph().to_state() == graph.to_state()
+
+
+def test_the_route_sends_the_first_attempt_to_the_team_and_every_later_one_to_the_builder():
+    class Ctx:
+        facts: dict[str, Any] = {}
+    assert gate_ops.route_build(Ctx()) == "team"
+    Ctx.facts = {"team_build": {"winner": "c1"}}
+    assert gate_ops.route_build(Ctx()) == "proceed"
+
+
+# ── a scripted design run through the walker ─────────────────────────────
+
+
+def _gate_visits(run: Path) -> list[dict[str, Any]]:
+    """The strategy gate's visits the run's ledger records."""
+    return [entry for entry in steering.Ledger(run).entries()
+            if entry["kind"] == "gate-visit" and f"gate: {APPROVAL}" in entry["text"]]
+
+
+def test_a_design_run_s_first_attempt_is_the_team_s_and_the_rest_is_design_s(
+        target, tmp_path, fake_dsh, sealed):
+    """The design step writes the team's files and the strategy gate's card shows them (the
+    gate's reads, which bind its verdict, are the next test's); the team builds the first
+    attempt in clones outside the run, graded by the approved command run sealed; its
+    winner is ``emit.txt``, which materialise commits; then design's check, reviews and
+    delivery run as in any design run, and design's builder is never asked."""
+    log = fake_dsh()
+    run = tmp_path / "run"
+    model = Designer([RESEARCH_ANSWER, "one plan", DESIGN_DOC_ANSWER, *AFTER_GATE])
+    result = _mode(team_builds=2).run(run, model=model, verdicts={APPROVAL: "proceed"},
+                                      task=_task(target))
+    assert result.exit_ok, result.error
+
+    assert json.loads((run / ops.GRADER).read_text()) == GRADER
+    card = result.facts["team_card"]
+    assert TEAM_BRIEF in card and COMMAND in card and GRADER["rubric"] in card
+    built = result.facts["team_build"]
+    assert built["winner"] != "c0" and (built["seed_test"], built["test"]) == (0.0, 1.0)
+    assert FIXED in (run / "emit.txt").read_text()
+    assert FIXED in git(target, "show", f"{result.facts['commit']}:calc.py")
+    assert not [prompt for prompt in model.prompts if "Write the artifact `" in prompt]
+    builds = _calls(log, "team_build")
+    assert len(builds) == 2 and all(TEAM_BRIEF in call["prompt"] for call in builds)
+    assert not any(Path(call["cwd"]).resolve().is_relative_to(run.resolve()) for call in builds)
+    assert not any(GRADER["rubric"] in call["prompt"] for call in _calls(log)
+                   if call["node"] != "judge_val")
+
+
+def test_the_gate_s_verdict_is_bound_to_the_team_s_files_and_a_change_asks_again(
+        target, tmp_path, fake_dsh):
+    """The strategy gate stops with the team's files among the reads it fingerprints; a
+    verdict given then (`refactory steer`) is bound to their hash, so a grader changed
+    after it asks again, and the team never starts."""
+    from refactory_dsh import console
+
+    log = fake_dsh()
+    run = tmp_path / "run"
+    result = _mode(team_builds=2).run(
+        run, model=Designer([RESEARCH_ANSWER, "one plan", DESIGN_DOC_ANSWER]), task=_task(target))
+    assert not result.exit_ok
+    assert len(_gate_visits(run)) == 1
+    assert {ops.BRIEF, ops.GRADER} <= set(steering.Ledger(run).gate_reads(APPROVAL) or [])
+    assert console.main(["steer", "--run", str(run), "--verdict", f"{APPROVAL}=proceed"]) == 0
+
+    (run / ops.GRADER).write_text(json.dumps({**GRADER, "rubric": "Another rubric."}))
+    again = TeamDesignMode.resume(run, model=Designer([]))
+    assert not again.exit_ok and _calls(log) == []
+    assert len(_gate_visits(run)) == 2
+    progress = json.loads((run / ".refactory/progress.json").read_text())
+    assert (progress["node"], progress["outcome"]) == (APPROVAL, "refused")
+
+
+def test_a_steering_note_given_while_the_team_builds_reaches_every_later_build(
+        target, tmp_path, fake_dsh, sealed):
+    """A constraint added to the run's ledger during the team's first build (as `refactory
+    steer --note ... --kind constraint` adds it) reaches every build the team starts after
+    it: its request carries the ledger and the board's steering note; the team's trace in
+    the run records those requests, where an audit can cite them."""
+    run = tmp_path / "run"
+    log = fake_dsh(NOTE, run)
+    model = Designer([RESEARCH_ANSWER, "one plan", DESIGN_DOC_ANSWER, *AFTER_GATE])
+    result = _mode(team_builds=3, team_agents=1).run(
+        run, model=model, verdicts={APPROVAL: "proceed"}, task=_task(target))
+    assert result.exit_ok, result.error
+    [entry] = [e for e in steering.Ledger(run).entries() if NOTE in str(e.get("text"))]
+    assert entry["kind"] == "constraint"
+    builds = [call["prompt"] for call in _calls(log, "team_build")]
+    assert len(builds) >= 2 and NOTE not in builds[0]
+    assert all(NOTE in prompt for prompt in builds[1:])
+    assert any(f"[steering] The person said (constraint): {NOTE}" in call["prompt"]
+               for call in _calls(log))
+    assert NOTE in (run / ops.FOLDER / ops.TRACE).read_text()

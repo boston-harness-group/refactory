@@ -8,15 +8,16 @@ clone of the run's last attempt and whose diff the runtime writes into ``emit.tx
 team engine (``team/engine.py``) over a git workspace (``git_workspace.py``) and a
 test-command grader (``grader.py``), driven by ``driver.TeamDriver``, with no ``OuterLoop``
 and no ``Run``, and writes the winner's change into ``emit.txt`` in exactly the format the
-single builder's is written in. The design-run mode that wires it in is akashgit/refactory#15;
-this module declares what such a node needs (``READS``, ``WRITES``, ``PRODUCES``,
-``KNOBS``).
+single builder's is written in. The mode that wires it in is ``team_design/design``
+(``design.py``, akashgit/refactory#15), from what this module declares such a node needs
+(``READS``, ``WRITES``, ``PRODUCES``, ``KNOBS``).
 
 **Inputs.** The brief is ``team/brief.md`` and the grader ``team/grader.json``
-(``{"command": ..., "rubric": ...}``, the rubric optional), which the design-run's strategy
-stage writes (#15). Without them the op falls back to the run's own: the brief from
-``brief.json`` (with ``design.md``, the approved design, when there is one) and the
-grader's command from the run's check (``--check``: the ``check`` fact, or ``brief.json``'s).
+(``{"command": ..., "rubric": ...}``, the rubric optional), which ``team_design/design``'s
+design step writes and its strategy gate binds the person's verdict to (#15). Without them
+the op falls back to the run's own: the brief from ``brief.json`` (with ``design.md``, the
+approved design, when there is one) and the grader's command from the run's check
+(``--check``: the ``check`` fact, or ``brief.json``'s).
 The run must work in a worktree (``worktree.recorded``): the seed is its recorded attempt.
 
 **Knobs.** ``team_agents`` (default 2) agents work at once on one board; ``team_builds``
