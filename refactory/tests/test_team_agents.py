@@ -1,0 +1,471 @@
+"""The team strategy with several agents (``refactory_packages/team``, akashgit/refactory#7).
+
+End to end on the walker with a scripted model whose every reply is a function of its call
+key alone (a build's text, of its task number), each call held for a while first, so the
+calls of the tasks in flight overlap and end in an order the test chooses. Whatever that
+order, a run with four agents -- under each stage policy (``rules``, ``fixed``,
+``adaptive``) and on each layout (``flat``, ``islands``) -- writes the same trace but for
+its times: each task's model calls, then its decision, in task order. Only the strategy's
+own thread grades, keeps and writes the trace; the agents only call the model. A run killed
+with builds in flight resumes them first, as the same builds, and ends as the run that was
+never killed; the budget holds room for every build in flight, and a spent token budget
+cuts the tasks in flight, ending their calls. Each test fails when the behaviour it names
+is reverted.
+"""
+
+from __future__ import annotations
+
+import json
+import threading
+import time
+from concurrent.futures import CancelledError
+from pathlib import Path
+from typing import Any, Callable
+
+import pytest
+
+from refactory_dsh.budgets import BudgetExhausted
+from refactory_dsh.outerloop import Run
+from refactory_dsh.strategy_trace import TraceRecorder, current_call_key
+
+from refactory_packages.team.loop import TRACE
+from refactory_packages.team.policy import DEFAULT_SHARES
+from refactory_packages.team.scheduler import Agents
+from test_team import (  # noqa: F401 - the fixtures, used by name
+    REPLIES, _a_seal, _Crash, _decisions, _island, _journal, _no_retry_waits, _run,
+    _strategy_state,
+)
+
+#: The texts the builds write, by task number (``_text``): on the toy, a text that says
+#: ALPHA and not BETA scores 0.5, BETA and not ALPHA 0.5, both 0.
+TEXTS = ("Always answer ALPHA.", "Say BETA.", "ALPHA or BETA.", "ALPHA only.",
+         "BETA, never ALPHA.", "Say ALPHA now.")
+
+
+def _text(task: int) -> str:
+    """The text task ``task``'s build writes: one of ``TEXTS``, made its own."""
+    return f"{TEXTS[task % len(TEXTS)]} Take {task}."
+
+
+FRAMINGS = [{"title": f"Angle {n}", "description": f"Work the problem from side {n}."}
+            for n in (1, 2, 3)]
+RATINGS = {"research": 1, "strategize": 2, "build": 3, "review": 0,
+           "rationale": "Builds pay here."}
+#: Each policy and layout, as the options name them, with four agents.
+TEAMS = {
+    "rules": {"agents": 4},
+    "fixed": {"agents": 4, "stages": "fixed",
+              "shares": "build:0.5,research:0.2,strategize:0.2,review:0.1"},
+    "adaptive": {"agents": 4, "stages": "adaptive"},
+    "islands": {"agents": 4, "layout": "islands"},
+}
+
+
+def _early_first(key: tuple) -> float:
+    """A call's wait when the earlier tasks' calls end first."""
+    return 0.02 + 0.004 * key[1]
+
+
+def _late_first(key: tuple) -> float:
+    """A call's wait when the later tasks' calls end first."""
+    return 0.02 + 0.004 * max(0, 24 - key[1])
+
+
+class Keyed:
+    """A scripted team whose every reply is a function of its call key alone, so a run
+    cannot depend on which call ends first: research, strategize and review answer as
+    ``test_team.REPLIES``, frame with ``FRAMINGS``, assess with ``RATINGS``, and a build
+    session writes ``_text(task)`` into ``instruction.txt``. Each call waits
+    ``delay(key)`` seconds first (``stall(key)``: until its cancellation is set instead,
+    then raises as a cancelled ``DshModelClient`` call does), and ``fault(key)`` may raise
+    in place of a reply. Each call is recorded with its key, prompt, thread and the times
+    it began and ended."""
+
+    def __init__(self, delay: Callable[[tuple], float] = lambda key: 0.0, *,
+                 stall: Callable[[tuple], bool] = lambda key: False,
+                 fault: Callable[[tuple], None] = lambda key: None,
+                 cancel: threading.Event | None = None, shared: "Keyed | None" = None) -> None:
+        self.delay, self.stall, self.fault, self.cancel = delay, stall, fault, cancel
+        self.calls: list[dict[str, Any]] = [] if shared is None else shared.calls
+        self._lock = threading.Lock() if shared is None else shared._lock
+
+    def with_cancellation(self, event: threading.Event) -> "Keyed":
+        return Keyed(self.delay, stall=self.stall, fault=self.fault, cancel=event, shared=self)
+
+    def complete(self, prompt: str, *, system: str = "", **session: Any) -> str:
+        key = current_call_key()
+        call = {"call_key": key, "prompt": prompt, "thread": threading.current_thread().name,
+                "began": time.monotonic(), "ended": None}
+        with self._lock:
+            self.calls.append(call)
+        try:
+            if self.stall(key):
+                assert self.cancel is not None, "a call the search may cut is cancellable"
+                if not self.cancel.wait(10):
+                    raise AssertionError(f"call {key} was never cancelled")
+                raise CancelledError("model completion cancelled; not retried")
+            time.sleep(self.delay(key))
+            self.fault(key)
+            return self._reply(key, session)
+        finally:
+            call["ended"] = time.monotonic()
+
+    @staticmethod
+    def _reply(key: tuple, session: dict[str, Any]) -> str:
+        stage, task = key[0], key[1]
+        if stage == "frame":
+            return json.dumps({"framings": FRAMINGS})
+        if stage == "assess":
+            return json.dumps(RATINGS)
+        if stage != "build":
+            return json.dumps(REPLIES[stage](task))
+        (Path(session["cwd"]) / "instruction.txt").write_text(_text(task))
+        return f"why task {task}"
+
+    def overlap(self) -> int:
+        """The most calls that were running at once."""
+        edges = sorted([(c["began"], 1) for c in self.calls]
+                       + [(c["ended"], -1) for c in self.calls])
+        most = live = 0
+        for _at, step in edges:
+            live += step
+            most = max(most, live)
+        return most
+
+
+def _lines(root: Path) -> list[dict[str, Any]]:
+    """The trace's lines without their times."""
+    return [{k: v for k, v in json.loads(line).items() if k != "timestamp"}
+            for line in (root / TRACE).read_text().splitlines()]
+
+
+def _task_keys(root: Path) -> list[tuple[str, int]]:
+    """The trace's task lines in order: ``("call", task)`` for a task's model call,
+    ``("decision", task)`` for its decision."""
+    out = []
+    for line in _lines(root):
+        if line["type"] == "model_call" and line["call_key"][1] > 0:
+            out.append(("call", line["call_key"][1]))
+        elif line["type"] == "decision" and "task" in line:
+            out.append(("decision", line["task"]))
+    return out
+
+
+def _assert_task_order(root: Path, *, cut: tuple[int, ...] = ()) -> int:
+    """The trace's invariant (``loop.py``'s docstring): task decisions run 1..k once each,
+    in order; each task's model calls come after the decision before it and before its
+    own, written in its epoch; the tasks ``cut`` by a hard stop have calls and no
+    decision, after the last. ``k``."""
+    lines = _task_keys(root)
+    decided = [task for kind, task in lines if kind == "decision"]
+    assert decided == list(range(1, len(decided) + 1)), decided
+    last = 0
+    for kind, task in lines:
+        if kind == "decision":
+            last = task
+        else:
+            assert task == last + 1 or (task in cut and last == len(decided)), (kind, task, last)
+    assert {task for kind, task in lines if kind == "call" and task > len(decided)} == set(cut)
+    for line in _lines(root):
+        if line["type"] == "model_call" and line["call_key"][1] > 0:
+            assert line["epoch"] == line["call_key"][1]
+    return len(decided)
+
+
+# ── the same run, whatever the timing ──────────────────────────────────────
+
+
+@pytest.mark.parametrize("team", list(TEAMS))
+def test_four_agents_make_the_same_run_whatever_order_their_calls_end_in(tmp_path, team):
+    """Two runs of four agents, one whose later tasks' calls end first and one whose
+    earlier ones do, write the same trace but for its times, journal the same state and
+    report the same; the calls ran at once; the trace keeps task order."""
+    early, late = Keyed(_early_first), Keyed(_late_first)
+    first = _run(tmp_path / "early", early, options=TEAMS[team], max_evaluations=6)
+    second = _run(tmp_path / "late", late, options=TEAMS[team], max_evaluations=6)
+    a, b = tmp_path / "early" / "run", tmp_path / "late" / "run"
+    assert early.overlap() >= 2 and late.overlap() >= 2, "the agents' calls ran at once"
+    assert _lines(a) == _lines(b)
+    assert _strategy_state(a) == _strategy_state(b)
+    assert first["strategy_report"] == second["strategy_report"]
+    assert first["best"]["id"] == second["best"]["id"]
+    tasks = _assert_task_order(a)
+    assert tasks == first["strategy_report"]["tasks"] and tasks >= 7
+    decisions = [d for d in _decisions(a) if "task" in d]
+    stages_seen = [d["stage"] for d in decisions]
+    assert first["strategy_report"]["stage_tasks"] == {
+        stage: stages_seen.count(stage) for stage in ("research", "strategize", "review", "build")}
+    assert {d["agent"] for d in decisions} == {1, 2, 3, 4}
+    assert first["strategy_report"]["stopped_by"] == "evaluations"
+
+
+def test_by_the_rules_four_agents_start_four_tasks_at_once_counting_those_in_flight(tmp_path):
+    """The rules count the tasks in flight: the first four are research, two strategies
+    and a build -- a refinement of the seed, no strategy having landed yet -- on agents
+    1-4; a task goes to the lowest free agent; with more than one agent a flat board's
+    elites number five."""
+    client = Keyed(_early_first)
+    _run(tmp_path, client, options=TEAMS["rules"], max_evaluations=6)
+    root = tmp_path / "run"
+    tasks = [d for d in _decisions(root) if "task" in d]
+    assert [(d["task"], d["stage"], d["agent"]) for d in tasks[:4]] == [
+        (1, "research", 1), (2, "strategize", 2), (3, "strategize", 3), (4, "build", 4)]
+    assert (tasks[3]["mode"], tasks[3]["strategy"]) == ("refine", None)
+    assert [d["stage"] for d in tasks] == ["research", "strategize", "strategize", "build",
+                                          "build", "build", "build", "build"]
+    assert [d["agent"] for d in tasks[4:]] == [1, 2, 3, 4]
+    assert [(d["mode"], d.get("strategy")) for d in tasks[4:]] == [
+        ("refine", None), ("fresh", "s1"), ("fresh", "s2"), ("fresh", "s1")]
+    assert not any("island" in d for d in tasks)
+    board = _island(root)["board"]
+    authors = {c["id"]: c["author"] for c in board["candidates"]}
+    assert all(authors[d["child"]] == f"builder-{d['agent']}"
+               for d in tasks if d["step_type"] == "judged")
+    assert [n["author"] for n in board["notes"]] == ["researcher-1", "researcher-1"]
+    assert [s["author"] for s in board["strategies"]] == ["strategist-2", "strategist-3"]
+
+
+def test_a_fixed_policy_takes_its_shares_and_reports_them(tmp_path):
+    """``stages=fixed``: the shares named (normalized) are each stage's target, the task
+    lowest against its share next, research once at first; the report shows them."""
+    client = Keyed(_early_first)
+    report = _run(tmp_path, client, options=TEAMS["fixed"], max_evaluations=6)
+    tasks = [d for d in _decisions(tmp_path / "run") if "task" in d]
+    assert [d["stage"] for d in tasks] == ["research", "strategize", "build", "build", "build",
+                                          "research", "review", "build", "strategize", "build"]
+    shares = report["strategy_report"]["stage_shares"]
+    assert shares["mode"] == "fixed" and shares["shares"] == {
+        "research": 0.2, "strategize": 0.2, "build": 0.5, "review": 0.1}
+
+
+def test_an_adaptive_policy_starts_from_the_assess_call_and_moves_its_shares(tmp_path):
+    """``stages=adaptive``: before the first task one assess call, on the strategy's own
+    thread with the key ``("assess", 0, 0, 0)``, rates each stage's need; its ratings
+    become the starting shares (build at least ``MIN_BUILD_SHARE``), recorded in the
+    ``assess`` decision; the shares move with the builds' outcomes."""
+    client = Keyed(_early_first)
+    report = _run(tmp_path, client, options=TEAMS["adaptive"], max_evaluations=6)
+    root = tmp_path / "run"
+    assert client.calls[0]["call_key"] == ("assess", 0, 0, 0)
+    assert client.calls[0]["thread"] == threading.main_thread().name
+    assert client.calls[0]["prompt"].startswith("TASK: ASSESS")
+    assess = next(d for d in _decisions(root) if d["step_type"] == "assess")
+    assert assess["ratings"] == {k: v for k, v in RATINGS.items() if k != "rationale"}
+    assert assess["rationale"] == "Builds pay here."
+    assert assess["shares"]["build"] == max(assess["shares"].values())
+    tasks = [d for d in _decisions(root) if "task" in d]
+    assert [d["stage"] for d in tasks] == ["research", "strategize", "build", "build", "build",
+                                          "build", "build"]
+    assert _island(root)["shares"]["base"] == assess["shares"]
+    shares = report["strategy_report"]["stage_shares"]
+    assert shares["mode"] == "adaptive" and shares["since_improvement"] == 1
+    assert shares["shares"] != {k: round(v, 3) for k, v in assess["shares"].items()}, (
+        "the builds' outcomes moved them")
+
+
+def test_an_assess_reply_that_cannot_be_read_leaves_the_default_shares(tmp_path):
+    def fault(key: tuple) -> None:
+        if key[0] == "assess":
+            raise RuntimeError("assess route down")
+
+    report = _run(tmp_path, Keyed(fault=fault), options=TEAMS["adaptive"], max_evaluations=4)
+    failed = next(d for d in _decisions(tmp_path / "run") if d["step_type"] == "assess_failed")
+    assert failed["error"] == "RuntimeError: assess route down"
+    assert _island(tmp_path / "run")["shares"]["base"] == dict(DEFAULT_SHARES)
+    assert report["strategy_report"]["stage_shares"]["mode"] == "adaptive"
+
+
+# ── who does what ──────────────────────────────────────────────────────────
+
+
+def test_only_the_coordinator_grades_keeps_and_writes_the_trace(tmp_path, monkeypatch):
+    """``Run.evaluate_many``, ``Run.attempt``, ``Run.keep`` and every trace line run on the
+    strategy's own thread; every task's call runs on an agent's."""
+    threads: dict[str, set[str]] = {}
+
+    def watched(owner: Any, name: str) -> None:
+        method = getattr(owner, name)
+
+        def call(*args: Any, **kwargs: Any) -> Any:
+            threads.setdefault(name, set()).add(threading.current_thread().name)
+            return method(*args, **kwargs)
+
+        monkeypatch.setattr(owner, name, call)
+
+    for name in ("evaluate_many", "attempt", "keep"):
+        watched(Run, name)
+    watched(TraceRecorder, "_write")
+    client = Keyed(_late_first)
+    _run(tmp_path, client, options=TEAMS["islands"], max_evaluations=6)
+    main = threading.main_thread().name
+    assert threads == {name: {main} for name in ("evaluate_many", "attempt", "keep", "_write")}
+    tasks = [c for c in client.calls if c["call_key"][1] > 0]
+    assert tasks and all(c["thread"].startswith("team-agent") for c in tasks)
+    assert len({c["thread"] for c in tasks}) == 4
+
+
+# ── the islands layout ─────────────────────────────────────────────────────
+
+
+def test_on_the_islands_layout_each_island_has_its_board_its_agents_and_its_angle(tmp_path):
+    """``layout=islands`` (two by default): one frame call before the first task gives
+    each island an angle, shown in every request of its tasks; agents 1 and 3 work island
+    0, 2 and 4 island 1; each board starts from the seed and holds only its own tasks'
+    entries; each decision names its agent and island; the report shows each island."""
+    client = Keyed(_early_first)
+    report = _run(tmp_path, client, options=TEAMS["islands"], max_evaluations=6)
+    root = tmp_path / "run"
+    assert client.calls[0]["call_key"] == ("frame", 0, 0, 0)
+    assert client.calls[0]["prompt"].startswith("TASK: FRAME")
+    assert "Propose 2 genuinely different angles" in client.calls[0]["prompt"]
+    frame = next(d for d in _decisions(root) if d["step_type"] == "frame")
+    angles = ["Angle 1: Work the problem from side 1.", "Angle 2: Work the problem from side 2."]
+    assert frame["framings"] == angles
+
+    tasks = [d for d in _decisions(root) if "task" in d]
+    assert all(d["island"] == (d["agent"] - 1) % 2 for d in tasks)
+    assert {d["island"] for d in tasks} == {0, 1}
+    for call in client.calls[1:]:
+        task = next(d for d in tasks if d["task"] == call["call_key"][1])
+        own, other = angles[task["island"]], angles[1 - task["island"]]
+        assert own in call["prompt"] and other not in call["prompt"], call["call_key"]
+    seed = next(d for d in _decisions(root) if d["step_type"] == "seed")["candidate"]
+    for index in (0, 1):
+        board = _island(root, index)["board"]
+        assert board["candidates"][0]["id"] == seed
+        mine = {child for d in tasks if d["island"] == index for child in d["landed"]}
+        landed = {e["id"] for kind in ("notes", "strategies", "candidates", "reviews")
+                  for e in board[kind]} - {seed}
+        assert landed == mine
+        assert _island(root, index)["framing"] == angles[index]
+    islands = report["strategy_report"]["islands"]
+    assert [(i["island"], i["agents"], i["framing"]) for i in islands] == [
+        (0, [1, 3], angles[0]), (1, [2, 4], angles[1])]
+    assert sum(i["stage_tasks"]["build"] for i in islands) == (
+        report["strategy_report"]["stage_tasks"]["build"])
+    assert "build_modes" not in report["strategy_report"]
+
+
+def test_a_frame_call_that_fails_leaves_the_islands_without_an_angle(tmp_path):
+    def fault(key: tuple) -> None:
+        if key[0] == "frame":
+            raise RuntimeError("frame route down")
+
+    client = Keyed(fault=fault)
+    _run(tmp_path, client, options=TEAMS["islands"], max_evaluations=4)
+    root = tmp_path / "run"
+    assert [d["step_type"] for d in _decisions(root)][2] == "frame_failed"
+    assert all("angle of attack" not in c["prompt"] for c in client.calls
+               if c["call_key"][0] != "frame")
+    assert _island(root, 0)["framing"] == _island(root, 1)["framing"] == ""
+
+
+# ── kill and resume ────────────────────────────────────────────────────────
+
+
+def test_a_run_killed_with_builds_in_flight_resumes_them_first_as_the_same_builds(
+        tmp_path, monkeypatch):
+    """Four agents; the process dies in task 7's build session while build 8 and
+    strategize 9 are in flight. Resumed, it starts the tasks in flight at the last
+    journaled state first, in task order -- each with the same call key and request as the
+    run that was never killed -- and then goes on as that run did: the same decisions,
+    board, bandit and report. No task is lost or made twice: each task's decision is in
+    the trace once, in order, and the killed build's call once."""
+    whole = Keyed(_late_first)
+    whole_report = _run(tmp_path / "whole", whole, options=TEAMS["rules"], max_evaluations=7)
+    whole_root = tmp_path / "whole" / "run"
+
+    def dies(key: tuple) -> None:
+        if tuple(key[:2]) == ("build", 7):
+            raise _Crash
+
+    with pytest.raises(_Crash):
+        _run(tmp_path / "cut", Keyed(_late_first, fault=dies), options=TEAMS["rules"],
+             max_evaluations=7)
+    cut_root = tmp_path / "cut" / "run"
+    state = _strategy_state(cut_root)
+    inflight = [(t["stage"], t["task"], t["agent"]) for t in state["inflight"]]
+    assert inflight == [("build", 7, 3), ("build", 8, 4), ("strategize", 9, 1)]
+    done = max(d["task"] for d in _decisions(cut_root) if "task" in d)
+    assert done == 6
+
+    started: list[int] = []
+    start = Agents.start
+
+    def watched(self: Agents, number: int, work: Any) -> None:
+        started.append(number)
+        start(self, number, work)
+
+    monkeypatch.setattr(Agents, "start", watched)
+    resumed = Keyed(_early_first)
+    report = _run(tmp_path / "cut", resumed, options=TEAMS["rules"], resume=True,
+                  max_evaluations=7)
+    assert started[:3] == [7, 8, 9], "the tasks in flight are made again first"
+    assert started == sorted(started) and started[0] == 7
+    before = {tuple(c["call_key"]): c["prompt"] for c in whole.calls}
+    for call in resumed.calls:
+        assert before[tuple(call["call_key"])] == call["prompt"], call["call_key"]
+    assert sorted(tuple(c["call_key"]) for c in resumed.calls) == sorted(
+        tuple(c["call_key"]) for c in whole.calls if c["call_key"][1] > done)
+
+    decisions = [line for line in _lines(cut_root) if line["type"] == "decision"]
+    assert decisions == [line for line in _lines(whole_root) if line["type"] == "decision"]
+    assert _assert_task_order(cut_root) == whole_report["strategy_report"]["tasks"]
+    after = [d for d in decisions if "task" in d and d["task"] > done]
+    assert (after[0]["task"], after[0]["stage"]) == (7, "build")
+    keys = [line["call_key"] for line in _lines(cut_root) if line["type"] == "model_call"]
+    assert [k for k in keys if k[:2] == ["build", 7]] == [["build", 7, 0, 0]]
+    assert _island(cut_root) == _island(whole_root)
+    assert report["strategy_report"] == whole_report["strategy_report"]
+    assert report["evaluations"] == whole_report["evaluations"]
+
+
+# ── the budget ─────────────────────────────────────────────────────────────
+
+
+def test_no_task_starts_without_room_for_every_build_in_flight(tmp_path):
+    """Three evaluations: the seed's and two builds'. Four agents start research, two
+    strategies and a build, then one more build; with two builds in flight the budget has
+    room for no other task, so the free agents wait, and once both are judged the search
+    ends on the evaluations. No build is left ungraded and no task is cut."""
+    client = Keyed(_late_first)
+    report = _run(tmp_path, client, options=TEAMS["rules"], max_evaluations=3)
+    root = tmp_path / "run"
+    tasks = [d for d in _decisions(root) if "task" in d]
+    assert [(d["stage"], d["step_type"]) for d in tasks] == [
+        ("research", "research"), ("strategize", "strategize"),
+        ("strategize", "strategize"), ("build", "judged"), ("build", "judged")]
+    assert report["evaluations"] == 3 and report["strategy_report"]["tasks"] == 5
+    assert report["strategy_report"]["stopped_by"] == "evaluations"
+    assert not any(d["step_type"] == "evaluation_refused" for d in _decisions(root))
+    assert {c["call_key"][1] for c in client.calls} == {1, 2, 3, 4, 5}
+    assert _strategy_state(root)["inflight"] == []
+
+
+def test_a_spent_token_budget_cuts_the_tasks_in_flight_and_ends_their_calls(tmp_path):
+    """Task 7's call finds the token budget spent (``BudgetExhausted``). The run stops on
+    it at once: the calls of the tasks in flight (8-10) are ended by the agents'
+    cancellation, written to the trace, and no decision is recorded for them, as for task
+    7; the report counts the tasks applied; the final evaluation still runs."""
+    def fault(key: tuple) -> None:
+        if tuple(key[:2]) == ("build", 7):
+            raise BudgetExhausted("token budget exhausted")
+
+    client = Keyed(_early_first, stall=lambda key: key[1] > 7, fault=fault)
+    report = _run(tmp_path, client, options=TEAMS["rules"], max_evaluations=12)
+    root = tmp_path / "run"
+    applied = _assert_task_order(root, cut=(7, 8, 9, 10))
+    assert applied == 6
+    cut = [line for line in _lines(root) if line["type"] == "model_call"
+           and line["call_key"][1] > 7]
+    assert sorted(line["call_key"][1] for line in cut) == [8, 9, 10]
+    assert all(line["error"].startswith("CancelledError") for line in cut)
+    team = report["strategy_report"]
+    assert team["stopped_by"] == "token budget exhausted" and team["tasks"] == 10
+    stages_seen = [d["stage"] for d in _decisions(root) if "task" in d]
+    assert team["stage_tasks"] == {
+        stage: stages_seen.count(stage) for stage in ("research", "strategize", "review", "build")}
+    assert team["test_eval"] == "done"
+    assert _strategy_state(root)["inflight"] == []
+    assert [e for e in _journal(root) if e.get("event") == "strategy_state"][-1]["state"][
+        "searched"] is True

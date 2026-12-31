@@ -198,6 +198,15 @@ def _strategy_state(root: Path) -> dict[str, Any]:
     return [e["state"] for e in _journal(root) if e.get("event") == "strategy_state"][-1]
 
 
+def _island(root: Path, index: int = 0) -> dict[str, Any]:
+    """Island ``index``'s state (a flat team's one board) as the run journaled it last."""
+    return _strategy_state(root)["islands"][index]
+
+
+def _board(root: Path, index: int = 0) -> dict[str, Any]:
+    return _island(root, index)["board"]
+
+
 def _keys(client: Scripted) -> list[tuple]:
     return [tuple(call["call_key"]) for call in client.calls]
 
@@ -221,8 +230,8 @@ def _forcing(monkeypatch: pytest.MonkeyPatch, picks: dict[int, Callable[[TeamLoo
     the loop (the rest are the bandit's own)."""
     chosen = TeamLoop._pick
 
-    def pick(self: TeamLoop, task: Any) -> Pick:
-        return picks[self.task](self) if self.task in picks else chosen(self, task)
+    def pick(self: TeamLoop, island: Any, task: Any) -> Pick:
+        return picks[self.task](self) if self.task in picks else chosen(self, island, task)
 
     monkeypatch.setattr(TeamLoop, "_pick", pick)
 
@@ -239,25 +248,55 @@ def test_team_is_found_by_package_discovery_and_listed():
     assert package.strategies == (TeamLoop,) and package.modes == ()
 
 
-def test_the_planned_options_are_accepted_and_any_other_is_refused():
-    strategies.check_options("team", {"agents": 4, "layout": "ring", "stages": "build",
+def test_the_team_options_are_accepted_and_any_other_is_refused():
+    strategies.check_options("team", {"agents": 4, "layout": "islands", "islands": 2,
+                                      "stages": "fixed", "shares": "build:0.7,review:0.3",
                                       "knobs": "instruction"}, Path("."))
     with pytest.raises(ValueError, match="the team strategy has no option rounds; it reads "
-                                         "agents, knobs, layout, stages"):
+                                         "agents, islands, knobs, layout, shares, stages"):
         strategies.check_options("team", {"agents": 4, "rounds": 9}, Path("."))
 
 
-def test_the_options_without_an_effect_yet_are_recorded_and_change_nothing(tmp_path):
-    """``agents``, ``layout`` and ``stages`` change nothing yet, nor does ``knobs`` naming
-    the knobs the team edits anyway."""
+@pytest.mark.parametrize("options, says", [
+    ({"agents": 0}, "the agents option is a whole number from 1 to 16, not 0"),
+    ({"agents": "17"}, "the agents option is a whole number from 1 to 16, not '17'"),
+    ({"agents": True}, "the agents option is a whole number from 1 to 16, not True"),
+    ({"layout": "ring"}, "the layout option is one of flat, islands, not 'ring'"),
+    ({"layout": "islands", "agents": 2, "islands": 3},
+     "2 agent(s) cannot work 3 islands (set agents to 3 or more)"),
+    ({"layout": "islands", "agents": 4, "islands": 1},
+     "the islands option is a whole number from 2 to 16, not 1"),
+    ({"islands": 2}, "the islands option counts the islands of the islands layout; this run's "
+                     "layout is flat"),
+    ({"stages": "build"}, "the stages option is one of rules, fixed, adaptive, not 'build'"),
+    ({"shares": "build:1"}, "the shares option is a fixed policy's shares; this run's policy "
+                            "is rules (set stages to fixed)"),
+    ({"stages": "fixed", "shares": "build:0.7,nap:0.3"}, "nap"),
+])
+def test_a_team_option_it_cannot_take_is_refused_before_any_call_or_rollout(tmp_path, options,
+                                                                            says):
+    client = Team(ALPHA)
+    with pytest.raises(ValueError, match=r"^team: .*" + re.escape(says)):
+        _run(tmp_path, client, options=options)
+    assert client.calls == [] and not (tmp_path / "run" / TRACE).exists()
+
+
+def test_one_agent_on_a_flat_board_by_the_rules_is_the_default_and_the_options_are_recorded(
+        tmp_path):
+    """``agents=1``, ``layout=flat`` and ``stages=rules`` are the defaults: named, they
+    change no request and no decision, and are recorded; nor does ``knobs`` naming the
+    knobs the team edits anyway. With one agent a task's decision names no agent, and on a
+    flat team no island."""
     plain, optioned = Team(ALPHA, BETA), Team(ALPHA, BETA)
     _run(tmp_path / "plain", plain)
-    options = {"agents": 4, "layout": "ring", "stages": "build", "knobs": "instruction"}
+    options = {"agents": 1, "layout": "flat", "stages": "rules", "knobs": "instruction"}
     report = _run(tmp_path / "optioned", optioned, options=options)
     assert report["strategy_report"]["options"] == options
     assert _decisions(tmp_path / "optioned" / "run")[0]["options"] == options
     assert [c["prompt"] for c in optioned.calls] == [c["prompt"] for c in plain.calls]
     assert _steps(tmp_path / "optioned" / "run") == _steps(tmp_path / "plain" / "run")
+    tasks = [d for d in _decisions(tmp_path / "plain" / "run") if "task" in d]
+    assert tasks and not any("agent" in d or "island" in d for d in tasks)
 
 
 def test_the_knobs_option_names_the_knobs_a_build_may_edit(tmp_path):
@@ -391,11 +430,11 @@ def test_optimize_with_strategy_team_takes_the_rules_tasks_and_gates_each_build(
     improvement, rejected); the evaluation budget ends the search; the final evaluation
     scores the seed and the best on test."""
     client = Team(ALPHA, BETA)
-    code, out, err = _cli(tmp_path, client, monkeypatch, "--strategy-option", "agents=4")
+    code, out, err = _cli(tmp_path, client, monkeypatch, "--strategy-option", "agents=1")
     assert code == 0, err
     root = tmp_path / "run"
     config = json.loads((root / "config.json").read_text())
-    assert (config["strategy"], config["strategy_options"]) == ("team", {"agents": 4})
+    assert (config["strategy"], config["strategy_options"]) == ("team", {"agents": 1})
     assert {k: config["package_sources"]["strategy"][k] for k in ("name", "package")} == {
         "name": "team", "package": "team"}
 
@@ -528,7 +567,7 @@ def test_each_stage_lands_on_the_board_and_reaches_the_builds(tmp_path):
                                                              "No strategy names words.")
     assert (tasks[3]["strategy"], tasks[4]["candidate"], tasks[5]["strategy"]) == ("s1", child, "s2")
 
-    board = _strategy_state(root)["board"]
+    board = _board(root)
     assert [(n["id"], n["kind"], n["author"], n["title"]) for n in board["notes"]] == [
         ("n1", "research", "researcher-1", "Labels"), ("n2", "research", "researcher-1", "Uncertain")]
     assert [(s["id"], s["author"], s["title"]) for s in board["strategies"]] == [
@@ -575,7 +614,7 @@ def test_the_seed_and_every_judged_child_go_on_the_board_and_feed_the_next_build
     root = tmp_path / "run"
     seed, first, second = [d for d in _decisions(root) if d["step_type"] in ("seed", "judged")]
     assert (first["accepted"], second["accepted"]) == (True, False)
-    board = _strategy_state(root)["board"]
+    board = _board(root)
     assert [(c["id"], c["author"], c["mode"], c["parents"], c["rationale"])
             for c in board["candidates"]] == [
         (seed["candidate"], "seed", "seed", [], ""),
@@ -647,7 +686,7 @@ def test_refine_and_crossover_builds_land_on_the_board_with_their_lineage(tmp_pa
     crossover's); the run's own lineage holds the first parent (``Proposal.parent``)."""
     _forcing(monkeypatch, {
         8: lambda loop: Pick("refine", (loop.gate.best_id,)),
-        9: lambda loop: Pick("crossover", tuple(c.id for c in loop.board.candidates
+        9: lambda loop: Pick("crossover", tuple(c.id for c in loop.islands[0].board.candidates
                                                 if c.mode == "fresh"))})
     client = Team(ALPHA, BETA, "ALPHA only.", "ALPHA, then BETA.")
     report = _run(tmp_path, client, max_evaluations=5)
@@ -673,7 +712,7 @@ def test_refine_and_crossover_builds_land_on_the_board_with_their_lineage(tmp_pa
     judged = {task: _task(root, task) for task in (8, 9)}
     assert [(d["step_type"], d["mode"], d["parents"], d["strategy"]) for d in judged.values()] == [
         ("judged", "refine", [alpha], None), ("judged", "crossover", [alpha, beta], None)]
-    board = _strategy_state(root)["board"]
+    board = _board(root)
     assert [(c["id"], c["mode"], c["parents"], c["strategy"]) for c in board["candidates"]] == [
         (seed, "seed", [], None), (alpha, "fresh", [seed], "s1"), (beta, "fresh", [seed], "s2"),
         (judged[8]["child"], "refine", [alpha], None),
@@ -723,7 +762,7 @@ def test_a_refused_build_lands_on_the_board_with_its_reasons_and_the_next_build_
     refused = _task(root, 4)
     assert refused["step_type"] == "refused" and refused["landed"] == ["n3"]
     assert says in refused["reasons"][0]
-    note = _strategy_state(root)["board"]["notes"][2]
+    note = _board(root)["notes"][2]
     assert (note["id"], note["kind"], note["author"]) == ("n3", "refusal", "builder-1")
     assert note["title"].startswith("fresh build from ") and note["title"].endswith("(task 4)")
     assert note["body"].startswith(
@@ -984,8 +1023,8 @@ def test_a_resume_mid_task_makes_the_same_next_request_and_build_as_an_uninterru
                 for d in _decisions(root) if d.get("stage") == "build"]
 
     assert builds(cut_root) == builds(whole_root)
-    assert _strategy_state(cut_root)["board"] == _strategy_state(whole_root)["board"]
-    assert _strategy_state(cut_root)["bandit"] == _strategy_state(whole_root)["bandit"]
+    assert _board(cut_root) == _board(whole_root)
+    assert _island(cut_root)["bandit"] == _island(whole_root)["bandit"]
     assert report["evaluations"] == whole_report["evaluations"]
     assert report["best"]["id"] == whole_report["best"]["id"]
     assert report["strategy_report"]["stage_tasks"] == whole_report["strategy_report"]["stage_tasks"]
@@ -994,7 +1033,10 @@ def test_a_resume_mid_task_makes_the_same_next_request_and_build_as_an_uninterru
 def test_a_strategy_state_of_another_version_or_malformed_is_refused(tmp_path):
     _run(tmp_path, Team(ALPHA, BETA))
     state = _strategy_state(tmp_path / "run")
-    assert state["team_state_version"] == STATE_VERSION == 4
+    assert state["team_state_version"] == STATE_VERSION == 5
+    assert state["shape"] == {"agents": 1, "layout": "flat", "islands": 1, "policy": "rules",
+                              "shares": None}
+    assert state["inflight"] == [] and len(state["islands"]) == 1
 
     def load(data: dict[str, Any]) -> TeamLoop:
         loop = TeamLoop()
@@ -1002,28 +1044,50 @@ def test_a_strategy_state_of_another_version_or_malformed_is_refused(tmp_path):
         loop.load_strategy_state(data)
         return loop
 
+    def island(**changes: Any) -> dict[str, Any]:
+        return {**state, "islands": [{**state["islands"][0], **changes}]}
+
     loaded = load(state)
-    assert loaded.board.state_dict() == state["board"]
-    assert loaded.bandit.state_dict() == state["bandit"] == {
+    [only] = loaded.islands
+    assert only.board.state_dict() == state["islands"][0]["board"]
+    assert only.bandit.state_dict() == state["islands"][0]["bandit"] == {
         "fresh": [1.0, 0.0], "refine": [], "crossover": []}
-    assert (loaded.task, loaded.stage_tasks) == (6, {"research": 1, "strategize": 2,
-                                                     "build": 2, "review": 1})
-    with pytest.raises(ValueError, match=r"cannot resume strategy state version 3; this code "
-                                         r"reads 4 \(version 3 was written before the build "
-                                         r"sessions, akashgit/refactory#6: start a new run\)"):
+    assert (loaded.task, only.stage_tasks) == (6, {"research": 1, "strategize": 2, "build": 2,
+                                                   "review": 1})
+    with pytest.raises(ValueError, match=r"cannot resume strategy state version 4; this code "
+                                         r"reads 5 \(version 4 was written before the "
+                                         r"scheduler, akashgit/refactory#7: start a new run\)"):
+        load({**state, "team_state_version": 4})
+    with pytest.raises(ValueError, match=r"version 3 was written before the build sessions"):
         load({**state, "team_state_version": 3})
-    with pytest.raises(ValueError, match=r"version 2 was written before the stage tasks"):
-        load({**state, "team_state_version": 2})
     with pytest.raises(ValueError, match=r"version 1 was written before the board"):
         load({**state, "team_state_version": 1})
-    with pytest.raises(ValueError, match="cannot resume a strategy state without its board"):
-        load({k: v for k, v in state.items() if k != "board"})
-    with pytest.raises(ValueError, match="cannot resume the strategy state's stage_tasks"):
-        load({**state, "stage_tasks": {"brainstorm": 1}})
-    with pytest.raises(ValueError, match="team: cannot resume the bandit: bandit: its state"):
-        load({**state, "bandit": {"fresh": [2.0], "refine": [], "crossover": []}})
+    with pytest.raises(ValueError, match=r"team: the strategy state holds 1 island\(s\), not "
+                                         r"None"):
+        load({k: v for k, v in state.items() if k != "islands"})
+    with pytest.raises(ValueError, match="team: the strategy state's team is its agents"):
+        load({**state, "shape": {"agents": 1}})
+    with pytest.raises(ValueError, match="team: the agents option is a whole number"):
+        load({**state, "shape": {**state["shape"], "agents": 99}})
+    with pytest.raises(ValueError, match="team: island 0: cannot resume the strategy state's "
+                                         "stage_tasks"):
+        load(island(stage_tasks={"brainstorm": 1}))
+    with pytest.raises(ValueError, match="team: island 0: cannot resume the bandit: bandit: "
+                                         "its state"):
+        load(island(bandit={"fresh": [2.0], "refine": [], "crossover": []}))
     malformed = json.loads(json.dumps(state))
-    malformed["board"]["candidates"][1]["score"] = 0.5
-    with pytest.raises(ValueError, match=r"team: cannot resume the board: board: candidates\[1\] "
-                                         r"has fields .* \(unknown \['score'\]\)"):
+    malformed["islands"][0]["board"]["candidates"][1]["score"] = 0.5
+    with pytest.raises(ValueError, match=r"team: island 0: cannot resume the board: board: "
+                                         r"candidates\[1\] has fields .* \(unknown \['score'\]\)"):
         load(malformed)
+    ticket = {"task": 7, "stage": "build", "agent": 1, "island": 0,
+              "mark": only.board.snapshot(), "current": None, "target": None,
+              "mode": "fresh", "parents": ["c0"], "strategy": "s1", "best": 0.5}
+    assert load({**state, "inflight": [ticket]}).inflight[0].parents == ("c0",)
+    with pytest.raises(ValueError, match="team: task 7 in flight is not a stage's task on an "
+                                         "agent and island of this team"):
+        load({**state, "inflight": [{**ticket, "agent": 2}]})
+    with pytest.raises(ValueError, match="team: a task in flight is task, stage, agent"):
+        load({**state, "inflight": [{**ticket, "best": "high"}]})
+    with pytest.raises(ValueError, match="team: board: a mark is a count of each of"):
+        load({**state, "inflight": [{**ticket, "mark": {**ticket["mark"], "notes": 99}}]})
