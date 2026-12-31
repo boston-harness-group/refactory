@@ -925,6 +925,28 @@ def test_a_model_whose_builds_always_fail_fails_the_run(tmp_path):
     assert team_report["test_eval"] == "skipped"
 
 
+def test_a_strategy_closes_after_the_fresh_builds_taken_though_they_failed(tmp_path):
+    """A fresh build is one of its strategy's builds from when it is taken, whatever comes
+    of it, as the swarm counts them (``Strategy.builds``, in ``Island._build_task``). Builds
+    4 and 5 follow s1 and s2 and fail; build 6 follows s1 again and lands. s1 has had its
+    two builds, though one landed: only s2 is open, so the rules strategize next to keep
+    two open."""
+    def down(_prompt: str, _key: tuple, _folder: Path | None) -> str:
+        raise RuntimeError("build route down")
+
+    _run(tmp_path, _also(Team(ALPHA, BETA), t4=down, t5=down), max_evaluations=4)
+    root = tmp_path / "run"
+    builds = [(d["task"], d["step_type"], d["mode"], d["strategy"]) for d in _decisions(root)
+              if d.get("stage") == "build"]
+    assert builds[:3] == [(4, "build_failed", "fresh", "s1"), (5, "build_failed", "fresh", "s2"),
+                          (6, "judged", "fresh", "s1")]
+    assert _task(root, 7)["stage"] == "strategize"
+    board = _board(root)
+    assert [c["id"] for c in board["candidates"] if c["strategy"] == "s1"] == [
+        _task(root, 6)["child"]], "one build of s1 landed"
+    assert _island(root)["strategy_builds"]["s1"] == 2
+
+
 REFUSED = "Answer {{secret}} now."
 
 
@@ -1033,7 +1055,7 @@ def test_a_resume_mid_task_makes_the_same_next_request_and_build_as_an_uninterru
 def test_a_strategy_state_of_another_version_or_malformed_is_refused(tmp_path):
     _run(tmp_path, Team(ALPHA, BETA))
     state = _strategy_state(tmp_path / "run")
-    assert state["team_state_version"] == STATE_VERSION == 5
+    assert state["team_state_version"] == STATE_VERSION == 6
     assert state["shape"] == {"agents": 1, "layout": "flat", "islands": 1, "policy": "rules",
                               "shares": None}
     assert state["inflight"] == [] and len(state["islands"]) == 1
@@ -1054,9 +1076,13 @@ def test_a_strategy_state_of_another_version_or_malformed_is_refused(tmp_path):
         "fresh": [1.0, 0.0], "refine": [], "crossover": []}
     assert (loaded.task, only.stage_tasks) == (6, {"research": 1, "strategize": 2, "build": 2,
                                                    "review": 1})
-    with pytest.raises(ValueError, match=r"cannot resume strategy state version 4; this code "
-                                         r"reads 5 \(version 4 was written before the "
-                                         r"scheduler, akashgit/refactory#7: start a new run\)"):
+    assert only.strategy_builds == state["islands"][0]["strategy_builds"] == {"s1": 1, "s2": 1}
+    with pytest.raises(ValueError, match=r"cannot resume strategy state version 5; this code "
+                                         r"reads 6 \(version 5 was written before the "
+                                         r"strategies' builds taken, akashgit/refactory#7: start "
+                                         r"a new run\)"):
+        load({**state, "team_state_version": 5})
+    with pytest.raises(ValueError, match=r"version 4 was written before the scheduler"):
         load({**state, "team_state_version": 4})
     with pytest.raises(ValueError, match=r"version 3 was written before the build sessions"):
         load({**state, "team_state_version": 3})
@@ -1072,6 +1098,9 @@ def test_a_strategy_state_of_another_version_or_malformed_is_refused(tmp_path):
     with pytest.raises(ValueError, match="team: island 0: cannot resume the strategy state's "
                                          "stage_tasks"):
         load(island(stage_tasks={"brainstorm": 1}))
+    with pytest.raises(ValueError, match="team: island 0: cannot resume the strategy state's "
+                                         "strategy_builds"):
+        load(island(strategy_builds={"s9": 1}))
     with pytest.raises(ValueError, match="team: island 0: cannot resume the bandit: bandit: "
                                          "its state"):
         load(island(bandit={"fresh": [2.0], "refine": [], "crossover": []}))

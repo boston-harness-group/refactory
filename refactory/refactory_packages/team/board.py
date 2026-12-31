@@ -307,11 +307,11 @@ class Board:
         """The first strategy that supersedes ``strategy_id``, or ``None``."""
         return next((s for s in self._strategies if s.supersedes == strategy_id), None)
 
-    def open_strategies(self, max_builds: int | None = None) -> list[Strategy]:
-        """The strategies no later one supersedes, and (with ``max_builds``) built fewer
-        times than that."""
-        return [s for s in self._strategies if self.superseded_by(s.id) is None
-                and (max_builds is None or len(self.builds_of(s.id)) < max_builds)]
+    def open_strategies(self) -> list[Strategy]:
+        """The strategies no later one supersedes. How many builds a strategy takes before
+        it closes is the policy's to count, by the builds taken (``policy._open``), not by
+        the candidates here (``builds_of``), which a failed build never lands."""
+        return [s for s in self._strategies if self.superseded_by(s.id) is None]
 
     def snapshot(self) -> dict[str, int]:
         """How many entries of each kind the board holds (for a report, and the mark

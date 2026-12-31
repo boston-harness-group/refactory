@@ -51,11 +51,13 @@ task's model calls and its build folder:
   has room (below), the coordinator chooses its board's next task by the policy -- with
   the tasks in flight on that board counted (``policy.Busy``), and a build's mode and
   parents by the bandit, which weighs an elite down by the builds in flight from it --
-  numbers it (``task`` counts every task from 1), and makes everything it needs from the
-  run and the board as they are then: its request, its folder's texts and its parents'
-  values. Its ``Ticket`` (stage, agent, island, the board's mark, the candidate it shows
-  or reviews, a build's mode, parents, strategy and the best val score on its board
-  before it) goes into the strategy state.
+  numbers it (``task`` counts every task from 1), counts it on its island
+  (``Island.count``: a fresh build as one of its strategy's builds, whatever comes of
+  it, so a strategy closes after the fresh builds taken, as the swarm's does), and makes
+  everything it needs from the run and the board as they are then: its request, its
+  folder's texts and its parents' values. Its ``Ticket`` (stage, agent, island, the
+  board's mark, the candidate it shows or reviews, a build's mode, parents, strategy and
+  the best val score on its board before it) goes into the strategy state.
 - **Applying, in task order.** The coordinator takes the tasks back by number, lowest
   first, however they finished (``Agents.take``): it writes the task's held model calls
   to the trace (each with the time it ended) and then applies it -- the board, and for a
@@ -78,9 +80,11 @@ task's model calls and its build folder:
   stage, agent, mode and parents, the same request rebuilt from the board it was chosen
   on (``Board.until``), the same call keys -- then goes on as the run would have. So no
   task is lost or made twice: a task's decision is recorded once, when it is applied,
-  and a task applied before the kill is never made again. Its calls before the kill are
-  not in the trace (the model calls of a task are written when it is applied); they are
-  in the run's worker receipts and charged to its budget.
+  and a task applied before the kill is never made again. Nor is one counted twice: a
+  task in flight was counted on its island when it was chosen, and journaled counted, so
+  making it again counts nothing. Its calls before the kill are not in the trace (the
+  model calls of a task are written when it is applied); they are in the run's worker
+  receipts and charged to its budget.
 
 **Calls.** Every model call goes through ``strategy_trace.ask``, which makes up to three
 attempts, with the call key ``(stage, task, read, 0)``: ``read`` is 0, or 1 when a reply
@@ -207,10 +211,11 @@ from refactory_packages.team.policy import Shares, Task
 from refactory_packages.team.problem import editable, item_traces
 from refactory_packages.team.scheduler import MAX_AGENTS, Agents, Held, Ticket, free_agent
 
-#: The version of the strategy state this code writes and reads: 5 holds the islands and
-#: the tasks in flight (#7); 4 (the bandit's windows, #6), 3 (the stage tasks, #5), 2 (the
-#: board, #4) and 1 (before it) are refused rather than resumed without them.
-STATE_VERSION = 5
+#: The version of the strategy state this code writes and reads: 6 holds each island's
+#: fresh builds taken per strategy (#7); 5 (the islands and the tasks in flight, #7), 4
+#: (the bandit's windows, #6), 3 (the stage tasks, #5), 2 (the board, #4) and 1 (before it)
+#: are refused rather than resumed without them.
+STATE_VERSION = 6
 #: The trace file, in the run's directory.
 TRACE = "team_trace.jsonl"
 #: Builds in a row that make no candidate before the search ends.
@@ -515,33 +520,33 @@ class TeamLoop(OuterLoop):
 
     def _schedule(self, run: Run) -> None:
         """Choose the next task for the lowest free agent, on its island; number it, count
-        it and start it."""
+        it (a fresh build, as one of its strategy's builds) and start it. Only here: a
+        task in flight made again on a resume was counted when it was chosen."""
         agent = free_agent(self.shape.agents, self.inflight)
         island = self.islands[islands_.island_of(agent, len(self.islands))]
         task = self._next_task(island)
         self.task += 1
         ticket = self._ticket(island, agent, task)
-        island.count(ticket.stage)
+        island.count(ticket.stage, ticket.strategy)
         self.inflight.append(ticket)
         self._launch(run, ticket)
 
     def _next_task(self, island: Island) -> Task:
-        """The policy's next task on ``island``, with its tasks in flight. The elites a
-        review may take are chosen here, by val mean (the gate's cache, on the selection
-        side), and named to the policy by id."""
+        """The policy's next task on ``island``, with its counts (tasks in flight among
+        them) and its tasks in flight. The elites a review may take are chosen here, by
+        val mean (the gate's cache, on the selection side), and named to the policy by
+        id."""
         tickets = [t for t in self.inflight if t.island == island.index]
         busy = policy.Busy(
             stages=Counter(t.stage for t in tickets),
-            building=Counter(t.strategy for t in tickets
-                             if t.stage == "build" and t.mode == "fresh" and t.strategy),
             reviewing=frozenset(t.target for t in tickets if t.stage == "review" and t.target))
+        counts = {"stage_tasks": island.stage_tasks, "since_build": island.since_build,
+                  "strategy_builds": island.strategy_builds}
         elites = self._elites(island)
         if island.shares is None:
-            return policy.rules(island.board, stage_tasks=island.stage_tasks,
-                                since_build=island.since_build, elites=elites, busy=busy)
-        return policy.by_shares(island.board, island.shares.shares(),
-                                stage_tasks=island.stage_tasks, since_build=island.since_build,
-                                elites=elites, busy=busy)
+            return policy.rules(island.board, **counts, elites=elites, busy=busy)
+        return policy.by_shares(island.board, island.shares.shares(), **counts, elites=elites,
+                                busy=busy)
 
     def _elites(self, island: Island) -> list[str]:
         return [entry.id for entry in island.board.elites(self.gate.cache, self.elite_k)]
@@ -705,7 +710,7 @@ class TeamLoop(OuterLoop):
             # The harness refused the build's rollouts (a rollout budget too small for
             # them): the search ends on it, and the build is not counted.
             self.inflight.remove(ticket)
-            island.uncount(ticket.stage)
+            island.uncount(ticket.stage, ticket.strategy)
             self._decide("evaluation_refused", reason=str(exc))
             if not self.ending:
                 self._stop(run, str(exc))
@@ -715,7 +720,8 @@ class TeamLoop(OuterLoop):
 
     def _cut(self) -> None:
         """The search ends at once: end the calls in flight, write the calls each task in
-        flight made, and count none of them (no decision is recorded for them)."""
+        flight made, and count none of them (no decision is recorded for them): a fresh
+        build cut is not one of its strategy's builds either (``Island.uncount``)."""
         agents = self._agents
         if agents is None:
             return
@@ -726,7 +732,7 @@ class TeamLoop(OuterLoop):
                 done = agents.take(ticket.task)
                 self._trace.set_epoch(ticket.task)
                 done.held.replay(self._trace)
-            self.islands[ticket.island].uncount(ticket.stage)
+            self.islands[ticket.island].uncount(ticket.stage, ticket.strategy)
         self.inflight = []
 
     def _apply(self, run: Run, island: Island, ticket: Ticket, value: Any) -> str:
@@ -1054,7 +1060,8 @@ class TeamLoop(OuterLoop):
             before = {1: "before the board, akashgit/refactory#4",
                       2: "before the stage tasks, akashgit/refactory#5",
                       3: "before the build sessions, akashgit/refactory#6",
-                      4: "before the scheduler, akashgit/refactory#7"}
+                      4: "before the scheduler, akashgit/refactory#7",
+                      5: "before the strategies' builds taken, akashgit/refactory#7"}
             raise ValueError(f"team: cannot resume strategy state version {version!r}; this "
                              f"code reads {STATE_VERSION}" + (
                                  f" (version {version} was written {before[version]}: start "

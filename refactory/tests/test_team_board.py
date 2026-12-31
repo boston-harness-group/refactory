@@ -244,8 +244,8 @@ def test_reviews_and_strategies_are_read_from_the_entries_added():
     assert board.review_of(A).id == "r2", "the latest review"
     assert board.review_of(B) is None
     assert board.superseded_by("s1").id == "s2"
-    assert [s.id for s in board.open_strategies()] == ["s2"]
-    assert [s.id for s in board.open_strategies(max_builds=1)] == [], "s2 was built once"
+    assert [s.id for s in board.open_strategies()] == ["s2"], (
+        "not superseded: the policy closes one on its fresh builds taken, not those landed here")
     assert [c.id for c in board.builds_of("s2")] == [B]
     assert board.seed().id == SEED
 

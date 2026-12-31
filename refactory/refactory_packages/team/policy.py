@@ -19,15 +19,18 @@ works on next -- research, strategize, build or review:
 
 A policy is a pure function of what the caller gives it: the board, how many tasks each
 stage has taken (``stage_tasks``, in flight and failed ones too) and since the last build
-was taken (``since_build``), the elites -- board candidates the caller chose on the
-selection side (by val mean, ``ValidationGate.cache``), best first -- and what is in flight
-on the board (``Busy``: tasks per stage, fresh builds per strategy, the candidates being
-reviewed). It reads no score itself, so nothing it decides can carry a val score into what
-a model is shown: a review's target is named by id, and the review request shows its train
-evidence only. With nothing in flight each policy is what it was for one agent taking one
-task at a time; with tasks in flight it counts them as the swarm does: a stage in flight is
-not taken again where the swarm's is not (research, the elite being reviewed), a fresh
-build in flight counts as a build of its strategy, and a review counts the builds done.
+was taken (``since_build``), how many fresh builds have followed each strategy
+(``strategy_builds``: taken, in flight and failed ones too, as the swarm's
+``Strategy.builds`` counts them in ``Island._build_task``), the elites -- board candidates
+the caller chose on the selection side (by val mean, ``ValidationGate.cache``), best
+first -- and what is in flight on the board (``Busy``: tasks per stage, the candidates
+being reviewed). It reads no score itself, so nothing it decides can carry a val score
+into what a model is shown: a review's target is named by id, and the review request shows
+its train evidence only. With nothing in flight each policy is what it was for one agent
+taking one task at a time; with tasks in flight it counts them as the swarm does: a stage
+in flight is not taken again where the swarm's is not (research, the elite being
+reviewed), a fresh build in flight is a build of its strategy, and a review counts the
+builds done.
 
 Adapted, and made sure to build: a failed task lands nothing on the board, so each rule
 is bounded by tasks *taken*, never by what landed:
@@ -36,18 +39,19 @@ is bounded by tasks *taken*, never by what landed:
   research note, with no bound); a fixed or adaptive policy may research again by its
   share.
 - **strategize** (rules) while fewer than ``MIN_OPEN_STRATEGIES`` strategies are open
-  (built fewer than ``STRATEGY_BUILDS`` times, builds in flight counted, and not
-  superseded) with the ones in flight, at most ``MIN_OPEN_STRATEGIES`` tasks in a row
-  before a build. A fixed or adaptive policy strategizes first while none is open, once
-  before a build, then by its share.
+  (not superseded, and followed by fewer than ``STRATEGY_BUILDS`` fresh builds taken --
+  in flight, failed, refused or making no candidate, each counts, as in the swarm) with
+  the ones in flight, at most ``MIN_OPEN_STRATEGIES`` tasks in a row before a build. A
+  fixed or adaptive policy strategizes first while none is open, once before a build,
+  then by its share.
 - **review** (rules) the best elite that is not the seed, has no review and is not being
   reviewed, while reviews (with the ones in flight) are fewer than ``REVIEW_RATIO`` per
   build done plus one, at most one before a build. A fixed or adaptive policy reviews such
   an elite by its share.
-- otherwise **build**, with the open strategy built fewest times (the earliest on a tie),
-  or none when none is open: the strategy a fresh build follows, when the build-mode
-  bandit picks one (``bandit.py``; as in the swarm, a refinement or a crossover follows
-  none).
+- otherwise **build**, with the open strategy followed by the fewest fresh builds taken
+  (the earliest on a tie), or none when none is open: the strategy a fresh build follows,
+  when the build-mode bandit picks one (``bandit.py``; as in the swarm, a refinement or a
+  crossover follows none, and is not counted as a build of any).
 
 So the other stages take at most ``MOST_BETWEEN_BUILDS`` tasks in a row and the team
 always builds again (a fixed or adaptive policy is held to the same bound, which its
@@ -112,11 +116,10 @@ class Task:
 @dataclass(frozen=True)
 class Busy:
     """What is in flight on a board while its next task is chosen: tasks per stage
-    (``stages``), fresh builds per strategy id (``building``) and the candidates reviews
-    are taking (``reviewing``)."""
+    (``stages``) and the candidates reviews are taking (``reviewing``). A fresh build in
+    flight is in ``strategy_builds`` already: counted when it was taken."""
 
     stages: Mapping[str, int] = field(default_factory=dict)
-    building: Mapping[str, int] = field(default_factory=dict)
     reviewing: Collection[str] = ()
 
 
@@ -124,15 +127,17 @@ NONE_BUSY = Busy()
 
 
 def rules(board: Board, *, stage_tasks: Mapping[str, int], since_build: Mapping[str, int],
-          elites: Sequence[str], busy: Busy = NONE_BUSY) -> Task:
+          strategy_builds: Mapping[str, int], elites: Sequence[str],
+          busy: Busy = NONE_BUSY) -> Task:
     """The next task by the swarm's rules (see the module docstring). ``stage_tasks`` and
     ``since_build`` count each stage's tasks so far and since the last build, in flight and
-    failed ones too; ``elites`` are board candidate ids, best first, chosen on the
-    selection side (``Board.elites`` on val means, ``ELITE_K`` of them); ``busy`` is what is
-    in flight on the board."""
+    failed ones too; ``strategy_builds`` the fresh builds taken following each strategy (by
+    id), in flight and failed ones too; ``elites`` are board candidate ids, best first,
+    chosen on the selection side (``Board.elites`` on val means, ``ELITE_K`` of them);
+    ``busy`` is what is in flight on the board."""
     if not stage_tasks.get("research"):
         return Task("research")
-    open_now = _open(board, busy)
+    open_now = _open(board, strategy_builds)
     if (len(open_now) + busy.stages.get("strategize", 0) < MIN_OPEN_STRATEGIES
             and since_build.get("strategize", 0) < MIN_OPEN_STRATEGIES):
         return Task("strategize")
@@ -141,21 +146,21 @@ def rules(board: Board, *, stage_tasks: Mapping[str, int], since_build: Mapping[
         target = _review_target(board, elites, busy)
         if target is not None:
             return Task("review", target=target)
-    return _build(board, open_now, busy)
+    return _build(open_now, strategy_builds)
 
 
 def by_shares(board: Board, shares: Mapping[str, float], *, stage_tasks: Mapping[str, int],
-              since_build: Mapping[str, int], elites: Sequence[str],
-              busy: Busy = NONE_BUSY) -> Task:
+              since_build: Mapping[str, int], strategy_builds: Mapping[str, int],
+              elites: Sequence[str], busy: Busy = NONE_BUSY) -> Task:
     """The next task by ``shares`` (``Shares.shares``: a fixed or adaptive policy's, see
     the module docstring; ``Island._share_task``): research and a strategy first, then the
     feasible stage furthest below its share of the tasks taken. The other arguments are
     ``rules``'."""
+    open_now = _open(board, strategy_builds)
     if sum(since_build.values()) >= MOST_BETWEEN_BUILDS:
-        return _build(board, _open(board, busy), busy)
+        return _build(open_now, strategy_builds)
     if shares["research"] > 0 and not stage_tasks.get("research"):
         return Task("research")
-    open_now = _open(board, busy)
     if (shares["strategize"] > 0 and not busy.stages.get("strategize") and not open_now
             and not since_build.get("strategize")):
         return Task("strategize")
@@ -169,14 +174,15 @@ def by_shares(board: Board, shares: Mapping[str, float], *, stage_tasks: Mapping
         return Task("review", target=target)
     if stage in ("research", "strategize"):
         return Task(stage)
-    return _build(board, open_now, busy)
+    return _build(open_now, strategy_builds)
 
 
-def _open(board: Board, busy: Busy) -> list:
-    """The strategies open for a build: not superseded, and built fewer than
-    ``STRATEGY_BUILDS`` times, the fresh builds in flight on them counted."""
+def _open(board: Board, strategy_builds: Mapping[str, int]) -> list:
+    """The strategies open for a build: not superseded, and followed by fewer than
+    ``STRATEGY_BUILDS`` fresh builds taken (``strategy_builds``: in flight and failed ones
+    too, never only those that landed a candidate)."""
     return [s for s in board.open_strategies()
-            if len(board.builds_of(s.id)) + busy.building.get(s.id, 0) < STRATEGY_BUILDS]
+            if strategy_builds.get(s.id, 0) < STRATEGY_BUILDS]
 
 
 def _review_target(board: Board, elites: Sequence[str], busy: Busy) -> str | None:
@@ -189,11 +195,10 @@ def _review_target(board: Board, elites: Sequence[str], busy: Busy) -> str | Non
     return None
 
 
-def _build(board: Board, open_now: list, busy: Busy) -> Task:
-    """A build, following the open strategy built fewest times (builds in flight counted;
-    the earliest on a tie), or none."""
-    follow = min(open_now, key=lambda s: len(board.builds_of(s.id)) + busy.building.get(s.id, 0),
-                 default=None)
+def _build(open_now: list, strategy_builds: Mapping[str, int]) -> Task:
+    """A build, following the open strategy with the fewest fresh builds taken (the
+    earliest on a tie), or none."""
+    follow = min(open_now, key=lambda s: strategy_builds.get(s.id, 0), default=None)
     return Task("build", strategy=follow.id if follow is not None else None)
 
 

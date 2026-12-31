@@ -7,10 +7,10 @@ order, a run with four agents -- under each stage policy (``rules``, ``fixed``,
 ``adaptive``) and on each layout (``flat``, ``islands``) -- writes the same trace but for
 its times: each task's model calls, then its decision, in task order. Only the strategy's
 own thread grades, keeps and writes the trace; the agents only call the model. A run killed
-with builds in flight resumes them first, as the same builds, and ends as the run that was
-never killed; the budget holds room for every build in flight, and a spent token budget
-cuts the tasks in flight, ending their calls. Each test fails when the behaviour it names
-is reverted.
+with builds in flight resumes them first, as the same builds, counted once, and ends as
+the run that was never killed; the budget holds room for every build in flight, and a
+spent token budget cuts the tasks in flight, ending their calls and counting none of them.
+Each test fails when the behaviour it names is reverted.
 """
 
 from __future__ import annotations
@@ -18,6 +18,7 @@ from __future__ import annotations
 import json
 import threading
 import time
+from collections import Counter
 from concurrent.futures import CancelledError
 from pathlib import Path
 from typing import Any, Callable
@@ -131,6 +132,12 @@ class Keyed:
             live += step
             most = max(most, live)
         return most
+
+
+def _followed(root: Path) -> Counter:
+    """The fresh builds applied per strategy, from the trace's build decisions."""
+    return Counter(d["strategy"] for d in _decisions(root)
+                   if d.get("stage") == "build" and d.get("strategy"))
 
 
 def _lines(root: Path) -> list[dict[str, Any]]:
@@ -370,7 +377,9 @@ def test_a_run_killed_with_builds_in_flight_resumes_them_first_as_the_same_build
     journaled state first, in task order -- each with the same call key and request as the
     run that was never killed -- and then goes on as that run did: the same decisions,
     board, bandit and report. No task is lost or made twice: each task's decision is in
-    the trace once, in order, and the killed build's call once."""
+    the trace once, in order, and the killed build's call once. The fresh builds in flight
+    were counted as their strategies' builds when they were taken, and journaled so; made
+    again, they are not counted again."""
     whole = Keyed(_late_first)
     whole_report = _run(tmp_path / "whole", whole, options=TEAMS["rules"], max_evaluations=7)
     whole_root = tmp_path / "whole" / "run"
@@ -388,6 +397,9 @@ def test_a_run_killed_with_builds_in_flight_resumes_them_first_as_the_same_build
     assert inflight == [("build", 7, 3), ("build", 8, 4), ("strategize", 9, 1)]
     done = max(d["task"] for d in _decisions(cut_root) if "task" in d)
     assert done == 6
+    flying = Counter(t["strategy"] for t in state["inflight"] if t["strategy"])
+    assert sum(flying.values()) == 2, "builds 7 and 8 are fresh"
+    assert state["islands"][0]["strategy_builds"] == dict(_followed(cut_root) + flying)
 
     started: list[int] = []
     start = Agents.start
@@ -415,6 +427,8 @@ def test_a_run_killed_with_builds_in_flight_resumes_them_first_as_the_same_build
     assert (after[0]["task"], after[0]["stage"]) == (7, "build")
     keys = [line["call_key"] for line in _lines(cut_root) if line["type"] == "model_call"]
     assert [k for k in keys if k[:2] == ["build", 7]] == [["build", 7, 0, 0]]
+    assert _island(cut_root)["strategy_builds"] == _island(whole_root)["strategy_builds"] == (
+        dict(_followed(whole_root))), "each fresh build counted once"
     assert _island(cut_root) == _island(whole_root)
     assert report["strategy_report"] == whole_report["strategy_report"]
     assert report["evaluations"] == whole_report["evaluations"]
@@ -446,7 +460,9 @@ def test_a_spent_token_budget_cuts_the_tasks_in_flight_and_ends_their_calls(tmp_
     """Task 7's call finds the token budget spent (``BudgetExhausted``). The run stops on
     it at once: the calls of the tasks in flight (8-10) are ended by the agents'
     cancellation, written to the trace, and no decision is recorded for them, as for task
-    7; the report counts the tasks applied; the final evaluation still runs."""
+    7; the report counts the tasks applied, and a strategy the fresh builds applied (a cut
+    one is uncounted with its stage's count, ``Island.uncount``); the final evaluation
+    still runs."""
     def fault(key: tuple) -> None:
         if tuple(key[:2]) == ("build", 7):
             raise BudgetExhausted("token budget exhausted")
@@ -465,6 +481,9 @@ def test_a_spent_token_budget_cuts_the_tasks_in_flight_and_ends_their_calls(tmp_
     stages_seen = [d["stage"] for d in _decisions(root) if "task" in d]
     assert team["stage_tasks"] == {
         stage: stages_seen.count(stage) for stage in ("research", "strategize", "review", "build")}
+    builds = _island(root)["strategy_builds"]
+    assert {k: n for k, n in builds.items() if n} == dict(_followed(root))
+    assert 0 in builds.values(), "a fresh build was cut, and uncounted"
     assert team["test_eval"] == "done"
     assert _strategy_state(root)["inflight"] == []
     assert [e for e in _journal(root) if e.get("event") == "strategy_state"][-1]["state"][
