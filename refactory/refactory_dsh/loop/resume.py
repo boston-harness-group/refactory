@@ -659,6 +659,12 @@ class _ResumeMixin:
         # A strategy may evaluate a candidate before it keeps it (``Run.keep``
         # journals it then), so its score can come before the candidate itself.
         early_scores: dict[str, dict[str, Any]] = {}
+        # Every train evaluation journals one ``score`` (``Loop._evaluate``) and counted
+        # when it ran, whether or not the run kept the candidate, and each time a kept one
+        # is evaluated again: the count is rebuilt from them, since the population holds
+        # only what was kept, once each.
+        train_evaluations = 0
+        train_measurements = 0
         rescores = 0  # re-scores of the edited candidate (fresh evidence), each an evaluation
         rescore_measurements = 0
 
@@ -722,6 +728,8 @@ class _ResumeMixin:
                     if candidate.id in early_scores:
                         apply_score(candidate, early_scores.pop(candidate.id))
             elif event == "score":
+                train_evaluations += 1
+                train_measurements += int((record.get("measurements") or {}).get("count", 1))
                 candidate = by_id.get(record.get("id"))
                 if candidate is None:
                     early_scores[str(record.get("id"))] = record
@@ -862,9 +870,8 @@ class _ResumeMixin:
         if not order:
             raise LoopError(f"{journal} holds no candidate, so there is nothing to resume")
         self.population = [by_id[node_id] for node_id in order]
-        self.evaluations = sum(1 for c in self.population if c.evaluated) + rescores
-        self.measurements = (sum(c.measurements.get("count", 1) for c in self.population if c.evaluated)
-                             + rescore_measurements)
+        self.evaluations = train_evaluations + rescores
+        self.measurements = train_measurements + rescore_measurements
         self.proposals = {
             candidate.id: {
                 "id": candidate.id,
