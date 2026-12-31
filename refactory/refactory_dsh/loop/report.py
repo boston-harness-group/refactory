@@ -713,6 +713,12 @@ class _ReportMixin:
                 self.holdout_audit = parts_audit
                 self._write(HOLDOUT_FILE, parts_audit)
 
+        # The integrity judge's final audit is a model call: it is made here, before the
+        # payload, so the ledger the payload reads (``resources``, the selection's
+        # ``budget``) already holds it.
+        integrity_on = self._integrity_on()
+        integrity = self._integrity_report(best) if integrity_on else None
+
         # G32: a run whose every proposal round failed is not a success.
         proposer = self._proposer_health()
 
@@ -804,7 +810,7 @@ class _ReportMixin:
             **({"optimizer_memory": memory_report(self._memory_passes, self._memory)}
                if self._memory_passes else {}),
             "selection": self._selection_report(),
-            **({"integrity": self._integrity_report(best)} if self._integrity_on() else {}),
+            **({"integrity": integrity} if integrity_on else {}),
             # Every evaluation that had an item a harness fault failed: the items,
             # those a rerun recovered, and those left out of its score (`_settle_incidents`).
             "harness_incidents": list(self._harness_incidents),
