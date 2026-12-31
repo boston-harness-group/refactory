@@ -912,10 +912,15 @@ is a declaration rather than a special case in the library:
   `hold_approved_tests` puts back, byte for byte, any approved new test the attempt
   changed or deleted, amended into that attempt, so the check, the reviews and the
   delivery carry the tests the person approved (each one's digest is in
-  `team/approved.json` and `team_build/inputs.json`), and names it in the
-  `approved_tests_restored` fact (`{"files": [...], "round": N}`, the attempt of the
-  latest restoration), while an attempt that leaves them alone is untouched; and the
-  team's knobs. A person
+  `team/approved.json` and `team_build/inputs.json`); nothing the attempt wrote is
+  dropped: its version is saved in the run (`team/restored/<round>/<path>`), and the
+  `approved_tests_restored` fact (`files`, `round`, and a `restorations` entry for each
+  file and round, with where it is saved, whether the edit only added to the file, with
+  the tests and lines it added, or changed it, and the line a person reads) names it,
+  built from paths and counts only; an attempt that leaves them alone is untouched, and
+  the design step is asked to write in design.md, which the builder reads, that the
+  approved test files are fixed and new tests go in new files; and the team's knobs. A
+  person
   starts it as design, with design's flags and the mode named:
   `refactory design "<brief>" --check "<command>" --mode team_design/design` (with
   `--target`, `--no-pr` and the rest as design takes them). A steering note given while

@@ -62,7 +62,11 @@ def test_an_approved_test_an_attempt_deleted_or_weakened_is_put_back_in_that_att
     _attempt(run, {"calc.py": FIXED + SUB + "\n# two\n"}, deletes=("test_sub.py",))
     done = _hold(run)
     found = worktree.recorded(run)
-    assert done[held_tests.FACT] == {"files": ["test_sub.py"], "round": 2}
+    assert (done[held_tests.FACT]["files"], done[held_tests.FACT]["round"]) == (["test_sub.py"], 2)
+    [deleted] = done[held_tests.FACT]["restorations"]
+    assert (deleted["change"], deleted["saved"]) == ("deleted", "")
+    assert deleted["said"] == ("test_sub.py: restored to the approved version; the round-2 edit "
+                               "deleted it")
     assert done["commit"] == found.head and "test_sub.py" in done["files"]
     assert _blob(run, "test_sub.py") == SUB_TEST.encode()
     assert len(git(Path(found.path), "rev-list", f"{found.base}..HEAD").split()) == 2
@@ -70,9 +74,48 @@ def test_an_approved_test_an_attempt_deleted_or_weakened_is_put_back_in_that_att
 
     _attempt(run, {"test_sub.py": WEAK, "calc.py": FIXED + SUB + "\n# three\n"})
     again = _hold(run, {held_tests.FACT: done[held_tests.FACT]})
-    assert again[held_tests.FACT] == {"files": ["test_sub.py"], "round": 3}
+    fact = again[held_tests.FACT]
+    assert (fact["files"], fact["round"]) == (["test_sub.py"], 3)
+    assert [(e["round"], e["change"]) for e in fact["restorations"]] == [(2, "deleted"), (3, "changed")]
+    assert (run / held_tests.RESTORED / "3" / "test_sub.py").read_bytes() == WEAK.encode()
+    assert (fact["restorations"][1]["lines_added"], fact["restorations"][1]["lines_removed"]) == (1, 1)
     assert _blob(run, "test_sub.py") == SUB_TEST.encode()
     assert "assertTrue(True)" not in (run / "changes.diff").read_text()
+
+
+def test_an_attempt_that_only_added_to_an_approved_test_is_put_back_its_additions_saved(run):
+    """Tests appended to an approved file -- every approved line kept, in order -- are put
+    back like any change, and nothing is lost: the round's version is saved byte for byte,
+    and the fact counts what it added and says the edit only added to the file. A fix-up
+    in the same round (an amended attempt) replaces that round's entry and copy."""
+    _approve(run, {"tests/test_sub.py": SUB_TEST})
+    _attempt(run, {"calc.py": FIXED + SUB, "tests/test_sub.py": SUB_TEST})
+    more = (SUB_TEST + "\n    def test_sub_zero(self):\n        self.assertEqual(sub(2, 2), 0)\n"
+            "\n    def test_sub_negative(self):\n        self.assertEqual(sub(1, 3), -2)\r\n")
+    _attempt(run, {"tests/test_sub.py": more})
+    done = _hold(run)[held_tests.FACT]
+    saved = f"{held_tests.RESTORED}2/tests/test_sub.py"
+    [entry] = done["restorations"]
+    assert {k: entry[k] for k in ("file", "round", "saved", "change", "tests_added",
+                                  "lines_added", "lines_removed")} == {
+        "file": "tests/test_sub.py", "round": 2, "saved": saved, "change": "added",
+        "tests_added": 2, "lines_added": 6, "lines_removed": 0}
+    assert entry["said"] == ("tests/test_sub.py: restored to the approved version; the round-2 "
+                             f"edit only added to it (2 tests added) and is saved at {saved}; to "
+                             "keep what it added, put it in a new test file")
+    assert (run / saved).read_bytes() == more.encode()
+    assert _blob(run, "tests/test_sub.py") == SUB_TEST.encode()
+
+    found = worktree.recorded(run)
+    worktree.commit_attempt(run, {Path("tests/test_sub.py"): SUB_TEST + "\n# again\n"},
+                            "fix-up", amending=True)
+    assert worktree.recorded(run).head != found.head
+    redone = _hold(run, {held_tests.FACT: done})[held_tests.FACT]
+    [entry] = redone["restorations"]
+    assert (entry["round"], entry["lines_added"], entry["tests_added"]) == (2, 2, 0)
+    assert entry["said"].endswith(f"only added to it (2 lines added) and is saved at {saved}; to "
+                                  "keep what it added, put it in a new test file")
+    assert (run / saved).read_text() == SUB_TEST + "\n# again\n"
 
 
 def test_an_attempt_that_leaves_the_approved_tests_alone_is_untouched(run):

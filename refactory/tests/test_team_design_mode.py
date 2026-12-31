@@ -24,8 +24,8 @@ from refactory_dsh.front_end import APPROVAL, DESIGN_STEP
 from refactory_dsh.nn import validate_state
 from refactory_packages.team_design import gate_ops, ops
 from refactory_packages.team_design import held_tests
-from refactory_packages.team_design.design import (BUILDER, HOLD, MATERIALISE, ROUTE, SHOW, TEAM,
-                                                   TEAM_FILES, TeamDesignMode)
+from refactory_packages.team_design.design import (BUILDER, FIXED_TESTS_LINE, HOLD, MATERIALISE,
+                                                   ROUTE, SHOW, TEAM, TEAM_FILES, TeamDesignMode)
 from tests_support import DESIGN_DOC_ANSWER, RESEARCH_ANSWER, REVIEW_ANSWERS, FakeModel, render
 
 from _team_design_support import *  # noqa: F403
@@ -136,6 +136,18 @@ def test_the_design_step_is_told_builders_cannot_write_tests_so_it_must():
             f"So every test the person's request asks for is written here, under "
             f"`{ops.NEW_TESTS}`, as an approved new test"):
         assert said in TEAM_FILES and said in prompt, said
+
+
+def test_the_design_step_is_asked_to_say_in_design_md_that_the_approved_tests_are_fixed():
+    """Design's builder makes every attempt after the team's and reads design.md, so the
+    design step is asked to end its Tests section with the line naming the approved test
+    files as fixed and sending new tests to new files; the builder's node reads design.md."""
+    graph = TeamDesignMode().graph()
+    line = FIXED_TESTS_LINE.format(paths="<path>, <path>")
+    asked = f"end design.md's `## Tests` section with this line, naming each one by its path"
+    assert asked in TEAM_FILES and f"`{line}`" in TEAM_FILES
+    assert TEAM_FILES in graph.nodes[DESIGN_STEP].prompt_template
+    assert "design.md" in graph.nodes[BUILDER].reads
 
 
 def test_the_design_step_writes_new_tests_whose_ids_their_file_shows():
@@ -508,7 +520,15 @@ def test_an_approved_test_a_later_round_changed_is_delivered_as_approved_and_nam
                                       task=_task(target))
     assert result.exit_ok, result.error
     assert WEAK_SUB_TEST in (run / "emit.txt").read_text(), "the builder changed the test"
-    assert result.facts[held_tests.FACT] == {"files": ["test_sub.py"], "round": 2}
+    restored = result.facts[held_tests.FACT]
+    assert (restored["files"], restored["round"]) == (["test_sub.py"], 2)
+    [entry] = restored["restorations"]
+    saved = f"{held_tests.RESTORED}2/test_sub.py"
+    assert (entry["change"], entry["saved"]) == ("changed", saved)
+    assert (run / saved).read_bytes() == WEAK_SUB_TEST.encode(), "the round's edit is kept"
+    assert entry["said"] == (f"test_sub.py: restored to the approved version; the round-2 edit "
+                             f"({entry['lines_added'] + entry['lines_removed']} lines changed) "
+                             f"is saved at {saved}")
     head = result.facts["commit"]
     assert git(target, "rev-parse", json.loads((run / "design.json").read_text())["branch"]).strip() \
         == head
@@ -519,6 +539,38 @@ def test_an_approved_test_a_later_round_changed_is_delivered_as_approved_and_nam
     assert approved["new_test_sha256"] == {"test_sub.py": ops.digest(SUB_TEST)}
     inputs = json.loads((run / ops.FOLDER / ops.INPUTS).read_text())
     assert inputs["new_test_sha256"] == approved["new_test_sha256"]
+
+
+def test_a_test_a_later_round_appended_to_an_approved_file_is_saved_and_said_not_dropped(
+        target, tmp_path, fake_dsh, sealed):
+    """design.md says the approved test file is fixed (the line the design step is asked
+    for); design's builder still appends a test to it as it adds ``sub``. The hold puts the
+    approved bytes back, saves the round's version, test and all, in the run, and the fact
+    says the edit only added to the file, with the test it added and where it is saved."""
+    fake_dsh()
+    run = tmp_path / "run"
+    line = FIXED_TESTS_LINE.format(paths="test_sub.py")
+    design = DESIGN_DOC_ANSWER.replace("## Tests\n\n", f"## Tests\n\n{line}\n\n", 1)
+    stronger = SUB_TEST + "\n    def test_sub_negative(self):\n        self.assertEqual(sub(1, 3), -2)\n"
+    second = render({"calc.py": FIXED + "\n\ndef sub(a, b):\n    return a - b\n",
+                     "test_sub.py": stronger})
+    model = WithTests([RESEARCH_ANSWER, "one plan", design, second, *AFTER_GATE],
+                      {"test_sub.py": SUB_TEST})
+    result = _mode(team_builds=2).run(run, model=model, verdicts={APPROVAL: "proceed"},
+                                      task=_task(target))
+    assert result.exit_ok, result.error
+    assert line in (run / "design.md").read_text(), "the builder reads design.md"
+    assert _blob(target, result.facts["commit"], "test_sub.py") == SUB_TEST.encode()
+    [entry] = result.facts[held_tests.FACT]["restorations"]
+    saved = f"{held_tests.RESTORED}2/test_sub.py"
+    assert (run / saved).read_bytes() == stronger.encode()
+    assert {k: entry[k] for k in ("file", "round", "saved", "change", "tests_added",
+                                  "lines_removed")} == {
+        "file": "test_sub.py", "round": 2, "saved": saved, "change": "added",
+        "tests_added": 1, "lines_removed": 0}
+    assert entry["said"] == ("test_sub.py: restored to the approved version; the round-2 edit "
+                             f"only added to it (1 test added) and is saved at {saved}; to keep "
+                             "what it added, put it in a new test file")
 
 
 def test_a_run_whose_rounds_leave_the_approved_tests_alone_is_untouched_by_the_hold(

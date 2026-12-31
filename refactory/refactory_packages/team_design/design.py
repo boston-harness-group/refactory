@@ -24,9 +24,12 @@ its delivery are design's:
   -- a send-back, a fix-up -- goes to design's builder, ``emit``, as in design.
 - **The approved tests stay approved.** ``hold_approved_tests`` (``held_tests.py``), after
   every materialise, puts back, byte for byte, any approved new test a later round's
-  attempt changed or deleted, amends it into that attempt and names it
-  (``approved_tests_restored``), so the check, the reviews and the delivery carry the tests
-  the person approved; an attempt that leaves them as approved is untouched.
+  attempt changed or deleted, amends it into that attempt, saves that round's version in
+  the run and names it (``approved_tests_restored``), so the check, the reviews and the
+  delivery carry the tests the person approved; an attempt that leaves them as approved
+  is untouched. The design step is asked to write in design.md, which the builder reads,
+  that the approved test files are fixed and new tests go in new files
+  (``FIXED_TESTS_LINE``).
 - **The team's knobs**, which only the op reads (``build()`` is the same graph whatever
   their values): ``team_agents``, ``team_builds``, ``team_time_s``, ``team_grade_s`` (the
   wall of one grading, where design's ``check_timeout_s`` is an inactivity limit) and
@@ -62,6 +65,12 @@ BUILDER = "emit"
 #: new tests to what the person approved.
 MATERIALISE = "materialise"
 HOLD = "hold_approved_tests"
+
+#: The line the design step writes in design.md's Tests section when it writes approved
+#: new tests, each named by its path in the repository: design's builder, which makes every
+#: attempt after the team's, reads design.md, and the hold puts back any change to an
+#: approved test file (``held_tests``).
+FIXED_TESTS_LINE = "Approved tests at {paths} are fixed; add any new tests in new files."
 
 #: What the design step is also asked for: the team's files.
 TEAM_FILES = (
@@ -101,6 +110,11 @@ TEAM_FILES = (
     "file, never parametrized or generated (no `@pytest.mark.parametrize`, fixture `params`, "
     "`pytest_generate_tests`, `load_tests`, or `subTest` under pytest): the team names every "
     "test from the file before any build runs, and refuses tests it cannot name.\n"
+    "- When you write approved new tests, end design.md's `## Tests` section with this line, "
+    "naming each one by its path in the repository: `"
+    + FIXED_TESTS_LINE.format(paths="<path>, <path>") + "` Every later attempt is built "
+    "from design.md, and an approved test file is put back as approved whatever an attempt "
+    "changes in it: a test added to one is not delivered, a new test file beside it is.\n"
 )
 
 
