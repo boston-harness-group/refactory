@@ -57,6 +57,29 @@ def test_an_unpriced_receipt_stops_a_cost_limited_run(tmp_path):
         budget.checkpoint()
 
 
+def test_a_worker_the_cost_stop_ends_mid_request_leaves_the_reason_cost_exhausted(tmp_path):
+    """The cap stops the run, and a worker it ends mid-request has no price (its usage was
+    never reported). What is priced already reaching the limit exhausts it, whatever is
+    unknown, so the reason stays "cost budget exhausted" (seen in a real capped run: the
+    later checkpoints said "cost unavailable" and the report and final scoring with them).
+    Below the limit an unknown cost still stops the run as unavailable."""
+    budget = RunBudget.open(tmp_path, ResourceLimits(max_cost_usd=5.0))
+    workers.account_usage(budget, _receipt("worker-1"))  # $3
+    workers.account_usage(budget, _receipt("worker-2"))  # $6: at the limit
+    with pytest.raises(BudgetExhausted, match="^cost budget exhausted$"):
+        budget.checkpoint()
+    budget.record_usage("worker-3", None, status="unavailable")  # ended mid-request
+    with pytest.raises(BudgetExhausted, match="^cost budget exhausted$"):
+        budget.checkpoint()
+    assert budget.snapshot()["reason"] == "cost budget exhausted"
+
+    below = RunBudget.open(tmp_path / "below", ResourceLimits(max_cost_usd=5.0))
+    workers.account_usage(below, _receipt("worker-1"))  # $3
+    below.record_usage("worker-2", None, status="unavailable")
+    with pytest.raises(BudgetExhausted, match="cost unavailable"):
+        below.checkpoint()
+
+
 def test_a_dsh_call_on_an_unpriced_route_is_refused_before_its_receipt(tmp_path):
     budget = RunBudget.open(tmp_path / "ledger", ResourceLimits(max_cost_usd=5.0))
     client = DshModelClient(provider="deepseek-official", model="deepseek-v4-pro")

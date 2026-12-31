@@ -358,12 +358,17 @@ class RunBudget:
                     limit = "tokens"
             cost_limit = limits.get("max_cost_usd")
             if cost_limit is not None:
-                if state.get("workers") and summary["cost_status"] == "unavailable":
-                    reason = "cost unavailable; cost-limited work cannot continue"
-                    limit = None
-                elif (summary["estimated_cost_usd"] or 0) >= cost_limit:
+                # What is priced already reaching the limit exhausts it, whatever else is
+                # unknown (an unknown cost only adds): a worker this stop ends mid-request
+                # has no price, and must not turn the reason into "cost unavailable".
+                priced = sum(entry.get("estimated_cost_usd") or 0
+                             for entry in state.get("workers", {}).values())
+                if priced >= cost_limit:
                     reason = "cost budget exhausted"
                     limit = "cost"
+                elif state.get("workers") and summary["cost_status"] == "unavailable":
+                    reason = "cost unavailable; cost-limited work cannot continue"
+                    limit = None
             state["exhausted"] = reason is not None
             state["reason"] = reason
         if reason:
