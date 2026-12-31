@@ -411,11 +411,14 @@ def _set_aside(folder: Path) -> Path | None:
 
 def shown(found: Inputs) -> dict[str, Any]:
     """What the team builds from, by digest: what the strategy gate's card records
-    (``APPROVED``) and the op's state is keyed by."""
+    (``APPROVED``), what the op's ``inputs.json`` and its state's key carry, and what
+    every later attempt's approved new tests are held to (``new_test_sha256``, each one's
+    digest by its path in the repository; ``held_tests``)."""
     brief, command, rubric, tests = found
-    return {"brief_sha256": _digest(brief), "command": command,
-            "rubric_sha256": _digest(rubric) if rubric else "", "tests": list(tests.named),
-            "new_tests_sha256": _added_digest(tests)}
+    return {"brief_sha256": digest(brief), "command": command,
+            "rubric_sha256": digest(rubric) if rubric else "", "tests": list(tests.named),
+            "new_tests_sha256": _added_digest(tests),
+            "new_test_sha256": {path: digest(text) for path, text in tests.added.items()}}
 
 
 #: What each of ``shown``'s entries is, to a person.
@@ -451,10 +454,12 @@ def as_shown(ctx: Any, found: Inputs) -> None:
                          "to have the gate show these")
 
 
-def _digest(text: str) -> str:
+def digest(text: str) -> str:
+    """An approved file's digest, as ``shown`` records it: its text's, as UTF-8."""
     return hashlib.sha256(text.encode()).hexdigest()
+
 
 
 def _added_digest(tests: ApprovedTests) -> str:
     """The approved new tests' digest, their paths and texts; empty without any."""
-    return _digest(json.dumps(tests.added, sort_keys=True)) if tests.added else ""
+    return digest(json.dumps(tests.added, sort_keys=True)) if tests.added else ""

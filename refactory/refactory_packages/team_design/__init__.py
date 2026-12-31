@@ -33,7 +33,7 @@ Its known limits are listed where design's architecture describes it
 Its ``journals`` name the op's folder, ``team_build/``, as the op's own resumable journal,
 which an acknowledged stop leaves in place (``recovery.kept_journals``).
 
-Its ``ops`` name every module its mode's nodes call -- its own two, and the library's that
+Its ``ops`` name every module its mode's nodes call -- its own three, and the library's that
 design's nodes call, which the mode runs as design does -- and ``repo_change``, through which
 design's steps change the repository, as ``default_pack`` names them for design: a resumed
 run pins the modules ``ops`` names (``recovery.configuration_fingerprints``), so a design
@@ -55,6 +55,7 @@ PACKAGE = Package(
                 "where a design run's single builder would.",
     modes=(TeamDesignMode,),
     ops=("refactory_packages.team_design.ops", "refactory_packages.team_design.gate_ops",
+         "refactory_packages.team_design.held_tests",
          "refactory_dsh.code_graph", "refactory_dsh.create_ops", "refactory_dsh.design_claims",
          "refactory_dsh.design_ops", "refactory_dsh.repo_change", "refactory_dsh.delivery"),
     requires=("team",),

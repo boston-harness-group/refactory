@@ -1,7 +1,7 @@
 """``team_design/design``: design, with a team building the first attempt from a brief and
 a grader the person approves (akashgit/refactory#15).
 
-The mode is design (``refactory_dsh.design.DesignMode``), its graph changed in three places
+The mode is design (``refactory_dsh.design.DesignMode``), its graph changed in four places
 and nowhere else, so its front end, its gates, its build loop after the first attempt and
 its delivery are design's:
 
@@ -22,6 +22,11 @@ its delivery are design's:
   arrival at the builder to the ``team_build`` op (``ops.py``), which writes the winner's
   change into ``emit.txt`` as the builder would, for ``materialise``; every later arrival
   -- a send-back, a fix-up -- goes to design's builder, ``emit``, as in design.
+- **The approved tests stay approved.** ``hold_approved_tests`` (``held_tests.py``), after
+  every materialise, puts back, byte for byte, any approved new test a later round's
+  attempt changed or deleted, amends it into that attempt and names it
+  (``approved_tests_restored``), so the check, the reviews and the delivery carry the tests
+  the person approved; an attempt that leaves them as approved is untouched.
 - **The team's knobs**, which only the op reads (``build()`` is the same graph whatever
   their values): ``team_agents``, ``team_builds``, ``team_time_s``, ``team_grade_s`` (the
   wall of one grading, where design's ``check_timeout_s`` is an inactivity limit) and
@@ -42,7 +47,7 @@ from refactory_dsh.front_end import APPROVAL, DESIGN_STEP
 from refactory_dsh.nn import Edge, Graph, Knob, Node
 
 from refactory_packages.team.scheduler import MAX_AGENTS
-from refactory_packages.team_design import ops
+from refactory_packages.team_design import held_tests, ops
 
 GATE_OPS = "refactory_packages.team_design.gate_ops"
 #: The node that puts the team's files on the strategy gate's card.
@@ -53,6 +58,10 @@ ROUTE = "route_build"
 TEAM = "team_build"
 #: The builder, design's.
 BUILDER = "emit"
+#: Design's node that commits each attempt, and the node after it that holds the approved
+#: new tests to what the person approved.
+MATERIALISE = "materialise"
+HOLD = "hold_approved_tests"
 
 #: What the design step is also asked for: the team's files.
 TEAM_FILES = (
@@ -150,14 +159,24 @@ class TeamDesignMode(DesignMode):
                   "its own, graded by the approved test command and judge; the winner's "
                   "change is the emission",
         ))
-        # The strategy gate is reached through the card; the builder through the route.
+        graph.add(Node(
+            HOLD, "op", call=f"{held_tests.__name__}:hold_approved_tests",
+            reads=(ops.NEW_TESTS, ops.APPROVED), writes=held_tests.WRITES,
+            produces=held_tests.PRODUCES,
+            notes="put back, byte for byte, any approved new test this attempt changed or "
+                  "deleted, amended into the attempt, and name it",
+        ))
+        # The strategy gate is reached through the card; the builder through the route;
+        # every attempt materialise commits goes on through the approved tests' hold.
         graph.edges = [
             Edge(e.source, SHOW, e.condition) if e.target == APPROVAL
             else Edge(e.source, ROUTE, e.condition)
-            if e.target == BUILDER and e.source != "prepare_check" else e
+            if e.target == BUILDER and e.source != "prepare_check"
+            else Edge(HOLD, e.target, e.condition) if e.source == MATERIALISE else e
             for e in graph.edges]
         graph.connect(SHOW, APPROVAL)
         graph.connect(ROUTE, TEAM, condition="team")
         graph.connect(ROUTE, BUILDER, condition="proceed")
-        graph.connect(TEAM, "materialise")
+        graph.connect(TEAM, MATERIALISE)
+        graph.connect(MATERIALISE, HOLD)
         return graph

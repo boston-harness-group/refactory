@@ -11,6 +11,7 @@ ran.
 from __future__ import annotations
 
 import json
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any
@@ -22,9 +23,10 @@ from refactory_dsh.design import DesignMode
 from refactory_dsh.front_end import APPROVAL, DESIGN_STEP
 from refactory_dsh.nn import validate_state
 from refactory_packages.team_design import gate_ops, ops
-from refactory_packages.team_design.design import (BUILDER, ROUTE, SHOW, TEAM, TEAM_FILES,
-                                                   TeamDesignMode)
-from tests_support import DESIGN_DOC_ANSWER, RESEARCH_ANSWER, REVIEW_ANSWERS, FakeModel
+from refactory_packages.team_design import held_tests
+from refactory_packages.team_design.design import (BUILDER, HOLD, MATERIALISE, ROUTE, SHOW, TEAM,
+                                                   TEAM_FILES, TeamDesignMode)
+from tests_support import DESIGN_DOC_ANSWER, RESEARCH_ANSWER, REVIEW_ANSWERS, FakeModel, render
 
 from _team_design_support import *  # noqa: F403
 from _team_design_support import COMMAND, FIXED, SEED_CALC, SUB_TEST, TESTS, git
@@ -150,12 +152,19 @@ def test_the_design_step_writes_new_tests_whose_ids_their_file_shows():
 def test_the_mode_is_design_s_graph_with_the_team_s_files_gate_reads_and_first_build():
     """The variant's graph is valid and design's but for: the design step's prompt and
     writes, the gate's reads and card, the card's node before the gate, the route before
-    the builder, the team's node, and the team's knobs. Design's own graph is unchanged
-    (its lowering snapshot, ``test_lowering_smoke``, holds it byte for byte)."""
+    the builder, the team's node, the approved tests' hold after materialise, and the
+    team's knobs. Design's own graph is unchanged (its lowering snapshot,
+    ``test_lowering_smoke``, holds it byte for byte)."""
     mode, design = TeamDesignMode(), DesignMode()
     assert validate_state(mode.state_dict()) == []
     graph, base = mode.graph(), design.graph()
-    assert set(graph.nodes) - set(base.nodes) == {SHOW, ROUTE, TEAM}
+    assert set(graph.nodes) - set(base.nodes) == {SHOW, ROUTE, TEAM, HOLD}
+    assert [(e.target, e.condition) for e in graph.out_edges(MATERIALISE)] == [(HOLD, None)]
+    assert [(e.target, e.condition) for e in graph.out_edges(HOLD)] == [
+        (e.target, e.condition) for e in base.out_edges(MATERIALISE)]
+    hold = graph.nodes[HOLD]
+    assert (hold.reads, hold.writes, hold.produces) == (
+        (ops.NEW_TESTS, ops.APPROVED), held_tests.WRITES, held_tests.PRODUCES)
     changed = {name for name in base.nodes if graph.nodes[name] != base.nodes[name]}
     assert changed == {DESIGN_STEP, APPROVAL}
     prompt = base.nodes[DESIGN_STEP].prompt_template
@@ -449,6 +458,88 @@ def test_the_gate_s_verdict_is_bound_to_the_team_s_files_and_a_change_asks_again
     third = TeamDesignMode.resume(run, model=Designer([]))
     assert not third.exit_ok and _calls(log) == []
     assert len(_gate_visits(run)) == 3
+
+
+#: An approved new test the team's builds cannot pass (none writes ``sub``), so design's
+#: check fails on the team's attempt and its builder makes the next one.
+WEAK_SUB_TEST = SUB_TEST.replace("self.assertEqual(sub(5, 3), 2)", "self.assertTrue(True)")
+#: An approved new test the team's builds pass.
+MORE_TEST = ("import unittest\n\nfrom calc import add\n\n\nclass More(unittest.TestCase):\n"
+             "    def test_more(self):\n        self.assertEqual(add(1, 1), 2)\n")
+
+
+def _blob(repo: Path, commit: str, path: str) -> bytes:
+    """The file at ``path`` in ``commit`` of ``repo``, byte for byte."""
+    return subprocess.run(["git", "-C", str(repo), "cat-file", "blob", f"{commit}:{path}"],
+                          capture_output=True, check=True).stdout
+
+
+class WithTests(Designer):
+    """Design's agents, scripted, whose design step also writes approved new tests under
+    ``team/tests/`` (each at its path in the repository beneath it)."""
+
+    def __init__(self, answers: list[str], tests: dict[str, str]) -> None:
+        super().__init__(answers)
+        self.tests = tests
+
+    def complete(self, prompt: str, *, workdir: object = None, **kwargs: Any) -> str:
+        if TEAM_FILES.strip().splitlines()[0] in prompt and workdir is not None:
+            for path, text in self.tests.items():
+                place = Path(str(workdir)) / ops.NEW_TESTS / path
+                place.parent.mkdir(parents=True, exist_ok=True)
+                place.write_text(text)
+        return super().complete(prompt, workdir=workdir, **kwargs)
+
+
+def test_an_approved_test_a_later_round_changed_is_delivered_as_approved_and_named(
+        target, tmp_path, fake_dsh, sealed):
+    """The team's attempt fails design's check (the approved test needs ``sub``, which no
+    build writes); design's builder makes the next attempt, and with ``sub`` it weakens
+    the approved test. The hold after materialise puts the approved bytes back, amended
+    into that attempt, so the check passes on the approved test and the run's branch
+    carries it; the ``approved_tests_restored`` fact names the file and the attempt."""
+    fake_dsh()
+    run = tmp_path / "run"
+    second = render({"calc.py": FIXED + "\n\ndef sub(a, b):\n    return a - b\n",
+                     "test_sub.py": WEAK_SUB_TEST})
+    model = WithTests([RESEARCH_ANSWER, "one plan", DESIGN_DOC_ANSWER, second, *AFTER_GATE],
+                    {"test_sub.py": SUB_TEST})
+    result = _mode(team_builds=2).run(run, model=model, verdicts={APPROVAL: "proceed"},
+                                      task=_task(target))
+    assert result.exit_ok, result.error
+    assert WEAK_SUB_TEST in (run / "emit.txt").read_text(), "the builder changed the test"
+    assert result.facts[held_tests.FACT] == {"files": ["test_sub.py"], "round": 2}
+    head = result.facts["commit"]
+    assert git(target, "rev-parse", json.loads((run / "design.json").read_text())["branch"]).strip() \
+        == head
+    assert _blob(target, head, "test_sub.py") == SUB_TEST.encode(), "byte for byte, as approved"
+    assert "def sub" in git(target, "show", f"{head}:calc.py")
+    assert "assertTrue(True)" not in (run / "changes.diff").read_text()
+    approved = json.loads((run / ops.APPROVED).read_text())
+    assert approved["new_test_sha256"] == {"test_sub.py": ops.digest(SUB_TEST)}
+    inputs = json.loads((run / ops.FOLDER / ops.INPUTS).read_text())
+    assert inputs["new_test_sha256"] == approved["new_test_sha256"]
+
+
+def test_a_run_whose_rounds_leave_the_approved_tests_alone_is_untouched_by_the_hold(
+        target, tmp_path, fake_dsh, sealed):
+    """With an approved new test the team's attempt passes, no round changes it: the hold
+    amends nothing and records nothing. The branch's one commit is materialise's own (its
+    reflog holds no amendment), and it carries the approved test as the team's winner did."""
+    fake_dsh()
+    run = tmp_path / "run"
+    model = WithTests([RESEARCH_ANSWER, "one plan", DESIGN_DOC_ANSWER, *AFTER_GATE],
+                    {"tests/test_more.py": MORE_TEST})
+    result = _mode(team_builds=2).run(run, model=model, verdicts={APPROVAL: "proceed"},
+                                      task=_task(target))
+    assert result.exit_ok, result.error
+    assert held_tests.FACT not in result.facts
+    branch = json.loads((run / "design.json").read_text())["branch"]
+    head = result.facts["commit"]
+    assert git(target, "rev-parse", branch).strip() == head
+    assert git(target, "log", "--format=%s", f"{branch}~1..{branch}").strip() == "calc: attempt 1"
+    assert "amend" not in git(target, "reflog", "show", "--format=%gs", branch)
+    assert _blob(target, head, "tests/test_more.py") == MORE_TEST.encode()
 
 
 def test_a_steering_note_given_while_the_team_builds_reaches_every_later_build(

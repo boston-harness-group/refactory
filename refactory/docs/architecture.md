@@ -895,7 +895,7 @@ is a declaration rather than a special case in the library:
   (a time envelope under the op's timeout), `team_grade_s` (the wall of one grading) and
   `team_seed`;
   every model call is charged to the run's budget, and a spent budget ends it with the
-  best candidate so far. The pack's mode, `team_design/design`, is design with three
+  best candidate so far. The pack's mode, `team_design/design`, is design with four
   changes to its graph: the design step also writes the team files and, when the
   repository's tests cannot show the brief's change, new tests, which are among the
   strategy gate's reads (so the verdict is bound to their hash, and the card shows them,
@@ -907,7 +907,14 @@ is a declaration rather than a special case in the library:
   showed them (an upfront
   `--approve`, given before any card, binds no hash: the op then holds the files to the
   card no person saw); the first arrival at the builder goes to `team_build` instead
-  (`route_build`), every later one to design's builder; and the team's knobs. A person
+  (`route_build`), every later one to design's builder; after every materialise,
+  `hold_approved_tests` puts back, byte for byte, any approved new test the attempt
+  changed or deleted, amended into that attempt, so the check, the reviews and the
+  delivery carry the tests the person approved (each one's digest is in
+  `team/approved.json` and `team_build/inputs.json`), and names it in the
+  `approved_tests_restored` fact (`{"files": [...], "round": N}`, the attempt of the
+  latest restoration), while an attempt that leaves them alone is untouched; and the
+  team's knobs. A person
   starts it as design, with design's flags and the mode named:
   `refactory design "<brief>" --check "<command>" --mode team_design/design` (with
   `--target`, `--no-pr` and the rest as design takes them). A steering note given while
