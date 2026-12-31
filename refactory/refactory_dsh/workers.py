@@ -1134,6 +1134,9 @@ def account_usage(budget: Any, receipt: dict[str, Any], *, final: bool = False,
                   ended_by: str | None = None) -> None:
     """Keep measured DSH calls while exposing incomplete delegated coverage.
 
+    The receipt goes with the usage, so a cost-limited ledger prices it
+    (``RunBudget.record_usage``).
+
     ``ended_by`` is what ended the worker before it answered (``budgets.CANCELLED``,
     ``STARTUP_FAILED`` or one of ``budgets.LIMITS``), when the model client knows; under a
     token limit the ledger then estimates the request in flight where it can, or counts a
@@ -1151,7 +1154,7 @@ def account_usage(budget: Any, receipt: dict[str, Any], *, final: bool = False,
         budget.record_usage(identifier + ':unmetered-descendants', None, status='unavailable', node_id=node_id)
     elif final or usage.get('status') == 'measured':
         budget.record_usage(identifier, usage.get('tokens'), status=usage.get('status', 'unavailable'), node_id=node_id,
-                            ended_by=ended_by)
+                            receipt=receipt, ended_by=ended_by)
     # Check per-step warning threshold after recording.
     if node_id:
         node_total = budget.node_tokens(node_id)
@@ -1166,6 +1169,7 @@ class GraphTelemetry:
         if context.get('worker_backend', 'dsh') == 'dsh':
             route.update({key: str(context.get(key) or '') for key in ('provider', 'model', 'effort')})
             route['permission_mode'] = context.get('permission_mode') or 'default'
+        self.route = route
         self.path = begin(workdir, route, role='coordinator')
         self.patch = self.path.with_suffix('.patch.yml')
         # The context alone decides: a client folds `SESSIONS_ENV` into the context when it
@@ -1229,6 +1233,10 @@ def run_graph_command(argv: list[str], *, workdir: Path, context: dict[str, Any]
     telemetry = GraphTelemetry(workdir, context, budget)
     environment_values.update(telemetry.environment())
     try:
+        if budget is not None:
+            # A cost-limited coordinator on a route with no price never starts.
+            budget.require_priced_route({**telemetry.route,
+                                         'worker_backend': context.get('worker_backend') or 'dsh'})
         telemetry.checkpoint()
     except BaseException as error:
         telemetry.finish('budget_exhausted', str(error))

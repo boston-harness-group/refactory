@@ -1575,6 +1575,9 @@ class Executor:
                 )
         if self.ctx.budget is not None and not callable(getattr(client, "with_budget", None)):
             self.ctx.budget.require_usage_capability(False)
+            priced = getattr(self.ctx.budget, "require_priced_route", None)
+            if callable(priced):
+                priced(None)  # a client with no receipts cannot be priced
 
         # A non-workspace agent with tools is confined to the run directory.
         _confine_to_run = (not tool_policies.no_effect(tool_policy)

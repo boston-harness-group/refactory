@@ -1741,6 +1741,9 @@ class DshModelClient:
         client._checkpoint()
         if client._budget is not None:
             client._budget.require_usage_capability(self._worker_backend == "dsh")
+            priced = getattr(client._budget, "require_priced_route", None)
+            if callable(priced):
+                priced(self.route())
         client._worker_receipt = workers.begin(receipts, self.route(), node=self._node_id, role=self._role,
                                                tool_policy=getattr(self, '_tool_policy', ''))
         answered = False

@@ -394,8 +394,14 @@ class RunBudget:
             raise BudgetExhausted(reason)
 
     def record_usage(self, worker_id: str, tokens: int | None, *, estimated_cost_usd: float | None = None,
-                     status: str = "measured", node_id: str = "", ended_by: str | None = None) -> None:
+                     status: str = "measured", node_id: str = "",
+                     receipt: Mapping[str, Any] | None = None, ended_by: str | None = None) -> None:
         """Replace ``worker_id``'s usage total.
+
+        Under a cost limit a worker ``receipt`` is priced (``prices.receipt_cost``, ``None``
+        when it cannot be) in place of ``estimated_cost_usd``; without one it is not, and the
+        ledger records what it did before the limit existed. The limit is read in the same
+        locked step.
 
         Under a token limit, read in the same locked step, a measured entry also keeps the
         most one of the worker's requests is known to have used
@@ -423,6 +429,8 @@ class RunBudget:
         if estimated_cost_usd is not None and (not math.isfinite(estimated_cost_usd) or estimated_cost_usd < 0):
             raise ValueError("estimated cost must be nonnegative or unavailable")
         with self._locked() as state:
+            if receipt is not None and state.get("limits", {}).get("max_cost_usd") is not None:
+                estimated_cost_usd = prices.receipt_cost(receipt)
             entries = state.setdefault("workers", {})
             entry: dict[str, Any] = {
                 "tokens": tokens, "status": status if tokens is not None else "unavailable",
