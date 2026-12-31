@@ -362,7 +362,11 @@ class Loop(_ResumeMixin, _PartsMixin, _ForwardMixin, _EvaluateMixin, _IncidentsM
             self.optimizer.bind_model(proposer, workdir=self.root / "proposer")
             self._judge_model = proposer
             if self._custom_strategy is not None:
-                self._custom_strategy.bind_model(proposer)
+                # A strategy's own calls (GEPA's reflection, SkillOpt's analysts) are prompt
+                # in, text out, as the optimizer's are: no tools to open the run's records
+                # with. A call that needs tools sets its own policy (`OuterLoop.bind_model`).
+                no_tools = getattr(proposer, "with_tool_policy", None)
+                self._custom_strategy.bind_model(no_tools("none") if callable(no_tools) else proposer)
         self.evaluator.budget = budget
 
     def run(self) -> dict[str, Any]:
