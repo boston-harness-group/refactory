@@ -141,7 +141,9 @@ line's own reason). Each hold is settled once, as its task is taken back or cut
 
 **The end.** The search also ends when a person stops it (``_control``), ``IDLE_BUILDS``
 builds in a row make no candidate (a failed or unchanged build, or a refused one, spends
-no grading), or ``FAILED_TASKS`` tasks in a row fail, counted in task order. Research,
+no grading; a driver whose grader cannot tell a graded candidate from no progress counts
+one the grader did not accept too, ``PROGRESS``), or ``FAILED_TASKS`` tasks in a row fail,
+counted in task order. Research,
 strategize and review spend tokens only, so they neither count as nor break a run of idle
 builds, and the policy gives them at most ``policy.MOST_BETWEEN_BUILDS`` tasks in a row:
 the team always builds again. ``FAILED_TASKS`` is one more than that, so a run of failed
@@ -247,6 +249,10 @@ class Engine:
     stop, the log and the journal); the engine itself reads no run."""
 
     model: Any = None
+    #: The outcomes of a build that end a run of idle builds, and what the end of such a
+    #: run says the builds made none of.
+    PROGRESS: tuple[str, ...] = ("accepted", "rejected")
+    IDLE = "no new candidate"
 
     def _fresh(self, seed: int, shape: Shape) -> None:
         """The engine's state before the seed is graded, its draws seeded by ``seed``, for
@@ -456,7 +462,7 @@ class Engine:
                 self._fail(f"the model failed {self.failed_builds} builds in a row: "
                            f"{self.last_failure}")
             else:
-                self._stop(f"no new candidate in {self.idle} builds in a row")
+                self._stop(f"{self.IDLE} in {self.idle} builds in a row")
 
     def _stop(self, reason: str) -> None:
         self.ending = str(self._halt(reason) or reason)
@@ -733,7 +739,7 @@ class Engine:
         failed = outcome in {f"{ticket.stage}_{kind}" for kind in FAILURES}
         self.failed = self.failed + 1 if failed else 0
         if ticket.stage == "build":
-            self.idle = 0 if outcome in ("accepted", "rejected") else self.idle + 1
+            self.idle = 0 if outcome in self.PROGRESS else self.idle + 1
             self.failed_builds = self.failed_builds + 1 if failed else 0
 
     # ── the stages, applied ───────────────────────────────────────────────
