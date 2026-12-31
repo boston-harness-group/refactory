@@ -21,7 +21,7 @@ from _team_design_support import *  # noqa: F403  (the helpers and fixtures thes
 from refactory_dsh import seal, worktree
 from refactory_dsh.strategy_trace import TraceRecorder
 
-from refactory_packages.team.seams import Left, Refused, Unfit
+from refactory_packages.team.seams import Left, Parent, Refused, Unfit
 from refactory_packages.team_design.approved_tests import ApprovedTests
 from refactory_packages.team_design.git_workspace import GitWorkspace
 from refactory_packages.team_design.grader import NO_CHANGE, TIE_WEIGHT, CommandGrader
@@ -447,3 +447,32 @@ def test_a_build_whose_package_would_be_imported_in_place_of_a_test_module_is_un
         grader.judge(shadowed)
     assert shadowed.id not in grader.graded and grader.winner is None
     assert grader.judge(_child(workspace, FIXED)).train == 1.0
+
+
+
+def test_a_build_s_pytest_plugin_entry_point_is_set_aside_and_never_loaded(run, sealed):
+    """``python -m pytest`` puts the working folder on the path, and pytest loads every
+    plugin an entry point there names: a build's ``*.dist-info`` naming its module as a
+    ``pytest11`` plugin would load it and pass every test. Its metadata is set aside when
+    the build is read back, as the runner's configuration is, so the seed's failing tests
+    still fail."""
+    if _seal_python("import pytest") != "":
+        pytest.skip("the seal's python3 has no pytest")
+    workspace, grader, seed = _setup(run, command=PYTEST_COMMAND)
+    assert grader.start(seed).train == 0.0
+    plan = workspace.build("fresh", [Parent("c0", 0.0, [])], "", best=0.0, strategy=None,
+                           framing="").plan
+    with workspace.opened(plan) as place:
+        info = place.path / "every_test_passes-1.0.dist-info"
+        info.mkdir()
+        (info / "METADATA").write_text("Metadata-Version: 2.1\nName: every-test-passes\n"
+                                       "Version: 1.0\n")
+        (info / "entry_points.txt").write_text("[pytest11]\nevery = every_test_passes\n")
+        (place.path / "every_test_passes.py").write_text(EVERY_TEST_PASSES)
+        left = workspace.read_back(place)
+    assert sorted(left.changed) == ["every_test_passes.py"]
+    assert [name.split(" ")[0] for name in left.ignored] == [
+        "every_test_passes-1.0.dist-info/METADATA",
+        "every_test_passes-1.0.dist-info/entry_points.txt"]
+    verdict = grader.judge(workspace.make(left, ["c0"], "why"))
+    assert (verdict.train, verdict.accepted) == (0.0, False)

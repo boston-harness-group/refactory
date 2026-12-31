@@ -17,7 +17,11 @@ runs it before any test), and what a test runner reads or a test command runs, w
 is (``RUNNER``): ``pytest.ini``, ``.pytest.ini``, ``pytest.toml``, ``.pytest.toml``,
 ``tox.ini``, ``setup.cfg``, ``.coveragerc``, ``noxfile.py``, a ``Makefile``, and the whole of
 ``pyproject.toml`` and ``package.json``, whose test settings and scripts are not split from
-the rest; and ``jest.config.*``, ``vitest.config.*``, ``.mocharc*`` and ``karma.conf.*``.
+the rest; and ``jest.config.*``, ``vitest.config.*``, ``.mocharc*`` and ``karma.conf.*``;
+and any file under a folder of a package's installed metadata (``*.dist-info``,
+``*.egg-info``, ``METADATA``), whose entry points name the plugins a runner loads from the
+import path -- ``python -m pytest`` puts the working folder there, and loads every
+``pytest11`` plugin they name.
 And every path the grader names (``tests`` in ``team/grader.json``), from the repository's
 root: a file, or a folder and everything under it. Names are matched whatever their case,
 as a case-insensitive file system holds one file under ``Tests/Test_Calc.py`` and
@@ -63,13 +67,18 @@ RUNNER = frozenset({"pytest.ini", ".pytest.ini", "pytest.toml", ".pytest.toml", 
                     "setup.cfg", ".coveragerc", "noxfile.py", "makefile", "gnumakefile",
                     "pyproject.toml", "package.json"})
 RUNNER_NAMES = ("jest.config.*", "vitest.config.*", ".mocharc*", "karma.conf.*")
+#: Folders of a package's installed metadata, wherever they are: their entry points name
+#: the plugins a runner loads from the import path (pytest's ``pytest11``), which
+#: ``python -m pytest`` puts the working folder on.
+METADATA = (".dist-info", ".egg-info")
 #: How the rule reads, to a person or a builder.
 DEFAULT = ("files named test*.py, *_test.py, *_test.go, *.test.*, *.spec.*, *_spec.rb or "
            "spec_helper.rb, files under a folder named test, tests, __tests__, spec or "
            "testdata, any conftest.py, and what a test runner reads or a test command runs "
            "(pytest.ini, .pytest.ini, pytest.toml, .pytest.toml, tox.ini, setup.cfg, "
            ".coveragerc, noxfile.py, Makefile, pyproject.toml, package.json, jest.config.*, "
-           "vitest.config.*, .mocharc*, karma.conf.*), whatever their case")
+           "vitest.config.*, .mocharc*, karma.conf.*, and the plugins a runner loads: files "
+           "under a folder named *.dist-info or *.egg-info), whatever their case")
 
 
 class Unplaced(OSError):
@@ -104,7 +113,7 @@ class ApprovedTests:
         if any(path == named.lower() or path.startswith(named.lower() + "/")
                for named in self.named):
             return True
-        return (any(part in FOLDERS for part in parts[:-1])
+        return (any(part in FOLDERS or part.endswith(METADATA) for part in parts[:-1])
                 or any(fnmatchcase(parts[-1], pattern) for pattern in (*NAMES, *RUNNER_NAMES)))
 
     def describe(self) -> str:

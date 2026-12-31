@@ -873,8 +873,11 @@ is a declaration rather than a special case in the library:
   changes to the tests -- `test*.py`, `*_test.py`, `*_spec.rb`, `conftest.py`, files under
   a `tests`, `spec` or `testdata` folder or a path the grader names -- and to what a test
   runner reads, `pytest.ini`, `tox.ini`, `setup.cfg`, `pyproject.toml`, `package.json`, a
-  `Makefile`, `jest.config.*` and the like, are set aside, whatever the case of their
-  names; the pass fraction, read from a report
+  `Makefile`, `jest.config.*` and the like, and to the plugins a runner loads, files
+  under a `*.dist-info` or `*.egg-info` folder, are set aside, whatever the case of their
+  names; a build that adds a file Python would import in place of a test module, such as a
+  package `test_calc/` beside `test_calc.py`, is refused; the command runs with Python's
+  user site off; the pass fraction, read from a report
   the op asks a unittest or pytest command for; a hidden rubric and the pairwise judge
   break ties) -- and writes the winner's change, never the seed, with the approved new
   tests, into `emit.txt` exactly as the single builder's is written, for materialise to
