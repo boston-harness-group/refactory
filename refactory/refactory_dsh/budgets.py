@@ -3,7 +3,10 @@
 Elapsed limits are checked between nodes and while owned model processes run.
 Token limits are checked at provider usage boundaries: an in-flight provider
 request can overshoot by that request's usage. A backend without usage telemetry
-must refuse a token-limited launch; absence is never measured zero.
+must refuse a token-limited launch; absence is never measured zero. Only DSH's own
+sign that a worker failed to start, before any request, counts it as zero
+(``STARTUP_FAILED``); a worker a stop ended mid-request is estimated where its node's
+measured workers allow (:meth:`RunBudget.record_usage`).
 """
 
 from __future__ import annotations
@@ -26,10 +29,41 @@ ENV_LEDGER = "REFACTORY_BUDGET_LEDGER"
 #: What a work-phase stop adds to its reason when a validation reserve is held back:
 #: the search ended there so the final scoring (``final_validation``) can spend it.
 RESERVE_RETAINED = " (final validation reserve retained)"
+#: The limits whose line :meth:`RunBudget.checkpoint` stops work at, as its stop names
+#: them (``BudgetExhausted.limit``).
+LIMITS = ("time", "tokens")
+#: What ended a worker before it answered, as the model client names it
+#: (``workers.account_usage``'s ``ended_by``): a limit's stop (one of ``LIMITS``) or
+#: refactory's own cancel (``CANCELLED``: Ctrl-C, a fork ending its sibling branches, a
+#: gate answer that took too long) ended it while it ran, so its receipt misses the
+#: request in flight; or its DSH failed to start (``STARTUP_FAILED``), so it made no
+#: request. Under a token limit the ledger estimates the first where it can and counts
+#: the second as 0 tokens (:meth:`RunBudget.record_usage`).
+CANCELLED = "cancelled"
+STARTUP_FAILED = "startup_failed"
+#: The bases of a worker's tokens that its receipt did not fully measure (a ledger
+#: worker's ``token_basis``): what it measured before a mid-request end plus one more
+#: request, the largest measured worker of its node when it measured nothing, or none at
+#: all when its DSH failed to start. ``CANCELLED_UNBOUNDED`` marks a worker our own cancel
+#: ended mid-request with nothing to estimate from: it keeps the partial total it
+#: measured, which may be short (`cancelled_unbounded`).
+PARTIAL_BASIS = "partial + one request"
+PEER_BASIS = "peer max"
+STARTUP_BASIS = "startup failed before any request"
+CANCELLED_UNBOUNDED = "cancelled, partial only"
 
 
 class BudgetExhausted(RuntimeError):
-    """Required work did not fit; no success or validation is implied."""
+    """Required work did not fit; no success or validation is implied.
+
+    ``limit`` names the limit (one of ``LIMITS``) when the stop is a limit reaching its
+    line (:meth:`RunBudget.checkpoint`), and is ``None`` for every other refusal (usage
+    that is unknown, a backend without telemetry). Code keys off it; the message is for
+    people."""
+
+    def __init__(self, reason: str, *, limit: str | None = None) -> None:
+        super().__init__(reason)
+        self.limit = limit
 
 
 class _UnmeteredModel:
@@ -80,6 +114,14 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
 def arguments(args: argparse.Namespace) -> dict[str, Any] | None:
     limits = ResourceLimits.from_dict(vars(args))
     return asdict(limits) if limits.configured else None
+
+
+def cancelled_unbounded(snapshot: dict[str, Any] | None) -> int:
+    """How many workers of a ledger snapshot our own cancel ended mid-request with nothing
+    to estimate their tokens from (``CANCELLED_UNBOUNDED``): each counts the partial
+    total it measured, which may be short."""
+    workers = (snapshot or {}).get("workers") or {}
+    return sum(1 for entry in workers.values() if entry.get("token_basis") == CANCELLED_UNBOUNDED)
 
 
 @dataclass(frozen=True)
@@ -257,7 +299,7 @@ class RunBudget:
         self.checkpoint(phase)
 
     def checkpoint(self, phase: str | None = None) -> None:
-        reason = None
+        reason = limit = None
         with self._locked() as state:
             if phase is not None:
                 if phase not in ("work", "final_validation"):
@@ -272,15 +314,18 @@ class RunBudget:
             token_limit = limits.get("max_tokens")
             if time_limit is not None and summary["elapsed_s"] >= time_limit - (limits.get("validation_reserve_s", 0) if work else 0):
                 reason = "elapsed-time budget exhausted" + (RESERVE_RETAINED if work and limits.get("validation_reserve_s") else "")
+                limit = "time"
             if token_limit is not None:
                 if state.get("workers") and summary["token_status"] == "unavailable":
                     reason = "token usage unavailable; token-limited work cannot continue"
+                    limit = None
                 elif summary["known_tokens"] >= token_limit - (limits.get("validation_reserve_tokens", 0) if work else 0):
                     reason = "token budget exhausted" + (RESERVE_RETAINED if work and limits.get("validation_reserve_tokens") else "")
+                    limit = "tokens"
             state["exhausted"] = reason is not None
             state["reason"] = reason
         if reason:
-            raise BudgetExhausted(reason)
+            raise BudgetExhausted(reason, limit=limit)
 
     def bind_model(self, model: Any) -> Any:
         """Attach the accounting protocol or guard unsupported costly calls."""
@@ -298,7 +343,28 @@ class RunBudget:
             raise BudgetExhausted("backend has no token telemetry; token-limited launch refused")
 
     def record_usage(self, worker_id: str, tokens: int | None, *, estimated_cost_usd: float | None = None,
-                     status: str = "measured", node_id: str = "") -> None:
+                     status: str = "measured", node_id: str = "", ended_by: str | None = None) -> None:
+        """Replace ``worker_id``'s usage total.
+
+        Under a token limit, read in the same locked step, a measured entry also keeps the
+        most one of the worker's requests is known to have used
+        (:meth:`_largest_request_tokens`), and ``ended_by`` says what ended a worker
+        before it answered:
+
+        - a limit's stop (one of ``LIMITS``) ended it while it ran, so its receipt misses
+          the request in flight: its tokens are estimated from its node's measured workers
+          (:meth:`_token_estimate`), or are unknown when nothing measured bounds them, never
+          the partial total it measured (the run is ending at the limit anyway);
+        - refactory's own cancel (``CANCELLED``) ended it while it ran: estimated the same
+          way. With nothing to estimate from it keeps what the caller gave, as it did
+          before estimates existed, since a fork ends its sibling branches as routine work
+          and must not stop the run; a measured partial total is marked as possibly short
+          (``CANCELLED_UNBOUNDED``);
+        - its DSH failed to start (``STARTUP_FAILED``): its usage is unknown only because
+          it made no request, so it counts 0 tokens, measured.
+
+        The entry says which (``token_basis``). Without a token limit the entry is what the
+        caller gave, whatever ended the worker."""
         if not worker_id or status not in ("measured", "estimated", "unavailable"):
             raise ValueError("usage needs a worker identity and measured/estimated/unavailable status")
         if tokens is not None and (isinstance(tokens, bool) or int(tokens) != tokens or tokens < 0):
@@ -306,12 +372,65 @@ class RunBudget:
         if estimated_cost_usd is not None and (not math.isfinite(estimated_cost_usd) or estimated_cost_usd < 0):
             raise ValueError("estimated cost must be nonnegative or unavailable")
         with self._locked() as state:
-            state.setdefault("workers", {})[worker_id] = {
+            entries = state.setdefault("workers", {})
+            entry: dict[str, Any] = {
                 "tokens": tokens, "status": status if tokens is not None else "unavailable",
                 "estimated_cost_usd": estimated_cost_usd,
             }
+            limited = state.get("limits", {}).get("max_tokens") is not None
+            if limited:
+                largest = self._largest_request_tokens(entries.get(worker_id) or {}, entry)
+                if largest is not None:
+                    entry["largest_request_tokens"] = largest
+            entries[worker_id] = entry
             if node_id:
                 state.setdefault("node_workers", {})[worker_id] = node_id
+            if limited and ended_by == STARTUP_FAILED and tokens is None:
+                entry.update(tokens=0, status="measured", token_basis=STARTUP_BASIS)
+            elif limited and ended_by in (*LIMITS, CANCELLED):
+                estimate = self._token_estimate(state, worker_id, node_id)
+                if estimate is not None:
+                    entry.update(tokens=estimate[0], status="estimated", token_basis=estimate[1])
+                elif ended_by in LIMITS:
+                    entry.update(tokens=None, status="unavailable")
+                elif tokens is not None:
+                    entry["token_basis"] = CANCELLED_UNBOUNDED
+
+    @staticmethod
+    def _largest_request_tokens(previous: dict[str, Any], entry: dict[str, Any]) -> int | None:
+        """The most one of a worker's requests is known to have used: the most its measured
+        total rose between two of its recordings. The model client records a running worker
+        at each poll, a tenth of a second apart, so one rise is one request or several, and
+        never less than the largest of them."""
+        largest = previous.get("largest_request_tokens")
+        if entry["status"] != "measured":
+            return largest
+        before = previous.get("tokens") if previous.get("status") == "measured" and not previous.get("token_basis") else 0
+        rise = entry["tokens"] - (before or 0)
+        return max(largest or 0, rise) if rise > 0 else largest
+
+    @staticmethod
+    def _token_estimate(state: dict[str, Any], worker_id: str, node_id: str) -> tuple[int, str] | None:
+        """The tokens a worker ended mid-request is charged, and their basis; ``None`` (its
+        usage is unknown) when nothing measured bounds them.
+
+        Only the measured workers of its own node bound it: another node's work can differ
+        from it by orders of magnitude, and a worker with no node has only its own
+        requests. A worker that measured requests before the end is charged those and one
+        more, as large as its node's largest measured request (``PARTIAL_BASIS``). One
+        that measured nothing (no total, or 0) is charged its node's largest other measured
+        worker (``PEER_BASIS``)."""
+        entries = state["workers"]
+        group = {worker_id} | ({other for other, node in (state.get("node_workers") or {}).items()
+                                if node == node_id} if node_id else set())
+        measured = {other: entries[other] for other in sorted(group) if other in entries
+                    and entries[other].get("status") == "measured" and not entries[other].get("token_basis")}
+        so_far = entries[worker_id]["tokens"]
+        if so_far:
+            requests = [peer["largest_request_tokens"] for peer in measured.values() if "largest_request_tokens" in peer]
+            return (so_far + max(requests), PARTIAL_BASIS) if requests else None
+        peers = [peer["tokens"] for other, peer in measured.items() if other != worker_id]
+        return (max(peers), PEER_BASIS) if peers else None
 
     def node_tokens(self, node_id: str) -> int:
         """Sum tokens for all workers belonging to the given node_id."""
