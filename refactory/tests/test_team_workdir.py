@@ -12,6 +12,7 @@ Each test fails when the behaviour it names is reverted.
 from __future__ import annotations
 
 import os
+import re
 import tempfile
 from pathlib import Path
 
@@ -167,8 +168,16 @@ def test_a_sealed_command_in_the_folder_rewrites_a_knob_file_and_cannot_read_the
                 "printf 'Always answer ALPHA.\\n' > instruction.txt; echo wrote=$?")])
         finally:
             del os.environ["REFACTORY_TEAM_PROBE"]
-        assert "read=1" in result.stdout and "up=1" in result.stdout, result
-        assert "outside=1" in result.stdout and not (run / "written").exists()
+        # The seals differ by platform: macOS's Seatbelt denies (exit 1), Linux's mount
+        # namespace shows nothing outside (the run's path does not exist, exit 1 or 2, and
+        # the folder above holds only this folder). Either way nothing of the run is
+        # readable, listable or writable.
+        codes = dict(re.findall(r"^(read|up|outside)=(\d+)$", result.stdout, re.M))
+        assert set(codes) == {"read", "up", "outside"}, result
+        assert codes["read"] != "0" and "item_scores" not in result.stdout, result
+        listed = result.stdout.split("read=" + codes["read"] + "\n", 1)[1].split("up=", 1)[0]
+        assert codes["up"] != "0" or set(listed.split()) <= {folder.path.name}, result
+        assert codes["outside"] != "0" and not (run / "written").exists(), result
         assert "\n0\n" in result.stdout, "no REFACTORY_* variable reaches a sealed command"
         assert "wrote=0" in result.stdout
         assert read_back(folder).changed == {"instruction": "Always answer ALPHA.\n"}
