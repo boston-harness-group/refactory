@@ -87,10 +87,16 @@ def git(repo: Path, *args: str) -> str:
 def run(tmp_path: Path) -> Path:
     """A design run's folder on a worktree of a target whose tests fail, with its brief
     (``brief.json``, as design's prepare writes it)."""
+    return make_run(tmp_path)
+
+
+def make_run(tmp_path: Path, *, calc: str = SEED_CALC) -> Path:
+    """``run``'s folder, its target's ``calc.py`` holding ``calc`` (``FIXED``: a seed
+    that passes its tests)."""
     target = tmp_path / "target"
     target.mkdir()
     git(target, "init", "-q", "-b", "main")
-    (target / "calc.py").write_text(SEED_CALC)
+    (target / "calc.py").write_text(calc)
     (target / "test_calc.py").write_text(TESTS)
     (target / "notes.txt").write_text("scratch notes\n")
     git(target, "add", ".")

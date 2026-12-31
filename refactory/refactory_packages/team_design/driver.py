@@ -27,6 +27,9 @@ are a driver's:
   -- the seed, the brief, the test command and the rubric -- in the op's own state file,
   written whole after the seed and every task applied. ``run`` resumes from it.
 - **The stop and the log** (``_halt``, ``_log``): kept, and said on the op's output.
+- **Idle builds** (``PROGRESS``). A build graded but not accepted makes no progress here:
+  a grader whose seed already passes can only see builds tie, so ``IDLE_BUILDS`` builds in
+  a row the grader does not accept end the search, as builds that make no candidate do.
 """
 
 from __future__ import annotations
@@ -79,6 +82,9 @@ class TeamDriver(Engine):
     """The team at work for a design-run op (see the module docstring): ``model`` the
     team's client, at most ``cap`` children graded, within ``envelope``, each grading under
     ``check_timeout_s``, steered by ``ledger``, journaled into ``state`` for ``key``."""
+
+    PROGRESS = ("accepted",)
+    IDLE = "no better candidate"
 
     def __init__(self, *, model: Any, state: Path, envelope: Envelope, cap: int,
                  check_timeout_s: float, ledger: Ledger | None, key: Mapping[str, Any],

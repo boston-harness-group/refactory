@@ -26,6 +26,7 @@ from refactory_dsh.budgets import BudgetExhausted
 from refactory_dsh.nn.executor.context import RunContext
 from refactory_dsh.steering import Ledger
 
+from refactory_packages.team.engine import IDLE_BUILDS
 from refactory_packages.team_design import ops
 from refactory_packages.team_design.store import SIDE, Store
 
@@ -159,6 +160,24 @@ def test_without_a_rubric_a_tie_is_not_broken_and_the_first_to_pass_wins(run, se
     assert not [c for c in model.calls if c["key"][0] == "judge_val"]
 
 
+def test_a_seed_that_passes_is_beaten_by_the_first_build_that_passes_and_ties_stop_the_team(
+        tmp_path, sealed):
+    """The seed already passes its tests, so no build can score above it. The seed is
+    never the winner: the first build that still passes is, without a rubric; and since
+    every later build only ties it, the grader accepts none of them, and ``IDLE_BUILDS``
+    such builds in a row stop the team short of its cap."""
+    run = make_run(tmp_path, calc=FIXED)
+    model = Scripted(fix_all)
+    facts = ops.run(_ctx(run, team_builds=6), model)
+
+    judged = {d["child"]: d["accepted"] for d in _decisions(run) if d["step_type"] == "judged"}
+    assert judged == {"c1": True, "c2": False, "c3": False, "c4": False}
+    result = facts["team_build"]
+    assert (result["winner"], result["seed_test"], result["test"]) == ("c1", 1.0, 1.0)
+    assert result["stopped_by"] == f"no better candidate in {IDLE_BUILDS} builds in a row"
+    assert "# built by task" in (run / repo_change.EMIT_FILE).read_text()
+
+
 def test_a_person_s_steering_reaches_the_board_as_a_note_a_later_request_shows(run, sealed):
     """A constraint the person adds to the run's intent ledger while the team works goes
     on the board as a steering note at the next task boundary, and the next request's
@@ -226,8 +245,8 @@ def test_a_budget_stop_before_any_build_beat_the_seed_goes_on_as_it_is(run, seal
 
 def test_a_search_that_beats_no_seed_fails_saying_so(run, sealed):
     model = Scripted(lambda task, clone: (clone / "notes.txt").write_text(f"task {task}\n"))
-    with pytest.raises(ValueError, match=r"no build scored above the seed \(test score 0.0: "
-                                         r"unittest: 0 passed, 2 failed\)"):
+    with pytest.raises(ValueError, match=r"no build beat the seed's tests \(test score 0.0: "
+                                         r"unittest: 0 passed, 2 failed\), nor passed"):
         ops.run(_ctx(run), model)
     assert not (run / repo_change.EMIT_FILE).exists()
 

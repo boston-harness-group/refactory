@@ -20,7 +20,7 @@ from refactory_dsh.strategy_trace import TraceRecorder
 
 from refactory_packages.team.seams import Left, Refused
 from refactory_packages.team_design.git_workspace import GitWorkspace
-from refactory_packages.team_design.grader import TIE_WEIGHT, CommandGrader
+from refactory_packages.team_design.grader import NO_CHANGE, TIE_WEIGHT, CommandGrader
 from refactory_packages.team_design.requests import Problem
 from refactory_packages.team_design.store import Store
 
@@ -97,6 +97,33 @@ def test_with_a_rubric_the_judge_breaks_a_tie_and_never_a_higher_test_score(run,
     worse = _child(workspace, f"{HALF}{TIDY}\n")
     assert not grader.judge(worse).accepted, "a judge never lifts a lower test score"
     assert len(model.calls) == 2
+
+
+def test_a_seed_that_passes_is_never_the_winner_and_never_judged(tmp_path, sealed):
+    """The seed passes: a build that passes too is eligible and accepted, with no judge
+    call (the seed is never ranked); a second one ties it and the judge ranks the two
+    builds; a build that fails is never eligible. The winner is a build, the best may be
+    the seed."""
+    run = make_run(tmp_path, calc=FIXED)
+    model = Scripted(lambda task, clone: None)
+    workspace, grader, seed = _setup(run, rubric=RUBRIC, model=model)
+    assert grader.start(seed).train == 1.0 and grader.winner is None
+    plain = _child(workspace, FIXED + "\n# plain\n")
+    verdict = grader.judge(plain)
+    workspace.keep(plain)
+    assert (verdict.accepted, verdict.best, model.calls) == (True, True, [])
+    assert (grader.winner, grader.best, grader.current) == ("c1", "c0", "c1")
+
+    tidy = _child(workspace, f"{FIXED}{TIDY}\n")
+    assert grader.judge(tidy).accepted
+    workspace.keep(tidy)
+    assert grader.winner == "c2" and len(model.calls) == 2
+    assert all("Candidate" in c["prompt"] and NO_CHANGE not in c["prompt"]
+               for c in model.calls), "the seed is never shown to the judge"
+
+    broken = _child(workspace, SEED_CALC)
+    assert not grader.judge(broken).accepted and not grader.eligible("c3")
+    assert not grader.eligible("c0") and grader.winner == "c2"
 
 
 def test_a_command_the_seal_cannot_run_is_refused(run, sealed, monkeypatch):

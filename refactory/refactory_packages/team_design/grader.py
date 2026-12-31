@@ -19,11 +19,14 @@ command``: the score, how it was counted), then each failing test ``check_digest
 from the output, with its assertion; and the command's output itself, kept in the op's
 folder (``<folder>/<id>.txt``). That is the test command's output and nothing else.
 
-**The selection side**, never shown (``scores``, ``current``, ``best_score``): a
-candidate's selection score is its test score first. Without a rubric that is all it is.
-With one, a child whose test score ties the best test score so far is ranked by the
-pairwise judge (``pairwise_judge.PairwiseJudge``, #10) among the candidates at that score
--- itself and the ``JUDGED`` - 1 best of the others by selection score -- each shown as its
+**The selection side**, never shown (``scores``, ``current``, ``best_score``,
+``winner``): a candidate's selection score is its test score first. Without a rubric that
+is all it is. The seed is never the op's winner: a build can be (``eligible``) when its
+tests did strictly better than the seed's, or passed when the seed's passed too -- so a
+seed that already passes is beaten by any build that still passes. With a rubric, an
+eligible child whose test score ties the best build's is ranked by the pairwise judge
+(``pairwise_judge.PairwiseJudge``, #10) among the builds at that score -- itself and the
+``JUDGED`` - 1 best of the others by selection score, never the seed -- each shown as its
 change from the seed: the judge runs on its held-out route (``judge_client(model,
 "val")``, node ``judge_val``) with the rubric hidden (``hidden=True``: the trace holds its
 digest, never its text), every call charged to the budget its client is bound to and
@@ -32,9 +35,12 @@ candidate's latest win share then breaks the tie: its selection score is ``test 
 TIE_WEIGHT * (share - 0.5)``, an unjudged candidate's share counting 0.5 (so its selection
 score is its test score), and ``TIE_WEIGHT`` is below any difference two test scores can
 have. So a judge never lifts a candidate over one with a higher test score; it only orders
-those the tests cannot tell apart. A child is accepted, as every gate's is, only on a
-strictly higher selection score than the current candidate's, and the best is the
-highest selection score, the earliest graded on a tie.
+those the tests cannot tell apart. A child is accepted only when it is eligible and, unless
+the current candidate is still the seed, on a strictly higher selection score than the
+current's. The winner is the eligible build with the highest selection score, the earliest
+graded on a tie (so, without a rubric, the first build to pass a seed that passes); the
+best (``best``, what the team's board measures builds by) is any candidate's, the seed's
+too.
 """
 
 from __future__ import annotations
@@ -125,12 +131,12 @@ class CommandGrader:
         scores = self.scores
         incumbent = scores[str(self._current)]
         score = scores[child.id]
-        accepted = score > incumbent
-        best = score > max(v for k, v in scores.items() if k != child.id)
+        accepted = self.eligible(child.id) and (self._current == self.seed
+                                                or score > incumbent)
         if accepted:
             self._current = child.id
         return Graded(train=grading["test"], score=score, incumbent=incumbent,
-                      accepted=accepted, best=best)
+                      accepted=accepted, best=self.winner == child.id)
 
     def _grade(self, candidate: Any) -> dict[str, Any]:
         """``candidate``'s test run in a fresh clone, scored, kept and recorded."""
@@ -145,13 +151,13 @@ class CommandGrader:
         return grading
 
     def _tied(self, child: str) -> list[str]:
-        """The candidates the judge ranks for ``child``: none without a rubric or when the
-        child's test score is below the best; else those at the best test score -- the
-        ``JUDGED`` - 1 best of the others by selection score, then the child -- when there
-        are two or more."""
-        if not self.rubric:
+        """The builds the judge ranks for ``child``: none without a rubric, when the child
+        cannot be the winner or when its test score is below the best build's; else the
+        builds at that test score -- the ``JUDGED`` - 1 best of the others by selection
+        score, then the child -- when there are two or more. Never the seed."""
+        if not self.rubric or not self.eligible(child):
             return []
-        tests = {cid: float(g["test"]) for cid, g in self.graded.items()}
+        tests = {cid: float(g["test"]) for cid, g in self.graded.items() if cid != self.seed}
         top = max(tests.values())
         if top - tests[child] > EQUAL:
             return []
@@ -187,8 +193,34 @@ class CommandGrader:
         return self._current
 
     @property
+    def seed(self) -> str | None:
+        """The seed: the first candidate graded."""
+        return next(iter(self.graded), None)
+
+    def eligible(self, candidate: str) -> bool:
+        """Whether ``candidate`` can be the op's winner: a build, never the seed, whose
+        tests did strictly better than the seed's, or passed when the seed's passed too."""
+        seed = self.seed
+        if seed is None or candidate == seed or candidate not in self.graded:
+            return False
+        test, bar = float(self.graded[candidate]["test"]), float(self.graded[seed]["test"])
+        return test - bar > EQUAL or (bar >= 1.0 - EQUAL and test >= 1.0 - EQUAL)
+
+    @property
+    def winner(self) -> str | None:
+        """The op's winner: the eligible build with the highest selection score, the
+        earliest graded on a tie; ``None`` while no build is eligible."""
+        scores = self.scores
+        top: str | None = None
+        for cid in self.graded:
+            if self.eligible(cid) and (top is None or scores[cid] > scores[top]):
+                top = cid
+        return top
+
+    @property
     def best(self) -> str | None:
-        """The best candidate: the highest selection score, the earliest graded on a tie."""
+        """The best candidate, the seed included: the highest selection score, the earliest
+        graded on a tie."""
         scores = self.scores
         top: str | None = None
         for cid, score in scores.items():

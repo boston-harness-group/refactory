@@ -36,13 +36,14 @@ any model is asked.
 through the client the op is given: the run's own (``DshModelClient``, which takes the
 run's route, route maps and budget ledger from the op's environment) bound to the run's
 shared ``RunBudget`` (``ctx.budget``), so each is charged where every other call of the run
-is. A spent budget's stop ends the search at once: the op then writes the best candidate
-so far, if one beat the seed, and returns (the runtime stops the run on its next check of
+is. A spent budget's stop ends the search at once: the op then writes the winner so far,
+if there is one, and returns (the runtime stops the run on its next check of
 the budget); with none, the stop goes on as it is.
 
-**The output.** The winner is the grader's best -- the highest selection score, which only
-a candidate whose tests did strictly better than the seed's, or tied them and won the
-judge, can hold. Its change from the seed is written to ``emit.txt``
+**The output.** The winner is the grader's (``CommandGrader.winner``): never the seed, but
+the build with the highest selection score among those whose tests did strictly better
+than the seed's, or passed when the seed's passed too (the first to pass, or with a rubric
+the one the judge prefers). Its change from the seed is written to ``emit.txt``
 (``GitWorkspace.emission``); a search that found none fails, saying so. The facts: ``emit``,
 a line saying what was built, and ``team_build``, the winner and its scores. Everything
 else is the op's folder, ``team_build/``: the store of commits, each grading's output
@@ -199,17 +200,17 @@ def inputs(ctx: Any) -> tuple[str, str, str]:
 
 def deliver(ctx: Any, driver: TeamDriver, stop: BaseException | None) -> dict[str, Any]:
     """The winner's change into ``emit.txt``, and the facts; the search's failure, or the
-    budget's stop, when no candidate beat the seed."""
+    budget's stop, when there is no winner."""
     grader, workspace = driver.grader, driver.workspace
-    winner = grader.best
+    winner = grader.winner
     seed = grader.graded.get(SEED) or {}
-    if winner in (None, SEED):
+    if winner is None:
         if stop is not None:
             raise stop
         why = driver.failure or driver.halted
-        raise ValueError(f"team_build: no build scored above the seed (test score "
-                         f"{seed.get('test')}: {seed.get('how')}), so there is nothing to emit; "
-                         f"the search stopped on {why}")
+        raise ValueError(f"team_build: no build beat the seed's tests (test score "
+                         f"{seed.get('test')}: {seed.get('how')}), nor passed as they did, so "
+                         f"there is nothing to emit; the search stopped on {why}")
     ctx.write_text(EMIT_FILE, workspace.emission(winner))
     won = grader.graded[winner]
     result = {"winner": winner, "commit": workspace.commits[winner], "test": won["test"],
