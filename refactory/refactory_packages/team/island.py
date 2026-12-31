@@ -1,0 +1,143 @@
+"""An island: one board of the team and what its policy and its bandit keep.
+
+Ported from refactory-swarm ``src/swarm/island.py`` (``Island``: a board, a framing, some
+agent slots, its build-mode statistics and its stage state) and ``src/swarm/engine.py``'s
+layouts (``RunConfig.shape``), for the two layouts the ``layout`` option names
+(akashgit/refactory#7):
+
+- **flat** (the default): one island, every agent on it. Its elites number
+  ``policy.ELITE_K`` with one agent (the swarm's ``single`` arm) and ``FLAT_ELITE_K``
+  with more (its ``flat`` arm), as the swarm's do.
+- **islands**: ``islands`` boards (``DEFAULT_ISLANDS`` unless the option says), each with
+  the seed, its own bandit, its own policy counts and shares, and its own angle of attack
+  (the frame call's), isolated from the others: the swarm's ``islands`` arm, which has no
+  global layer (no consolidation, migration or slot moves; those are the swarm arm's, not
+  ported). Each island's elites number ``policy.ELITE_K``. The agents are divided among
+  them, agent ``a`` on island ``(a - 1) % islands`` (``island_of``), so each has its
+  share, and a task runs on its agent's island.
+
+An island holds no score: its board's elites, best and bandit reward are chosen by the
+loop from the run's gate (val means, on the selection side), never shown to a model.
+
+This module has one job: an island's state -- its board, its bandit, its counts, its
+shares and its angle -- with its (de)serialisation, journaled inside the team's strategy
+state, and its report.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Any
+
+from refactory_packages.team import policy
+from refactory_packages.team.bandit import Bandit
+from refactory_packages.team.board import Board
+from refactory_packages.team.policy import Shares
+
+#: The layouts, by the name the ``layout`` option takes.
+LAYOUTS = ("flat", "islands")
+#: A flat team's elites with more than one agent (the swarm's ``flat`` arm).
+FLAT_ELITE_K = 5
+#: The islands an islands layout has unless the ``islands`` option says.
+DEFAULT_ISLANDS = 2
+#: The characters of an island's angle a report shows.
+FRAMING_CHARS = 200
+
+
+def island_of(agent: int, islands: int) -> int:
+    """The island agent ``agent`` (from 1) works on: round the islands in turn."""
+    return (agent - 1) % islands
+
+
+def elite_k(layout: str, agents: int) -> int:
+    """The elites a board's policy and bandit choose from, as the swarm's arms have them."""
+    return FLAT_ELITE_K if layout == "flat" and agents > 1 else policy.ELITE_K
+
+
+@dataclass
+class Island:
+    """One board of the team (see the module docstring): its ``index`` (from 0), its
+    ``board`` and ``bandit``, how many tasks each stage has taken on it, in all and since
+    its last build (``stage_tasks``, ``since_build``: the policy's counts, tasks in flight
+    included), its ``shares`` (a fixed or adaptive policy's; ``None`` under the rules) and
+    its ``framing`` (its angle of attack; empty on a flat team)."""
+
+    index: int
+    board: Board = field(default_factory=Board)
+    bandit: Bandit = field(default_factory=Bandit)
+    stage_tasks: dict[str, int] = field(default_factory=dict)
+    since_build: dict[str, int] = field(default_factory=dict)
+    shares: Shares | None = None
+    framing: str = ""
+
+    def count(self, stage: str) -> None:
+        """A task of ``stage`` taken: counted in all, and since the last build (a build
+        starts the count again)."""
+        self.stage_tasks[stage] = self.stage_tasks.get(stage, 0) + 1
+        if stage == "build":
+            self.since_build = {}
+        else:
+            self.since_build[stage] = self.since_build.get(stage, 0) + 1
+
+    def uncount(self, stage: str) -> None:
+        """A task of ``stage`` that the search ended before it was applied: not counted
+        in all (the report counts the tasks applied)."""
+        self.stage_tasks[stage] = self.stage_tasks.get(stage, 0) - 1
+
+    def report(self, agents: list[int]) -> dict[str, Any]:
+        """The island in a report: its ``agents``, angle, board, build modes, tasks per
+        stage and shares."""
+        out: dict[str, Any] = {
+            "island": self.index, "agents": list(agents),
+            "framing": self.framing[:FRAMING_CHARS],
+            "board": self.board.snapshot(), "build_modes": self.bandit.snapshot(),
+            "stage_tasks": {stage: self.stage_tasks.get(stage, 0) for stage in policy.STAGES}}
+        if self.shares is not None:
+            out["stage_shares"] = self.shares.snapshot()
+        return out
+
+    def state_dict(self) -> dict[str, Any]:
+        return {"framing": self.framing, "board": self.board.state_dict(),
+                "bandit": self.bandit.state_dict(), "stage_tasks": dict(self.stage_tasks),
+                "since_build": dict(self.since_build),
+                "shares": self.shares.state_dict() if self.shares is not None else None}
+
+    @classmethod
+    def from_state_dict(cls, index: int, data: Any) -> "Island":
+        """Island ``index`` as ``state_dict`` wrote it; anything else is refused
+        (``ValueError`` saying what), never repaired."""
+        if not isinstance(data, dict) or set(data) != {"framing", "board", "bandit",
+                                                       "stage_tasks", "since_build", "shares"}:
+            raise ValueError(f"island {index}: its state is its framing, board, bandit, "
+                             f"stage counts and shares, not {data!r}")
+        if not isinstance(data["framing"], str):
+            raise ValueError(f"island {index}: its framing is a text, not {data['framing']!r}")
+        try:
+            board = Board.from_state_dict(data["board"])
+        except ValueError as exc:
+            raise ValueError(f"island {index}: cannot resume the board: {exc}") from exc
+        try:
+            bandit = Bandit.from_state_dict(data["bandit"])
+        except ValueError as exc:
+            raise ValueError(f"island {index}: cannot resume the bandit: {exc}") from exc
+        try:
+            shares = None if data["shares"] is None else Shares.from_state_dict(data["shares"])
+        except ValueError as exc:
+            raise ValueError(f"island {index}: cannot resume the shares: {exc}") from exc
+        try:
+            counts = {key: stage_counts(data[key], key) for key in ("stage_tasks", "since_build")}
+        except ValueError as exc:
+            raise ValueError(f"island {index}: {exc}") from exc
+        return cls(index=index, board=board, bandit=bandit, stage_tasks=counts["stage_tasks"],
+                   since_build=counts["since_build"], shares=shares, framing=data["framing"])
+
+
+def stage_counts(value: Any, key: str) -> dict[str, int]:
+    """A saved per-stage count: stage names of ``policy.STAGES`` to whole numbers; anything
+    else is refused, not repaired."""
+    if not isinstance(value, dict) or any(
+            stage not in policy.STAGES or isinstance(count, bool) or not isinstance(count, int)
+            or count < 0 for stage, count in value.items()):
+        raise ValueError(f"cannot resume the strategy state's {key}: {value!r} is not a count "
+                         f"per stage of {', '.join(policy.STAGES)}")
+    return dict(value)

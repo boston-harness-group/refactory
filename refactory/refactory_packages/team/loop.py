@@ -139,6 +139,7 @@ from refactory_dsh.workspace import for_sealed_step, sealed_steps
 from refactory_packages.team import bandit, build, policy, stages, workdir
 from refactory_packages.team.bandit import Bandit, Pick
 from refactory_packages.team.board import Board
+from refactory_packages.team.island import stage_counts
 from refactory_packages.team.policy import Task
 from refactory_packages.team.problem import editable, item_traces
 
@@ -714,7 +715,11 @@ class TeamLoop(OuterLoop):
             board = Board.from_state_dict(data["board"])
         except ValueError as exc:
             raise ValueError(f"team: cannot resume the board: {exc}") from exc
-        counts = {key: _stage_counts(data.get(key), key) for key in ("stage_tasks", "since_build")}
+        try:
+            counts = {key: stage_counts(data.get(key), key)
+                      for key in ("stage_tasks", "since_build")}
+        except ValueError as exc:
+            raise ValueError(f"team: {exc}") from exc
         try:
             modes = Bandit.from_state_dict(data.get("bandit"))
         except ValueError as exc:
@@ -748,17 +753,6 @@ class _TaskFailed(Exception):
     def __init__(self, outcome: str) -> None:
         super().__init__(outcome)
         self.outcome = outcome
-
-
-def _stage_counts(value: Any, key: str) -> dict[str, int]:
-    """A saved per-stage count: stage names of ``policy.STAGES`` to whole numbers; anything
-    else is refused, not repaired."""
-    if not isinstance(value, dict) or any(
-            stage not in policy.STAGES or isinstance(count, bool) or not isinstance(count, int)
-            or count < 0 for stage, count in value.items()):
-        raise ValueError(f"team: cannot resume the strategy state's {key}: {value!r} is not "
-                         f"a count per stage of {', '.join(policy.STAGES)}")
-    return dict(value)
 
 
 def _spent(run: Run) -> str:
