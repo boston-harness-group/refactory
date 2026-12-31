@@ -374,6 +374,11 @@ def _tiebreak_reason(winner: Candidate, loser: Candidate,
                 f"{wc:.2f} vs {lc:.2f} per item")
     return ""
 
+#: ``LoopConfig`` fields recorded only while set: a run that leaves one unset writes
+#: the config, journal and profile snapshot it wrote before the field existed.
+RECORDED_WHEN_SET = frozenset({"max_cost_usd"})
+
+
 @dataclass
 class LoopConfig:
     """How a run is shaped."""
@@ -463,6 +468,9 @@ class LoopConfig:
     provider_config: dict[str, Any] = dataclasses.field(default_factory=dict)
     max_elapsed_s: float | None = None
     max_tokens: int | None = None
+    #: US dollars the run may spend at list prices (``prices``), checked where
+    #: ``max_tokens`` is; unset, nothing is priced (``RECORDED_WHEN_SET``).
+    max_cost_usd: float | None = None
     validation_reserve_s: float = 0
     validation_reserve_tokens: int = 0
     max_rollouts: int | None = None
@@ -677,6 +685,9 @@ class LoopConfig:
     def to_dict(self) -> dict[str, Any]:
         data = asdict(self)
         data["runs_root"] = str(self.runs_root)
+        for key in RECORDED_WHEN_SET:
+            if data[key] is None:
+                del data[key]
         return data
 
     @classmethod

@@ -211,7 +211,7 @@ def _main(argv: list[str] | None = None, *, _client_factory: Any = None,
             previous = json.loads(prior_path.read_text())
             if previous.get("mode") != args.mode:
                 raise profiles.ProfileError("the resume directory belongs to another mode")
-            previous_settings = {k: v for k, v in previous.items() if k in profiles.defaults()}
+            previous_settings = {k: v for k, v in previous.items() if k in profiles.known_settings()}
             # The recorded ``RESUME_KEEPS`` settings stay: no flag of this command sets one.
             return profiles.refresh(project, args.mode,
                                     profiles.normalize({**previous_settings, **overrides}, project),

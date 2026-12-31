@@ -343,6 +343,7 @@ Set these in a profile (`refactory profile-save --name NAME --spec '{"settings":
 | `claude_executable` | the Claude Code claude_code workers run, an absolute path; else `REFACTORY_CLAUDE_EXECUTABLE` | the one bundled with the Agent SDK |
 | `role_routes` / `node_routes` | route overrides; node takes precedence over role, then run | empty |
 | `max_elapsed_s` / `max_tokens` | shared limits for proposals, trials, nested work and final validation | unlimited |
+| `max_cost_usd` | a shared limit in US dollars at list prices ([`prices.py`](../refactory_dsh/prices.py): the Anthropic API, and Opus and Sonnet 5.5 on Vertex), checked where `max_tokens` is; the run stops with `cost budget exhausted`. A call whose route has no price, or a model client that keeps no worker receipts, is refused before it spends. Unset, nothing is priced | unlimited |
 | `validation_reserve_s` / `validation_reserve_tokens` | part of the shared allocation reserved for validation: the holdout audit and the end-of-run val/test scoring (`FinalEvaluation`); a gated search stopped at the reserve still runs that scoring | 0 |
 | `max_steps` | step ceiling for one inner run, enforced by the executor | 2000 |
 | `history_limit` | how many evaluated candidates the optimizer is shown; bounded so a prompt cannot grow without limit | 200 |

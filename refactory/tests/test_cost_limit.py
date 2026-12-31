@@ -216,3 +216,87 @@ def test_resume_clears_holds_a_stopped_run_left(tmp_path):
     budget.resume()
     assert "cost_holds" not in budget.snapshot()
     assert budget.remaining_cost_usd() == pytest.approx(1.0)
+
+
+# The search setting: ``max_cost_usd`` in a profile, as ``max_tokens`` is.
+
+def test_a_search_stops_when_its_cost_limit_is_spent(tmp_path, monkeypatch):
+    from refactory_dsh.budgets import LEDGER
+    from refactory_dsh.loop import Loop, LoopConfig
+
+    def spend(self, run):  # type: ignore[no-untyped-def]
+        # The probe: the last epoch's end spends past the cost limit.
+        if len(self.epochs) >= self.config.epochs:
+            self.budget.record_usage("probe", 1000, estimated_cost_usd=2.0)
+
+    monkeypatch.setattr(Loop, "on_epoch_end", spend)
+    loop = Loop("circle_packing/adaptive", LoopConfig(epochs=2, batch_size=4, optimizer="random", seed=5,
+                                                      runs_root=tmp_path, max_cost_usd=1.0), project=Path("."))
+    report = loop.run()
+    assert "cost budget exhausted" in str(report["bound"])
+    assert report["unevaluated"], "the last batch was scored after the budget was spent"
+    ledger = RunBudget.from_path(loop.root / LEDGER).snapshot()
+    assert ledger["exhausted"] and ledger["limits"]["max_cost_usd"] == 1.0
+    assert json.loads((loop.root / "config.json").read_text())["max_cost_usd"] == 1.0
+    snapshot = json.loads((loop.root / "resolved-profile.json").read_text())
+    assert snapshot["settings"]["max_cost_usd"] == 1.0
+    assert snapshot["contract"]["termination"]["max_cost_usd"] == 1.0
+
+
+def test_a_search_without_a_cost_limit_records_none(tmp_path):
+    from refactory_dsh.loop import Loop, LoopConfig
+
+    loop = Loop("circle_packing/adaptive", LoopConfig(epochs=1, batch_size=2, optimizer="random", seed=5,
+                                                      runs_root=tmp_path, max_tokens=10_000_000), project=Path("."))
+    report = loop.run()
+    written = [loop.root / name for name in ("config.json", "resolved-profile.json", "report.json",
+                                             "journal.jsonl", ".refactory/resource-usage.json")]
+    for path in written:
+        assert "max_cost_usd" not in path.read_text(), path
+    assert "cost" not in report["resources"]["enforcement"]
+
+
+def test_the_cost_limit_is_a_profile_setting():
+    from refactory_dsh import profiles
+
+    assert "max_cost_usd" not in profiles.defaults()
+    assert "max_cost_usd" not in profiles.normalize({})
+    assert profiles.normalize({"max_cost_usd": 2.5})["max_cost_usd"] == 2.5
+    for bad in (0, -1, float("inf"), float("nan")):
+        with pytest.raises(profiles.ProfileError, match="max_cost_usd must be a positive number"):
+            profiles.normalize({"max_cost_usd": bad})
+    with pytest.raises(profiles.ProfileError, match="max_cost_usd must be"):
+        profiles.normalize({"max_cost_usd": "5"})
+    # A bound, as max_tokens is: raising it on resume keeps the run's evidence.
+    assert (profiles._evaluation_fields({**profiles.defaults(), "max_cost_usd": 3.0})
+            == profiles._evaluation_fields(profiles.defaults()))
+
+
+def test_the_console_takes_the_cost_limit_and_optimize_names_its_profile_key(capsys):
+    import argparse
+
+    from refactory_dsh import profiles
+
+    console = argparse.ArgumentParser()
+    profiles.add_arguments(console)
+    assert profiles.cli_overrides(console.parse_args(["--max-cost-usd", "2.5"])) == {"max_cost_usd": 2.5}
+    assert profiles.cli_overrides(console.parse_args([])) == {}
+    optimize = argparse.ArgumentParser(prog="refactory optimize")
+    profiles.add_cli_arguments(optimize)
+    with pytest.raises(SystemExit) as refused:
+        optimize.parse_args(["--max-cost-usd", "5"])
+    assert refused.value.code == 2
+    err = capsys.readouterr().err
+    assert "--max-cost-usd is not a command-line flag; it is the profile setting 'max_cost_usd'" in err
+    assert '{"settings": {"max_cost_usd": 5}}' in err
+
+
+def test_a_resumed_search_keeps_its_cost_limit():
+    from refactory_dsh import profiles
+    from refactory_dsh.loop import LoopConfig
+
+    recorded = LoopConfig(max_cost_usd=4.0).to_dict()
+    assert recorded["max_cost_usd"] == 4.0
+    assert LoopConfig.from_dict(recorded).max_cost_usd == 4.0
+    assert "max_cost_usd" in profiles.known_settings()
+    assert "max_cost_usd" not in LoopConfig().to_dict()

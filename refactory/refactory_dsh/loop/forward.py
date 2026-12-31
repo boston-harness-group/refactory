@@ -174,8 +174,9 @@ class _ForwardMixin:
         one child (applied unless its train run fails). Not with several children, as
         their train scores pick the one rolled out; not when another candidate waits
         for a decision; not when its val result is already held (a resume); not under
-        a time or token budget (``max_elapsed_s``, ``max_tokens``), whose spend the val
-        run would share; not with a model client that writes no worker receipts (any
+        a time, token or cost budget (``max_elapsed_s``, ``max_tokens``,
+        ``max_cost_usd``), whose spend the val run would share; not with a model
+        client that writes no worker receipts (any
         but ``DshModelClient``), whose spend could not be split between the two runs
         (`_trial_usage`); and not with ``max_concurrent_evaluations`` 1 or a parts
         manifest without val. The two share the run-wide item limit
@@ -201,8 +202,9 @@ class _ForwardMixin:
                 return None
         limits = self.budget.limits if self.budget else None
         if limits is not None and (limits.max_elapsed_s is not None
-                                   or limits.max_tokens is not None):
-            # A time or token budget: the val run would spend beside the train run what
+                                   or limits.max_tokens is not None
+                                   or limits.max_cost_usd is not None):
+            # A time, token or cost budget: the val run would spend beside the train run what
             # one after the other leaves to it, and could stop a train run that would
             # have finished.
             return None

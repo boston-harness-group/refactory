@@ -66,6 +66,14 @@ def defaults() -> dict[str, Any]:
     return {k: v for k, v in LoopConfig().to_dict().items() if k not in RUNTIME_FIELDS}
 
 
+def known_settings() -> list[str]:
+    """Every search setting's key: the defaults', then those recorded only while set
+    (``loop.config.RECORDED_WHEN_SET``), which have no default to show."""
+    from refactory_dsh.loop.config import RECORDED_WHEN_SET
+    known = list(defaults())
+    return known + sorted(RECORDED_WHEN_SET - set(known))
+
+
 #: The list-valued command-line options that add to a mapping setting, one
 #: ``NAME=VALUE`` pair each, on top of what a saved profile already holds.
 PAIR_OPTIONS = {"knob": "knobs", "strategy_option": "strategy_options"}
@@ -76,7 +84,7 @@ def cli_overrides(args: Any) -> dict[str, Any]:
 
     Every launch surface reads its parsed arguments through this, so none of them
     drops a setting a profile holds or adds one the command line left out."""
-    known = defaults()
+    known = known_settings()
     return {key: value for key, value in vars(args).items()
             if (key in known or key in PAIR_OPTIONS) and value is not None}
 
@@ -157,7 +165,7 @@ def normalize(settings: dict[str, Any], project: Path | None = None) -> dict[str
                 merged[name.strip()] = value.strip()
         settings[target] = merged
     result = defaults()
-    unknown = set(settings) - set(result)
+    unknown = set(settings) - set(known_settings())
     if unknown:
         raise ProfileError(f"unknown search settings: {', '.join(sorted(unknown))}")
     result.update({key: value for key, value in settings.items() if value is not None})
@@ -189,6 +197,10 @@ def normalize(settings: dict[str, Any], project: Path | None = None) -> dict[str
         value = result.get(key)
         if value is not None and (not isinstance(value, (int, float)) or isinstance(value, bool) or not math.isfinite(value) or value < 0):
             raise ProfileError(f"{key} must be a finite nonnegative number")
+    cost = result.get("max_cost_usd")
+    if cost is not None and (not isinstance(cost, (int, float)) or isinstance(cost, bool)
+                             or not math.isfinite(cost) or cost <= 0):
+        raise ProfileError("max_cost_usd must be a positive number of dollars")
     # The default loop's early stop (needs val_gate): a count of stale epochs, 0 off,
     # and a switch the command line passes as 0 or 1.
     patience = result.get("early_stop_patience")
@@ -447,7 +459,7 @@ def _evaluation_fields(settings: dict[str, Any]) -> dict[str, Any]:
     # another scoring/input/model contract. They still live in the exact snapshot.
     fields = {k: v for k, v in settings.items() if k not in (
         "epochs", "batch_size", "elite", "max_evaluations", "max_elapsed_s", "max_tokens",
-        "validation_reserve_s", "validation_reserve_tokens", "attempts", "history_limit", "prior_runs",
+        "max_cost_usd", "validation_reserve_s", "validation_reserve_tokens", "attempts", "history_limit", "prior_runs",
         "max_concurrent_evaluations", "max_items_in_flight",
         "early_stop_patience", "early_stop_at_full_val", "train_minibatch",
         "selection", "pool_size",
@@ -584,7 +596,9 @@ def resolve(project: Path, mode_id: str, *, name: str = "", version: int | None 
                 "allowed_ops": settings["allowed_ops"] or [op["op"] for op in edits.catalogue(settings["edit_preset"])],
                 "frozen": sorted(set(settings["frozen"]) | {k for k, v in state.get("knobs", {}).items() if (v.get("spec") or {}).get("frozen")}),
                 "training": {"holdout": settings["holdout"], "proposal_access": "training only"},
-                "termination": {k: settings[k] for k in ("epochs", "max_evaluations", "max_elapsed_s", "max_tokens", "repeats")}}
+                "termination": {k: settings[k] for k in ("epochs", "max_evaluations", "max_elapsed_s", "max_tokens", "repeats")}
+                               | ({"max_cost_usd": settings["max_cost_usd"]}
+                                  if settings.get("max_cost_usd") is not None else {})}
     evaluation_fields = _evaluation_fields(settings)
     route_context = runtime_identity(settings, project, model_client=model_client, uses_models=settings["optimizer"] == "autoresearch" or any(n.get("kind") == "agent" for n in (nodes.values() if isinstance(nodes, dict) else nodes) if isinstance(n, dict)))
     context = {"mode": mode_id, "seed_state": digest(state), "implementation": hashlib.sha256(source.read_bytes()).hexdigest(), "dependencies": implementations, "routing": route_context,
@@ -700,6 +714,9 @@ SETTING_HELP = {
     "portfolio": "prompt+pipeline: each round asks the model proposer for one "
                  "prompt/knob-level and one pipeline-level candidate and evaluates both, "
                  "gated in that order (default: off)",
+    "max_cost_usd": "US dollars the run may spend at list prices (refactory_dsh/prices.py), "
+                    "checked where max_tokens is; under it a route with no price is "
+                    "refused before it spends (default: unset, nothing is priced)",
     "proposal_ranker": "which ranker chooses among K drafts when --proposal-drafts > 1: "
                        "self (the proposer's own choice), or one a package contributes "
                        "(default: self)",
@@ -711,14 +728,16 @@ def add_arguments(parser: Any) -> None:
     machine interface the Web panel and the CEO tool pass settings through. A person's
     command line, ``refactory optimize``, takes the short list instead
     (:func:`add_cli_arguments`)."""
-    for key, value in defaults().items():
+    known = defaults()
+    for key in known_settings():
+        value = known.get(key)
         flag = "--" + ("preset" if key == "edit_preset" else key.replace("_", "-"))
         # provider_config travels in the project file and saved profile
         # snapshots, not as a command-line object.
         if key in ("knobs", "frozen", "allowed_ops", "role_routes", "node_routes", "provider_config", "strategy_options"):
             continue
         # A path given as ~/... is stored expanded: a route's executable is absolute.
-        kind = os.path.expanduser if key == "claude_executable" else float if key in ("holdout", "max_elapsed_s", "validation_reserve_s") else int if isinstance(value, int) or key in ("max_tokens", "max_rollouts", "max_items_in_flight") else str
+        kind = os.path.expanduser if key == "claude_executable" else float if key in ("holdout", "max_elapsed_s", "max_cost_usd", "validation_reserve_s") else int if isinstance(value, int) or key in ("max_tokens", "max_rollouts", "max_items_in_flight") else str
         parser.add_argument(flag, dest=key, type=kind, default=None, help=SETTING_HELP.get(key))
     parser.add_argument("--knob", action="append", default=None, metavar="NAME=VALUE")
     parser.add_argument("--frozen", action="append", default=None, metavar="KNOB")
@@ -798,7 +817,6 @@ def add_cli_arguments(parser: Any) -> None:
     refused with the profile key that sets it (:func:`removed_flag_message`)."""
     import argparse
 
-    known = defaults()
     integers = ("seed", "epochs", "batch_size", "max_evaluations", "max_items_in_flight")
     for key, text in CLI_SETTINGS.items():
         parser.add_argument(_flag(key), dest=key, type=int if key in integers else str,
@@ -832,7 +850,7 @@ def add_cli_arguments(parser: Any) -> None:
 
     # Hidden, and never set: giving one stops the parse with the profile key to use. The
     # loop's old ``--parts`` reaches ``--parts-manifest`` as argparse's abbreviation of it.
-    removed = {_flag(key): key for key in known if key not in CLI_SETTINGS}
+    removed = {_flag(key): key for key in known_settings() if key not in CLI_SETTINGS}
     for flag, key in removed.items():
         parser.add_argument(flag, action=profile_only(key), nargs="?", dest="_profile_only_" + key,
                             default=argparse.SUPPRESS, help=argparse.SUPPRESS)
