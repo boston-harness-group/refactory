@@ -105,7 +105,7 @@ def test_budget_finished_trial_preserved(tmp_path):
         def __init__(self):
             self._pre_trial_passed = False
 
-        def checkpoint(self, label=None):
+        def checkpoint(self, label=None, *, spends=True):
             if label is not None:
                 # Pre-trial checkpoint with label: allow.
                 self._pre_trial_passed = True

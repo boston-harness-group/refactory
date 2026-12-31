@@ -788,6 +788,14 @@ class Node:
         """Explicit resource scope, with the historical validator fallback."""
         return self.resource_role or ("final_validation" if self.role == "validation" else None)
 
+    @property
+    def calls_model(self) -> bool:
+        """Whether a visit of this node can call a model, and so spend dollars: an agent
+        node, or a gate an agent answers. Nothing else calls one of its own; an op that
+        calls ``ctx.model`` is checked by that client, as every model call is. The cost
+        limit refuses only work that can spend (``RunBudget.checkpoint``'s ``spends``)."""
+        return self.kind == "agent" or (self.kind == "gate" and self.gate_kind == "agent")
+
     def to_state(self) -> dict[str, Any]:
         return {
             "id": self.id,
@@ -1267,6 +1275,11 @@ class Graph:
         if declared == "fail_item":
             return declared
         return "continue" if onward else "fail_item"
+
+    def calls_model(self) -> bool:
+        """Whether a run of the graph can call a model: one of its nodes does
+        (``Node.calls_model``; a fork's branches and a data pass's steps are its nodes)."""
+        return any(node.calls_model for node in self.nodes.values())
 
     def knob_consumers(self) -> dict[str, list[str]]:
         """Which nodes consume each knob, for the dead-knob check."""

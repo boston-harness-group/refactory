@@ -745,7 +745,9 @@ class Executor:
             from refactory_dsh.budgets import BudgetExhausted
 
             try:
-                self.ctx.budget.checkpoint()
+                # A walk whose graph calls no model spent no dollars: the cost limit does
+                # not fail it (``RunBudget.checkpoint``'s ``spends``).
+                self.ctx.budget.checkpoint(spends=self.graph.calls_model())
             except BudgetExhausted as exc:
                 error = str(exc)
 
@@ -1353,7 +1355,9 @@ class Executor:
 
         self._outcome = "pending"
         if self.ctx.budget is not None:
-            self.ctx.budget.checkpoint_node(node.resource_phase)
+            # A node that calls no model is refused by the time and token limits only;
+            # the cost limit refuses a node that can spend (``Node.calls_model``).
+            self.ctx.budget.checkpoint_node(node.resource_phase, spends=node.calls_model)
         # A user gate with no answer yet waits for a person, which is the run's status, not
         # a visit: the spine logs no visit for it either. So its answer is read before the
         # visit starts, and a `GateStop` leaves no started or failed node behind.
@@ -1387,7 +1391,7 @@ class Executor:
         emit(self.ctx.workdir, "node_completed", node_id=node.id, state="completed", summary=render(node.notes, self.ctx),
              **verdict_field)
         if self.ctx.budget is not None:
-            self.ctx.budget.checkpoint()
+            self.ctx.budget.checkpoint(spends=node.calls_model)
         return result
 
     def _dispatch(self, node: Node, answer: str | None = None) -> tuple[str | None, str | None]:

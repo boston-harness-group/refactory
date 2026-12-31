@@ -103,6 +103,14 @@ BACKSTOP = "harness_backstop"
 MID_REQUEST = (*LIMITS, CANCELLED, TIMED_OUT, BACKSTOP)
 
 
+def cost_stop(reason: str | None) -> bool:
+    """Whether ``reason`` is the cost limit's stop, as :meth:`RunBudget.checkpoint` words
+    it (``COST_STOP``, with whatever it adds, or ``COST_UNAVAILABLE``): for a caller that
+    has only the reason a run recorded, not the stop (``BudgetExhausted.limit``)."""
+    text = str(reason or "")
+    return text.startswith(COST_STOP) or text == COST_UNAVAILABLE
+
+
 class BudgetExhausted(RuntimeError):
     """Required work did not fit; no success or validation is implied.
 
@@ -392,14 +400,16 @@ class RunBudget:
             with self._locked() as state:
                 state["validation_holds"] = max(0, int(state.get("validation_holds", 0)) - 1)
 
-    def checkpoint_node(self, phase: str | None = None) -> None:
-        """A candidate's internal validator cannot spend search holdout reserve."""
+    def checkpoint_node(self, phase: str | None = None, *, spends: bool = True) -> None:
+        """A candidate's internal validator cannot spend search holdout reserve. ``spends``
+        as :meth:`checkpoint` takes it: a node that calls no model passes ``False``."""
         state = self.snapshot()
         if state.get("validation_owner", "graph") == "search" or state.get("validation_holds", 0):
             phase = None
-        self.checkpoint(phase)
+        self.checkpoint(phase, spends=spends)
 
-    def checkpoint(self, phase: str | None = None, *, running: bool = False) -> None:
+    def checkpoint(self, phase: str | None = None, *, running: bool = False,
+                   spends: bool = True) -> None:
         """Raise :class:`BudgetExhausted` when a limit is reached, and record why.
 
         In the work phase each limit stops at its line, the limit less its validation
@@ -409,8 +419,16 @@ class RunBudget:
         crosses the line finishes on the reserve and is measured in full. The line still
         refuses every start (a check without ``running``), and is recorded as reached, and
         whether it is the dollar work line alone that stops work (:meth:`at_work_line`).
-        The time and token lines cut running work as before."""
+        The time and token lines cut running work as before.
+
+        ``spends`` says whether the work checked can spend dollars. Only a model call
+        does, so work that calls no model (a sealed program run, a scoring whose graph
+        has no node that calls a model, an op) passes ``False``, and the cost limit never
+        refuses it: neither its stop nor an unknown cost raises, though both are recorded
+        as for any check. The time and token limits refuse it as before. A model call made
+        inside such work is checked again by its own client, as every call is."""
         reason = limit = None
+        cost_reason = False
         at_line = False
         with self._locked() as state:
             if phase is not None:
@@ -434,6 +452,8 @@ class RunBudget:
                 elif summary["known_tokens"] >= token_limit - (limits.get("validation_reserve_tokens", 0) if work else 0):
                     reason = "token budget exhausted" + (RESERVE_RETAINED if work and limits.get("validation_reserve_tokens") else "")
                     limit = "tokens"
+            # What stops work that calls no model: the time and token limits only.
+            other, other_limit = reason, limit
             cost_limit = limits.get("max_cost_usd")
             if cost_limit is not None:
                 # What is priced already reaching the limit exhausts it, whatever else is
@@ -450,15 +470,21 @@ class RunBudget:
                     reason = COST_STOP + (RESERVE_RETAINED if reserve
                                           else self._spent_at_line(state))
                     limit = "cost"
+                    cost_reason = True
                 elif state.get("workers") and summary["cost_status"] == "unavailable":
                     reason = COST_UNAVAILABLE
                     limit = None
+                    cost_reason = True
             state["exhausted"] = reason is not None
             state["reason"] = reason
             if at_line:
                 state["at_work_line"] = True
             else:
                 state.pop("at_work_line", None)
+        if not spends and cost_reason:
+            # Work that calls no model spends no dollars: only the time or token limit,
+            # if either is reached too, refuses it.
+            reason, limit = other, other_limit
         if reason and not (running and at_line):
             raise BudgetExhausted(reason, limit=limit)
 

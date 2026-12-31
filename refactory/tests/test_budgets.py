@@ -268,7 +268,23 @@ def spend_dollars(ctx):
 
 
 class CostlyMode(nn.Mode):
+    """An op that spends $2, then a node that asks a model."""
+
     name = "costly"
+
+    def build(self):
+        graph = nn.Graph()
+        graph.add(nn.Node("first", "op", call=f"{__name__}:spend_dollars", writes=("first.txt",)))
+        graph.add(nn.Node("second", "agent", prompt_template="Say done.", writes=("second.txt",),
+                          tool_policy="none"))
+        graph.connect("first", "second")
+        return graph
+
+
+class CostlyThenFreeMode(nn.Mode):
+    """An op that spends $2, then an op that calls no model."""
+
+    name = "costly_then_free"
 
     def build(self):
         graph = nn.Graph()
@@ -278,11 +294,30 @@ class CostlyMode(nn.Mode):
         return graph
 
 
-def test_a_cost_limit_stops_a_graph_run_at_the_next_node_as_tokens_do(tmp_path):
+class _Done:
+    def complete(self, prompt, *, system=""):
+        return "done\n"
+
+    def with_tool_policy(self, policy):
+        return self
+
+
+def test_a_cost_limit_stops_a_graph_run_at_the_next_node_that_calls_a_model(tmp_path):
     result = CostlyMode().run(tmp_path, resource_limits=ResourceLimits(max_cost_usd=1.0))
     assert not result.exit_ok and "cost budget exhausted" in str(result.error)
     progress = json.loads((tmp_path / ".refactory/progress.json").read_text())
-    assert progress["node"] == "second" and progress["outcome"] == "pending"
-    resumed = CostlyMode.resume(tmp_path, resource_limits=ResourceLimits(max_cost_usd=5.0))
+    # Refused before it started: the op that spent is done, the agent never ran.
+    assert progress["node"] == "second" and progress["completed"] == ["first"]
+    assert not (tmp_path / "second.txt").exists()
+    resumed = CostlyMode.resume(tmp_path, model=_Done(),
+                                resource_limits=ResourceLimits(max_elapsed_s=600))
     assert resumed.exit_ok, resumed.error
     assert (tmp_path / "first.txt").read_text() == "completed once\n"
+
+
+def test_a_cost_limit_never_stops_a_node_that_calls_no_model(tmp_path):
+    # Spending is a model's: past the limit, an op that calls none still runs.
+    result = CostlyThenFreeMode().run(tmp_path, resource_limits=ResourceLimits(max_cost_usd=1.0))
+    assert result.exit_ok, result.error
+    assert (tmp_path / "second.txt").read_text() == "complete\n"
+    assert "cost budget exhausted" in RunBudget.open(tmp_path).snapshot()["reason"]

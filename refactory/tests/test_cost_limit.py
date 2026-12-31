@@ -482,6 +482,8 @@ def test_a_search_stops_when_its_cost_limit_is_spent(tmp_path, monkeypatch):
             self.budget.record_usage("probe", 1000, estimated_cost_usd=2.0)
 
     monkeypatch.setattr(Loop, "on_epoch_end", spend)
+    # The toy calls no model, so its scoring would never be refused: it counts as one that does.
+    _calling_a_model(monkeypatch)
     loop = Loop("circle_packing/adaptive", LoopConfig(epochs=2, batch_size=4, optimizer="random", seed=5,
                                                       runs_root=tmp_path, max_cost_usd=1.0), project=Path("."))
     report = loop.run()
@@ -592,6 +594,53 @@ def test_a_cost_limit_without_a_reserve_stops_work_at_the_whole_limit(tmp_path):
         budget.checkpoint()
 
 
+def test_work_that_calls_no_model_is_never_refused_by_the_cost_limit(tmp_path):
+    """Only a model call costs dollars. The real run this follows ended over its whole
+    limit ($0.635 of $0.40), and its winner's test scoring, a sealed program run with no
+    model, was refused. A check of work that calls no model (``spends=False``) passes over
+    the whole limit, in the work phase and in final validation, and with a spend that has
+    no price, while a model call's check (the default) is refused; the ledger records the
+    stop either way. The time and token limits still refuse such work."""
+    budget = RunBudget.open(tmp_path / "over", ResourceLimits(max_cost_usd=0.4,
+                                                              validation_reserve_usd=0.15))
+    budget.record_usage("build", 1000, estimated_cost_usd=0.635)
+    for phase in (None, "final_validation"):
+        budget.checkpoint(phase, spends=False)
+        budget.checkpoint_node(phase, spends=False)
+        ledger = budget.snapshot()
+        assert ledger["exhausted"] and ledger["reason"].startswith("cost budget exhausted")
+        with pytest.raises(BudgetExhausted) as refused:
+            budget.checkpoint(phase)
+        assert refused.value.limit == "cost"
+    unknown = RunBudget.open(tmp_path / "unknown", ResourceLimits(max_cost_usd=1.0))
+    unknown.record_usage("unpriced", 1000, estimated_cost_usd=None)
+    unknown.checkpoint(spends=False)
+    with pytest.raises(BudgetExhausted, match="^cost unavailable"):
+        unknown.checkpoint()
+    both = RunBudget.open(tmp_path / "both", ResourceLimits(max_cost_usd=0.4, max_tokens=10))
+    both.record_usage("build", 20, estimated_cost_usd=1.0)
+    with pytest.raises(BudgetExhausted) as tokens:
+        both.checkpoint(spends=False)
+    assert tokens.value.limit == "tokens" and str(tokens.value) == "token budget exhausted"
+
+
+def test_a_graph_spends_only_when_a_node_of_it_calls_a_model():
+    """What ``spends`` is told: an agent node, or a gate an agent answers, can call a
+    model; an op, a data node, a fork, a join and a gate a function or a person answers
+    cannot (an op's own ``ctx.model`` call is refused by its client's check)."""
+    graph = nn.Graph()
+    graph.add(nn.Node("run", "op", call="ops:run", writes=("out.json",)))
+    graph.add(nn.Node("check", "gate", evaluator="ops:check", reads=("out.json",)))
+    graph.connect("run", "check")
+    assert not graph.calls_model() and not any(n.calls_model for n in graph.nodes.values())
+    for node in (nn.Node("judge", "agent", prompt_template="Judge it."),
+                 nn.Node("ask", "gate", gate_kind="agent")):
+        assert node.calls_model
+        bigger = graph.copy()
+        bigger.add(node)
+        assert bigger.calls_model()
+
+
 @pytest.mark.parametrize("limits, message", [
     ({"validation_reserve_usd": 0.5}, "part of a cost limit; set max_cost_usd with it"),
     ({"validation_reserve_usd": 0}, "part of a cost limit; set max_cost_usd with it"),
@@ -663,29 +712,46 @@ def _spend_after_training(monkeypatch, level: int, usd: float) -> None:  # type:
     monkeypatch.setattr(Loop, "_measure", measure)
 
 
-@pytest.mark.parametrize("reserve", [False, True], ids=["no reserve", "a reserve"])
-def test_a_search_the_cost_limit_stops_keeps_its_test_score_only_with_a_reserve(
-        tmp_path, monkeypatch, no_smoke, reserve):
+def _calling_a_model(monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    """The toy's candidates counted as graphs that call a model (``Loop._spends``), so the
+    cost limit refuses their scoring as it refuses any work that can spend."""
+    from refactory_dsh.loop import Loop
+
+    monkeypatch.setattr(Loop, "_spends", staticmethod(lambda candidate: True))
+
+
+@pytest.mark.parametrize("reserve, model", [(False, False), (True, False), (False, True),
+                                            (True, True)],
+                         ids=["no reserve, no model", "a reserve, no model",
+                              "no reserve, a model", "a reserve, a model"])
+def test_a_search_the_cost_limit_stops_keeps_its_test_score_unless_its_scoring_could_spend(
+        tmp_path, monkeypatch, no_smoke, reserve, model):
     """A gated search whose spend crosses the work line ($0.60) when its first child is
     scored. With a $0.40 reserve under a $1 limit it stops there with the reserve retained,
     and the end-of-run scoring runs on the rest: the winner has its test score. Without
-    one, under a $0.60 limit, the scoring is refused at the limit, and there is none."""
+    one, under a $0.60 limit, the scoring of a mode that calls a model is not run (the limit
+    is spent); the toy calls none, so its scoring spends nothing, the limit never refuses
+    it, and the winner has its test score and its holdout audit all the same."""
     from refactory_dsh.budgets import LEDGER, RESERVE_RETAINED
     from refactory_dsh.loop import Loop
     from test_val_gate import _gated
 
     monkeypatch.setattr(Loop, "_seed_population", lambda self, seed: None)
+    if model:
+        _calling_a_model(monkeypatch)
     _spend_after_training(monkeypatch, 7, 0.7)
     limits = ({"max_cost_usd": 1.0, "validation_reserve_usd": 0.4} if reserve
               else {"max_cost_usd": 0.6})
-    loop, _, report = _gated(tmp_path, monkeypatch, [[(5, 7)], [(7, 8)]], epochs=2, **limits)
+    # A third epoch: a toy that calls no model is not stopped by its scoring, so the loop's
+    # own check before the next epoch (as a model proposer's next call would) ends it.
+    loop, _, report = _gated(tmp_path, monkeypatch, [[(5, 7)], [(7, 8)], []], epochs=3,
+                             **limits)
     final = report["strategy_report"]
-    if reserve:
-        assert report["bound"] == "cost budget exhausted" + RESERVE_RETAINED
+    assert report["bound"] == "cost budget exhausted" + (RESERVE_RETAINED if reserve else "")
+    if reserve or not model:
         assert final["test_eval"] == "done", final
         assert report["holdout"].get("test") is not None, report["holdout"]
     else:
-        assert report["bound"] == "cost budget exhausted"
         assert final["test_eval"] == "skipped", final
         assert "cost budget exhausted" in final["test_eval_reason"]
     ledger = RunBudget.from_path(loop.root / LEDGER).snapshot()
@@ -1491,7 +1557,9 @@ def test_a_search_whose_rollouts_finish_on_the_reserve_scores_the_winner(tmp_pat
 
     monkeypatch.setattr(Loop, "_seed_population", lambda self, seed: None)
     _during_level_7(monkeypatch, FINISHING, ["c", "d"])
-    loop, _, report = _gated(tmp_path, monkeypatch, [[(5, 7)], [(7, 8)]], epochs=2, **SOFT)
+    # The toy's scoring calls no model, so the line does not refuse it: the next round's
+    # start (a check of work that can spend) is what meets the line.
+    loop, _, report = _gated(tmp_path, monkeypatch, [[(5, 7)], [(7, 8)], []], epochs=3, **SOFT)
     assert report["bound"] == STOP
     assert report["strategy_report"]["test_eval"] == "done", report["strategy_report"]
     assert report["holdout"].get("test") is not None, report["holdout"]
@@ -1508,12 +1576,14 @@ def test_a_search_whose_rollouts_finish_on_the_reserve_scores_the_winner(tmp_pat
 def test_a_search_whose_running_work_spent_the_reserve_says_so_when_scoring_is_refused(
         tmp_path, monkeypatch, no_smoke):
     """Work running at the line takes the run past the whole limit: the rollouts still running
-    are cut and estimated, and the end-of-run scoring is refused with a reason that says the
-    reserve went to that work. The report lists the estimates and the reserve's use."""
+    are cut and estimated, and the end-of-run scoring of a mode that calls a model is refused
+    with a reason that says the reserve went to that work. The report lists the estimates
+    and the reserve's use."""
     from refactory_dsh.loop import Loop
     from test_val_gate import _gated
 
     monkeypatch.setattr(Loop, "_seed_population", lambda self, seed: None)
+    _calling_a_model(monkeypatch)
     _during_level_7(monkeypatch, CUT_AT_THE_LIMIT, ["f"])
     loop, _, report = _gated(tmp_path, monkeypatch, [[(5, 7)], [(7, 8)]], epochs=2, **SOFT)
     said = RESERVE_SPENT.format(spent=2.45 - 0.65, reserve=0.55)
@@ -1528,3 +1598,34 @@ def test_a_search_whose_running_work_spent_the_reserve_says_so_when_scoring_is_r
     written = (loop.root / "report.md").read_text()
     assert "The cost of 2 worker(s) is an estimate" in written
     assert said.strip() in written, "report.md says where the reserve went"
+
+
+def test_over_the_whole_limit_a_scoring_that_calls_no_model_completes_and_a_model_call_is_refused(
+        tmp_path, monkeypatch, no_smoke):
+    """The real run this follows: work running at the line took the run past its whole
+    limit, the cut rollouts were charged estimates, and the winner's test scoring -- a
+    sealed program run, no model -- was refused, so the run ended without a test score.
+    Only a model call costs dollars: over the limit the toy's scoring (no node of it calls
+    a model) runs through the loop and the walker to its end, the winner gets its test
+    score and its holdout audit, and the reason the search stopped is still the limit's.
+    A model call is still refused, before it starts."""
+    from refactory_dsh.budgets import LEDGER
+    from refactory_dsh.loop import Loop
+    from test_val_gate import _gated
+
+    monkeypatch.setattr(Loop, "_seed_population", lambda self, seed: None)
+    _during_level_7(monkeypatch, CUT_AT_THE_LIMIT, ["f"])
+    # A third epoch: the loop's own check before it (as a model proposer's next call would)
+    # ends the search on the limit; the toy's scoring stops nothing.
+    loop, _, report = _gated(tmp_path, monkeypatch, [[(5, 7)], [(7, 8)], []], epochs=3,
+                             **SOFT)
+    budget = RunBudget.from_path(loop.root / LEDGER)
+    assert budget.snapshot()["estimated_cost_usd"] > SOFT["max_cost_usd"], "over the limit"
+    final = report["strategy_report"]
+    assert final["test_eval"] == "done", final
+    assert final.get("best_test") is not None and report["holdout"].get("test") is not None
+    assert str(report["bound"]).startswith("cost budget exhausted")
+    assert sorted(e["basis"] for e in report["cost_estimates"]) == [PARTIAL_BASIS, PEER_BASIS]
+    assert _solve_call(budget, tmp_path / "after", "answer:1000:100").startswith(
+        "cost budget exhausted"), "a model call is refused before it starts"
+    assert not list((tmp_path / "after").glob(".refactory/workers/*.json")), "no receipt"

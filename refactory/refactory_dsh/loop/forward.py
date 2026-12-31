@@ -103,7 +103,10 @@ class _ForwardMixin:
                 break
             if self.budget:
                 try:
-                    self.budget.checkpoint("work" if self._owns_resource_budget else None)
+                    # The cost limit refuses a wave only when one of its children can
+                    # spend: its graph calls a model (``_spends``).
+                    self.budget.checkpoint("work" if self._owns_resource_budget else None,
+                                           spends=any(map(self._spends, batch[index:])))
                 except BudgetExhausted as exc:
                     self.bound = str(exc)
                     break
@@ -455,7 +458,8 @@ class _ForwardMixin:
             # spent budget stops the re-score here, before anything runs.
             from refactory_dsh.budgets import BudgetExhausted
             try:
-                self.budget.checkpoint("work" if self._owns_resource_budget else None)
+                self.budget.checkpoint("work" if self._owns_resource_budget else None,
+                                       spends=self._spends(parent))
             except BudgetExhausted as exc:
                 self.bound = str(exc)
                 return False
