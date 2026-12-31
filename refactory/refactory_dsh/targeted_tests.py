@@ -173,7 +173,7 @@ def selection(context: dict[str, Any]) -> tuple[list[str], Any]:
     emission, _refused, _approximate = workspace.derive_emission(
         root, context["base"], conflicts=tuple(context.get("conflicts") or ()),
         deletes=bool(context.get("deletes", True)), skip=dict(context.get("skip") or {}),
-        generate_owned=dict(context.get("generate_owned") or {}))
+        generate_owned=dict(context.get("generate_owned") or {}), in_session=True)
     touched = [match.group(1) for match in _BLOCK.finditer(emission)]
     # The self-check sees the attempt committed: a file the builder has only created counts.
     untracked = subprocess.run(

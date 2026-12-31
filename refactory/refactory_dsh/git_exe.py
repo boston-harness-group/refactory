@@ -71,8 +71,9 @@ _VALUED = frozenset({"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--e
                      "--config-env"})
 
 
-def _subcommand(args: tuple[str, ...] | list[str]) -> str | None:
-    """The git subcommand ``args`` (what follows `git`) runs, past its leading options."""
+def subcommand_at(args: tuple[str, ...] | list[str]) -> int | None:
+    """Where in ``args`` (what follows `git`) its subcommand is, past its leading options;
+    None when there is none."""
     index = 0
     while index < len(args):
         arg = args[index]
@@ -81,8 +82,14 @@ def _subcommand(args: tuple[str, ...] | list[str]) -> str | None:
         elif arg.startswith("-"):
             index += 1
         else:
-            return arg
+            return index
     return None
+
+
+def _subcommand(args: tuple[str, ...] | list[str]) -> str | None:
+    """The git subcommand ``args`` (what follows `git`) runs, past its leading options."""
+    at = subcommand_at(args)
+    return None if at is None else args[at]
 
 
 def program(*args: str, env: Mapping[str, str] | None = None) -> str:

@@ -22,6 +22,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable
 
+from refactory_dsh import clone_git
+
 #: Where a run records the steps a pause stopped, one file per step.
 DIR = Path(".refactory") / "interrupted"
 
@@ -73,8 +75,8 @@ def take(workdir: Path, node: str) -> dict[str, Any] | None:
     return record if isinstance(record, dict) else None
 
 
-def _git(repo: Path, *args: str) -> str:
-    done = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, timeout=60)
+def _git(place: clone_git.Held, *args: str) -> str:
+    done = place.run(*args, timeout=60, text=True)
     return done.stdout if done.returncode == 0 else ""
 
 
@@ -92,13 +94,20 @@ def workspace_changes(workdir: Path, node: str) -> list[str]:
             base = str(json.loads((root / "state.json").read_text()).get("base") or "")
         except (OSError, ValueError):
             pass
-        stat = _git(repo, "diff", "--numstat", base or "HEAD")
+        # The agent's session could write the clone, its git directory too: git runs as on
+        # every clone after a session (`clone_git`), and a clone it refuses lists nothing.
+        try:
+            with clone_git.held(repo) as place:
+                stat = _git(place, "diff", "--numstat", base or "HEAD")
+                untracked = _git(place, "ls-files", "--others", "--exclude-standard")
+        except (ValueError, subprocess.SubprocessError):
+            stat = untracked = ""
         for row in stat.splitlines():
             parts = row.split("\t")
             if len(parts) == 3:
                 added, removed, name = parts
                 lines.append(f"{name} (+{added} -{removed})")
-        for row in _git(repo, "ls-files", "--others", "--exclude-standard").splitlines():
+        for row in untracked.splitlines():
             if row.strip() and not row.startswith(".refactory"):
                 lines.append(f"{row.strip()} (new)")
         return lines

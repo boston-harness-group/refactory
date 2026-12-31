@@ -34,7 +34,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterator
 
-from refactory_dsh import git_exe
+from refactory_dsh import clone_git, git_exe
 from refactory_dsh.paths import refactory_home, venv_bin
 from refactory_dsh.run_ownership import held
 
@@ -206,6 +206,16 @@ def git(repo: Path, *args: str, env: dict[str, str] | None = None) -> str:
         detail = (result.stderr or result.stdout).strip()
         raise ValueError(f"git {' '.join(args)} failed in {repo}: {detail}")
     return result.stdout
+
+
+def _read(path: Path, *args: str) -> str:
+    """What a reading git command prints in the worktree at ``path``, as `git` gives it; run
+    as on every clone after its agent's session (`clone_git`) when ``path`` is an agent's
+    clone (`clones.is_workspace_clone`), which its session could write. A clone's
+    preparation installs and runs generate there (`clones.prepare`), and asks these of it."""
+    from refactory_dsh.clones import is_workspace_clone
+
+    return clone_git.git(path, *args) if is_workspace_clone(path) else git(path, *args)
 
 
 def _json(path: Path) -> dict[str, Any]:
@@ -671,7 +681,7 @@ _worktree_state_bridge = _types.SimpleNamespace(
 # ── attempts: each one a commit on the run's branch ─────────────────────────
 def _tracked_edits(path: Path) -> list[str]:
     """Tracked paths whose content differs from HEAD in the worktree at ``path``."""
-    listing = git(path, "--no-optional-locks", "status", "--porcelain=v1", "-z", "--untracked-files=no")
+    listing = _read(path, "--no-optional-locks", "status", "--porcelain=v1", "-z", "--untracked-files=no")
     return sorted(entry[3:] for entry in listing.split("\0") if len(entry) > 3)
 
 
@@ -1686,7 +1696,7 @@ def _loose(path: Path) -> set[str]:
     and a top-level directory that is tracked must not be kept whole because an
     install left ignored files deep inside it.
     """
-    listing = git(path, "status", "--porcelain=v1", "-z", "--untracked-files=normal")
+    listing = _read(path, "status", "--porcelain=v1", "-z", "--untracked-files=normal")
     return {entry[3:] for entry in listing.split("\0") if entry.startswith("?? ")}
 
 
@@ -1735,7 +1745,7 @@ def _installs(found: Worktree) -> list[list[str]]:
     of the change (:func:`ensure_environment`).
     """
     path = Path(found.path)
-    changed = set(git(path, "diff", "--name-only", found.base, "HEAD").split())
+    changed = set(_read(path, "diff", "--name-only", found.base, "HEAD").split())
     commands: list[list[str]] = []
     if (path / "pyproject.toml").is_file():
         frozen = (path / "uv.lock").is_file() and "pyproject.toml" not in changed
