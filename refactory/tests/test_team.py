@@ -41,9 +41,8 @@ from refactory_dsh.workers import ROUTE_FIELDS, resolve_route
 
 from refactory_packages.team import build, stages, workdir
 from refactory_packages.team.bandit import Pick
-from refactory_packages.team.loop import (
-    BUILD_WALL_S, FAILED_TASKS, IDLE_BUILDS, STATE_VERSION, TRACE, TeamLoop,
-)
+from refactory_packages.team.engine import BUILD_WALL_S, FAILED_TASKS, IDLE_BUILDS
+from refactory_packages.team.loop import STATE_VERSION, TRACE, TeamLoop
 from refactory_packages.team.policy import MOST_BETWEEN_BUILDS
 from test_gepa import MODE_ID, OneKnob, TwoKnobs, _patch_mode
 
