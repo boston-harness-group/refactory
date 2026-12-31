@@ -35,6 +35,7 @@ from refactory_packages.gepa.reflection import (
 )
 from refactory_packages.gepa.sampler import EpochShuffledBatchSampler
 from refactory_dsh.strategy_trace import current_call_key
+from test_strategies import ToolPolicyRecorder
 
 TASK_REF = gepa_ops.PlantedTask.name
 MODE_ID = "gepa_probe/planted"
@@ -148,7 +149,8 @@ def follow_feedback(prompt: str, key: tuple | None) -> str:
 
 def _run(tmp_path: Path, mode: type[nn.Mode] = OneKnob, *, policy=follow_feedback,
          options: dict[str, Any] | None = None, max_rollouts: int = 80,
-         parts: dict[str, list[str]] | None = None, **config: Any):  # type: ignore[no-untyped-def]
+         parts: dict[str, list[str]] | None = None, client: Any = None,
+         **config: Any):  # type: ignore[no-untyped-def]
     manifest = parts or {"train": gepa_ops.TRAIN_IDS, "val": gepa_ops.VAL_IDS}
     parts_path = tmp_path / "parts.json"
     parts_path.parent.mkdir(parents=True, exist_ok=True)
@@ -159,7 +161,7 @@ def _run(tmp_path: Path, mode: type[nn.Mode] = OneKnob, *, policy=follow_feedbac
         "parts_manifest": str(parts_path), "max_evaluations": 100000,
         "max_rollouts": max_rollouts, **config,
     })
-    client = FakeClient(policy)
+    client = FakeClient(policy) if client is None else client
     with _patch_mode(mode):
         loop = strategies.create("gepa", MODE_ID, cfg, strategy_options=dict(options or {}),
                                  project=Path("."), model=client)
@@ -614,6 +616,15 @@ def test_merge_runs_and_scores_on_the_pareto_set(tmp_path):
     assert report["strategy_report"]["best_pareto_mean"] == pytest.approx(1.0)
     for d in _decisions(tmp_path, "merge"):
         assert d["accepted"] == (d["child_sum"] >= max(d["parent_sums"]))
+
+
+def test_reflection_calls_have_no_tools(tmp_path):
+    """The reflection model is called with tool policy none, as GEPA calls it (a plain
+    LM call): no tools that could open the run's val scores, records or answers."""
+    client = ToolPolicyRecorder(FakeClient(follow_feedback))
+    _run(tmp_path, client=client, max_rollouts=40)
+    assert client.inner.calls, "the run made no reflection call"
+    assert set(client.policies) == {"none"}
 
 
 def test_state_round_trips_and_resumes_the_same_draws(tmp_path):

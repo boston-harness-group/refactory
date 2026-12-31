@@ -27,6 +27,7 @@ from refactory_packages.skillopt.loop import SkillOptLoop
 from refactory_packages.skillopt import schedule as sched_mod
 from refactory_packages.skillopt import prompts
 from refactory_dsh.strategy_trace import current_call_key
+from test_strategies import ToolPolicyRecorder
 
 
 @pytest.fixture(autouse=True)
@@ -3334,6 +3335,16 @@ def test_bind_budget_without_custom_strategy_does_not_error(tmp_path):
         project=Path("."),
     )
     loop.bind_budget(budget)  # must not raise
+
+
+def test_optimizer_calls_have_no_tools(tmp_path):
+    """The optimizer calls (the analysts, merges, ranking and slow update all go through
+    ``self.model``) are made with tool policy none: no tools that could open the run's
+    val records or scores, which SkillOpt sees only as one val score per candidate."""
+    client = ToolPolicyRecorder(FakeClient())
+    _run_loop(tmp_path, client=client, skillopt_options={"max_epochs": 1})
+    assert client.inner.calls, "the run made no optimizer call"
+    assert set(client.policies) == {"none"}
 
 
 # ── G37: the winner is SkillOpt's val-gated best, through the real loop ────

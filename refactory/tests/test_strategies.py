@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import copy
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -276,6 +277,54 @@ def test_a_custom_loop_can_declare_it_needs_a_model():
 
     assert NeedsModel.requires_model is True
     assert Loop.requires_model is False
+
+
+class ToolPolicyRecorder:
+    """A scripted client with ``DshModelClient.with_tool_policy``: a copy whose calls carry
+    the policy. Each call's policy is appended to ``policies`` ('' is the route's own
+    tools); ``inner`` answers it."""
+
+    def __init__(self, inner: Any, tool_policy: str = "",
+                 policies: list[str] | None = None) -> None:
+        self.inner = inner
+        self.tool_policy = tool_policy
+        self.policies: list[str] = [] if policies is None else policies
+
+    def with_tool_policy(self, policy: str) -> "ToolPolicyRecorder":
+        return ToolPolicyRecorder(self.inner, policy, self.policies)
+
+    def complete(self, prompt: str, *, system: str = "") -> str:
+        self.policies.append(self.tool_policy)
+        return self.inner.complete(prompt, system=system)
+
+
+class _Echo:
+    def complete(self, prompt: str, *, system: str = "") -> str:
+        return prompt
+
+
+def test_a_custom_strategy_calls_without_tools_unless_a_call_asks_for_them(tmp_path):
+    """A custom strategy's client has tool policy none, as the optimizer's calls do: no
+    tools that could open the run's records. A call that needs tools (a sealed session)
+    takes the route's own back with ``with_tool_policy("")``; the others stay without."""
+
+    class SessionAndText(OuterLoop):
+        name = "session_and_text"
+        requires_model = True
+
+        def strategy(self, run: Run) -> None:
+            self.model.complete("plain text")
+            self.model.with_tool_policy("").complete("a session")
+            run.stop("done")
+
+    client = ToolPolicyRecorder(_Echo())
+    loop = Loop(MODE, LoopConfig(epochs=1, batch_size=1, optimizer="random", seed=1,
+                                 runs_root=tmp_path / "run"), project=Path("."), model=client)
+    strategy = SessionAndText()
+    strategy.configure(model=client)
+    loop.set_custom_strategy(strategy)
+    loop.run()
+    assert client.policies == ["none", ""]
 
 
 # ── a strategy's decision must reach the proposal ──────────────────────────

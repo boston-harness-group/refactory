@@ -183,6 +183,16 @@ A new optimization method (a strategy, a parent picker, or a proposer) is a pack
 that composes the core building blocks. See [Adding an optimization
 method](methods.md) for the rule, the blocks, and worked examples.
 
+**A strategy's model calls have no tools.** A package strategy (an `OuterLoop`
+subclass, such as SkillOpt's or GEPA's) gets the run's model client on the optimizer's
+route (`OuterLoop.bind_model`), and every call it makes has `tool_policy` `none`, as the
+optimizer's calls do: prompt in, text out. With tools, the call's agent could open the
+run's folder and read what the method must not show it: the journal's val and test
+scores, `parts.json`, the val records and the datasets' answers. A call that needs tools
+asks for them on its own client: `self.model.with_tool_policy("")` gives that call the
+route's own tools, and the strategy's other calls stay without. A sealed session
+(`complete(..., seal=...)`) is such a call: its seal decides what its tools can reach.
+
 ---
 
 # Reference

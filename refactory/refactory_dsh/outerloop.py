@@ -895,6 +895,11 @@ class OuterLoop:
         whatever ``configure()`` stored.  Override when a strategy caches derived
         clients from ``self.model`` during ``configure()``; the default just
         reassigns ``self.model``.
+
+        The client makes every call with ``tool_policy`` ``none``, as the optimizer's
+        calls are made: no tools. A call that needs tools (a sealed session's
+        ``complete(..., seal=...)``) takes the route's own back on its own client,
+        ``self.model.with_tool_policy("")``.
         """
         self.model = model
 
