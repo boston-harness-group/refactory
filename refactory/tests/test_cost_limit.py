@@ -13,9 +13,10 @@ import pytest
 
 from refactory_dsh import nn, workers
 from refactory_dsh.budgets import (
-    PARTIAL_BASIS, PEER_BASIS, RESERVE_PART_SPENT, RESERVE_RETAINED, RESERVE_SPENT, BudgetExhausted,
-    ResourceLimits, RunBudget, cost_estimates, reserve_spent_at_line,
+    CANCELLED_UNBOUNDED, PARTIAL_BASIS, PEER_BASIS, RESERVE_PART_SPENT, RESERVE_RETAINED, RESERVE_SPENT,
+    BudgetExhausted, ResourceLimits, RunBudget, cost_estimates, reserve_spent_at_line,
 )
+from refactory_dsh.loop.report import _undercount_lines
 from refactory_dsh.model import (
     DECLARED_TIMEOUT_TEXT, CompletionTimeout, DeclaredTimeout, DshModelClient, HarnessBackstop,
 )
@@ -1325,10 +1326,16 @@ def test_a_call_cut_short_mid_request_is_estimated_never_measured(tmp_path, monk
     assert listed == sorted(basis for _, basis in (partial, nothing) if basis)
 
 
-def test_a_call_cut_short_with_nothing_of_its_node_to_bound_it_leaves_its_cost_unknown(tmp_path, monkeypatch):
-    """Cancelled before it measured anything, with no measured worker of its node (another
-    node's never counts), or having measured $0 with no request of its node priced: its cost
-    is unknown, never $0, and the end-of-run scoring is refused as "cost unavailable"."""
+def test_a_call_cancelled_with_nothing_of_its_node_to_bound_it_keeps_its_measured_cost_marked(
+        tmp_path, monkeypatch):
+    """A fork ends its sibling branches as routine work. Cancelled before a request of its
+    own finished (its receipt measured nothing), or having measured $0, with no measured
+    request of its node (another node's never counts), a worker keeps $0, marked as possibly
+    short by the request in flight (``CANCELLED_UNBOUNDED``), as a token-limited ledger keeps
+    its measured tokens: the run goes on to its end-of-run scoring, nothing lists it as an
+    estimate, and the report says the dollar total may be low. The cost stop's own cut with
+    nothing to bound it is still unknown, and the end-of-run scoring is refused as "cost
+    unavailable"."""
     _ending(monkeypatch, CancelledError("model completion cancelled; not retried"))
     budget = RunBudget.open(tmp_path / "ledger", ResourceLimits(max_cost_usd=5.0, validation_reserve_usd=1.0))
     workers.account_usage(budget, _solve("build-1", 100_000, 10_000, node="build"), final=True)
@@ -1337,10 +1344,61 @@ def test_a_call_cut_short_with_nothing_of_its_node_to_bound_it_leaves_its_cost_u
     entries = budget.snapshot()["workers"]
     cut = [entry for worker, entry in entries.items() if worker != "build-1"]
     assert len(cut) == 2
-    assert all(entry["estimated_cost_usd"] is None and "cost_basis" not in entry for entry in cut)
+    assert all((entry["estimated_cost_usd"], entry["cost_basis"]) == (0.0, CANCELLED_UNBOUNDED)
+               for entry in cut)
+    budget.checkpoint()
+    budget.checkpoint("final_validation")
+    assert cost_estimates(budget.snapshot()) == []
+    assert _undercount_lines(budget.snapshot()) == [
+        "2 worker(s) were cancelled mid-request with nothing to estimate from; the dollar total "
+        "may be low by up to one in-flight request per worker.", ""]
+    workers.account_usage(budget, _solve("stopped", 0, 0, node="score"), final=True, ended_by="cost")
+    stopped = budget.snapshot()["workers"]["stopped"]
+    assert stopped["estimated_cost_usd"] is None and "cost_basis" not in stopped
     with pytest.raises(BudgetExhausted, match="^cost unavailable"):
         budget.checkpoint("final_validation")
-    assert cost_estimates(budget.snapshot()) == []
+
+
+def test_under_both_limits_a_cancel_keeps_its_partial_tokens_and_cost_and_one_line_says_so(tmp_path):
+    """Under a token and a cost limit, a cancel with nothing to estimate from keeps both what
+    it measured, each marked, and one line of the report says both. A cancel its node's
+    measured workers bound is estimated and marks nothing, so the report has no line."""
+    budget = RunBudget.open(tmp_path, ResourceLimits(max_tokens=10_000_000, max_cost_usd=5.0))
+    workers.account_usage(budget, _solve("build-1", 100_000, 10_000, node="build"), final=True)
+    assert _undercount_lines(budget.snapshot()) == []
+    workers.account_usage(budget, _solve("solve-1", 0, 0), final=True, ended_by="cancelled")
+    entry = budget.snapshot()["workers"]["solve-1"]
+    assert (entry["tokens"], entry["token_basis"], entry["estimated_cost_usd"], entry["cost_basis"]) == (
+        0, CANCELLED_UNBOUNDED, 0.0, CANCELLED_UNBOUNDED)
+    budget.checkpoint()
+    assert _undercount_lines(budget.snapshot()) == [
+        "1 worker(s) were cancelled mid-request with nothing to estimate from; their tokens may be "
+        "undercounted, and the dollar total may be low by up to one in-flight request per worker.", ""]
+    bounded = RunBudget.open(tmp_path / "bounded", ResourceLimits(max_tokens=10_000_000, max_cost_usd=5.0))
+    workers.account_usage(bounded, _solve("solve-1", 100_000, 10_000), final=True)
+    workers.account_usage(bounded, _solve("solve-2", 0, 0), final=True, ended_by="cancelled")
+    assert bounded.snapshot()["workers"]["solve-2"]["cost_basis"] == PARTIAL_BASIS
+    assert _undercount_lines(bounded.snapshot()) == []
+
+
+@pytest.mark.parametrize("marks, said", [
+    ({"a": ("token_basis",)}, "their tokens may be undercounted"),
+    ({"a": ("cost_basis",), "b": ("cost_basis",)},
+     "the dollar total may be low by up to one in-flight request per worker"),
+    ({"a": ("token_basis", "cost_basis")},
+     "their tokens may be undercounted, and the dollar total may be low by up to one in-flight "
+     "request per worker"),
+    ({"a": ("token_basis", "cost_basis"), "b": ("cost_basis",)},
+     "the tokens of 1 may be undercounted, and the dollar total may be low by up to one in-flight "
+     "request for each of 2"),
+], ids=["tokens, as before", "cost", "both, the same workers", "both, other workers"])
+def test_one_report_line_says_what_cancels_left_short(marks, said):
+    """The report's line counts the marked workers once and says what each kind of mark
+    leaves short; with only token marks it is the line it always was."""
+    snapshot = {"workers": {worker: {basis: CANCELLED_UNBOUNDED for basis in bases}
+                            for worker, bases in marks.items()}}
+    assert _undercount_lines(snapshot) == [
+        f"{len(marks)} worker(s) were cancelled mid-request with nothing to estimate from; {said}.", ""]
 
 
 def _during_level_7(monkeypatch, running: list[str], finished: list[str]) -> None:  # type: ignore[no-untyped-def]

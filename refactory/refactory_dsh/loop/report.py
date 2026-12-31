@@ -22,7 +22,7 @@ if TYPE_CHECKING:
     from refactory_dsh.nn.mode import RunResult
 
 from refactory_dsh import history as run_history
-from refactory_dsh.budgets import cancelled_unbounded
+from refactory_dsh.budgets import cancelled_partial
 from refactory_dsh import events
 from refactory_dsh import observe as progress_file
 from refactory_dsh import task as task_module
@@ -414,12 +414,24 @@ def _selection_section(selection: dict[str, Any]) -> list[str]:
 
 def _undercount_lines(resources: dict[str, Any] | None) -> list[str]:
     """The report's one line on workers our own cancel ended mid-request with nothing to
-    estimate their tokens from (`budgets.cancelled_unbounded`); nothing when there are none."""
-    count = cancelled_unbounded(resources)
-    if not count:
+    estimate from (`budgets.cancelled_partial`): their tokens may be undercounted, and under
+    a cost limit the dollar total may be low by up to one in-flight request per worker. One
+    line says both; nothing when there are none."""
+    tokens, cost = cancelled_partial(resources)
+    if not (tokens or cost):
         return []
-    return [f"{count} worker(s) were cancelled mid-request with nothing to estimate from; "
-            "their tokens may be undercounted.", ""]
+    dollars = "the dollar total may be low by up to one in-flight request per worker"
+    if not cost:
+        said = "their tokens may be undercounted"
+    elif not tokens:
+        said = dollars
+    elif tokens == cost:
+        said = f"their tokens may be undercounted, and {dollars}"
+    else:
+        said = (f"the tokens of {len(tokens)} may be undercounted, and the dollar total may be "
+                f"low by up to one in-flight request for each of {len(cost)}")
+    return [f"{len(tokens | cost)} worker(s) were cancelled mid-request with nothing to "
+            f"estimate from; {said}.", ""]
 
 def _strategy_report_section(report: dict[str, Any]) -> list[str]:
     """A custom strategy's own figures as a report section, or nothing when it has none."""

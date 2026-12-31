@@ -21,7 +21,9 @@ line (``RunBudget.at_work_line``) to let its running work finish rather than cut
 worker a limit's own stop, refactory's own cancel, or its own timeout or the harness
 backstop ends mid-request is charged an estimate from its node's measured workers
 (``RunBudget.record_usage``), never the partial cost its receipt measured, so the stop
-does not leave final validation an unknown cost.
+does not leave final validation an unknown cost. With nothing to estimate from, a cancel
+keeps that partial cost ($0 when no request of its own had finished), marked as possibly
+short, since a fork ends its sibling branches as routine work and must not stop the run.
 """
 
 from __future__ import annotations
@@ -65,7 +67,8 @@ STARTUP_FAILED = "startup_failed"
 #: all when its DSH failed to start. ``CANCELLED_UNBOUNDED`` marks a worker our own cancel
 #: ended mid-request with nothing to estimate from: it keeps the partial total it
 #: measured, which may be short (`cancelled_unbounded`). Under a cost limit the first two
-#: are also the bases of a worker's estimated cost (a ledger worker's ``cost_basis``).
+#: are also the bases of a worker's estimated cost (a ledger worker's ``cost_basis``), and
+#: ``CANCELLED_UNBOUNDED`` marks a partial cost kept the same way (`cancelled_partial`).
 PARTIAL_BASIS = "partial + one request"
 PEER_BASIS = "peer max"
 STARTUP_BASIS = "startup failed before any request"
@@ -88,9 +91,11 @@ RESERVE_PART_SPENT = " (${spent:.2f} of the ${reserve:.2f} reserve went to work 
 #: (one of ``LIMITS``), refactory's own cancel (``CANCELLED``), or the call's own time
 #: running out, at its timeout or its wall (``TIMED_OUT``) or at the harness backstop
 #: (``BACKSTOP``). Under a cost limit such a worker is charged an estimate, never what it
-#: measured (``RunBudget.record_usage``); one ended any other way, by another refusal or a
-#: failure included, keeps what it measured. A token limit estimates only a limit's stop
-#: and a cancel.
+#: measured (``RunBudget.record_usage``), and with nothing to estimate from its cost is
+#: unknown, but for a cancel's, which keeps what it measured ($0 when it measured nothing),
+#: marked (``CANCELLED_UNBOUNDED``). One ended any other way, by another refusal or a failure
+#: included, keeps what it measured. A token limit estimates only a limit's stop and a
+#: cancel.
 TIMED_OUT = "timed_out"
 BACKSTOP = "harness_backstop"
 MID_REQUEST = (*LIMITS, CANCELLED, TIMED_OUT, BACKSTOP)
@@ -168,6 +173,20 @@ def cancelled_unbounded(snapshot: dict[str, Any] | None) -> int:
     total it measured, which may be short."""
     workers = (snapshot or {}).get("workers") or {}
     return sum(1 for entry in workers.values() if entry.get("token_basis") == CANCELLED_UNBOUNDED)
+
+
+def cancelled_partial(snapshot: Mapping[str, Any] | None) -> tuple[frozenset[str], frozenset[str]]:
+    """The workers of a ledger snapshot our own cancel ended mid-request with nothing to
+    estimate from (``CANCELLED_UNBOUNDED``): those whose tokens are the partial total they
+    measured (``token_basis``, as `cancelled_unbounded` counts them), and those whose cost
+    is the partial cost they measured (``cost_basis``). Each may be short by the request
+    that was in flight."""
+    workers = (snapshot or {}).get("workers") or {}
+
+    def marked(basis: str) -> frozenset[str]:
+        return frozenset(w for w, entry in workers.items() if entry.get(basis) == CANCELLED_UNBOUNDED)
+
+    return marked("token_basis"), marked("cost_basis")
 
 
 @dataclass(frozen=True)
@@ -530,7 +549,11 @@ class RunBudget:
         own cancel, or its own timeout or the harness backstop) misses the request in flight
         in its receipt, so its cost is estimated from its node's measured workers
         (:meth:`_stop_estimate`), read in the same locked step, and is unknown when nothing
-        bounds it; never the partial cost it measured. The entry says so (``cost_basis``).
+        bounds it; never the partial cost it measured. A cancel with nothing to estimate from
+        is the exception, as under a token limit: it keeps the partial cost it measured, $0
+        when no request of its own had finished (:meth:`_partial_kept`), marked as possibly
+        short by the request in flight (``CANCELLED_UNBOUNDED``), so a fork's routine cancels
+        never stop the run. The entry says which (``cost_basis``).
         What the worker spent beyond the dollar work line is kept too (``past_line_usd``,
         :meth:`_past_line`): the part of the reserve work running at the line took."""
         if not worker_id or status not in ("measured", "estimated", "unavailable"):
@@ -574,11 +597,15 @@ class RunBudget:
                     entry["token_basis"] = CANCELLED_UNBOUNDED
             if capped and receipt is not None and ended_by in MID_REQUEST:
                 # Never what it measured, which misses the request in flight: an estimate
-                # on its basis, or unknown.
+                # on its basis, or unknown; but a cancel with nothing to estimate from
+                # keeps what it measured, marked.
                 estimate = self._stop_estimate(state, worker_id, node_id, receipt)
-                entry["estimated_cost_usd"], basis = estimate or (None, None)
-                if basis:
-                    entry["cost_basis"] = basis
+                if estimate is not None:
+                    entry["estimated_cost_usd"], entry["cost_basis"] = estimate
+                elif ended_by == CANCELLED and (kept := self._partial_kept(entry, receipt)) is not None:
+                    entry["estimated_cost_usd"], entry["cost_basis"] = kept, CANCELLED_UNBOUNDED
+                else:
+                    entry["estimated_cost_usd"] = None
             if capped:
                 past = self._past_line(state, previous, entry, priced_before)
                 if past:
@@ -684,6 +711,20 @@ class RunBudget:
             return None
         peers = [peer["estimated_cost_usd"] for peer in measured if peer is not entry]
         return (max(peers), PEER_BASIS) if peers else None
+
+    @staticmethod
+    def _partial_kept(entry: Mapping[str, Any], receipt: Mapping[str, Any]) -> float | None:
+        """What a worker refactory cancelled mid-request with nothing to estimate from keeps:
+        the cost its receipt measured, or $0 when it measured nothing, since none of its own
+        requests had finished (the worker observer writes usage as each one does); ``None``
+        when it has tokens it cannot price."""
+        if entry["estimated_cost_usd"] is not None:
+            return entry["estimated_cost_usd"]
+        usage = receipt.get("usage") or {}
+        if usage.get("status") != "measured" and usage.get("tokens") is None \
+                and not usage.get("incomplete_nested_usage"):
+            return 0.0
+        return None
 
     def reserve_cost(self, usd: float) -> str | None:
         """Hold ``usd`` of the cost limit for work about to start; ``None`` when it does
@@ -889,14 +930,16 @@ class RunBudget:
 
 
 def cost_estimates(resources: Mapping[str, Any] | None) -> list[dict[str, Any]]:
-    """The workers of a ledger snapshot whose cost is an estimate (``cost_basis``): each
-    one's id, node, basis and dollars, as a report lists them. Empty without a cost
+    """The workers of a ledger snapshot whose cost is an estimate (``cost_basis``
+    ``PARTIAL_BASIS`` or ``PEER_BASIS``; a partial cost kept, `cancelled_partial`, is not):
+    each one's id, node, basis and dollars, as a report lists them. Empty without a cost
     limit, where nothing is estimated."""
     entries = (resources or {}).get("workers") or {}
     nodes = (resources or {}).get("node_workers") or {}
     return [{"worker_id": worker_id, "node_id": nodes.get(worker_id, ""),
              "basis": entry["cost_basis"], "usd": entry["estimated_cost_usd"]}
-            for worker_id, entry in sorted(entries.items()) if entry.get("cost_basis")]
+            for worker_id, entry in sorted(entries.items())
+            if entry.get("cost_basis") in (PARTIAL_BASIS, PEER_BASIS)]
 
 
 def reserve_spent_at_line(resources: Mapping[str, Any] | None) -> dict[str, Any] | None:
