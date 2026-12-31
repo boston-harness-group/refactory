@@ -2214,10 +2214,10 @@ refactory optimize <package>/<mode> --strategy team --profile <profile> \
     the next task may fit then; with none in flight, the search ends on the line's own
     reason (`Run.work_line_reason`), and `strategy.log` says which task did not fit. A
     small limit can end the search before any build fits: a build needs its first hold
-    under the line beside research and strategize. A
-    call refactory cancels mid-request with nothing of its node to estimate from, as a cut
-    task's may be, is counted at its measured partial cost and flagged: the report says
-    the dollar total may be low by up to one in-flight request per such worker.
+    under the line beside research and strategize. A call refactory cancels mid-request
+    with nothing of its node to estimate from, as a cut task's may be, is counted at its
+    measured partial cost and flagged: the report says the dollar total may be low by up
+    to one in-flight request per such worker.
   - When nothing has room and nothing is in flight, the search ends. The report's
     `stopped_by` names the budget: `evaluations`, `rollouts`, or `time or token budget`.
   - A spent time, token or cost limit ends the search at once. The tasks in flight are
@@ -2228,7 +2228,8 @@ refactory optimize <package>/<mode> --strategy team --profile <profile> \
     model call starts, nor a grading whose mode calls a model, but nothing running is cut.
     A grading that calls no model (a problem-file mode's sealed program run, say) is never
     refused by the dollar limit, so a build finished on the reserve is still judged. A task
-    the line refuses is not counted, and its decision is `stopped_at_line`. The tasks in
+    the line refuses is not applied (the report counts it in `stage_cut`), and its decision
+    is `stopped_at_line`. The tasks in
     flight finish on the reserve and are applied in task order. The search ends with `cost
     budget exhausted (final validation reserve retained)`, and the final evaluation runs on
     what is left of the reserve. The report's `reserve_spent_at_line` lists what the work
@@ -2237,10 +2238,10 @@ refactory optimize <package>/<mode> --strategy team --profile <profile> \
     at the line; one that calls no model still runs. Measured spend stays within the
     limit: a request in flight when its call is cut is charged an estimate that errs high
     (what the call measured plus one more request), so the ledger can read a little over
-    it. The search's reason is
-    read again once the cut work is charged: past the whole limit it is `cost budget
-    exhausted (the reserve went to work running at the line: $X)`, never "reserve
-    retained", so the report's `stopped_by` and the run's `bound` say the same.
+    it. The search's reason is read again once the cut work is charged: past the whole
+    limit it is `cost budget exhausted (the reserve went to work running at the line:
+    $X)`, never "reserve retained", so the report's `stopped_by` and the run's `bound` say
+    the same.
   - **Sizing the reserve.** The reserve covers the final scoring and estimate error: the
     cost holds keep the builds under the work line, so work runs past it only when a task
     costs more than its hold, and a cut call's estimate errs high by up to a request. So
