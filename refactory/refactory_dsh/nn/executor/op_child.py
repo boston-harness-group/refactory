@@ -411,6 +411,15 @@ def _op_child_target(conn: Any, args_dict: dict[str, Any], *, own_session: bool 
 
             package_env.activate_for(args_dict["callable_target"])
             fn = resolve(args_dict["callable_target"])
+            # The run's model context, for an op that declares it calls the run's model
+            # (`op_model`); every other op's environment is left as it was.
+            from refactory_dsh import op_model
+
+            run_model = args_dict.pop("run_model", None)
+            if run_model and op_model.declared(fn):
+                import json as _json
+
+                os.environ[op_model.ENV] = _json.dumps(run_model, separators=(",", ":"))
             # Gap 20 / correction C: capture stderr so run_warning lines can
             # be emitted by the parent, matching the spine (execute.ts:177-178).
             # SWEEP-4: also capture stdout so the parent can extract fn-gate

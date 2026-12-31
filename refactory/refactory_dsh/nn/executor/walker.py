@@ -1140,6 +1140,15 @@ class Executor:
         # same shared RunBudget file (dm-173 / PC-2).
         if self.ctx.budget is not None:
             args_dict["budget_ledger"] = str(self.ctx.budget.path)
+        # The run's model context, resolved here, before a package op's credential drop:
+        # the child hands it on only to an op that declares it calls the run's model
+        # (`op_model.uses_run_model`), as the spine hands it to every node command.
+        try:
+            from refactory_dsh.op_model import handed_context
+
+            args_dict["run_model"] = handed_context(self.ctx.model)
+        except Exception:  # noqa: BLE001 - a declared op refuses without it (`op_model.require_home`)
+            args_dict["run_model"] = None
         # Forward extended package __path__ entries so the child can import
         # workspace packages that were installed after the forkserver started.
         _pkg = sys.modules.get("refactory_packages")

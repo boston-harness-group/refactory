@@ -104,6 +104,7 @@
     "refactory_dsh.nn.validate",
     "refactory_dsh.node_retry",
     "refactory_dsh.observe",
+    "refactory_dsh.op_model",
     "refactory_dsh.openshell_backend",
     "refactory_dsh.optim",
     "refactory_dsh.optim.analysts",
