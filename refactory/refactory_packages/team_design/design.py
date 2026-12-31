@@ -54,12 +54,15 @@ TEAM_FILES = (
     f"- `{ops.BRIEF}`: what the team builds, in a few short paragraphs: the brief, the "
     "decisions of the design a builder needs and what is out of scope. The builders read "
     "it and the code, never design.md.\n"
-    f"- `{ops.GRADER}`: `{{\"command\": \"...\", \"rubric\": \"...\"}}`. `command` grades a "
-    "build: a shell command run from the repository's root in a clone of the build, with no "
-    "network, whose tests' pass fraction is the build's score; it runs the tests the brief "
-    "needs (the check, `{{check}}`, unless that cannot grade a build). `rubric`, optional, "
-    "is how a judge ranks builds whose tests tie: what a better build does that the tests "
-    "cannot show. The builders never see the rubric.\n"
+    f"- `{ops.GRADER}`: `{{\"command\": \"...\", \"rubric\": \"...\", \"tests\": [...]}}`. "
+    "`command` grades a build: a shell command run from the repository's root in a clone of "
+    "the build, with no network, whose tests' pass fraction is the build's score; it runs "
+    "the tests the brief needs (the check, `{{check}}`, unless that cannot grade a build). "
+    "`tests`, optional, lists the repository's test files and folders, from its root: every "
+    "build is graded with the repository's own versions of them, so they must exist now "
+    "(without it, files named like tests are). `rubric`, optional, is how a judge ranks "
+    "builds whose tests tie: what a better build does that the tests cannot show. The "
+    "builders never see the rubric.\n"
 )
 
 

@@ -12,12 +12,14 @@ single builder's is written in. The mode that wires it in is ``team_design/desig
 (``design.py``, akashgit/refactory#15), from what this module declares such a node needs
 (``READS``, ``WRITES``, ``PRODUCES``, ``KNOBS``).
 
-**Inputs.** The brief is ``team/brief.md`` and the grader ``team/grader.json``
-(``{"command": ..., "rubric": ...}``, the rubric optional), which ``team_design/design``'s
-design step writes and its strategy gate binds the person's verdict to (#15). Without them
-the op falls back to the run's own: the brief from ``brief.json`` (with ``design.md``, the
-approved design, when there is one) and the grader's command from the run's check
-(``--check``: the ``check`` fact, or ``brief.json``'s).
+**Inputs** (``inputs``). The brief is ``team/brief.md`` and the grader ``team/grader.json``
+(``{"command": ..., "rubric": ..., "tests": [...]}``, the rubric and the test paths
+optional), which ``team_design/design``'s design step writes and its strategy gate binds
+the person's verdict to (#15). Without them the op falls back to the run's own: the brief
+from ``brief.json`` (with ``design.md``, the approved design, when there is one) and the
+grader's command from the run's check (``--check``: the ``check`` fact, or
+``brief.json``'s). The grader's test files are the paths it names, or the files named like
+tests (``approved_tests.py``): no build changes them.
 The run must work in a worktree (``worktree.recorded``): the seed is its recorded attempt.
 
 **Knobs.** ``team_agents`` (default 2) agents work at once on one board; ``team_builds``
@@ -63,7 +65,7 @@ from __future__ import annotations
 import hashlib
 import json
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from refactory_dsh import worktree
 from refactory_dsh.lowering import DEFAULT_COMMAND_TIMEOUT_S
@@ -74,6 +76,7 @@ from refactory_dsh.strategy_trace import TraceRecorder
 
 from refactory_packages.team.engine_state import team_shape, whole
 from refactory_packages.team.scheduler import MAX_AGENTS
+from refactory_packages.team_design.approved_tests import ApprovedTests
 from refactory_packages.team_design.driver import Envelope, TeamDriver
 from refactory_packages.team_design.git_workspace import SEED, GitWorkspace
 from refactory_packages.team_design.grader import CommandGrader
@@ -119,7 +122,7 @@ def run(ctx: Any, model: Any) -> dict[str, Any]:
     if found is None:
         raise ValueError("team_build: the team builds on a run's worktree (a design run on a "
                          "target repository), and this run has none")
-    brief, command, rubric = inputs(ctx)
+    brief, command, rubric, tests = inputs(ctx)
     try:
         knob = {name: whole(ctx.knob(name, default), name, 0 if name == "team_seed" else 1,
                             MAX_AGENTS if name == "team_agents" else None, kind="knob")
@@ -133,7 +136,7 @@ def run(ctx: Any, model: Any) -> dict[str, Any]:
     store = Store.opened(folder / STORE, Path(found.target))
     seed = store.resolve(found.head)
     key = {"seed": seed, "brief_sha256": _digest(brief), "command": command,
-           "rubric_sha256": _digest(rubric) if rubric else ""}
+           "rubric_sha256": _digest(rubric) if rubric else "", "tests": list(tests.named)}
     ledger = Ledger(ctx.workdir)
     envelope = Envelope(min(knob["team_time_s"], DEFAULT_COMMAND_TIMEOUT_S - OP_MARGIN_S),
                         ctx.budget)
@@ -151,7 +154,7 @@ def run(ctx: Any, model: Any) -> dict[str, Any]:
                            timeout_s=driver.grade_timeout,
                            change_of=lambda candidate: workspace.change(candidate),
                            rubric=rubric, model=model, context=brief, trace=trace)
-    workspace = GitWorkspace(store, Problem(brief, command, store.files(seed)),
+    workspace = GitWorkspace(store, Problem(brief, command, store.files(seed), tests),
                              outside=ctx.workdir, output_of=grader.output, ledger=ledger)
     driver.attach(workspace, grader, trace)
     saved = driver.saved()
@@ -163,10 +166,20 @@ def run(ctx: Any, model: Any) -> dict[str, Any]:
     return deliver(ctx, driver, stop)
 
 
-def inputs(ctx: Any) -> tuple[str, str, str]:
-    """The brief, the test command and the judge's rubric (empty without one): the
-    strategy stage's (``BRIEF``, ``GRADER``), or the run's own (see the module docstring).
-    A ``ValueError`` when either of the first two is missing."""
+class Inputs(NamedTuple):
+    """What the team builds from: the ``brief``, the test ``command``, the judge's
+    ``rubric`` (empty without one) and the grader's ``tests``."""
+
+    brief: str
+    command: str
+    rubric: str
+    tests: ApprovedTests
+
+
+def inputs(ctx: Any) -> Inputs:
+    """The team's inputs: the strategy stage's (``BRIEF``, ``GRADER``), or the run's own
+    (see the module docstring). A ``ValueError`` when the brief or the command is missing,
+    or the grader's file is not what it should be."""
     run_brief = ctx.read_json("brief.json", {}) if ctx.exists("brief.json") else {}
     run_brief = run_brief if isinstance(run_brief, dict) else {}
     if ctx.exists(BRIEF):
@@ -182,20 +195,27 @@ def inputs(ctx: Any) -> tuple[str, str, str]:
             grader = json.loads(ctx.read_text(GRADER))
         except ValueError as exc:
             raise ValueError(f"team_build: {GRADER} is not JSON: {exc}") from exc
+        named = grader.get("tests", []) if isinstance(grader, dict) else None
         if not isinstance(grader, dict) or not isinstance(grader.get("command", ""), str) or \
-                not isinstance(grader.get("rubric", ""), str):
-            raise ValueError(f"team_build: {GRADER} is an object with a \"command\" and, "
-                             f"optionally, a \"rubric\", both texts; not {grader!r}"[:500])
+                not isinstance(grader.get("rubric", ""), str) or not isinstance(named, list) \
+                or not all(isinstance(path, str) for path in named):
+            raise ValueError(f"team_build: {GRADER} is an object with a \"command\" (a text) "
+                             f"and, optionally, a \"rubric\" (a text) and \"tests\" (a list of "
+                             f"paths); not {grader!r}"[:500])
     command = str(grader.get("command") or ctx.facts.get("check") or run_brief.get("check")
                   or "").strip()
     rubric = str(grader.get("rubric") or "").strip()
+    try:
+        tests = ApprovedTests(grader.get("tests") or ())
+    except ValueError as exc:
+        raise ValueError(f"team_build: {GRADER}: {exc}") from exc
     if not brief:
         raise ValueError(f"team_build: the team needs a brief ({BRIEF}, or the run's "
                          "brief.json), and the run has none")
     if not command:
         raise ValueError(f"team_build: the team's grader runs a test command ({GRADER}, or the "
                          "run's --check), and the run has none")
-    return brief, command, rubric
+    return Inputs(brief, command, rubric, tests)
 
 
 def deliver(ctx: Any, driver: TeamDriver, stop: BaseException | None) -> dict[str, Any]:

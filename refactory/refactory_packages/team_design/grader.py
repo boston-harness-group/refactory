@@ -7,11 +7,14 @@ candidate that is a commit (``git_workspace.py``, akashgit/refactory#14). It rea
 for its judge and the op's trace.
 
 **A grading.** Each candidate -- the seed first -- gets a fresh clone at its commit outside
-the run (``store.clone``) and the test command runs in it sealed (``sealed_check.run``),
-under the time the op leaves it (``timeout_s``). Its **test score** is the pass fraction of
-the command's output (``pass_fraction.score``: the tests passed over those counted, or the
-exit status when none are). A command the seal or git cannot run is a refused grading
-(``seams.Refused``: the search ends on it; the seed's is the op's error).
+the run (``store.clone``), holding the seed's own test files (no candidate changes them,
+``approved_tests.py``), and the test command runs in it sealed (``sealed_check.run``),
+under the time the op leaves it (``timeout_s``), asked for a report at a path of that
+grading's own (``reports.asked``: a unittest or pytest command writes one). Its **test
+score** is the pass fraction of the tests the report counts -- or, for a command that
+writes none, its output's final summary -- never over fewer tests than the seed's run
+counted (``pass_fraction.score``). A command the seal or git cannot run is a refused
+grading (``seams.Refused``: the search ends on it; the seed's is the op's error).
 
 **The train side**, all a request or a board view shows (``train_score``, ``records``,
 ``output``): the test score; the records -- the command's own summary first (``test
@@ -45,6 +48,7 @@ too.
 
 from __future__ import annotations
 
+import secrets
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
@@ -54,8 +58,8 @@ from refactory_dsh.optim.evidence import clip
 from refactory_dsh.pairwise_judge import VAL_JUDGE_NODE, PairwiseJudge, judge_client
 
 from refactory_packages.team.seams import Graded, Refused
-from refactory_packages.team_design import pass_fraction, sealed_check
-from refactory_packages.team_design.store import Store, clone
+from refactory_packages.team_design import pass_fraction, reports, sealed_check
+from refactory_packages.team_design.store import SIDE, Store, clone
 
 #: The weight of a judge's win share in a selection score: below any difference two test
 #: scores can have (a pass fraction of up to a million tests).
@@ -141,12 +145,21 @@ class CommandGrader:
     def _grade(self, candidate: Any) -> dict[str, Any]:
         """``candidate``'s test run in a fresh clone, scored, kept and recorded."""
         with clone(self.store, candidate.sha, outside=self.outside) as folder:
-            run = sealed_check.run(folder, self.command, timeout_s=self.timeout_s())
-        test, how = pass_fraction.score(run.output, run.exit)
+            (folder / SIDE).mkdir(exist_ok=True)
+            asked = reports.asked(self.command,
+                                  folder / SIDE / f"report-{secrets.token_hex(8)}")
+            run = sealed_check.run(folder, asked.command, timeout_s=self.timeout_s())
+            found = reports.read(asked) if asked.kind else pass_fraction.counted(run.output)
+        seed = self.graded.get(self.seed or "") or {}
+        test, how = pass_fraction.score(found, run.exit, timed_out=run.timed_out,
+                                        floor=int(seed.get("counted", 0)),
+                                        reported=bool(asked.kind))
         self.folder.mkdir(parents=True, exist_ok=True)
         (self.folder / f"{candidate.id}.txt").write_text(run.output)
         grading = {"test": test, "how": how, "exit": run.exit,
-                   "seconds": round(run.seconds, 3), "records": _records(test, how, run)}
+                   "counted": found.passed + found.failed if found is not None else 0,
+                   "report": asked.kind, "seconds": round(run.seconds, 3),
+                   "records": _records(test, how, run)}
         self.graded[candidate.id] = grading
         return grading
 

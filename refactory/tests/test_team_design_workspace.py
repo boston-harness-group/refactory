@@ -66,6 +66,33 @@ def test_what_a_build_left_is_read_back_and_made_a_commit_the_emission_carries_e
     assert workspace.made == 1
 
 
+def test_a_build_s_changes_to_the_grader_s_test_files_are_set_aside(run):
+    """What a build changes of the tests -- the seed's test file gutted, a new test that
+    passes, a conftest.py -- is set aside and named, so its candidate holds the seed's
+    tests and the emission carries no change to one; a build that changed only tests
+    changed nothing."""
+    workspace, store, seed = _workspace(run)
+    plan = workspace.build("fresh", [_parent("c0")], "", best=0.0, strategy=None,
+                           framing="").plan
+    with workspace.opened(plan) as place:
+        (place.path / "calc.py").write_text(HALF)
+        (place.path / "test_calc.py").write_text("import unittest\n")
+        (place.path / "test_extra.py").write_text("def test_ok():\n    pass\n")
+        (place.path / "conftest.py").write_text("collect_ignore = ['test_calc.py']\n")
+        left = workspace.read_back(place)
+    assert left.changed == {"calc.py": HALF}
+    assert list(left.ignored) == [f"{name} (a test file: the grader runs the seed's)"
+                                  for name in ("conftest.py", "test_calc.py", "test_extra.py")]
+    assert [entry["file"] for entry in left.receipt] == ["calc.py"]
+    child = workspace.make(left, ["c0"], "why")
+    workspace.keep(child)
+    assert git(store.path, "show", f"{child.sha}:test_calc.py") == TESTS
+    assert "test_" not in workspace.emission("c1")
+    with workspace.opened(plan) as place:
+        (place.path / "test_calc.py").unlink()
+        assert workspace.read_back(place).changed == {}
+
+
 def test_a_commit_is_the_same_on_a_resumed_run(run):
     workspace, store, _ = _workspace(run)
     left = Left(changed={"calc.py": FIXED})

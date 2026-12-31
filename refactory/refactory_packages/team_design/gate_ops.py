@@ -26,7 +26,7 @@ CARD_BRIEF_CHARS = 2400
 def show_team(ctx: Any) -> dict[str, Any]:
     """The ``team_card`` fact (see the module docstring)."""
     try:
-        brief, command, rubric = ops.inputs(ctx)
+        brief, command, rubric, tests = ops.inputs(ctx)
     except ValueError as exc:
         card = (f"The team cannot build from these files: {exc}. Ask for a change: the "
                 f"design step writes {ops.BRIEF} and {ops.GRADER}.")
@@ -38,6 +38,7 @@ def show_team(ctx: Any) -> dict[str, Any]:
              *("    " + line for line in brief[:CARD_BRIEF_CHARS].splitlines()), "",
              f"The team's grader ({graded}): each build's score is the pass fraction of",
              f"    {command}",
+             f"on the seed's own test files, which no build changes: {tests.describe()};",
              (f"and builds whose tests tie are ranked by a judge on this rubric, which no "
               f"builder sees:\n    {rubric}" if rubric else
               "with no rubric: builds whose tests tie are not ranked further.")]

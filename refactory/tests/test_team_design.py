@@ -210,6 +210,9 @@ def test_requests_show_train_evidence_the_test_command_s_own_output(run, sealed)
     research = model.prompts("research")[0]
     assert "Brief: Make add and mul in calc.py add and multiply." in research
     assert COMMAND in research and "FAILED (failures=2)" in research
+    assert "always with the seed's own test files (files under a folder named" in research
+    assert "output counts" not in research and "vitest" not in research, (
+        "no request says which lines of the output the grader counts")
     assert "test_add (test_calc.Calc.test_add)" in research or "test_add" in research
     build = model.prompts("build")[0]
     assert "train score 0" in build and "AssertionError: 0 != 5" in build

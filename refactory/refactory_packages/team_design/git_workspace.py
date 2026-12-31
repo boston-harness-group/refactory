@@ -27,7 +27,9 @@ seed's files), the grader's train-side output and the run's intent ledger.
   (with the emission's normal ends of lines), each deleted file, and every refusal it names
   (a binary file, a symbolic link, a mode change, a line an emission would read as a
   header) or a git stash holding work (``attempt_guard.stash_refusal``) -- refused, never
-  repaired, and a clone git cannot read is refused too.
+  repaired, and a clone git cannot read is refused too. What it changed of the grader's
+  test files (``Problem.tests``, ``approved_tests.py``) is set aside, named as ignored:
+  every candidate holds the seed's tests.
 - **A new candidate** (``make``, on the coordinator) is a commit on its first parent's
   (a crossover's second is the commit's second parent, so the store's history holds both) with
   exactly those files (``Store.commit``), so what is graded is what the emission would
@@ -99,7 +101,8 @@ class GitWorkspace:
 
     system = requests.SYSTEM
     build_system = requests.BUILD_SYSTEM
-    unchanged = "the session left the clone's files as they were, so the build made nothing"
+    unchanged = ("the session left the clone's files as they were (but for the test files, "
+                 "whose changes are set aside), so the build made nothing")
 
     def __init__(self, store: Store, problem: Problem, *, outside: Path,
                  output_of: Callable[[str], str], ledger: Ledger | None = None) -> None:
@@ -229,12 +232,17 @@ class GitWorkspace:
         except ValueError as exc:
             return Left(changed={}, refusals=[f"the clone could not be read back: {exc}"])
         changed: dict[str, str | None] = {**files, **dict.fromkeys(deletes)}
+        aside = sorted(name for name in changed if name in self.problem.tests)
+        for name in aside:
+            del changed[name]
         receipt = [{"file": name, "deleted": True} if text is None else
                    {"file": name, "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest(),
                     **({"normalised": True} if name in approximate else {})}
                    for name, text in sorted(changed.items())
                    for data in ((text or "").encode("utf-8"),)]
-        return Left(changed=changed, refusals=list(refused), receipt=receipt)
+        return Left(changed=changed, refusals=list(refused), receipt=receipt,
+                    ignored=[f"{name} (a test file: the grader runs the seed's)"
+                             for name in aside])
 
     def make(self, left: Left, parents: Sequence[str], rationale: str
              ) -> Candidate | list[str]:

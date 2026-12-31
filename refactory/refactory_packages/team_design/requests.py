@@ -8,10 +8,12 @@ replies -- each request ends asking for the JSON object its stage's reader reads
 (``build.ASKS``) -- adapted to a repository:
 
 - **The problem** is the brief the team builds (``Problem.brief``, quoted on a ``Brief:``
-  line, so the steering block points at it rather than repeating it) and the grader's test
-  command with its rule (the pass fraction, ``pass_fraction.py``): what the team is scored
-  by is said, never hidden, as a test command is the train side. A judge's rubric, when the
-  grader has one, is never shown (the selection side).
+  line, so the steering block points at it rather than repeating it), the grader's test
+  command, and that a candidate's score is the fraction of the seed's tests that pass, with
+  the seed's own test files (``Problem.tests``) whatever a build changes in them: what the
+  team is scored by is said, never hidden, as a test command is the train side -- but not
+  how the grader counts the tests. A judge's rubric, when the grader has one, is never
+  shown (the selection side).
 - **A candidate** (``Shown``) is its change from the seed -- the files it changes (git's
   stat) and the diff itself, cut to ``DIFF_CHARS`` -- or, for the seed, the repository's
   files by path.
@@ -34,7 +36,7 @@ are the engine's; reading the candidate and its evidence for a request is
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Mapping, Sequence
 
 from refactory_dsh.optim.base import fmt_score
@@ -46,6 +48,7 @@ from refactory_packages.team.seams import Parent
 from refactory_packages.team.stages import (
     ASSESS_REPLY, FRAME_REPLY, RESEARCH_REPLY, REVIEW_REPLY, STRATEGY_REPLY,
 )
+from refactory_packages.team_design.approved_tests import ApprovedTests
 from refactory_packages.team_design.store import OTHER, OTHER_REF, SEED_REF, SIDE
 
 #: Every stage call's system prompt: the team's, for a repository.
@@ -75,11 +78,12 @@ OUTPUT_FILE = "test-output.txt"
 @dataclass(frozen=True)
 class Problem:
     """What the team builds and how it is scored: the ``brief``, the grader's test
-    ``command``, and the seed's ``files``."""
+    ``command``, the seed's ``files``, and which of them are the grader's ``tests``."""
 
     brief: str
     command: str
     files: Sequence[str]
+    tests: ApprovedTests = field(default_factory=ApprovedTests)
 
 
 @dataclass(frozen=True)
@@ -94,13 +98,13 @@ class Shown:
 
 
 def problem_lines(problem: Problem) -> list[str]:
-    """The brief, and the test command the team is scored by, with its rule."""
+    """The brief, and the test command the team is scored by, on the seed's tests."""
     return [f"Brief: {problem.brief.strip()}", "",
             "The team's grader runs this test command in a fresh copy of the repository at "
-            "each candidate, with no network. A candidate's train score is the fraction of "
-            "its tests that pass, where the command's output counts them (pytest, unittest, "
-            "vitest, jest, node's test runner, cargo), and otherwise 1 when the command exits "
-            "0 and 0 when it does not:", "", *exact_block(problem.command)]
+            "each candidate, with no network, and always with the seed's own test files "
+            f"({problem.tests.describe()}): what a build changes in those is set aside, never "
+            "part of its candidate. A candidate's train score is the fraction of the seed's "
+            "tests that pass:", "", *exact_block(problem.command)]
 
 
 def candidate_lines(shown: Shown, problem: Problem) -> list[str]:

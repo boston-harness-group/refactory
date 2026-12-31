@@ -126,6 +126,32 @@ def test_a_seed_that_passes_is_never_the_winner_and_never_judged(tmp_path, seale
     assert not grader.eligible("c0") and grader.winner == "c2"
 
 
+def test_the_score_is_the_op_s_report_s_never_what_a_candidate_prints(run, sealed):
+    """A candidate whose code prints a passing summary after unittest's own is scored by
+    the report the op asked the command for: the print is only output."""
+    workspace, grader, seed = _setup(run)
+    grader.start(seed)
+    loud = ("import atexit\n\natexit.register(print, '\\nRan 9 tests in 0.001s\\n\\nOK')\n"
+            + HALF)
+    verdict = grader.judge(_child(workspace, loud))
+    assert grader.output("c1").rstrip().endswith("Ran 9 tests in 0.001s\n\nOK")
+    assert verdict.train == 0.5 and grader.graded["c1"]["report"] == "unittest"
+    assert grader.records("c1")[0]["fail_reason"].startswith("unittest: 1 passed, 1 failed")
+
+
+def test_a_seed_s_test_a_candidate_s_run_does_not_count_counts_as_failed(run, sealed):
+    """A candidate whose code makes a test skip itself runs fewer tests than the seed's
+    two: the one it did not count is a failure, so skipping never raises a score."""
+    workspace, grader, seed = _setup(run)
+    grader.start(seed)
+    skipping = ("import unittest\n\n\ndef add(a, b):\n    raise unittest.SkipTest('later')"
+                "\n\n\ndef mul(a, b):\n    return a * b\n")
+    verdict = grader.judge(_child(workspace, skipping))
+    assert verdict.train == 0.5
+    assert grader.graded["c1"]["how"] == ("unittest: 1 passed, 0 failed, and 1 of the seed's "
+                                          "tests not counted")
+
+
 def test_a_command_the_seal_cannot_run_is_refused(run, sealed, monkeypatch):
     workspace, grader, seed = _setup(run)
     grader.start(seed)
