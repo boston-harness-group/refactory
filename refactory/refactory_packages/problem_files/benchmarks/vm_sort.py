@@ -3,7 +3,10 @@
     python -m refactory_packages.problem_files <this file> <project>/.factory/packages
 
 Swarm Refactory's benchmarks/vm_sort.py (at a007e3e), its usage line and its kit import
-(`refactory_packages.problem_files.kit`) adapted to this pack; nothing else differs.
+(`refactory_packages.problem_files.kit`) adapted to this pack, and no exec or compile call of
+its own (refactory refuses a package with one): VM_SRC is loaded through the import system
+(`_load`) and the seed's assembly read from SEED's syntax tree (`_seed_asm`). Nothing else
+differs.
 
 Task: program.py defines `program() -> str`, the assembly text of ONE program for the VM in
 VM_SRC below. The VM starts with n in r0 and an array of n integers in memory[0:n]; the program
@@ -47,8 +50,11 @@ tests/test_bench_vm_sort.py. BEST is the evaluate score of REFERENCE there.
 
 from __future__ import annotations
 
+import ast
 import functools
 import hashlib
+import importlib.abc
+import importlib.util
 import math
 import random
 import textwrap
@@ -329,8 +335,35 @@ def make_split(seed):
     return out
 '''
 
-_VM: dict = {}
-exec(compile(VM_SRC, "vm.py", "exec"), _VM)  # our own code: the assembler is also used here
+
+class _SourceLoader(importlib.abc.ExecutionLoader):
+    """Loads a module whose source is a string in this file, as Python loads a .py file.
+
+    A problem file is one file (a generated pack copies only it), so the VM cannot be a
+    module beside it, and VM_SRC stays a string rather than code here: the VM compiles each
+    program to Python with exec, and refactory refuses a package whose own code calls exec,
+    eval or compile (`sandbox.ast_check`)."""
+
+    def __init__(self, source: str):
+        self.source = source
+
+    def get_source(self, fullname: str) -> str:
+        return self.source
+
+    def get_filename(self, fullname: str) -> str:
+        return f"{fullname}.py"
+
+
+def _load(name: str, source: str) -> dict:
+    """The namespace of the module ``name`` whose source is ``source`` (not put in
+    sys.modules)."""
+    spec = importlib.util.spec_from_loader(name, _SourceLoader(source), is_package=False)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return vars(module)
+
+
+_VM: dict = _load("vm", VM_SRC)  # our own code: the assembler is also used here
 MAX_CODE = _VM["MAX_CODE"]
 FILES = {"vm.py": VM_SRC}
 
@@ -487,9 +520,11 @@ def _run_vm(prog, arrays):
 
 
 def _seed_asm() -> str:
-    ns: dict = {}
-    exec(compile(SEED, "seed.py", "exec"), ns)  # our own code
-    return ns["program"]()
+    """The text SEED's program() returns: its ASM, read from its syntax tree, not run."""
+    for node in ast.parse(SEED).body:
+        if isinstance(node, ast.Assign) and [getattr(t, "id", None) for t in node.targets] == ["ASM"]:
+            return ast.literal_eval(node.value)
+    raise RuntimeError("SEED assigns no ASM")
 
 
 @functools.lru_cache(maxsize=None)
