@@ -416,21 +416,23 @@ def test_a_set_of_workers_costs_what_the_ledger_charges_them(tmp_path):
     assert budget.workers_cost(["solve-1", "never-recorded"]) is None
 
 
-@pytest.mark.parametrize("limits, said", [
-    ({"max_cost_usd": 1.2, "validation_reserve_usd": 0.55}, STOP_AT_THE_LINE),
-    ({"max_cost_usd": 1.2}, "cost budget exhausted"),
-    ({}, None),
-], ids=["with a dollar reserve", "without one", "no cost limit"])
-def test_the_work_lines_reason_is_the_one_its_stop_gives(tmp_path, limits, said):
+@pytest.mark.parametrize("limits, spent, said", [
+    ({"max_cost_usd": 1.2, "validation_reserve_usd": 0.55}, 1.0, STOP_AT_THE_LINE),
+    ({"max_cost_usd": 1.2, "validation_reserve_usd": 0.55}, 1.25,
+     "cost budget exhausted" + RESERVE_SPENT.format(spent=0.60)),
+    ({"max_cost_usd": 1.2}, 1.25, "cost budget exhausted"),
+    ({}, 1.25, None),
+], ids=["with a dollar reserve", "past the whole limit", "without one", "no cost limit"])
+def test_the_work_lines_reason_is_the_one_its_stop_gives(tmp_path, limits, spent, said):
     """What a strategy that will not start work the line cannot fit ends on: the very reason
-    the budget's own stop gives at the line."""
+    the budget's own stop gives, at the line and past the whole limit."""
     budget = RunBudget.open(tmp_path, ResourceLimits(**limits))
-    assert budget.work_line_reason() == said
     if said is not None:
-        budget.record_usage("w", 1, estimated_cost_usd=1.25)
+        budget.record_usage("w", 1, estimated_cost_usd=spent)
         with pytest.raises(BudgetExhausted) as stopped:
             budget.checkpoint()
         assert str(stopped.value) == said
+    assert budget.work_line_reason() == said
 
 
 def test_while_a_spend_has_no_price_the_line_refuses_as_the_stop_does(tmp_path):
@@ -592,6 +594,32 @@ def test_a_cost_limit_without_a_reserve_stops_work_at_the_whole_limit(tmp_path):
     budget.record_usage("work", 1000, estimated_cost_usd=5.0)
     with pytest.raises(BudgetExhausted, match="^cost budget exhausted$"):
         budget.checkpoint()
+
+
+def test_a_cost_stop_says_the_reserve_was_kept_only_while_spend_is_short_of_the_whole_limit(
+        tmp_path):
+    """The real run this follows (cap $0.40, reserve $0.15): past the whole limit, the
+    work-phase stop still said "final validation reserve retained" while the final scoring's
+    said the reserve went to work running at the line. One rule says it for every stop of
+    the same ledger, and for the reason a search ends on (``work_line_reason``): retained
+    only while what is priced is short of the whole limit; past it, what work running at
+    the line spent of the reserve."""
+    budget = RunBudget.open(tmp_path, ResourceLimits(max_cost_usd=0.40, validation_reserve_usd=0.15))
+    budget.record_usage("research", 1, estimated_cost_usd=0.20)
+    budget.record_usage("build", 1, estimated_cost_usd=0.10)  # $0.30: past the $0.25 line
+    assert budget.work_line_reason() == STOP_AT_THE_LINE
+    with pytest.raises(BudgetExhausted, match=r"reserve retained\)$"):
+        budget.checkpoint("work")
+    budget.record_usage("build", 1, estimated_cost_usd=0.45)  # $0.65: past the whole $0.40
+    said = "cost budget exhausted" + RESERVE_SPENT.format(spent=0.40)
+    assert budget.work_line_reason() == said
+    for phase in ("work", "final_validation"):
+        with pytest.raises(BudgetExhausted) as stopped:
+            budget.checkpoint(phase)
+        assert str(stopped.value) == said and stopped.value.limit == "cost"
+    bare = RunBudget.open(tmp_path / "bare", ResourceLimits(max_cost_usd=0.40))
+    bare.record_usage("build", 1, estimated_cost_usd=0.65)
+    assert bare.work_line_reason() == "cost budget exhausted"
 
 
 def test_work_that_calls_no_model_is_never_refused_by_the_cost_limit(tmp_path):
@@ -931,15 +959,16 @@ def test_each_limit_reaching_its_line_names_itself_on_its_stop(tmp_path, limits,
 
 
 def test_an_estimate_follows_the_stops_name_not_its_words(tmp_path, monkeypatch):
-    """Reword the stop's reason and the whole limit still cuts the rollouts running at it,
+    """Reword the stop's reasons and the whole limit still cuts the rollouts running at it,
     and they are still estimated: nothing reads the reason to decide."""
     from refactory_dsh import budgets
 
     monkeypatch.setattr(budgets, "RESERVE_RETAINED", " (reworded: kept for the end)")
+    monkeypatch.setattr(budgets, "RESERVE_SPENT", " (reworded: spent at the line)")
     rollouts = _Rollouts(monkeypatch)
     budget = RunBudget.open(tmp_path / "ledger", ResourceLimits(**SOFT))
     outcomes = _at_the_line(rollouts, budget, tmp_path / "run", CUT_AT_THE_LIMIT, ["f"])
-    assert outcomes[CUT_AT_THE_LIMIT[0]] == "cost budget exhausted (reworded: kept for the end)"
+    assert outcomes[CUT_AT_THE_LIMIT[0]] == "cost budget exhausted (reworded: spent at the line)"
     assert sorted((e["basis"], round(e["usd"], 6)) for e in cost_estimates(budget.snapshot())) == [
         (PARTIAL_BASIS, 0.65), (PEER_BASIS, 0.60)]
 
@@ -1116,9 +1145,9 @@ def test_the_dollar_work_line_alone_is_what_the_last_check_found(tmp_path, limit
 
 
 def test_the_dollar_work_line_reads_false_once_running_work_reaches_the_whole_limit(tmp_path):
-    """It follows the latest check, never the reason's words (the same at the line and at
-    the whole limit in the work phase): running work that spends the reserve ends it, and
-    final validation is never at it. A run without a budget is not either."""
+    """It follows the latest check, never the reason's words: running work that spends the
+    reserve ends it, the stop then saying so, and final validation is never at it. A run
+    without a budget is not either."""
     from types import SimpleNamespace
 
     from refactory_dsh.outerloop import Run
@@ -1130,7 +1159,8 @@ def test_the_dollar_work_line_reads_false_once_running_work_reaches_the_whole_li
     budget.record_usage("w", 1, estimated_cost_usd=1.25)
     with pytest.raises(BudgetExhausted) as cut:
         budget.checkpoint(running=True)
-    assert str(cut.value) == STOP and not budget.at_work_line()
+    assert str(cut.value) == "cost budget exhausted" + RESERVE_SPENT.format(spent=0.60)
+    assert not budget.at_work_line()
 
     scoring = RunBudget.open(tmp_path / "scoring", ResourceLimits(**SOFT))
     scoring.record_usage("w", 1, estimated_cost_usd=0.70)
@@ -1166,7 +1196,8 @@ print("answer")
 
 @pytest.mark.parametrize("limits, steps, outcome", [
     (SOFT, ["0.3", "175000", "35000", "0.4", "200000", "40000"], "answer"),  # $0.70, then $0.80
-    (SOFT, ["0.3", "325000", "65000"], STOP),  # $1.30: the whole limit
+    (SOFT, ["0.3", "325000", "65000"],  # $1.30: the whole limit, $0.65 past the line
+     "cost budget exhausted" + RESERVE_SPENT.format(spent=0.65)),
     ({"max_tokens": 100_000, "validation_reserve_tokens": 50_000}, ["0.3", "50000", "10000"],
      "token budget exhausted" + RESERVE_RETAINED),
 ], ids=["past the dollar line", "at the whole limit", "past the token line"])
@@ -1288,12 +1319,17 @@ def test_rollouts_running_when_the_whole_limit_is_reached_are_cut_and_estimated(
     """A rollout running at the line finishes past the whole limit: its answer is refused
     there, and the rollouts still running are cut and estimated from their node (the
     costliest worker for the one that measured nothing, its $0.10 plus the costliest request
-    for the other). Final validation is then refused, saying where the reserve went."""
+    for the other). Each stop past the whole limit says the reserve went to work running at
+    the line, with what was spent there when it stopped (the estimates of the cut ones come
+    in as they end), and final validation is then refused, saying where the reserve went."""
     rollouts = _Rollouts(monkeypatch)
     budget = RunBudget.open(tmp_path / "ledger", ResourceLimits(**SOFT))
     outcomes = _at_the_line(rollouts, budget, tmp_path / "run", CUT_AT_THE_LIMIT, ["f"])
-    assert outcomes == {"answers": "answer,answer,answer", "a start past the line": STOP,
-                        **{prompt: STOP for prompt in CUT_AT_THE_LIMIT}}
+    spent_wording = "cost budget exhausted" + RESERVE_SPENT.split("$")[0] + "$"
+    assert {key: outcomes.pop(key) for key in ("answers", "a start past the line")} == {
+        "answers": "answer,answer,answer", "a start past the line": STOP}
+    assert sorted(outcomes) == sorted(CUT_AT_THE_LIMIT)
+    assert all(said.startswith(spent_wording) for said in outcomes.values()), outcomes
     assert sorted((e["basis"], round(e["usd"], 6)) for e in cost_estimates(budget.snapshot())) == [
         (PARTIAL_BASIS, 0.65), (PEER_BASIS, 0.60)]
     with pytest.raises(BudgetExhausted) as refused:

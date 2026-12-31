@@ -48,7 +48,9 @@ ENV_LEDGER = "REFACTORY_BUDGET_LEDGER"
 
 
 #: What a work-phase stop adds to its reason when a validation reserve is held back:
-#: the search ended there so the final scoring (``final_validation``) can spend it.
+#: the search ended there so the final scoring (``final_validation``) can spend it. A cost
+#: stop says it only while what is priced is short of the whole ``max_cost_usd``; past it,
+#: the work running at the line spent the reserve, and the stop says so (``RESERVE_SPENT``).
 RESERVE_RETAINED = " (final validation reserve retained)"
 #: The limits whose line :meth:`RunBudget.checkpoint` stops work at, as its stop names
 #: them (``BudgetExhausted.limit``).
@@ -467,8 +469,7 @@ class RunBudget:
                     # and stopped by nothing else: running work goes on (``running``).
                     at_line = (bool(reserve) and reason is None and priced < cost_limit
                                and summary["cost_status"] != "unavailable")
-                    reason = COST_STOP + (RESERVE_RETAINED if reserve
-                                          else self._spent_at_line(state))
+                    reason = COST_STOP + self._reserve_said(state, priced, reserve)
                     limit = "cost"
                     cost_reason = True
                 elif state.get("workers") and summary["cost_status"] == "unavailable":
@@ -497,6 +498,16 @@ class RunBudget:
         check finds the whole limit reached (running work spent the reserve). Read from
         what the check recorded, never from its reason's words."""
         return bool(self.snapshot().get("at_work_line"))
+
+    @classmethod
+    def _reserve_said(cls, state: dict[str, Any], priced: float, reserve: float) -> str:
+        """What the cost limit's stop adds about the validation reserve: ``RESERVE_RETAINED``
+        while a reserve is held back and what is priced is short of the whole limit; else
+        what work running at the line spent of it (:meth:`_spent_at_line`). One rule, so
+        every stop of the same ledger says the same."""
+        if reserve and priced < state["limits"]["max_cost_usd"]:
+            return RESERVE_RETAINED
+        return cls._spent_at_line(state)
 
     @staticmethod
     def _spent_at_line(state: dict[str, Any]) -> str:
@@ -806,19 +817,22 @@ class RunBudget:
     def work_line_reason(self) -> str | None:
         """The reason the cost limit refuses work with at its work line, as
         :meth:`checkpoint` says it: ``COST_STOP``, with ``RESERVE_RETAINED`` when a dollar
-        reserve is held back; or ``COST_UNAVAILABLE`` while what is priced is short of the
-        line and a spend has no price (then no hold fits either). A caller that will not
-        start work because its hold does not fit (:meth:`reserve_cost`) ends on it. ``None``
-        without a cost limit."""
+        reserve is held back and what is priced is short of the whole limit, or with what
+        work running at the line spent of the reserve once it is not; or
+        ``COST_UNAVAILABLE`` while what is priced is short of the line and a spend has no
+        price (then no hold fits either). A caller that will not start work because its
+        hold does not fit (:meth:`reserve_cost`) ends on it, and a search reads it again
+        once the work it cut is charged. ``None`` without a cost limit."""
         state = self.snapshot()
         limits = state["limits"]
         if limits.get("max_cost_usd") is None:
             return None
         reserve = limits.get("validation_reserve_usd") or 0
-        if (self._priced(state) < limits["max_cost_usd"] - reserve and state.get("workers")
+        priced = self._priced(state)
+        if (priced < limits["max_cost_usd"] - reserve and state.get("workers")
                 and state["cost_status"] == "unavailable"):
             return COST_UNAVAILABLE
-        return COST_STOP + (RESERVE_RETAINED if reserve else "")
+        return COST_STOP + self._reserve_said(state, priced, reserve)
 
     def workers_cost(self, worker_ids: Iterable[str]) -> float | None:
         """What the ledger charges ``worker_ids`` together, measured or estimated

@@ -885,17 +885,20 @@ class _GatingMixin:
         leaves its last proposals unscored and runs the final evaluation on the reserve.
         A person's stop (``control.PERSON_STOP``) ends the search and runs the
         final evaluation; a person's abort (``control.PERSON_ABORT``) skips it.
-        A search the cost limit stopped, reserve or not, runs it too when no candidate
-        calls a model (``_spends``): such scoring spends no dollars, so the limit never
-        refuses it. A search that ended any other way is not scored further, and the
-        evaluation records why it was skipped.
+        A search the cost limit stopped past its whole limit, the reserve spent by work
+        running at the line, tries it too, and its first scoring that calls a model is
+        refused, saying so. A search the cost limit stopped, reserve or not, runs it too
+        when no candidate calls a model (``_spends``): such scoring spends no dollars, so
+        the limit never refuses it. A search that ended any other way is not scored
+        further, and the evaluation records why it was skipped.
         """
-        from refactory_dsh.budgets import RESERVE_RETAINED, cost_stop
+        from refactory_dsh.budgets import COST_STOP, RESERVE_RETAINED, cost_stop
         from refactory_dsh.control import PERSON_STOP
 
         ended = self._ended(run)
-        reserved = ended.endswith(RESERVE_RETAINED) or (
-            cost_stop(ended) and not any(map(self._spends, self.population)))
+        held = bool(self.budget is not None and self.budget.limits.validation_reserve_usd)
+        reserved = (ended.endswith(RESERVE_RETAINED) or (ended.startswith(COST_STOP) and held)
+                    or (cost_stop(ended) and not any(map(self._spends, self.population))))
         person_stop = ended == PERSON_STOP
         state = self._strategy_state
         if (state.get("final_evaluation") or {}).get("search_epoch") != self.epoch:
