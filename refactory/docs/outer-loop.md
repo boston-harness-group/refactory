@@ -2206,7 +2206,10 @@ refactory optimize <package>/<mode> --strategy team --profile <profile> \
     before one, an even share among the agents of what is left under the dollar work line.
     A task that does not fit does not start, and each hold settles as its task is taken
     back to be decided or is cut (`Run.settle_cost`), so the next task may fit then; with
-    none in flight, the search ends on the line's own reason (`Run.work_line_reason`).
+    none in flight, the search ends on the line's own reason (`Run.work_line_reason`). A
+    call refactory cancels mid-request with nothing of its node to estimate from, as a cut
+    task's may be, is counted at its measured partial cost and flagged: the report says
+    the dollar total may be low by up to one in-flight request per such worker.
   - When nothing has room and nothing is in flight, the search ends. The report's
     `stopped_by` names the budget: `evaluations`, `rollouts`, or `time or token budget`.
   - A spent time, token or cost limit ends the search at once. The tasks in flight are
