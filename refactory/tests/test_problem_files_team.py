@@ -1,12 +1,15 @@
-"""A pack generated from a problem file, searched by the team strategy: ``refactory optimize
-<generated>/<mode> --strategy team`` with a scripted model, end to end on the walker, on
-Swarm's job_shop benchmark (its seed leaves headroom).
+"""A pack generated from a problem file, searched by the team strategy and adopted:
+``refactory optimize <generated>/<mode> --strategy team`` with a scripted model, end to end
+on the walker, on Swarm's job_shop benchmark (its seed leaves headroom), then ``refactory
+adopt`` of the winner.
 
 The Task's parts manifest gives the run its val and test parts; a build session's folder
 holds the ``program`` knob's file and, read only under ``workdir.TASK_FILES``, the
 problem's FILES (the Task's ``build_files``); the scripted build writes a better program
-(Swarm's ``OBVIOUS`` dispatching rule), which val accepts and test audits. No model calls,
-no network.
+(Swarm's ``OBVIOUS`` dispatching rule), which val accepts and test audits. Adopting the
+winner writes its program back into the generated mode's code (``writeback.write_back``):
+the adopted package's ``mode.py`` holds it as the knob's default, loads, and grades as the
+winner did. No model calls, no network.
 """
 
 from __future__ import annotations
@@ -23,6 +26,8 @@ import pytest
 from problem_files_support import sealed  # noqa: F401  (a fixture)
 from refactory_dsh import cli, registry
 from refactory_dsh import model as model_module
+from refactory_dsh import task as task_module
+from refactory_dsh.evaluators import WalkerEvaluator
 from refactory_dsh.strategy_trace import current_call_key
 from refactory_packages import problem_files
 from refactory_packages.problem_files.problem_file import ProblemFile
@@ -122,6 +127,33 @@ def test_the_team_searches_an_imported_benchmark_end_to_end(searched):
     for name, text in problem.files.items():
         assert folder[f"{workdir.TASK_FILES}/{name}"] == (text.encode(), 0o444)
     assert folder["program.py"][0].decode() == problem.seed
+
+
+def test_the_adopted_winner_is_written_back_into_the_generated_modes_code(searched):
+    project, root = searched["project"], searched["root"]
+    code, out, err = _cli("adopt", "--run", str(root), "--as", "pf_job_shop_adopted",
+                          "--project", str(project))
+    assert code == 0, err
+    result = json.loads(out)
+    assert result["route"] == "minimal", result.get("note")
+    assert result["writeback"]["changes"] == [{"description": "set knob 'program'",
+                                               "tier": 1}]
+    # The code holds the winner's program as the knob's default, and loads.
+    source = (project / ".factory" / "packages" / "pf_job_shop_adopted" / "mode.py").read_text()
+    assert repr(OBVIOUS) in source
+    mode = registry.load("pf_job_shop_adopted", project).modes[0]()
+    assert mode.state_dict()["knobs"]["program"]["value"] == OBVIOUS
+    # It grades as the winner did, on the generated pack's own Task.
+    task = task_module.load_task(mode.build().nodes["data"].task_ref, project)
+    workdir_ = root.parent / "adopted-val"
+    workdir_.mkdir()
+    manifest = task.parts_manifest()
+    task_module.make_manifest(workdir_, train_ids=manifest["train"], val_ids=manifest["val"],
+                              test_ids=manifest["test"])
+    task_module.write_subset(workdir_, "val", 0.0)
+    graded = WalkerEvaluator(model=None, project=project).evaluate(mode, mode.state_dict(),
+                                                                   workdir_)
+    assert graded.score == OBVIOUS_SCORES["validate"]
 
 
 def test_a_build_is_given_the_problems_files_and_a_task_without_build_files_none(tmp_path):
