@@ -2112,9 +2112,9 @@ refactory optimize <package>/<mode> --strategy team --profile <profile> \
 ```
 
 - **When to use it.** In Swarm Refactory's own study (Sonnet 5.5, 5 problems, 140 runs), a
-  team of 4 showed no quality difference from one agent at equal dollars, and finished
-  about 3.6× sooner. No quality gain has been shown. Refactory's own runs of the team so
-  far check that the process works, not its quality. It fits a mode with a fast,
+  team of 4 matched one agent's quality at equal dollars (no difference was detected),
+  and finished about 3.6× sooner. No quality gain has been shown. Refactory's own runs of
+  the team so far check that the process works, not its quality. It fits a mode with a fast,
   automatic, higher-is-better score that has room to improve, when wall time matters. The
   public results are in
   [RESULTS.md](https://github.com/akashgit/refactory-swarm/blob/main/RESULTS.md).
