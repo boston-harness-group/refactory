@@ -590,6 +590,157 @@ def test_cleanup_function():
         secrets._saved_environ.clear()
 
 
+# ── a spine run's grant ends with the run ───────────────────────────────
+
+def _spine_project(tmp_path: Path, monkeypatch) -> Path:
+    """A project with secret_pkg (declares SLACK_TOKEN, approved) and plain_pkg (declares
+    nothing; its op reports SLACK_TOKEN too), and a graph profile `interactive.run`'s
+    pre-flight accepts. DSH itself is stood in for by each test."""
+    from refactory_dsh import dsh_profile
+    from refactory_dsh.run_confine import CONFINED_ENV
+    from refactory_dsh.target_guard import TOLD_ENV
+    from tests_support import _link_bundle, _profile
+
+    home = tmp_path / "dsh-home"
+    _profile(home, "graph", ["@deepseek-ai/dsh-base", dsh_profile.GRAPH_BUNDLE])
+    _link_bundle(home, "graph", dsh_profile.GRAPH_BUNDLE,
+                 SOURCE_ROOT.parent / "packages" / "bundle" / "graph")
+    monkeypatch.setenv("DSH_HOME", str(home))
+    monkeypatch.delenv("REFACTORY_MODEL_DSH_HOME", raising=False)
+    project = tmp_path / "project"
+    project.mkdir()
+    monkeypatch.setenv("REFACTORY_PROJECT", str(project))
+    monkeypatch.chdir(project)
+    ws = registry.workspace_root(project)
+    secret_pkg = ws / "secret_pkg"
+    secret_pkg.mkdir(parents=True)
+    (secret_pkg / "__init__.py").write_text(
+        _SECRETS_INIT.format(name="secret_pkg", secret_name="SLACK_TOKEN"))
+    (secret_pkg / "mode.py").write_text(_SECRETS_MODE.format(name="secret_pkg"))
+    (secret_pkg / "ops.py").write_text(_SECRETS_OPS.format(secret_name="SLACK_TOKEN"))
+    (secret_pkg / ".origin.json").write_text(json.dumps(
+        {"confined": True, secrets.APPROVAL_KEY: secrets.approval_hash(("SLACK_TOKEN",), True)}))
+    plain_pkg = ws / "plain_pkg"
+    plain_pkg.mkdir(parents=True)
+    (plain_pkg / "__init__.py").write_text(_NO_SECRETS_INIT.format(name="plain_pkg"))
+    (plain_pkg / "mode.py").write_text(_NO_SECRETS_MODE.format(name="plain_pkg"))
+    (plain_pkg / "ops.py").write_text(_SECRETS_OPS.format(secret_name="SLACK_TOKEN"))
+    registry.install_workspace(project)
+    for name in (CONFINED_ENV, TOLD_ENV, secrets.GRANTED_ENV):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("SLACK_TOKEN", FAKE_SECRET)
+    return project
+
+
+class _Ran:
+    def __init__(self, returncode: int) -> None:
+        self.returncode = returncode
+
+
+def _environment() -> dict[str, str]:
+    """This process's environment, less the two names a run leaves in it by design: the
+    confined runs it started (`run_confine._remember`, never removed) and the warnings
+    already given (`target_guard.warn_once`, once for a run and the runs it starts)."""
+    from refactory_dsh.run_confine import CONFINED_ENV
+    from refactory_dsh.target_guard import TOLD_ENV
+
+    return {name: value for name, value in os.environ.items() if name not in (CONFINED_ENV, TOLD_ENV)}
+
+
+def _spine_status(workdir: Path, status: str) -> None:
+    (workdir / ".refactory").mkdir(parents=True, exist_ok=True)
+    (workdir / ".refactory" / "spine-status.json").write_text(json.dumps({"status": status}))
+
+
+def test_a_spine_runs_secrets_do_not_reach_the_next_run_in_its_process(tmp_path, monkeypatch):
+    """`refactory run` grants a package's secrets to its own run. Run A of a package that
+    declares one, then run B in the same process of a package that declares none: after A
+    the environment is the one before A, and B's node commands get no list of granted
+    names, so B's op is not handed the secret. The launcher used to leave the list (and
+    masking) in the process, and B's op runner kept every name on it for B's package code."""
+    from refactory_dsh import interactive, lowering, workers
+    from refactory_dsh.run import FACTS, NODE_ENV
+
+    project = _spine_project(tmp_path, monkeypatch)
+    children: list[dict[str, str]] = []
+
+    def _graph(argv, *, workdir, env, **kwargs):
+        # The environment the run's DSH child starts with, and so every process it starts.
+        children.append(dict(env))
+        _spine_status(Path(workdir), "done")
+        return _Ran(0)
+
+    monkeypatch.setattr(workers, "run_graph_command", _graph)
+    before = _environment()
+    assert interactive.run("secret_pkg/secret_probe", workdir=tmp_path / "a", project=project,
+                           headless=True) == 0
+    assert _environment() == before, "run A's grant outlived it"
+    assert secrets.mask(FAKE_SECRET) == FAKE_SECRET, "run A's masking outlived it"
+    run_b = tmp_path / "b"
+    assert interactive.run("plain_pkg/env_probe", workdir=run_b, project=project,
+                           headless=True) == 0
+    child_a, child_b = children
+    assert child_a[secrets.GRANTED_ENV] == "SLACK_TOKEN" and child_a["SLACK_TOKEN"] == FAKE_SECRET
+    assert secrets.GRANTED_ENV not in child_b
+    # B's op, run by the spine's op runner in the environment B's child got.
+    done = subprocess.run(
+        [sys.executable, "-m", "refactory_dsh.run", "refactory_packages.plain_pkg.ops:probe",
+         "--node", "probe"],
+        capture_output=True, text=True, cwd=str(run_b), timeout=60,
+        env={**child_b, "REFACTORY_WORKDIR": str(run_b), "PYTHONPATH": f"{SOURCE_ROOT}:{HERE}",
+             NODE_ENV: json.dumps({"id": "probe", "type": "FnNode"}),
+             lowering.KNOBS_ENV: json.dumps({})},
+    )
+    assert done.returncode == 0, done.stderr[-2000:]
+    assert json.loads((run_b / FACTS).read_text())["env_seen"]["SLACK_TOKEN"] is None
+
+
+@pytest.mark.parametrize("ending", ["finishes", "fails", "is interrupted", "raises"])
+def test_the_environment_after_a_spine_run_is_the_one_before_it(ending, tmp_path, monkeypatch):
+    """However a spine run ends, its granted secret and `REFACTORY_GRANTED_SECRETS` are
+    there for as long as it runs -- in the launcher, masking included, in the environment
+    its DSH child gets, and for the respawn its inline supervision starts -- and the
+    environment afterwards is the one before it."""
+    from refactory_dsh import interactive, supervisor, workers
+
+    project = _spine_project(tmp_path, monkeypatch)
+    workdir = tmp_path / "run"
+    during: dict[str, object] = {}
+
+    def _graph(argv, *, env, **kwargs):
+        during["launcher"] = os.environ.get(secrets.GRANTED_ENV), os.environ.get("SLACK_TOKEN")
+        during["child"] = env.get(secrets.GRANTED_ENV), env.get("SLACK_TOKEN")
+        during["masked"] = secrets.mask(FAKE_SECRET)
+        if ending == "is interrupted":
+            raise KeyboardInterrupt
+        if ending == "raises":
+            raise RuntimeError("the launcher failed")
+        _spine_status(workdir, "done" if ending == "finishes" else "failed")
+        return _Ran(0 if ending == "finishes" else 1)
+
+    def _supervise(root, **kwargs):
+        # A failed headless run's supervision respawns it with this process's environment.
+        during["supervised"] = os.environ.get(secrets.GRANTED_ENV)
+        return None
+
+    monkeypatch.setattr(workers, "run_graph_command", _graph)
+    monkeypatch.setattr(supervisor, "supervise", _supervise)
+    before = _environment()
+    if ending == "raises":
+        with pytest.raises(RuntimeError, match="the launcher failed"):
+            interactive.run("secret_pkg/secret_probe", workdir=workdir, project=project, headless=True)
+    else:
+        code = interactive.run("secret_pkg/secret_probe", workdir=workdir, project=project,
+                               headless=True)
+        assert code == {"finishes": 0, "fails": 1, "is interrupted": 130}[ending]
+    assert during["launcher"] == during["child"] == ("SLACK_TOKEN", FAKE_SECRET)
+    assert during["masked"] == "***SLACK_TOKEN***"
+    if ending == "fails":
+        assert during["supervised"] == "SLACK_TOKEN"
+    assert _environment() == before
+    assert secrets._active == {}
+
+
 # ── expected_unreachable ────────────────────────────────────────────────
 
 def test_expected_unreachable_accepts_declared(tmp_path, monkeypatch):

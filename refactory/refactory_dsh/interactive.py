@@ -17,11 +17,12 @@ the mode: the graph is the author's, plus what the person said.
 from __future__ import annotations
 
 import contextlib
+import functools
 import os
 import sys
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from refactory_dsh import lowering, registry, steering
 from refactory_dsh.dsh_runtime import TASK
@@ -464,6 +465,30 @@ def _write_token_summary(workdir: Path) -> None:
     summary_path.write_text(_json.dumps(existing, indent=2) + "\n")
 
 
+def _grant_ends_with_the_run(run: Callable[..., int]) -> Callable[..., int]:
+    """A spine run's secrets are its own, however it ends.
+
+    `prepare` grants the package's declared secrets (`secrets.grant_at_start` sets
+    ``REFACTORY_GRANTED_SECRETS`` and each value in this process's environment and turns
+    masking on), and the run's DSH child and the respawns its inline supervision starts
+    inherit that environment. Once the run is over, ending said, they are put back as they
+    were (`secrets.cleanup`), as the walker's and the DSH evaluator's run ends do. Left in
+    place, a later run in this process got them too: its op runner hands package code every
+    name on that list (`run.main`), even when the later package declares no secrets."""
+
+    @functools.wraps(run)
+    def scoped(*args: Any, **kwargs: Any) -> int:
+        try:
+            return run(*args, **kwargs)
+        finally:
+            from refactory_dsh import secrets
+
+            secrets.cleanup()
+
+    return scoped
+
+
+@_grant_ends_with_the_run
 def run(
     identifier: str,
     *,
