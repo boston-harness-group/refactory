@@ -583,3 +583,28 @@ def test_a_search_the_cost_limit_stops_keeps_its_test_score_only_with_a_reserve(
         assert "cost budget exhausted" in final["test_eval_reason"]
     ledger = RunBudget.from_path(loop.root / LEDGER).snapshot()
     assert ledger["estimated_cost_usd"] == pytest.approx(0.7)
+
+
+@pytest.mark.parametrize("settings, warned", [
+    ({"max_cost_usd": 50.0}, True),
+    ({"max_cost_usd": 50.0, "validation_reserve_usd": 0}, True),
+    ({"max_cost_usd": 50.0, "validation_reserve_usd": 5.0}, False),
+    ({"max_tokens": 10_000_000}, False),
+], ids=["a cost limit alone", "a zero reserve", "a reserve", "no cost limit"])
+def test_a_cost_limit_without_a_reserve_warns_as_the_search_starts_and_in_its_report(
+        tmp_path, capsys, settings, warned):
+    """The warning names what a person loses (the test score, and adopt with it) and the
+    setting that keeps it; a run with a reserve, or with no cost limit, says nothing new."""
+    from refactory_dsh.loop import Loop, LoopConfig
+    from refactory_dsh.loop.config import NO_COST_RESERVE
+    from refactory_dsh.target_guard import WARNING
+
+    assert "without a test score" in NO_COST_RESERVE and "adopt refuses" in NO_COST_RESERVE
+    assert "set validation_reserve_usd" in NO_COST_RESERVE
+    loop = Loop("circle_packing/adaptive", LoopConfig(epochs=1, batch_size=2, optimizer="random", seed=5,
+                                                      runs_root=tmp_path, **settings), project=Path("."))
+    report = loop.run()
+    assert (f"{WARNING}{NO_COST_RESERVE}" in capsys.readouterr().err) == warned
+    assert report.get("cost_limit_without_reserve") == (NO_COST_RESERVE if warned else None)
+    assert ("cost_limit_without_reserve" in (loop.root / "report.json").read_text()) == warned
+    assert (f"**Warning: {NO_COST_RESERVE}.**" in (loop.root / "report.md").read_text()) == warned

@@ -54,7 +54,10 @@ from refactory_dsh.outerloop import (
 from refactory_dsh.paths import project_for_nodes, project_root
 from refactory_dsh.workers import StepRoutes
 
-from refactory_dsh.loop.config import JOURNAL, LoopConfig, LoopError, NO_DATA_ITEMS, NO_VALIDATION, OPTIMIZER_TRACE, SELECTIONS, _item_sources
+from refactory_dsh.loop.config import (
+    JOURNAL, LoopConfig, LoopError, NO_DATA_ITEMS, NO_VALIDATION, OPTIMIZER_TRACE, SELECTIONS, _item_sources,
+    cost_reserve_warning,
+)
 from refactory_dsh.loop.evaluate import _other_value
 
 
@@ -124,6 +127,11 @@ class _ResumeMixin:
                 }),
                 file=sys.stderr,
             )
+        if warning := cost_reserve_warning(self.config):
+            # Said as the run starts, while the person can still set the reserve; the
+            # report says it again (``cost_limit_without_reserve``).
+            from refactory_dsh import target_guard
+            target_guard.warn(warning)
         if not self.mode.is_scored():
             raise LoopError(
                 f"{self.mode_id} does not override score(), so the loop has no "

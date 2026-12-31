@@ -235,6 +235,21 @@ NO_VALIDATION = "no validation items: selecting on train scores"
 #: What a run whose mode has no data node at all says instead of ``NO_VALIDATION``.
 NO_DATA_ITEMS = "scoring each candidate on the mode itself (it has no data items)"
 
+#: What a run with a cost limit and no dollar validation reserve says when it starts, and
+#: in its report (``cost_reserve_warning``).
+NO_COST_RESERVE = ("max_cost_usd is set without validation_reserve_usd: if the cost limit "
+                   "stops this search, it ends without a test score and adopt refuses its "
+                   "winner; set validation_reserve_usd to keep part of the limit for the "
+                   "end-of-run scoring")
+
+
+def cost_reserve_warning(config: Any) -> str:
+    """``NO_COST_RESERVE`` for a run with a cost limit and no dollar validation reserve;
+    empty otherwise, so a run without a cost limit says nothing new."""
+    if getattr(config, "max_cost_usd", None) is None or getattr(config, "validation_reserve_usd", None):
+        return ""
+    return NO_COST_RESERVE
+
 #: ``LoopConfig.portfolio`` values: off, or one candidate per edit level.
 PORTFOLIOS = ("", "prompt+pipeline")
 

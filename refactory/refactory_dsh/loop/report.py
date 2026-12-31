@@ -55,7 +55,7 @@ from refactory_dsh.outerloop import (
 from refactory_dsh.paths import project_for_nodes, project_root
 from refactory_dsh.workers import StepRoutes
 
-from refactory_dsh.loop.config import HOLDOUT_FILE, LoopConfig, NOT_APPLIED, OVERFIT_THRESHOLD, SEED_WINNER_NOTE, _candidate_rank_key, _cost_per_item, _speed_per_item, _tiebreak_reason, gap_standard_error, item_time_spread
+from refactory_dsh.loop.config import HOLDOUT_FILE, LoopConfig, NOT_APPLIED, OVERFIT_THRESHOLD, SEED_WINNER_NOTE, _candidate_rank_key, _cost_per_item, _speed_per_item, _tiebreak_reason, cost_reserve_warning, gap_standard_error, item_time_spread
 
 import hashlib
 import subprocess
@@ -830,6 +830,10 @@ class _ReportMixin:
             # (`seal.step_cap`, each step's dispatch record).
             **({"sealed_without_cap": uncapped}
                if (uncapped := uncapped_sealed_steps(self.root / "runs")) else {}),
+            # The warning the run started with (``cost_reserve_warning``): a cost limit
+            # with no dollar reserve for the end-of-run scoring.
+            **({"cost_limit_without_reserve": warning}
+               if (warning := cost_reserve_warning(self.config)) else {}),
         }
         if gated and best is not None:
             payload.update(self.best_score_fields(best))
@@ -1150,6 +1154,8 @@ class _ReportMixin:
             *_headline(payload),
             *_incident_lines(payload.get("harness_incidents") or []),
             *_uncapped_lines(payload.get("sealed_without_cap")),
+            *(["", f"**Warning: {payload['cost_limit_without_reserve']}.**"]
+              if payload.get("cost_limit_without_reserve") else []),
             *(["", f"The seed's first measurement on {', '.join(payload['seed_results']['parts_reused'])} "
                f"was reused from {payload['seed_results']['source']} (--seed-results), not run again."]
               if (payload.get("seed_results") or {}).get("parts_reused") else []),
