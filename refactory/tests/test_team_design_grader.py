@@ -420,3 +420,30 @@ def test_a_build_s_file_in_python_s_user_site_never_runs_in_a_grading(run, seale
                              ["c0"], "why")
     verdict = grader.judge(planted)
     assert (verdict.train, verdict.accepted) == (0.0, False)
+
+
+#: A package named as the seed's test module, holding its tests with empty bodies, that
+#: says it is the seed's file, so the runner takes it for that file.
+SHADOW = ("import unittest\n\n\nclass Calc(unittest.TestCase):\n"
+          "    def test_add(self):\n        pass\n\n    def test_mul(self):\n        pass\n"
+          "\n\n__file__ = __file__.replace('/test_calc/__init__.py', '/test_calc.py')\n")
+
+
+@pytest.mark.parametrize("command", [COMMAND, PYTEST_COMMAND])
+def test_a_build_whose_package_would_be_imported_in_place_of_a_test_module_is_unfit(
+        run, sealed, command):
+    """A package ``test_calc/`` beside the seed's ``test_calc.py`` -- which no rule sets
+    aside -- is what Python imports for ``test_calc``, so both runners would run its empty
+    tests under the seed's names (it scored 1.0). The build is refused (``Unfit``) before
+    its run, never graded; a later one is graded."""
+    if command == PYTEST_COMMAND and _seal_python("import pytest") != "":
+        pytest.skip("the seal's python3 has no pytest")
+    workspace, grader, seed = _setup(run, command=command)
+    assert grader.start(seed).train == 0.0
+    shadowed = workspace.make(Left(changed={"test_calc/__init__.py": SHADOW}), ["c0"], "why")
+    with pytest.raises(Unfit, match=re.escape(
+            "test_calc/__init__.py would be imported in place of the test module "
+            "test_calc.py")):
+        grader.judge(shadowed)
+    assert shadowed.id not in grader.graded and grader.winner is None
+    assert grader.judge(_child(workspace, FIXED)).train == 1.0

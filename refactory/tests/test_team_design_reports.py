@@ -17,7 +17,7 @@ import sys
 import pytest
 
 from refactory_packages.team_design import reports
-from refactory_packages.team_design.approved_tests import ApprovedTests, Unplaced
+from refactory_packages.team_design.approved_tests import ApprovedTests, Unplaced, shadowing
 from refactory_packages.team_design.pass_fraction import Counted
 
 TESTS = ("import unittest\n\n\nclass T(unittest.TestCase):\n"
@@ -389,3 +389,22 @@ def test_paths_a_build_leaves_where_an_approved_test_goes_are_named():
                                 "tests/test_new.py"]) == [
         "tests is where the approved new test tests/test_new.py goes",
         "Test_Feature.py/x.txt is where the approved new test test_feature.py goes"]
+
+
+@pytest.mark.parametrize(("path", "module", "shadows"), [
+    ("test_calc/__init__.py", "test_calc.py", True),
+    ("Test_Calc/helpers.py", "test_calc.py", True),
+    ("test_calc.cpython-314-darwin.so", "test_calc.py", True),
+    ("__pycache__/test_calc.cpython-314.pyc", "test_calc.py", True),
+    ("pkg/test_calc/__init__.py", "pkg/test_calc.py", True),
+    ("pkg.py", "pkg/test_calc.py", True),
+    ("test_calc.py", "test_calc.py", False),
+    ("test_calculator/__init__.py", "test_calc.py", False),
+    ("calc/__init__.py", "test_calc.py", False),
+    ("pkg/__init__.py", "pkg/test_calc.py", False),
+    ("other/test_calc/__init__.py", "pkg/test_calc.py", False),
+    ("__pycache__/calc.cpython-314.pyc", "test_calc.py", False),
+])
+def test_a_file_python_would_import_in_place_of_a_test_module_is_named(path, module, shadows):
+    assert shadowing([path], [module]) == (
+        [f"{path} would be imported in place of the test module {module}"] if shadows else [])

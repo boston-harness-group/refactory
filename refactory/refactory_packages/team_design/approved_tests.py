@@ -34,6 +34,15 @@ winner's clone the emission is taken from (so design's check sees a tested chang
 with no place for one -- a file where its folder goes, a folder where it goes, a symbolic
 link on its path -- is ``Unplaced``, found before anything is made in the tree; a build
 that leaves such a file is refused when it is read back (``in_the_way``).
+
+**What would be imported in place of a test module** (``shadowing``). A test module the
+rule covers -- a ``.py`` file of the seed's, or an approved new test -- keeps its text, but
+Python imports a module by name: a package of that name beside it (``test_calc/`` beside
+``test_calc.py``), another kind of module of that name (``test_calc.<ext>``) or its cached
+bytecode (``__pycache__/test_calc.*``), none of which the rule covers, would be imported in
+its place, and its tests run under the module's names. So would a module named as a folder
+above it (``pkg.py`` beside the folder ``pkg/`` holding ``pkg/test_calc.py``). The grader
+refuses a build that adds one (``seams.Unfit``), before its run.
 """
 
 from __future__ import annotations
@@ -137,6 +146,38 @@ class ApprovedTests:
             if test is not None:
                 found.append(f"{name} is where the approved new test {test} goes")
         return found
+
+
+def shadowing(added: Sequence[str], modules: Sequence[str]) -> list[str]:
+    """Each of ``added`` -- files a build added -- that Python would import in place of one
+    of ``modules`` (test modules, by path; see the module docstring), whatever the case; as
+    ``<path> would be imported in place of the test module <module>``."""
+    found = []
+    for path in added:
+        module = next((module for module in modules if _shadows(path, module)), None)
+        if module is not None:
+            found.append(f"{path} would be imported in place of the test module {module}")
+    return found
+
+
+def _shadows(path: str, module: str) -> bool:
+    """Whether the file ``path`` would be imported in place of the module file ``module``,
+    or of a folder above it: beside it, of its name, and not it."""
+    have, want = PurePosixPath(path.lower()).parts, PurePosixPath(module.lower()).parts
+    last = len(want) - 1
+    for depth, part in enumerate(want):
+        if len(have) <= depth:
+            return False
+        name = have[depth]
+        if name == part:
+            if depth == last:
+                return False
+            continue
+        stem = part.removesuffix(".py") if depth == last else part
+        return (name.split(".", 1)[0] == stem
+                or (name == "__pycache__" and len(have) > depth + 1
+                    and have[depth + 1].startswith(stem + ".")))
+    return False
 
 
 def clean(path: str) -> str:

@@ -31,7 +31,10 @@ of them scores above the seed. A child's run that names a test outside the set -
 ``TestCase`` a build adds where the runner collects it (a package's ``__init__.py``) --
 is refused (``seams.Unfit``: a refusal note on the board says why, and the search goes
 on), never graded; a module it could not load is its tests failing, not a test of its
-own. Approved tests whose ids only their run makes (``@pytest.mark.parametrize``, a
+own. So is a child that adds a file Python would import in place of a test module of the
+seed's or an approved one (``approved_tests.shadowing``: a package ``test_calc/`` beside
+``test_calc.py``), whose tests would run under that module's names; this is read from the
+child's files, before its run. Approved tests whose ids only their run makes (``@pytest.mark.parametrize``, a
 ``load_tests`` function, ...) cannot be named before they run, so the op refuses them
 before any model is asked; the seed's own tests are named by its run, so theirs may be
 anything. A command with no report is scored by its final summary, with no ids to hold
@@ -103,7 +106,7 @@ from refactory_dsh.pairwise_judge import VAL_JUDGE_NODE, PairwiseJudge, judge_cl
 
 from refactory_packages.team.seams import Graded, Refused, Unfit
 from refactory_packages.team_design import declared_tests, pass_fraction, reports, sealed_check
-from refactory_packages.team_design.approved_tests import ApprovedTests, Unplaced
+from refactory_packages.team_design.approved_tests import ApprovedTests, Unplaced, shadowing
 from refactory_packages.team_design.store import SIDE, Store, clone
 
 #: The weight of a judge's win share in a selection score: below any difference two test
@@ -169,6 +172,11 @@ class CommandGrader:
         #: With a report: the tests every candidate's run is held to, and those scored.
         self.expected: frozenset[str] | None = None
         self.scored: frozenset[str] | None = None
+        #: The seed's commit; its files and the test modules no build's file may be imported
+        #: in place of (``shadowing``: the seed's and the approved ones), read when needed.
+        self._seed_sha: str | None = None
+        self._seed_files: frozenset[str] = frozenset()
+        self._modules: tuple[str, ...] | None = None
 
     # ── grading ───────────────────────────────────────────────────────────
 
@@ -177,6 +185,7 @@ class CommandGrader:
         approved tests whose ids cannot be named before they run, or a seed no build can
         beat (``aimless``), is the op's error (``ValueError``), before any model is
         asked."""
+        self._seed_sha = seed.sha
         try:
             ran = self._run(seed)
         except (OSError, seal.SealError) as exc:
@@ -207,8 +216,16 @@ class CommandGrader:
         """Grade ``child``, break a tie at the top with the judge (with a rubric), and
         decide: accepted only above the current candidate's selection score. A child whose
         run named a test outside the seed's and the approved ones, or that the approved
-        tests cannot be laid over, is refused (``Unfit``: that build, not the search), never
-        graded."""
+        tests cannot be laid over, or that adds a file Python would import in place of a
+        test module (``shadowing``, before its run), is refused (``Unfit``: that build, not
+        the search), never graded."""
+        try:
+            shadows = self._shadowing(child)
+        except (OSError, ValueError) as exc:
+            raise Refused(f"git could not list candidate {child.id}'s files: {exc}") from exc
+        if shadows:
+            raise Unfit(f"{'; '.join(shadows[:3])}: its tests would run under that module's "
+                        "names, so a build that adds one is refused")
         try:
             ran = self._run(child)
         except Unplaced as exc:
@@ -236,6 +253,19 @@ class CommandGrader:
             self._current = child.id
         return Graded(train=grading["test"], score=score, incumbent=incumbent,
                       accepted=accepted, best=self.winner == child.id)
+
+    def _shadowing(self, child: Any) -> list[str]:
+        """Each file ``child`` adds to the seed's that Python would import in place of a
+        test module, the seed's or an approved one (``approved_tests.shadowing``)."""
+        if self._seed_sha is None:
+            return []
+        if self._modules is None:
+            self._seed_files = frozenset(self.store.files(self._seed_sha))
+            self._modules = tuple(sorted(
+                {*(name for name in self._seed_files if name.endswith(".py") and name in
+                   self.tests), *(name for name in self.tests.added if name.endswith(".py"))}))
+        return shadowing([name for name in self.store.files(child.sha)
+                          if name not in self._seed_files], self._modules)
 
     def _run(self, candidate: Any) -> _Ran:
         """``candidate``'s test run in a fresh clone, its output kept."""
@@ -409,7 +439,8 @@ class CommandGrader:
         return {"graded": self.graded, "shares": dict(self.shares), "current": self._current,
                 "rounds": self.rounds,
                 "expected": None if self.expected is None else sorted(self.expected),
-                "scored": None if self.scored is None else sorted(self.scored)}
+                "scored": None if self.scored is None else sorted(self.scored),
+                "seed_commit": self._seed_sha}
 
     def load_state_dict(self, data: Mapping[str, Any]) -> None:
         graded = data.get("graded")
@@ -424,6 +455,8 @@ class CommandGrader:
         expected, scored = data.get("expected"), data.get("scored")
         self.expected = None if expected is None else frozenset(map(str, expected))
         self.scored = None if scored is None else frozenset(map(str, scored))
+        seed = data.get("seed_commit")
+        self._seed_sha, self._modules = (str(seed) if seed else None), None
 
 
 def unrunnable(grading: Mapping[str, Any], output: str) -> str:
