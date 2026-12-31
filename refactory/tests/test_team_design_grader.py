@@ -40,7 +40,7 @@ def _setup(run: Path, *, rubric: str = "", command: str = COMMAND, model=None):
 
 
 def _child(workspace: GitWorkspace, text: str):
-    child = workspace.make(Left(changed={"calc.py": text}), "c0", "why")
+    child = workspace.make(Left(changed={"calc.py": text}), ["c0"], "why")
     return child
 
 

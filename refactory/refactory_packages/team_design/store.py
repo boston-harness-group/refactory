@@ -92,10 +92,11 @@ class Store:
     def tree(self, commit: str) -> str:
         return worktree.git(self.path, "rev-parse", f"{commit}^{{tree}}").strip()
 
-    def commit(self, parent: str, changed: Mapping[str, str | None], message: str
-               ) -> tuple[str, str]:
+    def commit(self, parent: str, changed: Mapping[str, str | None], message: str, *,
+               others: Sequence[str] = ()) -> tuple[str, str]:
         """A commit on ``parent`` whose files are the parent's with ``changed`` applied --
-        each path to its new text (UTF-8), or ``None`` to delete it -- and its tree. A
+        each path to its new text (UTF-8), or ``None`` to delete it -- and its tree; its
+        further parents are ``others`` (a crossover's second), which give it no file. A
         ``ValueError`` in git's words when git cannot make it (a path the parent holds as
         a folder, say)."""
         with tempfile.TemporaryDirectory(prefix=PREFIX) as scratch:
@@ -122,8 +123,9 @@ class Store:
             for name in sorted(name for name, text in changed.items() if text is None):
                 worktree.git(self.path, "update-index", "--force-remove", "--", name, env=env)
             tree = worktree.git(self.path, "write-tree", env=env).strip()
-            commit = worktree.git(self.path, "commit-tree", tree, "-p", parent, "-m", message,
-                                  env=env).strip()
+            further = [flag for other in others for flag in ("-p", other)]
+            commit = worktree.git(self.path, "commit-tree", tree, "-p", parent, *further,
+                                  "-m", message, env=env).strip()
         return commit, tree
 
     def _modes(self, commit: str, names: Sequence[str]) -> dict[str, str]:

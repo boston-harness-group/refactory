@@ -28,7 +28,8 @@ seed's files), the grader's train-side output and the run's intent ledger.
   (a binary file, a symbolic link, a mode change, a line an emission would read as a
   header) or a git stash holding work (``attempt_guard.stash_refusal``) -- refused, never
   repaired, and a clone git cannot read is refused too.
-- **A new candidate** (``make``, on the coordinator) is a commit on its parent's with
+- **A new candidate** (``make``, on the coordinator) is a commit on its first parent's
+  (a crossover's second is the commit's second parent, so the store's history holds both) with
   exactly those files (``Store.commit``), so what is graded is what the emission would
   carry; refused when it changes nothing of the parent or makes the files of a candidate
   kept already. ``keep`` names it in the journal; its ref is the store's from ``make``, so
@@ -235,14 +236,18 @@ class GitWorkspace:
                    for data in ((text or "").encode("utf-8"),)]
         return Left(changed=changed, refusals=list(refused), receipt=receipt)
 
-    def make(self, left: Left, parent: str, rationale: str) -> Candidate | list[str]:
-        """On the coordinator: the commit on ``parent``'s with exactly the files ``left``
-        changed -- the next candidate -- or why it is refused."""
+    def make(self, left: Left, parents: Sequence[str], rationale: str
+             ) -> Candidate | list[str]:
+        """On the coordinator: the commit on the first of ``parents``' with exactly the files
+        ``left`` changed -- the next candidate -- or why it is refused. A crossover's second
+        parent is the commit's second parent, so the store's history holds both."""
+        parent, *others = parents
         base = self._commit(parent)
         number = self.made + 1
         message = f"team: candidate c{number}\n\n{rationale}".strip()
         try:
-            commit, tree = self.store.commit(base, left.changed, message)
+            commit, tree = self.store.commit(base, left.changed, message,
+                                             others=[self._commit(other) for other in others])
         except ValueError as exc:
             return [f"git could not make the candidate's commit: {exc}"]
         if tree == self.trees.get(parent):
