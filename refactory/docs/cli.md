@@ -403,8 +403,8 @@ What the limit refuses. Only a model call costs dollars, so the limit refuses on
 that can make one: a model call, or a node, graph or worker that calls a model (an agent
 node, a gate an agent answers, or an op that declares it calls the run's model,
 `op_model.uses_run_model`). Work that calls no model is never refused by it, however far
-over the limit the ledger reads: a sealed program run, any evaluation of a mode
-whose graph has no such node, its end-of-run val and test scoring and its
+over the limit the ledger reads: a sealed program run, any evaluation of a problem-file or
+other mode whose graph has no such node, its end-of-run val and test scoring and its
 holdout audit (the time and token limits still apply). A model client the run's own code
 makes while a graph runs (a scorer that asks a judge, say) is the run's: it is charged to
 the run's ledger and checked before each call (`budgets.charging`), so past the line its
