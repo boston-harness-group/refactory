@@ -1197,7 +1197,8 @@ def account_usage(budget: Any, receipt: dict[str, Any], *, final: bool = False,
     (``ended_by``, one of ``budgets.MID_REQUEST``: a limit's stop, refactory's own cancel,
     or its own timeout or the harness backstop, ``budgets.TIMED_OUT`` and
     ``budgets.BACKSTOP``) rather than keep the partial cost it measured, but for a cancel
-    with nothing to estimate from, which keeps it, marked.
+    with nothing to estimate from, which keeps it, marked. A worker whose DSH failed to
+    start costs $0 there, as it counts no tokens under a token limit.
 
     ``ended_by`` is what ended the worker before it answered (``budgets.CANCELLED``,
     ``STARTUP_FAILED`` or one of ``budgets.LIMITS``), when the model client knows; under a

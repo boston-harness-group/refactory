@@ -10,7 +10,8 @@ measured workers allow (:meth:`RunBudget.record_usage`).
 
 A cost limit (``max_cost_usd``) is checked at the same boundaries, on the dollars
 the workers' receipts come to at list prices (``prices``). A call whose price is
-unknown is refused before it starts; an unknown cost is never $0. Work about to
+unknown is refused before it starts; an unknown cost is never $0, but a worker whose DSH
+failed to start made no request, so it costs $0 as it counts zero tokens. Work about to
 start can hold part of the limit (``RunBudget.reserve_cost``), so concurrent
 starters cannot all begin when only one more fits. ``validation_reserve_usd`` keeps
 part of it for final validation. Unlike the time and token reserves, its line, the limit
@@ -58,7 +59,7 @@ LIMITS = ("time", "tokens", "cost")
 #: gate answer that took too long) ended it while it ran, so its receipt misses the
 #: request in flight; or its DSH failed to start (``STARTUP_FAILED``), so it made no
 #: request. Under a token limit the ledger estimates the first where it can and counts
-#: the second as 0 tokens (:meth:`RunBudget.record_usage`).
+#: the second as 0 tokens, and under a cost limit as $0 (:meth:`RunBudget.record_usage`).
 CANCELLED = "cancelled"
 STARTUP_FAILED = "startup_failed"
 #: The bases of a worker's tokens that its receipt did not fully measure (a ledger
@@ -68,7 +69,8 @@ STARTUP_FAILED = "startup_failed"
 #: ended mid-request with nothing to estimate from: it keeps the partial total it
 #: measured, which may be short (`cancelled_unbounded`). Under a cost limit the first two
 #: are also the bases of a worker's estimated cost (a ledger worker's ``cost_basis``), and
-#: ``CANCELLED_UNBOUNDED`` marks a partial cost kept the same way (`cancelled_partial`).
+#: ``CANCELLED_UNBOUNDED`` marks a partial cost kept the same way (`cancelled_partial`),
+#: and ``STARTUP_BASIS`` a failed start's $0.
 PARTIAL_BASIS = "partial + one request"
 PEER_BASIS = "peer max"
 STARTUP_BASIS = "startup failed before any request"
@@ -553,7 +555,9 @@ class RunBudget:
         is the exception, as under a token limit: it keeps the partial cost it measured, $0
         when no request of its own had finished (:meth:`_partial_kept`), marked as possibly
         short by the request in flight (``CANCELLED_UNBOUNDED``), so a fork's routine cancels
-        never stop the run. The entry says which (``cost_basis``).
+        never stop the run. A worker whose DSH failed to start (``STARTUP_FAILED``) made no
+        request, so it costs $0 (``STARTUP_BASIS``), as it counts 0 tokens, rather than an
+        unknown that stops the run. The entry says which (``cost_basis``).
         What the worker spent beyond the dollar work line is kept too (``past_line_usd``,
         :meth:`_past_line`): the part of the reserve work running at the line took."""
         if not worker_id or status not in ("measured", "estimated", "unavailable"):
@@ -595,7 +599,11 @@ class RunBudget:
                     entry.update(tokens=None, status="unavailable")
                 elif tokens is not None:
                     entry["token_basis"] = CANCELLED_UNBOUNDED
-            if capped and receipt is not None and ended_by in MID_REQUEST:
+            if capped and ended_by == STARTUP_FAILED and entry["estimated_cost_usd"] is None:
+                # It made no request: ``workers.account_usage`` passes a failed start only
+                # while its receipt shows none.
+                entry.update(estimated_cost_usd=0.0, cost_basis=STARTUP_BASIS)
+            elif capped and receipt is not None and ended_by in MID_REQUEST:
                 # Never what it measured, which misses the request in flight: an estimate
                 # on its basis, or unknown; but a cancel with nothing to estimate from
                 # keeps what it measured, marked.

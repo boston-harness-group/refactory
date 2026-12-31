@@ -3,6 +3,7 @@ refused before they start, and nothing priced without a limit."""
 from __future__ import annotations
 
 import json
+import subprocess
 import sys
 import threading
 import time
@@ -14,11 +15,12 @@ import pytest
 from refactory_dsh import nn, workers
 from refactory_dsh.budgets import (
     CANCELLED_UNBOUNDED, PARTIAL_BASIS, PEER_BASIS, RESERVE_PART_SPENT, RESERVE_RETAINED, RESERVE_SPENT,
-    BudgetExhausted, ResourceLimits, RunBudget, cost_estimates, reserve_spent_at_line,
+    STARTUP_BASIS, BudgetExhausted, ResourceLimits, RunBudget, cost_estimates, reserve_spent_at_line,
 )
 from refactory_dsh.loop.report import _undercount_lines
 from refactory_dsh.model import (
-    DECLARED_TIMEOUT_TEXT, CompletionTimeout, DeclaredTimeout, DshModelClient, HarnessBackstop,
+    DECLARED_TIMEOUT_TEXT, STARTUP_FAILED_LINE, CompletionFailed, CompletionTimeout, DeclaredTimeout,
+    DshModelClient, HarnessBackstop,
 )
 
 ROUTE = {"worker_backend": "dsh", "provider": "anthropic", "model": "claude-sonnet-5-5"}
@@ -1379,6 +1381,67 @@ def test_under_both_limits_a_cancel_keeps_its_partial_tokens_and_cost_and_one_li
     workers.account_usage(bounded, _solve("solve-2", 0, 0), final=True, ended_by="cancelled")
     assert bounded.snapshot()["workers"]["solve-2"]["cost_basis"] == PARTIAL_BASIS
     assert _undercount_lines(bounded.snapshot()) == []
+
+
+# A worker whose DSH failed to start made no request: $0, not an unknown cost.
+
+
+def _fails_to_start(monkeypatch, seen: str) -> None:  # type: ignore[no-untyped-def]
+    """``DshModelClient._run_completion`` as a DSH that exits saying it failed to start
+    (``STARTUP_FAILED_LINE``). ``seen``: what its receipt shows besides -- nothing, the
+    route the worker observer records at a session's first request (``route``), or a
+    session a client retry ran before (``retry``)."""
+    def run(self, cmd, run_dir, stop_at=None, budget_s=None, task=None, target_workdir=None):  # type: ignore[no-untyped-def]
+        receipt = json.loads(self._worker_receipt.read_text())
+        if seen == "route":
+            receipt["actual_route"] = ROUTE
+        elif seen == "retry":
+            receipt["earlier_sessions"] = [{"usage": {"status": "measured", "tokens": 1000}}]
+        self._worker_receipt.write_text(json.dumps(receipt))
+        return subprocess.CompletedProcess(cmd, 1, "", STARTUP_FAILED_LINE + "1 required plugin did not activate\n")
+
+    monkeypatch.setattr(DshModelClient, "_run_completion", run)
+
+
+def _start(budget: RunBudget, workdir: Path) -> dict:
+    """The ledger entry of a ``solve`` call whose DSH failed to start, once it has failed."""
+    client = DshModelClient(provider="anthropic", model="claude-sonnet-5-5", attempts=1).for_node("solve")
+    with pytest.raises(CompletionFailed, match="dsh: startup failed"):
+        client.with_tool_policy("none").with_budget(budget).complete("task", workdir=workdir)
+    worker = json.loads(next((workdir / ".refactory" / "workers").glob("*.json")).read_text())["worker_id"]
+    return budget.snapshot()["workers"][worker]
+
+
+def test_a_worker_whose_dsh_failed_to_start_costs_nothing_and_the_run_goes_on(tmp_path, monkeypatch):
+    """#1086's guard, under a cost limit: DSH said it failed to start and the receipt shows
+    no request (no route, no session of an earlier client retry), so the worker costs $0 on
+    its basis, rather than an unknown that stops a cost-limited run; nothing lists it as an
+    estimate or marks it as short."""
+    _fails_to_start(monkeypatch, "")
+    budget = RunBudget.open(tmp_path / "ledger", ResourceLimits(max_cost_usd=5.0, validation_reserve_usd=1.0))
+    workers.account_usage(budget, _solve("solve-1", 100_000, 10_000), final=True)  # $0.30
+    entry = _start(budget, tmp_path / "run")
+    assert (entry["estimated_cost_usd"], entry["cost_basis"]) == (0.0, STARTUP_BASIS)
+    assert budget.snapshot()["estimated_cost_usd"] == pytest.approx(0.30)
+    budget.checkpoint()
+    budget.checkpoint("final_validation")
+    assert cost_estimates(budget.snapshot()) == [] and _undercount_lines(budget.snapshot()) == []
+
+
+@pytest.mark.parametrize("seen", ["route", "retry"], ids=["after a request", "after a retry's session"])
+def test_a_start_that_failed_after_a_request_is_unknown_and_stops_a_cost_limited_run(tmp_path, monkeypatch,
+                                                                                     seen):
+    """The startup line, but the receipt shows a request was made (the route, or a session of
+    an earlier client retry): what it spent is not known, and a failure is not a cut, so
+    nothing estimates it. Its cost is unknown, as before, and the run stops as "cost
+    unavailable"."""
+    _fails_to_start(monkeypatch, seen)
+    budget = RunBudget.open(tmp_path / "ledger", ResourceLimits(max_cost_usd=5.0, validation_reserve_usd=1.0))
+    workers.account_usage(budget, _solve("solve-1", 100_000, 10_000), final=True)
+    entry = _start(budget, tmp_path / "run")
+    assert entry["estimated_cost_usd"] is None and "cost_basis" not in entry
+    with pytest.raises(BudgetExhausted, match="^cost unavailable"):
+        budget.checkpoint()
 
 
 @pytest.mark.parametrize("marks, said", [
