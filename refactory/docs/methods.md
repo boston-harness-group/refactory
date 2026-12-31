@@ -55,15 +55,32 @@ evaluation and trace, and any helper it duplicated has been moved to core.
 - **SkillOpt** (`refactory_packages/skillopt`): its analysts, merge and slow update
   (`SkillOptProposer`), plus `ValidationGate`, `FinalEvaluation`, `TraceRecorder`
   and `Run.evaluate_many`. Its early stop is the `should_stop` hook.
-- **Team** (`refactory_packages/team`, its method in `team/loop.py`'s docstring): a
-  team of agents works in tasks of four stages around `Run.attempt`, `Run.evaluate_many`,
-  `ValidationGate`, `FinalEvaluation` and `TraceRecorder`. Under a cost limit
-  (`max_cost_usd`) each task holds what it is expected to cost before it starts
-  (`Run.reserve_cost`: the costliest task of its stage so far, or, before one, what is
-  left under the work line shared by the agents), so the team starts only the tasks that
-  fit under the work line, and the rest wait for a task in flight to be applied; when none
-  fits and none is in flight, the search ends on the line's own reason. The tasks in
-  flight at the line finish on the reserve and are applied in task order.
+- **Team** (`refactory_packages/team`, run as `refactory optimize <package>/<mode>
+  --strategy team`): a team of agents on a shared board, as one outer loop, `TeamLoop`.
+  The package declares no modes:
+  `Package(name="team", modes=(), strategies=(TeamLoop,))` registers the loop through
+  `Package.strategies`, so `strategies.resolve("team")` finds it by package discovery; it
+  is not in the library's `STRATEGIES` table. Each knob file a build changes becomes a `set_knob` edit, several
+  making one compound proposal, which `Run.attempt` validates before anything is spent.
+  `Run.evaluate_many` rolls the child out on train (the evidence later tasks see) and on
+  val. `ValidationGate` accepts the child only on a strictly higher val score, and
+  `Run.keep` keeps every judged child, accepted or not. `FinalEvaluation` scores the
+  seed, the best and the final candidate on test. `TraceRecorder` writes
+  `team_trace.jsonl`, and every model call goes through `strategy_trace.ask`. A task
+  starts only while `Run.budget_left` and `Run.rollouts_left` have room for one more
+  build, and `Run.at_work_line` lets the tasks in flight finish at the dollar work line.
+  Under a cost limit (`max_cost_usd`) each task also holds what it is expected to cost
+  before it starts (`Run.reserve_cost`: the costliest task of its stage so far, or, before
+  one, what is left under the work line shared by the agents), so the team starts only the
+  tasks that fit under the work line, and the rest wait for a task in flight to be applied
+  and its hold settled (`Run.settle_cost`); when none fits and none is in flight, the
+  search ends on the line's own reason (`Run.work_line_reason`).
+  The package keeps only what is the team's: the engine, the board, the stage policy,
+  the build-mode bandit, the scheduler and the islands. Its engine reaches candidates
+  through two seams (`seams.py`: a `Workspace` and a `Grader`). The
+  policy and the bandit are ports of Swarm Refactory's;
+  `test_a_fixed_seed_trace_is_unchanged` pins the bandit's choices. Its options and run
+  files are in [the outer loop](outer-loop.md#the-team---strategy-team).
 
 ## A picker and a proposer in a package
 
