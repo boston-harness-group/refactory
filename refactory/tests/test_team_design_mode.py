@@ -148,7 +148,7 @@ def test_the_mode_is_design_s_graph_with_the_team_s_files_gate_reads_and_first_b
         ops.READS, ops.WRITES, ops.PRODUCES, tuple(ops.KNOBS))
     knobs = mode.parameters()
     assert set(knobs) - set(design.parameters()) == {"team_agents", "team_builds", "team_time_s",
-                                                    "team_seed"}
+                                                    "team_grade_s", "team_seed"}
     assert {name: knobs[name].default for name in ops.KNOBS} == ops.KNOBS
     # build() is pure: the team's knobs change no part of the graph.
     other = TeamDesignMode()
@@ -156,6 +156,25 @@ def test_the_mode_is_design_s_graph_with_the_team_s_files_gate_reads_and_first_b
     state["knobs"]["team_agents"]["value"] = 4
     other.load_state_dict(state)
     assert other.graph().to_state() == graph.to_state()
+
+
+def test_the_team_s_op_is_lowered_with_the_timeout_its_envelope_is_computed_under():
+    """The op's node declares only the team's knobs, none of design's check knobs, so it is
+    lowered as an unclassified op (``DEFAULT_COMMAND_TIMEOUT_S``), not as a delivery (a
+    node that declares ``check_timeout_s``, with a timeout of hours); the op's envelope is
+    that timeout less its margin, and ``team_time_s`` can ask for no more."""
+    from refactory_dsh.lowering import DEFAULT_COMMAND_TIMEOUT_S, command_timeout_s, to_workflow
+
+    mode = TeamDesignMode()
+    state = mode.state_dict()
+    node = mode.graph().nodes[TEAM]
+    assert "check_timeout_s" not in node.knobs
+    assert command_timeout_s(node, state) == DEFAULT_COMMAND_TIMEOUT_S
+    lowered = to_workflow(state, name="team_design-design").to_dict()
+    assert lowered["nodes"][TEAM]["command_timeout_s"] == DEFAULT_COMMAND_TIMEOUT_S
+    longest = mode.parameters()["team_time_s"].hi
+    assert min(longest, DEFAULT_COMMAND_TIMEOUT_S - ops.OP_MARGIN_S) + ops.OP_MARGIN_S <= (
+        lowered["nodes"][TEAM]["command_timeout_s"])
 
 
 def test_the_route_sends_the_first_attempt_to_the_team_and_every_later_one_to_the_builder():

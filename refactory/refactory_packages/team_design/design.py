@@ -18,8 +18,11 @@ its delivery are design's:
   change into ``emit.txt`` as the builder would, for ``materialise``; every later arrival
   -- a send-back, a fix-up -- goes to design's builder, ``emit``, as in design.
 - **The team's knobs**, which only the op reads (``build()`` is the same graph whatever
-  their values): ``team_agents``, ``team_builds``, ``team_time_s`` and ``team_seed``; the
-  grader's timeout is design's own ``check_timeout_s``.
+  their values): ``team_agents``, ``team_builds``, ``team_time_s``, ``team_grade_s`` (the
+  wall of one grading, where design's ``check_timeout_s`` is an inactivity limit) and
+  ``team_seed``. The op's node declares none of design's, so lowering gives it the default
+  timeout of an op (``lowering.DEFAULT_COMMAND_TIMEOUT_S``), which the op's envelope stays
+  under.
 
 A person runs it as design with the mode named: ``refactory design "<brief>" --check
 "<command>" --mode team_design/design`` (``cli.py``), with design's flags.
@@ -83,6 +86,10 @@ class TeamDesignMode(DesignMode):
             "team_time_s": Knob(ops.KNOBS["team_time_s"], "int", lo=60, hi=3600,
                                 description="the team's time envelope, in seconds; never "
                                             "more than its op's timeout allows"),
+            "team_grade_s": Knob(ops.KNOBS["team_grade_s"], "int", lo=10, hi=1800,
+                                 description="the most one grading runs, in seconds: the "
+                                             "test command on one candidate, ended at this "
+                                             "wall whatever it prints"),
             "team_seed": Knob(ops.KNOBS["team_seed"], "int", lo=0, hi=2**31 - 1,
                               description="the seed of the team's draws"),
         }

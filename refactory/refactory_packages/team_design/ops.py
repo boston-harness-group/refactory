@@ -26,8 +26,11 @@ The run must work in a worktree (``worktree.recorded``): the seed is its recorde
 (default 6) children are graded at most; ``team_time_s`` (default 3000) is the op's time
 envelope, never more than the op's own timeout less ``OP_MARGIN_S`` (an unclassified op's,
 ``lowering.DEFAULT_COMMAND_TIMEOUT_S``) nor than the run's time budget has left;
-``check_timeout_s`` (default 180, design's own) bounds each grading; ``team_seed`` seeds
-the team's draws.
+``team_grade_s`` (default 180) is the wall of each grading, the test command ended when
+it runs longer (design's ``check_timeout_s`` is an inactivity limit, and a node that
+declares it is lowered as a delivery, with a delivery's timeout); ``team_seed`` seeds the
+team's draws. The op's node declares only these, so its timeout is an unclassified op's,
+which the envelope is computed from.
 
 **Before anything is spent** the op refuses a run with no worktree, no brief or no test
 command, a team its knobs cannot ask for, or a machine or route that cannot seal a build
@@ -97,7 +100,7 @@ GRADER = "team/grader.json"
 READS = ("brief.json", "design.md", BRIEF, GRADER)
 WRITES = (EMIT_FILE, f"{FOLDER}/")
 PRODUCES = ("emit", "team_build")
-KNOBS = {"team_agents": 2, "team_builds": 6, "team_time_s": 3000, "check_timeout_s": 180,
+KNOBS = {"team_agents": 2, "team_builds": 6, "team_time_s": 3000, "team_grade_s": 180,
          "team_seed": 0}
 #: Kept below the op's own timeout (seconds): the end of a grading or a call in flight.
 OP_MARGIN_S = 300
@@ -141,7 +144,7 @@ def run(ctx: Any, model: Any) -> dict[str, Any]:
     envelope = Envelope(min(knob["team_time_s"], DEFAULT_COMMAND_TIMEOUT_S - OP_MARGIN_S),
                         ctx.budget)
     driver = TeamDriver(model=model, state=folder / STATE, envelope=envelope,
-                        cap=knob["team_builds"], check_timeout_s=knob["check_timeout_s"],
+                        cap=knob["team_builds"], grade_s=knob["team_grade_s"],
                         ledger=ledger, key=key)
     ok, why = driver.can_seal()
     if not ok:

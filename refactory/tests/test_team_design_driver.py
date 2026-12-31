@@ -46,7 +46,7 @@ def _driver(tmp_path: Path, *, seconds: float, agents: int = 2, cap: int = 6,
     clock = Clock()
     driver = TeamDriver(model=None, state=tmp_path / "state.json",
                         envelope=Envelope(seconds, budget, clock=clock), cap=cap,
-                        check_timeout_s=check_s, ledger=None, key={})
+                        grade_s=check_s, ledger=None, key={})
     driver.shape = Shape(agents=agents)
     driver.grader = SimpleNamespace(longest=longest,
                                     graded={f"c{n}": {} for n in range(graded)})

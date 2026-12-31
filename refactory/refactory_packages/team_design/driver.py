@@ -13,7 +13,7 @@ are a driver's:
   shared time budget -- less a grading for each agent's build, the longest grading so far
   plus ``GRADE_SLACK_S`` each, and ``FINISH_S`` for the op's end) must be ``MIN_BUILD_S``
   at least. Every agent may be building at once, so that wall is what any build of them
-  gets; a grading is bounded by the check's own timeout or what is left
+  gets; a grading is bounded by the grader's wall (``team_grade_s``) or what is left
   (``grade_timeout``). The model calls themselves are charged to the run's shared
   ledger by the model client the op binds to it, and a spent budget's stop ends the search
   at once, as the engine says.
@@ -82,19 +82,19 @@ class Envelope:
 class TeamDriver(Engine):
     """The team at work for a design-run op (see the module docstring): ``model`` the
     team's client, at most ``cap`` children graded, within ``envelope``, each grading under
-    ``check_timeout_s``, steered by ``ledger``, journaled into ``state`` for ``key``."""
+    ``grade_s``, steered by ``ledger``, journaled into ``state`` for ``key``."""
 
     PROGRESS = ("accepted",)
     IDLE = "no better candidate"
 
     def __init__(self, *, model: Any, state: Path, envelope: Envelope, cap: int,
-                 check_timeout_s: float, ledger: Ledger | None, key: Mapping[str, Any],
+                 grade_s: float, ledger: Ledger | None, key: Mapping[str, Any],
                  log: Callable[[str], None] | None = None) -> None:
         self.model = model
         self.state = Path(state)
         self.envelope = envelope
         self.cap = int(cap)
-        self.check_timeout_s = float(check_timeout_s)
+        self.grade_s = float(grade_s)
         self.ledger = ledger
         self.key = dict(key)
         self._say = log or (lambda message: print(message, file=sys.stderr, flush=True))
@@ -177,8 +177,8 @@ class TeamDriver(Engine):
         return self.envelope.left() - self.shape.agents * self._grade_s - FINISH_S
 
     def grade_timeout(self) -> float:
-        """How long the next grading may run: the check's timeout, or what is left."""
-        return max(MIN_GRADE_S, min(self.check_timeout_s, self.envelope.left() - FINISH_S))
+        """How long the next grading may run: the grader's wall, or what is left."""
+        return max(MIN_GRADE_S, min(self.grade_s, self.envelope.left() - FINISH_S))
 
     def _steering(self) -> list[dict[str, Any]]:
         if self.ledger is None:
