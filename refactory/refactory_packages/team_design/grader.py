@@ -12,10 +12,30 @@ candidate changes them, ``approved_tests.py``) with the approved new tests laid 
 (``ApprovedTests.overlay``), and the test command runs in it sealed (``sealed_check.run``),
 under the time the op leaves it (``timeout_s``), asked for a report at a path of that
 grading's own (``reports.asked``: a unittest or pytest command writes one). Its **test
-score** is the pass fraction of the tests the report counts -- or, for a command that
-writes none, its output's final summary -- never over fewer tests than the seed's run
-counted (``pass_fraction.score``). A command the seal or git cannot run is a refused
-grading (``seams.Refused``: the search ends on it; the seed's is the op's error).
+score** is, with a report, the fraction of one fixed set of tests that passed
+(``pass_fraction.named``, below); for a command that writes none, the pass fraction its
+output's final summary counts, never over fewer tests than the seed's run counted
+(``pass_fraction.score``). A command the seal or git cannot run is a refused grading
+(``seams.Refused``: the search ends on it; the seed's is the op's error).
+
+**One fixed set of tests** (``expected``), named from the seed's report before any build:
+every test the seed's run names, and, for an approved test module the seed's run could not
+load (it imports what the brief's change has not written yet), in place of the one failed
+import the run makes of it, the tests the approved file declares, read from its source
+(``declared_tests``). Every candidate, the seed first, is scored on that set less the tests
+the seed's own run skipped or expected to fail (``scored``): the tests of it its run says
+passed, over all of them. A test of the set its run does not name -- its module no longer
+imports, it was never collected -- counts as failed. So an approved module of six tests
+that fails to import on the seed counts six failures there, and a build that passes three
+of them scores above the seed. A child's run that names a test outside the set -- a
+``TestCase`` a build adds where the runner collects it (a package's ``__init__.py``) --
+is refused (``seams.Unfit``: a refusal note on the board says why, and the search goes
+on), never graded; a module it could not load is its tests failing, not a test of its
+own. Approved tests whose ids only their run makes (``@pytest.mark.parametrize``, a
+``load_tests`` function, ...) cannot be named before they run, so the op refuses them
+before any model is asked; the seed's own tests are named by its run, so theirs may be
+anything. A command with no report is scored by its final summary, with no ids to hold
+it to.
 
 **The seed's grading** must show the command can grade anything (``unrunnable``), or the op
 fails before any model is asked: a command that ran over its time, that the shell could not
@@ -29,9 +49,11 @@ to aim at. The command runs on the seal's own ``PATH`` (``seal.PATH``), so a ``p
 cannot run sealed -- macOS's developer-tools shim in ``/usr/bin`` when no other is on that
 PATH -- fails the seed's grading and is refused here.
 
-The report is written by the test runner in the same process as the code under test, which
-could rewrite it; the judge and design's own check of the emitted attempt bound what that
-can do, but a grading is not proof against it.
+The report is written by the op's runner (``reports.py``), from the library's own modules,
+in the process that runs the code under test: that code can still change the runner's
+objects while it runs. Only the tests -- the seed's and the approved ones, which no build
+changes -- and design's own check of the emitted attempt stand against that; the judge
+only ranks builds whose tests tie, so it never demotes one with a higher test score.
 
 **The train side**, all a request or a board view shows (``train_score``, ``records``,
 ``output``): the test score; the records -- the command's own summary first (``test
@@ -70,15 +92,15 @@ import re
 import secrets
 import time
 from pathlib import Path
-from typing import Any, Callable, Mapping
+from typing import Any, Callable, Mapping, NamedTuple
 
 from refactory_dsh import seal
 from refactory_dsh.check_digest import digest_check_output
 from refactory_dsh.optim.evidence import clip
 from refactory_dsh.pairwise_judge import VAL_JUDGE_NODE, PairwiseJudge, judge_client
 
-from refactory_packages.team.seams import Graded, Refused
-from refactory_packages.team_design import pass_fraction, reports, sealed_check
+from refactory_packages.team.seams import Graded, Refused, Unfit
+from refactory_packages.team_design import declared_tests, pass_fraction, reports, sealed_check
 from refactory_packages.team_design.approved_tests import ApprovedTests
 from refactory_packages.team_design.store import SIDE, Store, clone
 
@@ -99,6 +121,16 @@ NO_CHANGE = "(no change: the repository as it was)"
 EQUAL = 1e-12
 #: An import that failed, as Python says it.
 _IMPORT_FAILED = re.compile(r"\b(?:ModuleNotFoundError|ImportError)\b|No module named ")
+
+
+class _Ran(NamedTuple):
+    """One test run: the command's ``run``, the tests it counted (``found``), the ``kind``
+    of report it was asked for and the time it had (``timeout``)."""
+
+    run: sealed_check.CheckRun
+    found: pass_fraction.Counted | None
+    kind: str
+    timeout: float
 
 
 class CommandGrader:
@@ -132,18 +164,32 @@ class CommandGrader:
         self._current: str | None = None
         #: Judgings so far (each its own round of call keys).
         self.rounds = 0
+        #: With a report: the tests every candidate's run is held to, and those scored.
+        self.expected: frozenset[str] | None = None
+        self.scored: frozenset[str] | None = None
 
     # ── grading ───────────────────────────────────────────────────────────
 
     def start(self, seed: Any) -> Graded:
         """Grade the seed: it is the current and the best. A command that cannot run on it,
-        or a seed no build can beat (``aimless``), is the op's error (``ValueError``),
-        before any model is asked."""
+        approved tests whose ids cannot be named before they run, or a seed no build can
+        beat (``aimless``), is the op's error (``ValueError``), before any model is
+        asked."""
         try:
-            grading = self._grade(seed)
+            ran = self._run(seed)
         except (OSError, seal.SealError) as exc:
             raise ValueError(f"team_build: the test command could not run on the seed: "
                              f"{exc}") from exc
+        if ran.found is not None and ran.found.ids is not None:
+            try:
+                self.expected, self.scored = self._expected(ran.found, ran.kind)
+            except declared_tests.Undeclared as exc:
+                raise ValueError(
+                    "team_build: the approved new tests' ids cannot be named before they run, "
+                    "so no fixed set of tests can grade the team's builds (a runner that "
+                    f"makes ids as it runs is not supported yet): {exc}") from exc
+        grading = self._grading(seed, ran)
+        self.graded[seed.id] = grading
         why = unrunnable(grading, self.output(seed.id))
         if why:
             tail = clip(self.output(seed.id).strip()[-RECORD_CHARS // 2:], RECORD_CHARS)
@@ -157,12 +203,19 @@ class CommandGrader:
 
     def judge(self, child: Any) -> Graded:
         """Grade ``child``, break a tie at the top with the judge (with a rubric), and
-        decide: accepted only above the current candidate's selection score."""
+        decide: accepted only above the current candidate's selection score. A child whose
+        run named a test outside the seed's and the approved ones is refused (``Unfit``:
+        that build, not the search), never graded."""
         try:
-            grading = self._grade(child)
+            ran = self._run(child)
         except (OSError, seal.SealError) as exc:
             raise Refused(f"the test command could not run on candidate {child.id}: "
                           f"{exc}") from exc
+        extra = self._extra(ran.found)
+        if extra:
+            raise Unfit(extra)
+        grading = self._grading(child, ran)
+        self.graded[child.id] = grading
         tied = self._tied(child.id)
         if tied:
             started = time.monotonic()
@@ -178,8 +231,8 @@ class CommandGrader:
         return Graded(train=grading["test"], score=score, incumbent=incumbent,
                       accepted=accepted, best=self.winner == child.id)
 
-    def _grade(self, candidate: Any) -> dict[str, Any]:
-        """``candidate``'s test run in a fresh clone, scored, kept and recorded."""
+    def _run(self, candidate: Any) -> _Ran:
+        """``candidate``'s test run in a fresh clone, its output kept."""
         with clone(self.store, candidate.sha, outside=self.outside) as folder:
             self.tests.overlay(folder)
             (folder / SIDE).mkdir(exist_ok=True)
@@ -188,19 +241,56 @@ class CommandGrader:
             timeout = float(self.timeout_s())
             run = sealed_check.run(folder, asked.command, timeout_s=timeout)
             found = reports.read(asked) if asked.kind else pass_fraction.counted(run.output)
-        seed = self.graded.get(self.seed or "") or {}
-        test, how = pass_fraction.score(found, run.exit, timed_out=run.timed_out,
-                                        floor=int(seed.get("counted") or 0),
-                                        reported=bool(asked.kind))
         self.folder.mkdir(parents=True, exist_ok=True)
         (self.folder / f"{candidate.id}.txt").write_text(run.output)
-        grading = {"test": test, "how": how, "exit": run.exit,
-                   "counted": found.passed + found.failed if found is not None else None,
-                   "report": asked.kind, "seconds": round(run.seconds, 3),
-                   "timeout_s": round(timeout, 3),
-                   "records": _records(test, how, run)}
-        self.graded[candidate.id] = grading
-        return grading
+        return _Ran(run, found, asked.kind, timeout)
+
+    def _grading(self, candidate: Any, ran: _Ran) -> dict[str, Any]:
+        """``ran`` scored: over the fixed set of tests when the seed's run wrote a report,
+        else by the final summary, over no fewer tests than the seed's run counted."""
+        run, found = ran.run, ran.found
+        if self.scored is not None:
+            test, how = pass_fraction.named(found if ran.kind else None, run.exit,
+                                            self.scored, timed_out=run.timed_out)
+        else:
+            seed = self.graded.get(self.seed or "") or {}
+            test, how = pass_fraction.score(found, run.exit, timed_out=run.timed_out,
+                                            floor=int(seed.get("counted") or 0),
+                                            reported=bool(ran.kind))
+        return {"test": test, "how": how, "exit": run.exit,
+                "counted": found.passed + found.failed if found is not None else None,
+                "report": ran.kind, "seconds": round(run.seconds, 3),
+                "timeout_s": round(ran.timeout, 3), "records": _records(test, how, run)}
+
+    def _expected(self, found: pass_fraction.Counted, kind: str
+                  ) -> tuple[frozenset[str], frozenset[str]]:
+        """The tests every candidate's run is held to, from the seed's report ``found``
+        (see the module docstring), and those of them scored: all but the ones the seed's
+        run skipped."""
+        approved = {path: text for path, text in self.tests.added.items()
+                    if path.endswith(".py")}
+        expected = set(found.ids or ())
+        for module in sorted(found.broken):
+            path = declared_tests.file_of(module, approved)
+            if path is not None:
+                expected.discard(module)
+                expected |= {f"{module}.{test}" for test in
+                             declared_tests.declared(path, approved[path], kind)}
+        return frozenset(expected), frozenset(expected - found.idle)
+
+    def _extra(self, found: pass_fraction.Counted | None) -> str:
+        """Why a child's run, which counted ``found``, named tests outside the fixed set, in
+        a sentence; empty when it named none, or when there is no report to tell (a module
+        that could not be loaded is its tests failing, never a test of its own)."""
+        if self.expected is None or found is None or found.ids is None:
+            return ""
+        extra = sorted(found.ids - found.broken - self.expected)
+        if not extra:
+            return ""
+        shown = ", ".join(extra[:3]) + (", ..." if len(extra) > 3 else "")
+        return (f"its test run named {len(extra)} tests outside the seed's and the approved "
+                f"ones ({shown}); every build is graded on exactly those tests, so a build "
+                "that adds tests where the runner collects them is refused")
 
     def _tied(self, child: str) -> list[str]:
         """The builds the judge ranks for ``child``: none without a rubric, when the child
@@ -311,7 +401,9 @@ class CommandGrader:
 
     def state_dict(self) -> dict[str, Any]:
         return {"graded": self.graded, "shares": dict(self.shares), "current": self._current,
-                "rounds": self.rounds}
+                "rounds": self.rounds,
+                "expected": None if self.expected is None else sorted(self.expected),
+                "scored": None if self.scored is None else sorted(self.scored)}
 
     def load_state_dict(self, data: Mapping[str, Any]) -> None:
         graded = data.get("graded")
@@ -323,6 +415,9 @@ class CommandGrader:
         self.shares = {str(cid): float(v) for cid, v in (data.get("shares") or {}).items()}
         self._current = current
         self.rounds = int(data.get("rounds", 0))
+        expected, scored = data.get("expected"), data.get("scored")
+        self.expected = None if expected is None else frozenset(map(str, expected))
+        self.scored = None if scored is None else frozenset(map(str, scored))
 
 
 def unrunnable(grading: Mapping[str, Any], output: str) -> str:

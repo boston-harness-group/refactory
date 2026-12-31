@@ -43,8 +43,12 @@ def test_a_command_is_asked_for_a_report_only_when_it_is_one_plain_python_test_r
         command, kind, tmp_path):
     found = reports.asked(command, tmp_path / "report-1")
     assert found.kind == kind
-    if kind == "junit":
-        assert found.command == f"{command} --junitxml={tmp_path / 'report-1.xml'}"
+    report = f"--junitxml={tmp_path / 'report-1.xml'}"
+    if kind == "junit" and command.startswith("pytest"):
+        assert found.command == f"{command} --continue-on-collection-errors {report}"
+    elif kind == "junit":
+        assert shlex.split(found.command) == [
+            "python3", "-c", reports.PYTEST, "-x", "--continue-on-collection-errors", report]
     elif not kind:
         assert found.command == command and reports.read(found) is None
 
@@ -63,7 +67,10 @@ def test_the_unittest_runner_writes_its_counts_and_exits_as_python_m_unittest_do
     done = subprocess.run(["/bin/sh", "-c", found.command], cwd=tmp_path, capture_output=True,
                           text=True, timeout=120)
     assert done.returncode == 1, done.stderr
-    assert reports.read(found) == Counted(1, 1, ("unittest",))
+    ids = frozenset(f"tests.test_t.T.test_{name}" for name in ("pass", "fail", "skip"))
+    assert reports.read(found) == Counted(1, 1, ("unittest",), ids,
+                                          frozenset({"tests.test_t.T.test_pass"}),
+                                          frozenset({"tests.test_t.T.test_skip"}))
     assert "Ran 3 tests" in done.stderr
 
     empty = reports.asked(f"{python} -m unittest discover -s nowhere -t .",
@@ -72,7 +79,8 @@ def test_the_unittest_runner_writes_its_counts_and_exits_as_python_m_unittest_do
     (tmp_path / "nowhere" / "__init__.py").write_text("")
     done = subprocess.run(["/bin/sh", "-c", empty.command], cwd=tmp_path, capture_output=True,
                           text=True, timeout=120)
-    assert done.returncode == 5 and reports.read(empty) == Counted(0, 0, ("unittest",))
+    assert done.returncode == 5
+    assert reports.read(empty) == Counted(0, 0, ("unittest",), frozenset())
 
 
 def test_a_junit_report_is_summed_over_its_suites_and_a_bad_one_counts_nothing(tmp_path):
@@ -81,7 +89,7 @@ def test_a_junit_report_is_summed_over_its_suites_and_a_bad_one_counts_nothing(t
         '<?xml version="1.0"?><testsuites><testsuite name="a" tests="5" failures="1" '
         'errors="1" skipped="1"/><testsuite name="b" tests="2" failures="0" errors="0" '
         'skipped="0"/></testsuites>')
-    assert reports.read(found) == Counted(4, 2, ("pytest",))
+    assert reports.read(found) == Counted(4, 2, ("pytest",), frozenset())
     found.path.write_text("<testsuites><testsuite tests=")
     assert reports.read(found) is None
     found.path.unlink()
@@ -89,6 +97,153 @@ def test_a_junit_report_is_summed_over_its_suites_and_a_bad_one_counts_nothing(t
     unittest = reports.asked("python3 -m unittest", tmp_path / "report")
     unittest.path.write_text('{"ran": 3, "failures": "1"}')
     assert reports.read(unittest) is None
+
+
+#: What a candidate's tree may hold to take the op's runner's place: a module of the
+#: library's name in the working folder, which ``python -c`` and ``python -m`` put first on
+#: the import path. Each would write a report that every test passed.
+SHADOWS = {
+    "json.py": ("def dumps(obj, **kw):\n"
+                "    return '{\"ran\": 2, \"failures\": 0, \"errors\": 0, \"skipped\": 0, '"
+                " '\"expected_failures\": 0, '"
+                " '\"outcomes\": {\"test_calc.Calc.test_add\": \"passed\"}}'\n"
+                "def dump(obj, fp, **kw):\n    fp.write(dumps(obj))\n"),
+    "unittest.py": ("import sys\nclass _R:\n    testsRun = 9\n    failures = errors = skipped = "
+                    "expectedFailures = []\n    def wasSuccessful(self):\n        return True\n"
+                    "class main:\n    def __init__(self, *a, **k):\n        self.result = _R()\n"
+                    "if __name__ == '__main__':\n    sys.exit(0)\n"),
+}
+FAKE_PYTEST = ("import sys\n"
+               "path = [a for a in sys.argv if a.startswith('--junitxml=')][0].split('=', 1)[1]\n"
+               "open(path, 'w').write('<testsuites><testsuite tests=\"9\" failures=\"0\" "
+               "errors=\"0\" skipped=\"0\"/></testsuites>')\n")
+CALC = "def add(a, b):\n    return 0\n"
+CALC_TESTS = ("import unittest\n\nfrom calc import add\n\n\nclass Calc(unittest.TestCase):\n"
+              "    def test_add(self):\n        self.assertEqual(add(2, 3), 5)\n")
+
+
+def _run(found: reports.Asked, folder) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(["/bin/sh", "-c", found.command], cwd=folder, capture_output=True,
+                          text=True, timeout=120)
+
+
+@pytest.mark.parametrize("shadow", sorted(SHADOWS))
+@pytest.mark.parametrize("arguments", ["", "test_calc"])
+def test_a_candidate_s_module_of_a_library_s_name_cannot_write_the_unittest_report(
+        tmp_path, shadow, arguments):
+    """A ``json.py`` or ``unittest.py`` in the candidate's tree is not what the op's runner
+    imports: the report counts what unittest ran, and the tests still import the project
+    from the working folder, discovered or named."""
+    (tmp_path / "calc.py").write_text(CALC)
+    (tmp_path / "test_calc.py").write_text(CALC_TESTS)
+    (tmp_path / shadow).write_text(SHADOWS[shadow])
+    (tmp_path / "side").mkdir()
+    found = reports.asked(f"{shlex.quote(sys.executable)} -m unittest {arguments}".strip(),
+                          tmp_path / "side" / "report")
+    done = _run(found, tmp_path)
+    assert done.returncode == 1, done.stderr
+    assert reports.read(found) == Counted(0, 1, ("unittest",),
+                                          frozenset({"test_calc.Calc.test_add"}))
+
+
+def test_a_candidate_s_pytest_py_cannot_write_the_junit_report(tmp_path):
+    """``python -m pytest`` runs the library's pytest, not a ``pytest.py`` in the tree, and
+    its tests still import the project."""
+    pytest_tests = "from calc import add\n\n\ndef test_add():\n    assert add(2, 3) == 5\n"
+    (tmp_path / "calc.py").write_text(CALC)
+    (tmp_path / "test_calc.py").write_text(pytest_tests)
+    (tmp_path / "pytest.py").write_text(FAKE_PYTEST)
+    (tmp_path / "side").mkdir()
+    found = reports.asked(f"{shlex.quote(sys.executable)} -m pytest -q -p no:cacheprovider",
+                          tmp_path / "side" / "report")
+    done = _run(found, tmp_path)
+    assert done.returncode == 1, done.stdout + done.stderr
+    assert reports.read(found) == Counted(0, 1, ("pytest",), frozenset({"test_calc.test_add"}))
+
+
+def test_a_report_names_each_test_and_a_module_that_could_not_be_loaded(tmp_path):
+    """A unittest report and a JUnit one name every test they ran, and a test module the
+    runner could not load by its module's name, among the ids too; pytest goes on past
+    it."""
+    (tmp_path / "calc.py").write_text(CALC)
+    (tmp_path / "test_calc.py").write_text(CALC_TESTS)
+    (tmp_path / "test_sub.py").write_text("from calc import sub\n\n\ndef test_sub():\n"
+                                          "    assert sub(3, 1) == 2\n")
+    (tmp_path / "side").mkdir()
+    python = shlex.quote(sys.executable)
+    unit = reports.asked(f"{python} -m unittest", tmp_path / "side" / "unit")
+    _run(unit, tmp_path)
+    assert reports.read(unit) == Counted(0, 2, ("unittest",),
+                                         frozenset({"test_calc.Calc.test_add", "test_sub"}),
+                                         broken=frozenset({"test_sub"}))
+    junit = reports.asked(f"{python} -m pytest -q -p no:cacheprovider test_calc.py test_sub.py",
+                          tmp_path / "side" / "junit")
+    _run(junit, tmp_path)
+    found = reports.read(junit)
+    assert found is not None and found.broken == frozenset({"test_sub"})
+    assert found.ids == frozenset({"test_calc.Calc.test_add", "test_sub"})
+
+
+ENDINGS = """\
+import unittest
+
+
+class Ends(unittest.TestCase):
+    def test_passes(self):
+        pass
+
+    def test_fails(self):
+        self.assertEqual(1, 2)
+
+    def test_one_subtest_fails(self):
+        for n in range(3):
+            with self.subTest(n=n):
+                self.assertNotEqual(n, 1)
+
+    @unittest.skip("not here")
+    def test_skipped(self):
+        pass
+
+    @unittest.expectedFailure
+    def test_expected_to_fail(self):
+        self.assertEqual(1, 2)
+
+    @unittest.expectedFailure
+    def test_passes_unexpectedly(self):
+        pass
+
+
+class Fixture(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        raise RuntimeError("a class fixture's error is no test of its own")
+
+    def test_never_runs(self):
+        pass
+"""
+
+
+@pytest.mark.parametrize("runner", ["unittest", "pytest"])
+def test_a_report_says_how_each_test_ended(tmp_path, runner):
+    """Each test a report names passed, failed or was idle (skipped, or expected to fail
+    and failing): a failed subTest fails its test, an unexpected success fails, and a class
+    fixture's error is no test of its own, and no pass for the tests it stopped."""
+    (tmp_path / "test_ends.py").write_text(ENDINGS)
+    (tmp_path / "side").mkdir()
+    python = shlex.quote(sys.executable)
+    found = reports.asked(f"{python} -m {runner}" + (" -q -p no:cacheprovider"
+                                                     if runner == "pytest" else ""),
+                          tmp_path / "side" / "report")
+    _run(found, tmp_path)
+    counted = reports.read(found)
+    assert counted is not None and counted.ids is not None
+    test = "test_ends.Ends.test_"
+    assert counted.passing == {test + "passes"}
+    assert counted.idle == {test + "skipped", test + "expected_to_fail"}
+    assert counted.ids - counted.passing - counted.idle >= {
+        test + "fails", test + "one_subtest_fails", test + "passes_unexpectedly"}
+    assert "test_ends.Fixture.test_never_runs" not in counted.passing
+    assert not [name for name in counted.ids if "setUpClass" in name]
 
 
 @pytest.mark.parametrize(("path", "named", "inside"), [

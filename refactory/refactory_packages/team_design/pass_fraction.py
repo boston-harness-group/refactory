@@ -1,4 +1,4 @@
-"""A test command's score: the fraction of the seed's tests that passed.
+"""A test command's score: the fraction of its tests that passed.
 
 The team's grader (``grader.py``) runs a design run's test command on each candidate and
 scores it here, from the tests counted -- the command's report (``reports.py``), or for a
@@ -18,8 +18,16 @@ the output holds, alone (so a summary printed earlier, by anything, counts nothi
   total``, node's test runner's ``# pass 5`` / ``# fail 1`` (TAP, or ``ℹ`` in its spec
   reporter), and cargo's ``test result: ... 3 passed; 1 failed;``.
 
-**The score** (``score``) is passed over passed plus failed, and never over fewer tests
-than the seed's (``floor``: a seed's test the candidate's run did not count -- skipped, or
+**With a report** (``named``), the score is over a fixed set of tests the grader names
+for every candidate, the seed included (``grader.py``): the tests of that set the report
+says passed, over all of them. A test of the set the report does not name -- its module
+failed to import, it was never collected -- counts as failed, and so does one it says was
+skipped or expected to fail; the grader leaves out of the set the tests the seed's own run
+skipped. A command that exits non-zero though every test of the set passed counts one more
+failure, as below.
+
+**The score** without a report (``score``) is passed over passed plus failed, and never
+over fewer tests than the seed's (``floor``: a seed's test the candidate's run did not count -- skipped, or
 never collected -- counts as failed). A command that exits non-zero though every counted
 test passed (a coverage floor, a second suite that crashed before its summary) counts one
 more failure, so it never scores 1. A command asked for a report that wrote none did not
@@ -53,11 +61,18 @@ _COUNT = re.compile(r"(\d+) ([a-z]+)")
 @dataclass(frozen=True)
 class Counted:
     """The tests a command's output counts: ``passed`` and ``failed``, and the ``runners``
-    whose summaries said so."""
+    whose summaries said so. With a report (``reports.py``), also each test it named
+    (``ids``), those of them that passed (``passing``) and those skipped or expected to fail
+    (``idle``) -- every other one failed -- and the test modules that could not be loaded
+    (``broken``), each named among the ids once, by the module's own name."""
 
     passed: int
     failed: int
     runners: tuple[str, ...]
+    ids: frozenset[str] | None = None
+    passing: frozenset[str] = frozenset()
+    idle: frozenset[str] = frozenset()
+    broken: frozenset[str] = frozenset()
 
 
 def counted(output: str) -> Counted | None:
@@ -122,6 +137,31 @@ def score(found: Counted | None, exit_code: int | None, *, timed_out: bool = Fal
     if floor:
         return 0.0, f"no test counted (the seed's run counted {floor}); the command exited {exit_code}"
     return (1.0 if exit_code == 0 else 0.0), f"no test counted; the command exited {exit_code}"
+
+
+def named(found: Counted | None, exit_code: int | None, tests: frozenset[str], *,
+          timed_out: bool = False) -> tuple[float, str]:
+    """The score of a run whose report counted ``found`` and that exited ``exit_code``,
+    over the fixed set of ``tests`` (see the module docstring), and how it was found, in a
+    phrase."""
+    if timed_out or exit_code is None:
+        return 0.0, "the command ran over its time"
+    if found is None or found.ids is None:
+        return 0.0, f"the command wrote no test report; it exited {exit_code}"
+    if not tests:
+        return (1.0 if exit_code == 0 else 0.0), f"no test counted; the command exited {exit_code}"
+    passed = len(found.passing & tests)
+    idle = len(found.idle & tests)
+    failed = len((found.ids - found.passing - found.idle) & tests)
+    how = f"{', '.join(found.runners)}: {passed} of {len(tests)} tests passed, {failed} failed"
+    if idle:
+        how += f", {idle} skipped"
+    if len(tests) - passed - idle - failed:
+        how += f", {len(tests) - passed - idle - failed} not run"
+    more = 1 if exit_code != 0 and passed == len(tests) else 0
+    if more:
+        how += f", and the command exited {exit_code}"
+    return passed / (len(tests) + more), how
 
 
 def _words(summary: str) -> dict[str, int]:

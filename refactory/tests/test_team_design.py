@@ -218,8 +218,8 @@ def test_a_seed_that_passes_with_no_rubric_and_no_new_test_is_refused_before_any
     run = make_run(tmp_path, calc=FIXED)
     model = Scripted(lambda task, clone: (clone / "README.md").write_text("Better.\n"))
     with pytest.raises(ValueError, match=r"the team has nothing to aim at: the seed already "
-                                         r"passes every test the grader runs \(unittest: 2 "
-                                         r"passed, 0 failed\), and there is no approved new "
+                                         r"passes every test the grader runs \(unittest: 2 of 2 "
+                                         r"tests passed, 0 failed\), and there is no approved new "
                                          r"test, and the grader has no rubric"):
         ops.run(_ctx(run), model)
     (run / ops.NEW_TESTS).mkdir(parents=True)
@@ -227,6 +227,34 @@ def test_a_seed_that_passes_with_no_rubric_and_no_new_test_is_refused_before_any
     with pytest.raises(ValueError, match="even with the approved new tests laid over it"):
         ops.run(_ctx(run), model)
     assert model.calls == [] and not (run / repo_change.EMIT_FILE).exists()
+
+
+def test_a_build_whose_run_names_other_tests_is_refused_on_the_board_and_the_team_goes_on(
+        run, sealed):
+    """The first build pads the run with passing tests in a package's ``__init__.py``: it
+    is refused, the reason on the board for later builds, and the search goes on to a build
+    that fixes the calculator, which wins."""
+    builds: list[int] = []
+    padding = ("import unittest\n\n\nclass Extra(unittest.TestCase):\n"
+               + "".join(f"    def test_{n}(self):\n        pass\n\n" for n in range(5)))
+
+    def write(task: int, clone: Path) -> None:
+        builds.append(task)
+        if len(builds) == 1:
+            (clone / "extra").mkdir()
+            (clone / "extra" / "__init__.py").write_text(padding)
+        else:
+            fix_all(task, clone)
+
+    model = Scripted(write)
+    facts = ops.run(_ctx(run, team_builds=1), model)
+    [refused] = [d for d in _decisions(run) if d["step_type"] == "refused"]
+    assert ("its test run named 5 tests outside the seed's and the approved ones"
+            in refused["reasons"][0])
+    assert facts["team_build"]["test"] == 1.0 and facts["team_build"]["graded"] == 1
+    later = [prompt for prompt in model.prompts("build")[1:] + model.prompts("review")
+             if "tests outside the seed's and the approved ones" in prompt]
+    assert later, "the refusal is on the board later requests show"
 
 
 def test_a_person_s_steering_reaches_the_board_as_a_note_a_later_request_shows(run, sealed):
@@ -309,7 +337,7 @@ def test_a_budget_stop_before_any_build_beat_the_seed_goes_on_as_it_is(run, seal
 def test_a_search_that_beats_no_seed_fails_saying_so(run, sealed):
     model = Scripted(lambda task, clone: (clone / "notes.txt").write_text(f"task {task}\n"))
     with pytest.raises(ValueError, match=r"no build beat the seed's tests \(test score 0.0: "
-                                         r"unittest: 0 passed, 2 failed\), nor passed"):
+                                         r"unittest: 0 of 2 tests passed, 2 failed\), nor passed"):
         ops.run(_ctx(run), model)
     assert not (run / repo_change.EMIT_FILE).exists()
 

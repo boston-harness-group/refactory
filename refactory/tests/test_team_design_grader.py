@@ -11,16 +11,17 @@ command real, the judge scripted.
 from __future__ import annotations
 
 import re
+import subprocess
 import time
 from pathlib import Path
 
 import pytest
 
 from _team_design_support import *  # noqa: F403  (the helpers and fixtures these tests share)
-from refactory_dsh import worktree
+from refactory_dsh import seal, worktree
 from refactory_dsh.strategy_trace import TraceRecorder
 
-from refactory_packages.team.seams import Left, Refused
+from refactory_packages.team.seams import Left, Refused, Unfit
 from refactory_packages.team_design.approved_tests import ApprovedTests
 from refactory_packages.team_design.git_workspace import GitWorkspace
 from refactory_packages.team_design.grader import NO_CHANGE, TIE_WEIGHT, CommandGrader
@@ -57,7 +58,7 @@ def test_a_candidate_s_test_score_is_its_pass_fraction_and_its_output_the_train_
     assert "FAILED (failures=2)" in grader.output("c0")
     summary = grader.records("c0")[0]
     assert summary["id"] == "test command" and summary["score"] == 0.0
-    assert summary["fail_reason"].startswith("unittest: 0 passed, 2 failed")
+    assert summary["fail_reason"].startswith("unittest: 0 of 2 tests passed, 2 failed")
 
     half = _child(workspace, HALF)
     verdict = grader.judge(half)
@@ -164,6 +165,108 @@ def test_every_candidate_is_graded_with_the_approved_new_tests_laid_over_it(tmp_
     assert grader.winner == "c1"
 
 
+#: Five passing tests in a package's ``__init__.py``, where unittest's discovery collects
+#: them, and a ``json.py`` that would write a report of every test passing.
+PACKAGE_TESTS = ("import unittest\n\n\nclass Extra(unittest.TestCase):\n"
+                 + "".join(f"    def test_{n}(self):\n        pass\n\n" for n in range(5)))
+FAKE_JSON = ("def dumps(obj, **kw):\n    return '{\"ran\": 2, \"failures\": 0, \"errors\": 0, "
+             "\"skipped\": 0, \"expected_failures\": 0, \"outcomes\": "
+             "{\"test_calc.Calc.test_add\": \"passed\", \"test_calc.Calc.test_mul\": "
+             "\"passed\"}}'\n\n\ndef dump(obj, fp, **kw):\n    fp.write(dumps(obj))\n")
+
+
+def test_a_build_whose_run_names_other_tests_is_unfit_and_never_graded(run, sealed):
+    """A build that adds passing tests where the runner collects them -- a package's
+    ``__init__.py``, which no rule sets aside -- leaves the seed's failing tests as they
+    were: its run names tests outside the seed's and the approved ones, so it is refused
+    (``Unfit``, that build alone), never graded, and cannot be the winner."""
+    workspace, grader, seed = _setup(run)
+    grader.start(seed)
+    padded = workspace.make(Left(changed={"extra/__init__.py": PACKAGE_TESTS}), ["c0"], "why")
+    with pytest.raises(Unfit, match=r"its test run named 5 tests outside the seed's and the "
+                                    r"approved ones \(extra\.Extra\.test_0, extra\.Extra\.test_1, "
+                                    r"extra\.Extra\.test_2, \.\.\.\)"):
+        grader.judge(padded)
+    assert padded.id not in grader.graded and grader.winner is None
+    assert grader.judge(_child(workspace, FIXED)).train == 1.0
+
+
+#: An approved new test module of six tests of ``calc.History``, which no seed has, and a
+#: ``History`` that passes three of them.
+HISTORY_TEST = ("import unittest\n\nfrom calc import History\n\n\n"
+                "class HistoryTest(unittest.TestCase):\n"
+                + "".join(f"    def test_{n}(self):\n        self.assertTrue(History().holds({n}))"
+                          "\n\n" for n in range(6)))
+HALF_HISTORY = "\n\nclass History:\n    def holds(self, n):\n        return n < 3\n"
+
+
+@pytest.mark.parametrize("command", [COMMAND, "python3 -m pytest -q -p no:cacheprovider"])
+def test_an_approved_module_the_seed_cannot_import_counts_each_of_its_tests(
+        tmp_path, sealed, command):
+    """The seed passes its own two tests and cannot import the approved module of six: its
+    run names one failed import, but the six tests, read from the approved file, are in the
+    set every candidate is scored on, so the seed scores 2 of 8. A build that passes three
+    of the six scores 5 of 8, beats the seed and wins; counted as the one failure the
+    seed's run makes of it, the seed would score 2 of 3 and keep the build below it."""
+    if "pytest" in command and subprocess.run(
+            ["python3", "-c", "import pytest"], env={"PATH": seal.PATH},
+            capture_output=True).returncode:
+        pytest.skip("the seal's python3 has no pytest")
+    run = make_run(tmp_path, calc=FIXED)
+    approved = ApprovedTests(added={"test_history.py": HISTORY_TEST})
+    workspace, grader, seed = _setup(run, tests=approved, command=command)
+    assert grader.start(seed).train == pytest.approx(2 / 8)
+    assert grader.expected == {"test_calc.Calc.test_add", "test_calc.Calc.test_mul",
+                               *(f"test_history.HistoryTest.test_{n}" for n in range(6))}
+    half = _child(workspace, FIXED + HALF_HISTORY)
+    verdict = grader.judge(half)
+    assert verdict.train == pytest.approx(5 / 8) and verdict.accepted
+    assert grader.eligible(half.id) and grader.winner == half.id
+
+
+def test_approved_tests_whose_ids_their_run_makes_are_refused_before_any_model_call(
+        tmp_path, sealed):
+    """An approved module the seed cannot import whose tests are parametrized at run time
+    has no ids to name before it runs: the op refuses it, naming the file, the line and the
+    construct, before any model is asked."""
+    run = make_run(tmp_path, calc=FIXED)
+    expanded = ("import unittest\n\nfrom parameterized import parameterized\n\n"
+                "from calc import History\n\n\nclass HistoryTest(unittest.TestCase):\n"
+                "    @parameterized.expand([(1,), (2,)])\n    def test_holds(self, n):\n"
+                "        self.assertTrue(History().holds(n))\n")
+    model = Scripted(lambda task, clone: None)
+    _, grader, seed = _setup(run, model=model,
+                             tests=ApprovedTests(added={"test_history.py": expanded}))
+    with pytest.raises(ValueError, match=re.escape(
+            "the approved new tests' ids cannot be named before they run") + ".*" + re.escape(
+            "test_history.py line 9: @parameterized.expand([(1,), (2,)]) on test_holds, "
+            "which makes its tests' ids as they run")):
+        grader.start(seed)
+    assert model.calls == []
+
+
+def test_a_build_that_breaks_a_test_module_s_import_fails_its_tests_and_is_not_refused(
+        run, sealed):
+    """A build whose change stops a test module from importing has not added a test: the
+    module's tests are failing, not run, and it is graded, not refused."""
+    workspace, grader, seed = _setup(run)
+    grader.start(seed)
+    verdict = grader.judge(_child(workspace, "def add(a, b):\n    return a + b\n"))
+    assert verdict.train == 0.0 and not verdict.accepted
+    assert grader.graded["c1"]["how"].startswith("unittest: 0 of 2 tests passed, 0 failed, "
+                                                 "2 not run")
+
+
+def test_a_build_s_own_json_py_cannot_write_its_report(run, sealed):
+    """A ``json.py`` a build adds at the repository's root is not what the op's runner writes
+    its report with, so the seed's failing tests still fail."""
+    workspace, grader, seed = _setup(run)
+    grader.start(seed)
+    faked = workspace.make(Left(changed={"json.py": FAKE_JSON}), ["c0"], "why")
+    verdict = grader.judge(faked)
+    assert (verdict.train, verdict.accepted) == (0.0, False) and not grader.eligible(faked.id)
+
+
 def test_the_score_is_the_op_s_report_s_never_what_a_candidate_prints(run, sealed):
     """A candidate whose code prints a passing summary after unittest's own is scored by
     the report the op asked the command for: the print is only output."""
@@ -174,20 +277,20 @@ def test_the_score_is_the_op_s_report_s_never_what_a_candidate_prints(run, seale
     verdict = grader.judge(_child(workspace, loud))
     assert grader.output("c1").rstrip().endswith("Ran 9 tests in 0.001s\n\nOK")
     assert verdict.train == 0.5 and grader.graded["c1"]["report"] == "unittest"
-    assert grader.records("c1")[0]["fail_reason"].startswith("unittest: 1 passed, 1 failed")
+    assert grader.records("c1")[0]["fail_reason"].startswith("unittest: 1 of 2 tests passed, "
+                                                            "1 failed")
 
 
 def test_a_seed_s_test_a_candidate_s_run_does_not_count_counts_as_failed(run, sealed):
-    """A candidate whose code makes a test skip itself runs fewer tests than the seed's
-    two: the one it did not count is a failure, so skipping never raises a score."""
+    """A candidate whose code makes a test skip itself has not passed it: a skipped test
+    of the set counts as failed, so skipping never raises a score."""
     workspace, grader, seed = _setup(run)
     grader.start(seed)
     skipping = ("import unittest\n\n\ndef add(a, b):\n    raise unittest.SkipTest('later')"
                 "\n\n\ndef mul(a, b):\n    return a * b\n")
     verdict = grader.judge(_child(workspace, skipping))
     assert verdict.train == 0.5
-    assert grader.graded["c1"]["how"] == ("unittest: 1 passed, 0 failed, and 1 of the seed's "
-                                          "tests not counted")
+    assert grader.graded["c1"]["how"] == "unittest: 1 of 2 tests passed, 0 failed, 1 skipped"
 
 
 @pytest.mark.parametrize(("command", "why"), [
