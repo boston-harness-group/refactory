@@ -8,11 +8,15 @@ token: ``input_tokens`` (the uncached prompt), ``output_tokens`` (thinking inclu
 Where the numbers come from, checked 2026-12-30 (``CHECKED``):
 
 - ``anthropic``: Anthropic's list prices, https://platform.claude.com/docs/en/about-claude/pricing
-  (base input, 5-minute cache write, cache hit, output). Global routing, standard speed:
-  refactory sends no ``inference_geo`` and no ``speed``. A cache write is priced at the
-  5-minute rate because the worker patch defaults pi-ai's ``cacheRetention`` to
-  ``short`` (``workers.provider_rows``); a provider configured for ``long`` writes
-  1-hour entries at 2x input, which this table under-counts.
+  (base input, 1-hour cache write, cache hit, output). Global routing, standard speed:
+  refactory sends no ``inference_geo`` and no ``speed``. Every cache write is priced at
+  the 1-hour rate (2x input), not the 5-minute one (1.25x): the receipt counts cache
+  writes without their TTL (DSH passes pi-ai's total on, not its 1-hour share), and
+  which TTL a call used is not refactory's alone to say (the worker patch defaults
+  pi-ai's ``cacheRetention`` to ``short``, ``workers.provider_rows``, but a provider or
+  profile set to ``long``, or ``PI_CACHE_RETENTION=long``, writes 1-hour entries). So a
+  cap never under-counts a write, and a run on 5-minute writes is over-counted by the
+  difference.
 - ``google-vertex``: Google sets these. Google's page
   (https://cloud.google.com/vertex-ai/generative-ai/pricing) lists Claude Opus 5.5 at
   $4/$20 and Sonnet 5.5 at $2/$10 per million input/output tokens, Anthropic's list
@@ -42,7 +46,7 @@ KINDS = ("input_tokens", "output_tokens", "cache_write_tokens", "cache_read_toke
 
 @dataclass(frozen=True)
 class Rates:
-    """US dollars per million tokens of each kind."""
+    """US dollars per million tokens of each kind; ``cache_write`` is the 1-hour rate."""
 
     input: float
     output: float
@@ -59,31 +63,31 @@ class Rates:
                      self.cache_read * factor)
 
 
-_OPUS_5 = Rates(5.00, 25.00, 6.25, 0.50)
+_OPUS_5 = Rates(5.00, 25.00, 10.00, 0.50)
 
-#: Anthropic's first-party list prices.
+#: Anthropic's first-party list prices, cache writes at the 1-hour rate.
 ANTHROPIC: dict[str, Rates] = {
-    "claude-fable-5-2": Rates(8.00, 40.00, 10.00, 0.20),
-    "claude-fable-5-1": Rates(10.00, 50.00, 12.50, 0.25),
-    "claude-fable-5": Rates(10.00, 50.00, 12.50, 1.00),
-    "claude-opus-5-6": Rates(4.00, 20.00, 5.00, 0.20),
-    "claude-opus-5-5": Rates(4.00, 20.00, 5.00, 0.20),
+    "claude-fable-5-2": Rates(8.00, 40.00, 16.00, 0.20),
+    "claude-fable-5-1": Rates(10.00, 50.00, 20.00, 0.25),
+    "claude-fable-5": Rates(10.00, 50.00, 20.00, 1.00),
+    "claude-opus-5-6": Rates(4.00, 20.00, 8.00, 0.20),
+    "claude-opus-5-5": Rates(4.00, 20.00, 8.00, 0.20),
     "claude-opus-5": _OPUS_5,
     "claude-opus-4-8": _OPUS_5,
     "claude-opus-4-7": _OPUS_5,
     "claude-opus-4-6": _OPUS_5,
-    "claude-sonnet-5-6": Rates(2.00, 10.00, 2.50, 0.10),
-    "claude-sonnet-5-5": Rates(2.00, 10.00, 2.50, 0.10),
-    "claude-sonnet-5": Rates(2.00, 10.00, 2.50, 0.20),
-    "claude-sonnet-4-6": Rates(3.00, 15.00, 3.75, 0.30),
-    "claude-haiku-4-5": Rates(1.00, 5.00, 1.25, 0.10),
+    "claude-sonnet-5-6": Rates(2.00, 10.00, 4.00, 0.10),
+    "claude-sonnet-5-5": Rates(2.00, 10.00, 4.00, 0.10),
+    "claude-sonnet-5": Rates(2.00, 10.00, 4.00, 0.20),
+    "claude-sonnet-4-6": Rates(3.00, 15.00, 6.00, 0.30),
+    "claude-haiku-4-5": Rates(1.00, 5.00, 2.00, 0.10),
 }
 
 #: Claude Haiku 5.5 is priced per request by prompt length (input, cache writes and cache
 #: reads): up to ``HAIKU_LONG_PROMPT`` tokens at the first rates, over it at the second.
 #: A receipt sums its requests, so it is priced short only when its whole prompt fits
 #: under the line, which bounds every request in it; otherwise long, an upper bound.
-HAIKU_5_5 = (Rates(0.10, 0.50, 0.125, 0.01), Rates(0.50, 2.50, 0.625, 0.05))
+HAIKU_5_5 = (Rates(0.10, 0.50, 0.20, 0.01), Rates(0.50, 2.50, 1.00, 0.05))
 HAIKU_LONG_PROMPT = 100_000
 
 #: The multi-region and regional premium a Vertex call is charged (see above).

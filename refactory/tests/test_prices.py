@@ -20,28 +20,30 @@ def _receipt(usage, route=ROUTE, **extra):
 
 
 def test_each_kind_of_token_has_its_own_price():
-    # Sonnet 5.5: $2 input, $10 output, $2.50 cache write, $0.10 cache read per million.
+    # Sonnet 5.5: $2 input, $10 output, $4 cache write (1 hour), $0.10 cache read per million.
     receipt = _receipt(_usage(1_000_000, 100_000, 200_000, 3_000_000))
-    assert prices.receipt_cost(receipt) == pytest.approx(2.00 + 1.00 + 0.50 + 0.30)
+    assert prices.receipt_cost(receipt) == pytest.approx(2.00 + 1.00 + 0.80 + 0.30)
 
 
 @pytest.mark.parametrize("model, expected", [
-    ("claude-opus-5-5", (4.00, 20.00, 5.00, 0.20)),
-    ("claude-opus-5-6", (4.00, 20.00, 5.00, 0.20)),
-    ("claude-sonnet-5", (2.00, 10.00, 2.50, 0.20)),
-    ("claude-opus-4-8", (5.00, 25.00, 6.25, 0.50)),
-    ("claude-sonnet-4-6", (3.00, 15.00, 3.75, 0.30)),
-    ("claude-fable-5-2", (8.00, 40.00, 10.00, 0.20)),
+    ("claude-opus-5-5", (4.00, 20.00, 8.00, 0.20)),
+    ("claude-opus-5-6", (4.00, 20.00, 8.00, 0.20)),
+    ("claude-sonnet-5", (2.00, 10.00, 4.00, 0.20)),
+    ("claude-opus-4-8", (5.00, 25.00, 10.00, 0.50)),
+    ("claude-sonnet-4-6", (3.00, 15.00, 6.00, 0.30)),
+    ("claude-fable-5-2", (8.00, 40.00, 16.00, 0.20)),
 ])
 def test_the_table_holds_the_list_prices(model, expected):
     assert prices.rates("anthropic", model) == prices.Rates(*expected)
 
 
-def test_a_cache_write_costs_a_quarter_more_than_input_and_a_read_its_listed_share():
-    """The 5-minute write is 1.25x the input price; a hit is 0.05x on the 5.5 and 5.6
-    Opus and Sonnet, 0.025x on Fable 5.1 and 5.2, 0.1x elsewhere."""
+def test_a_cache_write_costs_the_1_hour_rate_and_a_read_its_listed_share():
+    """Every write is charged the 1-hour rate, 2x the input price, since the receipt
+    does not say a write's TTL (the 5-minute rate, 1.25x, would under-count 1-hour
+    writes); a hit is 0.05x on the 5.5 and 5.6 Opus and Sonnet, 0.025x on Fable 5.1
+    and 5.2, 0.1x elsewhere."""
     for model, rate in prices.ANTHROPIC.items():
-        assert rate.cache_write == pytest.approx(rate.input * 1.25), model
+        assert rate.cache_write == pytest.approx(rate.input * 2), model
         share = (0.025 if model in ("claude-fable-5-2", "claude-fable-5-1") else
                  0.05 if model in ("claude-opus-5-6", "claude-opus-5-5", "claude-sonnet-5-6",
                                    "claude-sonnet-5-5") else 0.1)
@@ -66,10 +68,10 @@ def test_haiku_5_5_is_priced_short_only_when_every_request_must_have_been():
     route = {**ROUTE, "model": "claude-haiku-5-5"}
     short = _usage(60_000, 1_000, 20_000, 20_000)  # the whole receipt's prompt: 100,000
     assert prices.receipt_cost(_receipt(short, route)) == pytest.approx(
-        (60_000 * 0.10 + 1_000 * 0.50 + 20_000 * 0.125 + 20_000 * 0.01) / 1e6)
+        (60_000 * 0.10 + 1_000 * 0.50 + 20_000 * 0.20 + 20_000 * 0.01) / 1e6)
     long = _usage(60_001, 1_000, 20_000, 20_000)
     assert prices.receipt_cost(_receipt(long, route)) == pytest.approx(
-        (60_001 * 0.50 + 1_000 * 2.50 + 20_000 * 0.625 + 20_000 * 0.05) / 1e6)
+        (60_001 * 0.50 + 1_000 * 2.50 + 20_000 * 1.00 + 20_000 * 0.05) / 1e6)
 
 
 @pytest.mark.parametrize("route, why", [
