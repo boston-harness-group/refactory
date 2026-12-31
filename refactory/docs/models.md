@@ -392,9 +392,9 @@ child processes. A Design run's check in a worktree uses the worktree's own
 environment (`check_environment`), and every role is given `.refactory/in-worktree`,
 which switches to the worktree directory and runs with a clean `env -i` environment.
 
-Token-limited DSH runs require the shipped in-process `spawn` and `fork` provider
+Token- and cost-limited DSH runs require the shipped in-process `spawn` and `fork` provider
 composition. An additional named provider with unverified nested telemetry is
-refused before a model request. Without a token limit, native descendants may run,
+refused before a model request. Without a token or cost limit, native descendants may run,
 but their observations remain separate from the DSH parent's route: known DSH
 tokens stay visible and total usage is explicitly unavailable. A completed DSH
 request without valid usage likewise prevents claiming a measured total.

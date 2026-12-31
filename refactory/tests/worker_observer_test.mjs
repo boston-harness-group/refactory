@@ -44,6 +44,12 @@ try {
   let called = false
   await assert.rejects(request({ agent }, async () => { called = true }), /unmetered providers: codex$/)
   assert.equal(called, false)
+  // A cost limit refuses it the same way: an unmetered child's spend has no price.
+  writeFileSync(ledger, JSON.stringify({ limits: { max_cost_usd: 5 } }))
+  await assert.rejects(request({ agent }, async () => { called = true }),
+    /Cost-limited DSH requires in-process subagent providers; unmetered providers: codex$/)
+  assert.equal(called, false)
+  writeFileSync(ledger, JSON.stringify({ limits: { max_tokens: 1000 } }))
   // A fresh session reads DSH's registry (it lists nothing): a provider with
   // `prepareContinuable` runs its children here and is metered; one that only starts them
   // elsewhere is not, whether it registers after the observer (its event says so) or
