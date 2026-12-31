@@ -1,0 +1,76 @@
+"""A test command's score (``refactory_packages/team_design/pass_fraction.py``,
+akashgit/refactory#14).
+
+The team's grader scores a design run's candidate by the fraction of its tests that pass,
+read from the test command's own output: each runner's summary counted and summed, a
+non-zero exit with every counted test passing counted as one more failure, and the exit
+status deciding when nothing is counted.
+"""
+
+from __future__ import annotations
+
+import pytest
+
+from refactory_packages.team_design.pass_fraction import counted, score
+
+PYTEST = "tests/test_a.py ..F.\n=========== 1 failed, 3 passed, 2 skipped in 0.12s ===========\n"
+PYTEST_Q = "....FE\n2 failed, 4 passed, 1 error, 1 warning in 1.03s\n"
+UNITTEST = ("F.\n" + "=" * 70 + "\nFAIL: test_mul (test_calc.Calc.test_mul)\n" + "-" * 70
+            + "\nAssertionError: 0 != 6\n\n" + "-" * 70
+            + "\nRan 4 tests in 0.001s\n\nFAILED (failures=1, errors=1, skipped=1)\n")
+VITEST = " Test Files  1 failed | 1 passed (2)\n      Tests  2 failed | 5 passed (7)\n"
+JEST = "Tests:       1 failed, 3 passed, 4 total\nSnapshots:   0 total\n"
+NODE = "# tests 6\n# suites 0\n# pass 5\n# fail 1\n# cancelled 0\n"
+CARGO = "test result: FAILED. 3 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out\n"
+
+
+@pytest.mark.parametrize(("output", "passed", "failed", "runner"), [
+    (PYTEST, 3, 1, "pytest"),
+    (PYTEST_Q, 4, 3, "pytest"),
+    (UNITTEST, 1, 2, "unittest"),
+    ("..\n" + "-" * 70 + "\nRan 2 tests in 0.000s\n\nOK\n", 2, 0, "unittest"),
+    (VITEST, 5, 2, "vitest"),
+    (JEST, 3, 1, "jest"),
+    (NODE, 5, 1, "node"),
+    ("ℹ tests 3\nℹ pass 3\nℹ fail 0\n", 3, 0, "node"),
+    (CARGO, 3, 1, "cargo"),
+    ("\x1b[32m3 passed\x1b[0m in 0.40s\n", 3, 0, "pytest"),
+])
+def test_each_runner_s_summary_is_counted(output, passed, failed, runner):
+    found = counted(output)
+    assert found is not None
+    assert (found.passed, found.failed, found.runners) == (passed, failed, (runner,))
+
+
+def test_several_summaries_are_summed_and_the_score_is_passed_over_counted():
+    found = counted(PYTEST + VITEST)
+    assert (found.passed, found.failed, found.runners) == (8, 3, ("pytest", "vitest"))
+    value, how = score(PYTEST + VITEST, 1)
+    assert value == pytest.approx(8 / 11)
+    assert how == "pytest, vitest: 8 passed, 3 failed"
+
+
+def test_a_failing_exit_with_every_counted_test_passing_counts_one_more_failure():
+    """A coverage floor, or a second suite that crashed before its summary: never 1."""
+    output = "5 passed in 0.2s\nFAIL Required test coverage of 90% not reached\n"
+    assert score(output, 0) == (1.0, "pytest: 5 passed, 0 failed")
+    value, how = score(output, 1)
+    assert value == pytest.approx(5 / 6)
+    assert how == "pytest: 5 passed, 0 failed, and the command exited 1"
+
+
+@pytest.mark.parametrize(("output", "code", "expected"), [
+    ("built ok\n", 0, 1.0),
+    ("Traceback (most recent call last):\nImportError: no module\n", 1, 0.0),
+    ("no tests ran in 0.01s\n", 5, 0.0),
+    ("0 passed in 0.01s\n", 0, 1.0),
+])
+def test_with_no_test_counted_the_exit_status_decides(output, code, expected):
+    value, how = score(output, code)
+    assert value == expected
+    assert how == f"no test counted; the command exited {code}"
+
+
+def test_a_command_that_ran_over_its_time_scores_zero():
+    assert score(PYTEST, None) == (0.0, "the command ran over its time")
+    assert score("3 passed in 0.1s", 0, timed_out=True)[0] == 0.0

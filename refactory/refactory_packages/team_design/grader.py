@@ -1,0 +1,257 @@
+"""The team's grader for a design run: the run's test command on each candidate, sealed,
+and, when the grader has a rubric, the pairwise judge to break its ties.
+
+``CommandGrader`` is the team engine's ``seams.Grader`` (akashgit/refactory#13) for a
+candidate that is a commit (``git_workspace.py``, akashgit/refactory#14). It reaches no
+``Run``: the design-run op (``ops.py``) gives it the store, the test command, the model
+for its judge and the op's trace.
+
+**A grading.** Each candidate -- the seed first -- gets a fresh clone at its commit outside
+the run (``store.clone``) and the test command runs in it sealed (``sealed_check.run``),
+under the time the op leaves it (``timeout_s``). Its **test score** is the pass fraction of
+the command's output (``pass_fraction.score``: the tests passed over those counted, or the
+exit status when none are). A command the seal or git cannot run is a refused grading
+(``seams.Refused``: the search ends on it; the seed's is the op's error).
+
+**The train side**, all a request or a board view shows (``train_score``, ``records``,
+``output``): the test score; the records -- the command's own summary first (``test
+command``: the score, how it was counted), then each failing test ``check_digest`` reads
+from the output, with its assertion; and the command's output itself, kept in the op's
+folder (``<folder>/<id>.txt``). That is the test command's output and nothing else.
+
+**The selection side**, never shown (``scores``, ``current``, ``best_score``): a
+candidate's selection score is its test score first. Without a rubric that is all it is.
+With one, a child whose test score ties the best test score so far is ranked by the
+pairwise judge (``pairwise_judge.PairwiseJudge``, #10) among the candidates at that score
+-- itself and the ``JUDGED`` - 1 best of the others by selection score -- each shown as its
+change from the seed: the judge runs on its held-out route (``judge_client(model,
+"val")``, node ``judge_val``) with the rubric hidden (``hidden=True``: the trace holds its
+digest, never its text), every call charged to the budget its client is bound to and
+traced in the op's trace through ``strategy_trace.ask``, as every judge call is. Each
+candidate's latest win share then breaks the tie: its selection score is ``test +
+TIE_WEIGHT * (share - 0.5)``, an unjudged candidate's share counting 0.5 (so its selection
+score is its test score), and ``TIE_WEIGHT`` is below any difference two test scores can
+have. So a judge never lifts a candidate over one with a higher test score; it only orders
+those the tests cannot tell apart. A child is accepted, as every gate's is, only on a
+strictly higher selection score than the current candidate's, and the best is the
+highest selection score, the earliest graded on a tie.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any, Callable, Mapping
+
+from refactory_dsh import seal
+from refactory_dsh.check_digest import digest_check_output
+from refactory_dsh.optim.evidence import clip
+from refactory_dsh.pairwise_judge import VAL_JUDGE_NODE, PairwiseJudge, judge_client
+
+from refactory_packages.team.seams import Graded, Refused
+from refactory_packages.team_design import pass_fraction, sealed_check
+from refactory_packages.team_design.store import Store, clone
+
+#: The weight of a judge's win share in a selection score: below any difference two test
+#: scores can have (a pass fraction of up to a million tests).
+TIE_WEIGHT = 1e-6
+#: The candidates one judging ranks, at most (the child among them).
+JUDGED = 4
+#: The records one grading keeps, and the characters of each one's text.
+RECORDS = 40
+RECORD_CHARS = 1200
+#: The characters of a candidate's change the judge is shown, and of the brief above it.
+JUDGE_CHARS = 12000
+CONTEXT_CHARS = 4000
+#: How the judge is shown the seed, which changes nothing.
+NO_CHANGE = "(no change: the repository as it was)"
+#: Test scores this close are equal.
+EQUAL = 1e-12
+
+
+class CommandGrader:
+    """How a design run's candidates get scores (see the module docstring): ``command``
+    run sealed in a clone of each from ``store``, outside the run (``outside``), its output
+    kept in ``folder``, under ``timeout_s()`` seconds; with a ``rubric``, ties broken by the
+    judge on ``model``, shown ``context`` (the brief) and each candidate's change
+    (``change_of``), its calls traced in ``trace``."""
+
+    def __init__(self, store: Store, command: str, *, folder: Path, outside: Path,
+                 timeout_s: Callable[[], float], change_of: Callable[[str], str],
+                 rubric: str = "", model: Any = None, context: str = "",
+                 trace: Any = None) -> None:
+        self.store = store
+        self.command = command
+        self.folder = Path(folder)
+        self.outside = Path(outside)
+        self.timeout_s = timeout_s
+        self.change_of = change_of
+        self.rubric = rubric
+        self.model = model
+        self.context = context
+        self.trace = trace
+        #: Each graded candidate's grading, in the order graded: its test score, how it
+        #: was counted, the command's exit status and time, and its records.
+        self.graded: dict[str, dict[str, Any]] = {}
+        #: Each judged candidate's latest win share.
+        self.shares: dict[str, float] = {}
+        self._current: str | None = None
+        #: Judgings so far (each its own round of call keys).
+        self.rounds = 0
+
+    # ── grading ───────────────────────────────────────────────────────────
+
+    def start(self, seed: Any) -> Graded:
+        """Grade the seed: it is the current and the best. A command that cannot run on it
+        is the op's error (``ValueError``), before any model is asked."""
+        try:
+            grading = self._grade(seed)
+        except (OSError, seal.SealError) as exc:
+            raise ValueError(f"team_build: the test command could not run on the seed: "
+                             f"{exc}") from exc
+        self._current = seed.id
+        return Graded(train=grading["test"], score=self.scores[seed.id])
+
+    def judge(self, child: Any) -> Graded:
+        """Grade ``child``, break a tie at the top with the judge (with a rubric), and
+        decide: accepted only above the current candidate's selection score."""
+        try:
+            grading = self._grade(child)
+        except (OSError, seal.SealError) as exc:
+            raise Refused(f"the test command could not run on candidate {child.id}: "
+                          f"{exc}") from exc
+        tied = self._tied(child.id)
+        if tied:
+            self._rank(tied)
+        scores = self.scores
+        incumbent = scores[str(self._current)]
+        score = scores[child.id]
+        accepted = score > incumbent
+        best = score > max(v for k, v in scores.items() if k != child.id)
+        if accepted:
+            self._current = child.id
+        return Graded(train=grading["test"], score=score, incumbent=incumbent,
+                      accepted=accepted, best=best)
+
+    def _grade(self, candidate: Any) -> dict[str, Any]:
+        """``candidate``'s test run in a fresh clone, scored, kept and recorded."""
+        with clone(self.store, candidate.sha, outside=self.outside) as folder:
+            run = sealed_check.run(folder, self.command, timeout_s=self.timeout_s())
+        test, how = pass_fraction.score(run.output, run.exit)
+        self.folder.mkdir(parents=True, exist_ok=True)
+        (self.folder / f"{candidate.id}.txt").write_text(run.output)
+        grading = {"test": test, "how": how, "exit": run.exit,
+                   "seconds": round(run.seconds, 3), "records": _records(test, how, run)}
+        self.graded[candidate.id] = grading
+        return grading
+
+    def _tied(self, child: str) -> list[str]:
+        """The candidates the judge ranks for ``child``: none without a rubric or when the
+        child's test score is below the best; else those at the best test score -- the
+        ``JUDGED`` - 1 best of the others by selection score, then the child -- when there
+        are two or more."""
+        if not self.rubric:
+            return []
+        tests = {cid: float(g["test"]) for cid, g in self.graded.items()}
+        top = max(tests.values())
+        if top - tests[child] > EQUAL:
+            return []
+        scores = self.scores
+        others = sorted((cid for cid in tests if cid != child and top - tests[cid] <= EQUAL),
+                        key=lambda cid: -scores[cid])
+        return [*others[:JUDGED - 1], child] if others else []
+
+    def _rank(self, ids: list[str]) -> None:
+        """The judge's round robin of ``ids`` (each shown as its change from the seed), and
+        each one's win share kept; a spent budget's stop goes on as it is."""
+        judge = PairwiseJudge(judge_client(self.model, "val"), self.rubric, trace=self.trace,
+                              hidden=True, context=clip(self.context, CONTEXT_CHARS),
+                              step_type=VAL_JUDGE_NODE)
+        texts = {cid: clip(self.change_of(cid), JUDGE_CHARS) or NO_CHANGE for cid in ids}
+        ranking = judge.rank(texts, round=self.rounds)
+        self.rounds += 1
+        for cid, share in ranking.scores.items():
+            if share is not None:
+                self.shares[cid] = float(share)
+
+    # ── the selection side, never shown ───────────────────────────────────
+
+    @property
+    def scores(self) -> Mapping[str, float]:
+        """Each graded candidate's selection score: its test score, and its judge's share
+        as a tie-break (see the module docstring)."""
+        return {cid: float(g["test"]) + TIE_WEIGHT * (self.shares.get(cid, 0.5) - 0.5)
+                for cid, g in self.graded.items()}
+
+    @property
+    def current(self) -> str | None:
+        return self._current
+
+    @property
+    def best(self) -> str | None:
+        """The best candidate: the highest selection score, the earliest graded on a tie."""
+        scores = self.scores
+        top: str | None = None
+        for cid, score in scores.items():
+            if top is None or score > scores[top]:
+                top = cid
+        return top
+
+    @property
+    def best_score(self) -> float:
+        best = self.best
+        return self.scores[best] if best is not None else 0.0
+
+    @property
+    def longest(self) -> float:
+        """The longest a grading has taken (seconds): what the op keeps for each grading."""
+        return max((float(g["seconds"]) for g in self.graded.values()), default=0.0)
+
+    # ── the train side, shown ─────────────────────────────────────────────
+
+    def train_score(self, candidate: str) -> Any:
+        grading = self.graded.get(candidate)
+        return None if grading is None else grading["test"]
+
+    def records(self, candidate: str) -> list[dict[str, Any]]:
+        return [dict(record) for record in (self.graded.get(candidate) or {}).get("records", ())]
+
+    def output(self, candidate: str) -> str:
+        """The test command's output on ``candidate`` (train evidence); empty before it
+        ran."""
+        path = self.folder / f"{candidate}.txt"
+        return path.read_text() if path.is_file() else ""
+
+    # ── the journal ───────────────────────────────────────────────────────
+
+    def state_dict(self) -> dict[str, Any]:
+        return {"graded": self.graded, "shares": dict(self.shares), "current": self._current,
+                "rounds": self.rounds}
+
+    def load_state_dict(self, data: Mapping[str, Any]) -> None:
+        graded = data.get("graded")
+        current = data.get("current")
+        if not isinstance(graded, dict) or (current is not None and current not in graded):
+            raise ValueError(f"team_build: the grader's state holds no gradings with its "
+                             f"current candidate: {data!r}"[:500])
+        self.graded = {str(cid): dict(g) for cid, g in graded.items()}
+        self.shares = {str(cid): float(v) for cid, v in (data.get("shares") or {}).items()}
+        self._current = current
+        self.rounds = int(data.get("rounds", 0))
+
+
+def _records(test: float, how: str, run: sealed_check.CheckRun) -> list[dict[str, Any]]:
+    """A grading's train records: the command's summary, then each failing test the output
+    names (``check_digest``), with its assertion; when it names none and the command did not
+    pass, the summary carries the output's last lines."""
+    failures = [failure for runner in digest_check_output(run.output).runners
+                for failure in runner.failures]
+    said = how if run.exit is not None else f"{how} ({run.seconds:.0f} s)"
+    if test < 1.0 and not failures:
+        tail = run.output.strip()[-RECORD_CHARS // 2:]
+        said = f"{said}; its output ends: {tail}" if tail else said
+    records = [{"id": "test command", "score": test, "fail_reason": clip(said, RECORD_CHARS)}]
+    for failure in failures[:RECORDS - 1]:
+        text = "\n".join(part for part in (failure.assertion, failure.traceback) if part)
+        records.append({"id": failure.test_id, "score": 0.0,
+                        "fail_reason": clip(text or "failed", RECORD_CHARS)})
+    return records
