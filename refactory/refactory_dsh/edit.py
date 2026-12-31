@@ -119,7 +119,8 @@ def edit(config: EditConfig, client: Any = None, *, enable_recovery: bool = Fals
                 invocation_name=f"default_pack-{mode_name}",
                 mode_id=f"default_pack/{mode_name}",
                 intent=config.brief,
-                transform=lambda workflow, stage_dir=None: steering.for_run(workflow, stage_dir or run_workdir),
+                transform=lambda workflow, stage_dir=None: steering.for_run(
+                    workflow, stage_dir or run_workdir, omit_steering=config.omit_steering),
                 runtime="walker",
                 command="python -m refactory_dsh.edit",
                 resume_command=f"python -m refactory_dsh.edit --resume {run_workdir}",
@@ -127,7 +128,7 @@ def edit(config: EditConfig, client: Any = None, *, enable_recovery: bool = Fals
                 project=edit_project,
                 knobs=list(config.knobs),
                 model_context=walker_context(client),
-                omit_steering=getattr(config, 'omit_steering', False),
+                omit_steering=config.omit_steering,
             )
 
             # Persist up-front verdicts as run-scoped ledger entries.
@@ -308,6 +309,7 @@ def main(argv: list[str] | None = None) -> int:
                     # The attempts, the check and every other knob the flags set travel as
                     # the knobs `refactory run` gives the spine, the mode to revise included.
                     knobs=run_flags.knobs(args, mode_id, brief=args.brief, name=args.name, revision=args.mode),
+                    omit_steering=args.omit_steering,
                 ),
                 client=client,
                 enable_recovery=True,
