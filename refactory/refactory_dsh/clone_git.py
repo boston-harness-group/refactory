@@ -25,7 +25,9 @@ stash (`attempt_guard.stash_refusal`), to prepare it for the next dispatch (`clo
 - **with no configuration from outside** that directory and its command line (`isolated`):
   not the system's or the person's config or attributes, nor settings passed down in this
   process's environment. So no filter, diff or merge driver is defined for an attribute in
-  the tree to pick;
+  the tree to pick. Of the person's own config files only two things are carried
+  (`carried`), as git's global config: their line-ending settings, and the stock git-lfs
+  filter, with git-lfs named by the absolute path it resolves to outside the clone;
 - **told on its command line to start no helper** (`OVERRIDES`, and `OPTIONS` for each
   subcommand): no hook, no file-system monitor, no external diff or text conversion, no
   transport, no signature check, no automatic maintenance;
@@ -41,7 +43,10 @@ session could write anyway, with the same environment and options.
 
 from __future__ import annotations
 
+import functools
 import os
+import pwd
+import shlex
 import shutil
 import stat
 import subprocess
@@ -117,6 +122,21 @@ _REDIRECTS = ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTOR
 #: The mode git records a nested repository under (a gitlink).
 _GITLINK = "160000"
 
+#: The line-ending settings carried from the person's own git config (`carried`). Git reads
+#: them as its global config, so the clone's own (`SETTINGS`) win over them, as a
+#: repository's config wins over the global one.
+LINE_ENDINGS = ("core.autocrlf", "core.eol", "core.safecrlf")
+
+#: The filter ``git lfs install`` writes into the person's config, exactly. It is carried with
+#: git-lfs named by the absolute path it resolves to (`carried`); any other ``filter.lfs``
+#: setting there, or a git-lfs inside the clone or its run, and none of it is.
+LFS_FILTER = (("filter.lfs.clean", "git-lfs clean -- %f"), ("filter.lfs.smudge", "git-lfs smudge -- %f"),
+              ("filter.lfs.process", "git-lfs filter-process"), ("filter.lfs.required", "true"))
+
+#: The file of refactory's git directory that holds what is carried, given to git as its
+#: global config.
+PERSON_CONFIG = "person.gitconfig"
+
 
 def isolated(env: Mapping[str, str]) -> dict[str, str]:
     """``env`` for a git command that takes no configuration from outside its git directory
@@ -142,11 +162,15 @@ class Held:
     repo: Path
     git_dir: Path | None
     ran: bool = False
+    #: What is carried from the person's own config (`carried`), given as git's global config.
+    person: Path | None = None
 
     def run(self, *args: str, env: Mapping[str, str] | None = None, timeout: float = 300,
             text: bool = False) -> subprocess.CompletedProcess:
         """``git *args`` in the clone, as `subprocess.run` returns it."""
         run_env = isolated(os.environ if env is None else env)
+        if self.person is not None:
+            run_env["GIT_CONFIG_GLOBAL"] = str(self.person)
         for name in _REDIRECTS:
             run_env.pop(name, None)
         command = [git_exe.program(*args, env=run_env), *OVERRIDES]
@@ -201,7 +225,7 @@ def held(repo: Path) -> Iterator[Held]:
             before = _take(repo, folder)
         except OSError as error:
             raise ValueError(f"the clone's git state in {repo} cannot be read: {error}") from error
-        place = Held(repo, folder)
+        place = Held(repo, folder, person=_write_person(folder / PERSON_CONFIG, repo))
         try:
             yield place
         finally:
@@ -215,7 +239,8 @@ def held(repo: Path) -> Iterator[Held]:
 def in_place(repo: Path) -> Iterator[Held]:
     """The clone at ``repo`` with git run in its own git directory: only for a caller that
     runs inside the clone's own sandbox."""
-    yield Held(Path(repo), None)
+    with tempfile.TemporaryDirectory(prefix="refactory-git-") as scratch:
+        yield Held(Path(repo), None, person=_write_person(Path(scratch) / PERSON_CONFIG, Path(repo)))
 
 
 def run(repo: Path, *args: str, env: Mapping[str, str] | None = None,
@@ -327,32 +352,124 @@ def _settings(dot: int, repo: Path, folder: Path) -> list[tuple[str, str]]:
         _copy_file(fd, copy)
     finally:
         os.close(fd)
-    env = {name: value for name, value in isolated(os.environ).items() if name not in _REDIRECTS}
-    env["GIT_CEILING_DIRECTORIES"] = str(folder.parent)
     try:
-        listed = subprocess.run([git_exe.git(env), "config", "--file", str(copy), "--no-includes", "--null",
-                                 "--list"], capture_output=True, timeout=60, cwd=folder, env=env)
+        listed = _listed(copy, folder)
     finally:
         copy.unlink(missing_ok=True)
-    if listed.returncode != 0:
+    if listed is None:
         raise _refused(repo, (".git", "config"), "cannot be read as a config")
+    return [(key, value) for key, value in listed if key in SETTINGS]
+
+
+def _listed(path: Path, cwd: Path) -> list[tuple[str, str]] | None:
+    """The settings of the config file at ``path``, in its order, read without its includes
+    and with no other config; None when git cannot read it."""
+    env = {name: value for name, value in isolated(os.environ).items() if name not in _REDIRECTS}
+    env["GIT_CEILING_DIRECTORIES"] = str(cwd.parent)
+    listed = subprocess.run([git_exe.git(env), "config", "--file", str(path), "--no-includes", "--null",
+                             "--list"], capture_output=True, timeout=60, cwd=cwd, env=env)
+    if listed.returncode != 0:
+        return None
     settings = []
     for entry in listed.stdout.decode("utf-8", errors="surrogateescape").split("\0"):
         key, said, value = entry.partition("\n")
         value = value if said else "true"  # a key without a value is a true boolean
-        if key in SETTINGS and value.isprintable():
+        if key and value.isprintable():
             settings.append((key, value))
     return settings
 
 
 def _write_config(folder: Path, settings: list[tuple[str, str]]) -> None:
-    sections: dict[str, list[str]] = {}
-    for key, value in [*settings, *((f"{section}.{name}", value) for section, name, value in _FIXED)]:
-        section, _, name = key.partition(".")
-        quoted = value.replace("\\", "\\\\").replace('"', '\\"')
-        sections.setdefault(section, []).append(f'\t{name} = "{quoted}"\n')
-    (folder / "config").write_text("".join(f"[{section}]\n" + "".join(lines)
-                                           for section, lines in sections.items()))
+    _write_settings(folder / "config",
+                    [*settings, *((f"{section}.{name}", value) for section, name, value in _FIXED)])
+
+
+def _write_settings(path: Path, settings: list[tuple[str, str]]) -> None:
+    """A git config file at ``path`` holding ``settings``, each ``section[.subsection].name``."""
+    def quoted(text: str) -> str:
+        return text.replace("\\", "\\\\").replace('"', '\\"')
+
+    sections: dict[tuple[str, str], list[str]] = {}
+    for key, value in settings:
+        head, _, name = key.rpartition(".")
+        section, _, subsection = head.partition(".")
+        sections.setdefault((section, subsection), []).append(f'\t{name} = "{quoted(value)}"\n')
+    path.write_text("".join((f'[{section} "{quoted(subsection)}"]\n' if subsection else f"[{section}]\n")
+                            + "".join(lines) for (section, subsection), lines in sections.items()))
+
+
+# ── what is carried from the person's own config ──────────────────────────────
+
+def _person_home() -> Path | None:
+    """The person's home, from their account: never ``HOME``, which an environment can move.
+    None when the account has no entry (a container's or a sandbox's user)."""
+    try:
+        return Path(pwd.getpwuid(os.getuid()).pw_dir)
+    except KeyError:
+        return None
+
+
+@dataclass(frozen=True)
+class _Personal:
+    """What the person's own config files may carry (`LINE_ENDINGS`, ``filter.lfs``): each
+    file's real path and those settings, in the order git reads the files, and the git-lfs
+    refactory's PATH names (its absolute entries only)."""
+
+    files: tuple[tuple[str, tuple[tuple[str, str], ...]], ...]
+    git_lfs: str | None
+
+
+@functools.lru_cache(maxsize=8)
+def _personal(home: str | None, config_home: str, search: str) -> _Personal:
+    """`_Personal` for the person's ``home``, ``XDG_CONFIG_HOME`` and refactory's PATH: read
+    once a process, never from a clone."""
+    base = Path(config_home) if os.path.isabs(config_home) else Path(home) / ".config" if home else None
+    files = []
+    for path in (base and base / "git" / "config", home and Path(home) / ".gitconfig"):  # the later wins
+        listed = _listed(path, Path(os.sep)) if path and os.path.isfile(path) else None
+        if listed:
+            files.append((os.path.realpath(path), tuple(
+                (key, value) for key, value in listed if key in LINE_ENDINGS or key.startswith("filter.lfs."))))
+    absolute = os.pathsep.join(entry for entry in search.split(os.pathsep) if entry and os.path.isabs(entry))
+    return _Personal(tuple(files), shutil.which("git-lfs", path=absolute) if absolute else None)
+
+
+def carried(repo: Path) -> list[tuple[str, str]]:
+    """What of the person's own git config git on the clone at ``repo`` is given: their
+    line-ending settings (`LINE_ENDINGS`), and the stock git-lfs filter (`LFS_FILTER`) with
+    git-lfs named by its absolute path. Read from ``~/.gitconfig`` of their account and
+    ``$XDG_CONFIG_HOME/git/config``, never from a file, nor run a git-lfs, inside the clone
+    or the run it is in."""
+    from refactory_dsh.workspace import ROOT
+
+    clone = Path(os.path.realpath(repo))
+    run = next((ancestor for ancestor in clone.parents if clone.is_relative_to(ancestor / ROOT)), clone.parent)
+    fenced = (str(clone), str(run))
+
+    def outside(path: str) -> bool:
+        real = os.path.realpath(path)
+        return not any(real == fence or real.startswith(fence + os.sep) for fence in fenced)
+
+    home = _person_home()
+    personal = _personal(home and str(home), os.environ.get("XDG_CONFIG_HOME", ""),
+                         os.environ.get("PATH", os.defpath))
+    found = [entry for path, settings in personal.files if outside(path) for entry in settings]
+    given = {key: value for key, value in found if key in LINE_ENDINGS}
+    lfs = {(key, value) for key, value in found if key.startswith("filter.lfs.")}
+    program = personal.git_lfs
+    if lfs == set(LFS_FILTER) and program is not None and outside(program) and program.isprintable():
+        given.update((key, value.replace("git-lfs", shlex.quote(program), 1)) for key, value in LFS_FILTER)
+    return list(given.items())
+
+
+def _write_person(path: Path, repo: Path) -> Path | None:
+    """`carried` for the clone at ``repo``, written as a config file at ``path``; None, and
+    no file, when nothing is carried."""
+    given = carried(repo)
+    if not given:
+        return None
+    _write_settings(path, given)
+    return path
 
 
 def _state(folder: Path) -> dict[str, bytes]:

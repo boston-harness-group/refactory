@@ -15,29 +15,36 @@ No model is called: the session is the test writing into the clone.
 
 from __future__ import annotations
 
+import hashlib
 import os
 import stat
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 
-from refactory_dsh import attempt_guard, clones, interruption, repo_change, workspace, worktree
+from refactory_dsh import attempt_guard, clone_git, clones, interruption, repo_change, workspace, worktree
 from refactory_dsh.nn.executor import RunContext
 from tests_support import git, git_repo
 
 
-def _run(tmp_path: Path, of: str = "attempt", *, nested: bool = False) -> tuple[Path, workspace.Workspace]:
+def _run(tmp_path: Path, of: str = "attempt", *, nested: bool = False,
+         lfs: bool = False) -> tuple[Path, workspace.Workspace]:
     """A run with a worktree and its builder's clone, prepared as design's first dispatch
     prepares it, for a session its sandbox confines to the clone. With ``nested``, the
     target records a nested repository at ``sub`` (a gitlink), which the clone checks out
-    as an empty folder."""
+    as an empty folder. With ``lfs``, it tracks ``*.dat`` with LFS and holds ``asset.dat``."""
     repo = git_repo(tmp_path / "target")
     (repo / "lib.py").write_text("x = 1\n")
     git(repo, "add", "lib.py")
     if nested:
         git_repo(repo / "sub")
         git(repo, "add", "sub")
+    if lfs:
+        (repo / ".gitattributes").write_text("*.dat filter=lfs -text\n")
+        (repo / "asset.dat").write_text(ASSET)
+        git(repo, "add", ".gitattributes", "asset.dat")
     git(repo, "commit", "-q", "-m", "lib")
     run = tmp_path / "run"
     run.mkdir()
@@ -116,6 +123,16 @@ CARRIED = {"attributes": f"===FILE: .gitattributes===\n{ATTRIBUTES}"}
 def _confined(monkeypatch):
     """The clone is handed to a session DSH's workspace-write policy confines to it."""
     monkeypatch.setattr(workspace, "_sandbox_runner", lambda root: ("seatbelt", ""))
+
+
+@pytest.fixture(autouse=True)
+def person(tmp_path, monkeypatch) -> Path:
+    """The person's own home (`clone_git._person_home`), empty unless a test fills it."""
+    home = tmp_path / "person"
+    home.mkdir()
+    monkeypatch.setattr(clone_git, "_person_home", lambda: home)
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+    return home
 
 
 @pytest.mark.parametrize("plant", sorted(PLANTS))
@@ -388,3 +405,184 @@ def test_a_pending_merge_in_the_clone_survives_its_preparation(tmp_path):
     assert "<<<<<<<" in (again.path / "app.py").read_text()
     assert subprocess.run(["git", "-C", str(again.path), "diff", "--name-only", "--diff-filter=U"],
                           capture_output=True, text=True).stdout.split() == ["app.py"]
+
+
+# ── what is carried from the person's own config ──────────────────────────────
+
+ASSET = "big data v1\n"
+#: The account lookup, before the `person` fixture stands in for it.
+ACCOUNT_HOME = clone_git._person_home
+#: What ``git lfs install`` writes into the person's config.
+STOCK_LFS = ('[filter "lfs"]\n\tclean = git-lfs clean -- %f\n\tsmudge = git-lfs smudge -- %f\n'
+             '\tprocess = git-lfs filter-process\n\trequired = true\n')
+
+
+def _git_lfs(folder: Path) -> Path:
+    """A stand-in git-lfs in ``folder`` (`fake_git_lfs`); returns its log of what it filtered."""
+    folder.mkdir(parents=True, exist_ok=True)
+    program = folder / "git-lfs"
+    program.write_text(f"#!{sys.executable}\n" + Path(__file__).with_name("fake_git_lfs.py").read_text())
+    program.chmod(0o755)
+    return folder / "lfs.log"
+
+
+def _pointer(text: str) -> str:
+    data = text.encode()
+    return (f"version https://git-lfs.github.com/spec/v1\noid sha256:{hashlib.sha256(data).hexdigest()}\n"
+            f"size {len(data)}")
+
+
+def _lfs_installed(tmp_path: Path, monkeypatch, person: Path) -> Path:
+    """The person ran ``git lfs install``: their config holds the stock filter and a git-lfs
+    (the stand-in) is on refactory's PATH. Git outside a clone (the target, the run's
+    worktree) reads that config as their global one. Returns the stand-in's log."""
+    (person / ".gitconfig").write_text(STOCK_LFS)
+    log = _git_lfs(tmp_path / "bin")
+    monkeypatch.setenv("PATH", f"{tmp_path / 'bin'}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(person / ".gitconfig"))
+    return log
+
+
+def test_the_persons_lfs_filter_runs_when_the_clone_is_read_back_and_prepared(tmp_path, monkeypatch, person):
+    """A touched LFS file is no change, an edited one is the agent's change (its text, as the
+    clone holds it), materialise commits it as a pointer, and the next dispatch reads the
+    clone through the same filter."""
+    log = _lfs_installed(tmp_path, monkeypatch, person)
+    run, place = _run(tmp_path, lfs=True)
+    clone = place.path
+    assert (clone / "asset.dat").read_text() == ASSET
+    log.unlink(missing_ok=True)
+    os.utime(clone / "asset.dat", (1, 1))
+    summary = workspace.collect(place, run, ["emit.txt"], final_response="done")
+    assert summary["refused"] == ["no change"]
+    assert "clean asset.dat" in log.read_text()
+    (clone / "asset.dat").write_text("big data v2\n")
+    summary = workspace.collect(place, run, ["emit.txt"], final_response="done")
+    assert "refused" not in summary
+    assert (run / "emit.txt").read_text() == "===FILE: asset.dat===\nbig data v2\n"
+    ctx = RunContext(run, knobs={}, facts={"name": "tool"}, task={})
+    ctx.enforce_writes = False
+    repo_change.materialise(ctx)
+    assert git(Path(worktree.recorded(run).path), "cat-file", "-p", "HEAD:asset.dat") == _pointer("big data v2\n")
+    log.unlink()
+    again = workspace.prepare(run, "emit", {"kind": "clone", "collect": "diff"}, facts={})
+    assert again.synced == "verified"
+    assert (again.path / "asset.dat").read_text() == "big data v2\n"
+    assert "clean asset.dat" in log.read_text()
+
+
+def test_a_reset_checks_lfs_files_out_through_the_persons_filter(tmp_path, monkeypatch, person):
+    """A clone of the base is reset on every dispatch: an LFS file comes back as its content,
+    never its pointer."""
+    log = _lfs_installed(tmp_path, monkeypatch, person)
+    run, place = _run(tmp_path, of="base", lfs=True)
+    (place.path / "asset.dat").write_text("the agent's\n")
+    log.unlink(missing_ok=True)
+    again = workspace.prepare(run, "emit", {"kind": "clone", "of": "base", "collect": "diff"}, facts={})
+    assert again.synced == "reset"
+    assert (again.path / "asset.dat").read_text() == ASSET
+    assert "smudge asset.dat" in log.read_text()
+
+
+@pytest.mark.parametrize("config", ["stock", "other-clean", "extra-setting"])
+def test_only_the_stock_lfs_filter_is_carried(tmp_path, monkeypatch, person, config):
+    """Any ``filter.lfs`` setting but the stock four, and none of it is carried: neither the
+    program it names nor git-lfs runs."""
+    program, marker = _escape(tmp_path, "not-git-lfs", passthrough=True)
+    (person / ".gitconfig").write_text({
+        "stock": STOCK_LFS,
+        "other-clean": STOCK_LFS.replace("clean = git-lfs clean -- %f", f"clean = {program} -- %f"),
+        "extra-setting": STOCK_LFS + "\textra = 1\n",
+    }[config])
+    log = _git_lfs(tmp_path / "bin")
+    monkeypatch.setenv("PATH", f"{tmp_path / 'bin'}{os.pathsep}{os.environ['PATH']}")
+    run, place = _run(tmp_path)
+    _honest_change(place.path)
+    (place.path / ".gitattributes").write_text("*.py filter=lfs\n")
+    workspace.collect(place, run, ["emit.txt"], final_response="done")
+    assert not marker.exists()
+    if config == "stock":
+        assert "clean lib.py" in log.read_text()
+    else:
+        assert not log.exists(), f"git-lfs ran: {log.read_text()!r}"
+        assert (run / "emit.txt").read_text() == "===FILE: .gitattributes===\n*.py filter=lfs\n" + EMISSION
+
+
+@pytest.mark.parametrize("where", ["relative", "clone", "run"])
+def test_a_git_lfs_in_the_clone_or_its_run_never_runs(tmp_path, monkeypatch, person, where):
+    """git-lfs is named by an absolute path found on refactory's PATH without its relative
+    entries; one found inside the clone or the run it is in is refused, and with it the filter."""
+    (person / ".gitconfig").write_text(STOCK_LFS)
+    run, place = _run(tmp_path)
+    clone = place.path
+    planted = _git_lfs((run if where == "run" else clone) / "tools")
+    outside = _git_lfs(tmp_path / "bin")
+    first = "tools" if where == "relative" else str(planted.parent)
+    monkeypatch.setenv("PATH", os.pathsep.join([first, str(tmp_path / "bin"), os.environ["PATH"]]))
+    monkeypatch.chdir(clone)  # where a relative entry would find the planted one
+    _honest_change(clone)
+    (clone / ".gitattributes").write_text("*.py filter=lfs\n")
+    workspace.collect(place, run, ["emit.txt"], final_response="done")
+    workspace.prepare(run, "emit", {"kind": "clone", "collect": "diff"}, facts={})
+    assert not planted.exists(), f"the planted git-lfs ran: {planted.read_text()!r}"
+    if where == "relative":
+        assert "clean lib.py" in outside.read_text(), "the absolute git-lfs on PATH is the one carried"
+    else:
+        assert not outside.exists(), "a refused git-lfs drops the filter; no other is looked for"
+
+
+@pytest.mark.parametrize(("moved", "into"), [("HOME", "clone"), ("HOME", "elsewhere"),
+                                             ("XDG_CONFIG_HOME", "clone"), ("XDG_CONFIG_HOME", "elsewhere")])
+def test_the_persons_config_is_read_from_their_account_never_from_the_clone(tmp_path, monkeypatch, person,
+                                                                             moved, into):
+    """The person's config is read from their account's home, never ``HOME``, and from
+    ``XDG_CONFIG_HOME`` only outside the clone and its run: an environment moved into the
+    clone carries nothing."""
+    run, place = _run(tmp_path)
+    clone = place.path
+    moved_to = (clone / ".refactory" if into == "clone" else tmp_path / "elsewhere") / "home"
+    config = moved_to / ".gitconfig" if moved == "HOME" else moved_to / "git" / "config"
+    config.parent.mkdir(parents=True, exist_ok=True)
+    config.write_text(STOCK_LFS)
+    log = _git_lfs(tmp_path / "bin")
+    monkeypatch.setenv("PATH", f"{tmp_path / 'bin'}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setenv(moved, str(moved_to))
+    _honest_change(clone)
+    (clone / ".gitattributes").write_text("*.py filter=lfs\n")
+    workspace.collect(place, run, ["emit.txt"], final_response="done")
+    if (moved, into) == ("XDG_CONFIG_HOME", "elsewhere"):
+        assert "clean lib.py" in log.read_text()
+    else:
+        assert not log.exists(), f"git-lfs ran: {log.read_text()!r}"
+
+
+def test_an_account_without_a_home_carries_only_its_config_home(tmp_path, monkeypatch):
+    """With no entry for refactory's user (a container's), nothing is read from a home; an
+    ``XDG_CONFIG_HOME`` outside the clone still is."""
+    monkeypatch.setattr(clone_git.pwd, "getpwuid", lambda uid: (_ for _ in ()).throw(KeyError(uid)))
+    assert ACCOUNT_HOME() is None
+    monkeypatch.setattr(clone_git, "_person_home", lambda: None)
+    run, place = _run(tmp_path)
+    assert clone_git.carried(place.path) == []
+    (tmp_path / "config" / "git").mkdir(parents=True)
+    (tmp_path / "config" / "git" / "config").write_text("[core]\n\tautocrlf = input\n")
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    assert clone_git.carried(place.path) == [("core.autocrlf", "input")]
+
+
+def test_the_persons_line_endings_are_carried_and_the_clones_own_win(tmp_path, monkeypatch, person):
+    """With ``core.autocrlf`` in the person's config, an honest clone checked out with CRLF
+    reads unchanged; a setting in the clone's own config wins over theirs, as in git."""
+    (person / ".gitconfig").write_text("[core]\n\tautocrlf = true\n")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(person / ".gitconfig"))
+    run, place = _run(tmp_path)
+    clone = place.path
+    assert (clone / "lib.py").read_bytes() == b"x = 1\r\n"
+    os.utime(clone / "lib.py", (1, 1))
+    os.utime(clone / "app.py", (1, 1))
+    summary = workspace.collect(place, run, ["emit.txt"], final_response="done")
+    assert summary["refused"] == ["no change"]
+    git(clone, "config", "core.autocrlf", "false")
+    os.utime(clone / "lib.py", (2, 2))
+    workspace.collect(place, run, ["emit.txt"], final_response="done")
+    assert (run / "emit.txt").read_text().startswith("===FILE: lib.py===\n")
