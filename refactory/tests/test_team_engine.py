@@ -597,3 +597,24 @@ def test_a_build_session_is_bounded_by_the_engine_wall_or_the_driver_s_less(tmp_
     model = Walled()
     Short(tmp_path / "short", model, Texts(), Words(), budget=2).run()
     assert model.walls and set(model.walls) == {42}
+
+
+def test_the_engine_s_journaled_state_reads_back_into_an_engine_with_no_run(tmp_path):
+    """``engine_state``: the state a driver journals of an engine -- its counters, boards and
+    tasks in flight -- reads back into a fresh engine as it was, and a team the options
+    could not ask for is refused, never repaired."""
+    from refactory_packages.team import engine_state
+
+    team = Team(tmp_path / "a", Scripted(), Texts(), Words(), budget=4, shape=Shape(agents=2))
+    team.run()
+    saved = json.loads(json.dumps(engine_state.state_dict(team)))
+    assert saved["task"] == team.task and saved["searched"] is False
+    assert saved["shape"]["agents"] == 2 and len(saved["islands"]) == 1
+
+    again = Team(tmp_path / "b", Scripted(), Texts(), Words(), budget=4)
+    engine_state.load_state_dict(again, saved)
+    assert engine_state.state_dict(again) == saved
+    assert [c.id for c in again.islands[0].board.candidates] == [
+        c.id for c in team.islands[0].board.candidates]
+    with pytest.raises(ValueError, match="team: the agents option is a whole number"):
+        engine_state.load_state_dict(again, {**saved, "shape": {**saved["shape"], "agents": 0}})

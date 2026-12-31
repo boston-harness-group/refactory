@@ -101,7 +101,7 @@ open text or code knob); ``agents``, ``layout`` and ``islands`` the team (above)
 from __future__ import annotations
 
 from collections import Counter
-from typing import Any, Mapping, Sequence
+from typing import Any, Sequence
 
 from refactory_dsh.budgets import BudgetExhausted
 from refactory_dsh.optim import Candidate
@@ -111,12 +111,12 @@ from refactory_dsh.outerloop import (
 from refactory_dsh.strategy_trace import TraceRecorder
 from refactory_dsh.workspace import sealed_steps
 
-from refactory_packages.team import island as islands_, policy, workdir
+from refactory_packages.team import engine_state, island as islands_, policy, workdir
 from refactory_packages.team.engine import Engine, Shape
-from refactory_packages.team.island import Island
+from refactory_packages.team.engine_state import team_shape
 from refactory_packages.team.mode_state import KnobWorkspace, RunGrader
 from refactory_packages.team.problem import editable, task_files
-from refactory_packages.team.scheduler import MAX_AGENTS, Agents, Ticket
+from refactory_packages.team.scheduler import Agents
 
 #: The version of the strategy state this code writes and reads: 6 holds each island's
 #: fresh builds taken per strategy (#7); 5 (the islands and the tasks in flight, #7), 4
@@ -400,26 +400,13 @@ class TeamLoop(Engine, OuterLoop):
     # ── state ─────────────────────────────────────────────────────────────
 
     def strategy_state_dict(self) -> dict[str, Any]:
+        """The engine's state (``engine_state.state_dict``) under this code's version, with
+        the knobs a build may edit, a child's rollouts, the gate and the final evaluation."""
         return {
             "team_state_version": STATE_VERSION,
-            "base_seed": self.base_seed,
+            **engine_state.state_dict(self),
             "knobs": list(self.knobs),
-            "shape": self.shape.state_dict(),
-            "task": self.task,
-            "idle": self.idle,
-            "failed": self.failed,
-            "failed_builds": self.failed_builds,
-            "last_failure": self.last_failure,
             "rollout_cost": self.rollout_cost,
-            "started": self.started,
-            "opened": self.opened,
-            "searched": self.searched,
-            "ending": self.ending,
-            "stopped_by": self.stopped_by,
-            "stats": dict(self.stats),
-            "run_error": self._run_error,
-            "islands": [each.state_dict() for each in self.islands],
-            "inflight": [ticket.state_dict() for ticket in self.inflight],
             # Only under a cost limit: a run without one journals what it did before.
             **({"stage_costs": dict(self.stage_costs)} if self.stage_costs else {}),
             **self.gate.state_dict(),
@@ -440,124 +427,9 @@ class TeamLoop(Engine, OuterLoop):
                              f"code reads {STATE_VERSION}" + (
                                  f" (version {version} was written {before[version]}: start "
                                  "a new run)" if version in before else ""))
-        try:
-            shape = _saved_shape(data.get("shape"))
-            saved = data.get("islands")
-            if not isinstance(saved, list) or len(saved) != shape.islands:
-                raise ValueError(f"the strategy state holds {shape.islands} island(s), not "
-                                 f"{saved!r}")
-            boards = [Island.from_state_dict(index, each) for index, each in enumerate(saved)]
-            tickets = _saved_tickets(data.get("inflight"), shape, boards)
-        except ValueError as exc:
-            raise ValueError(f"team: {exc}") from exc
-        self._fresh(int(data.get("base_seed", 0)), shape)
-        self.islands = boards
-        self.inflight = tickets
+        engine_state.load_state_dict(self, data)
         self.knobs = [str(k) for k in data.get("knobs") or ()]
-        self.task = int(data.get("task", 0))
-        self.idle = int(data.get("idle", 0))
-        self.failed = int(data.get("failed", 0))
-        self.failed_builds = int(data.get("failed_builds", 0))
-        self.last_failure = str(data.get("last_failure") or "")
         self.rollout_cost = int(data.get("rollout_cost", 0))
-        self.started = bool(data.get("started", False))
-        self.opened = bool(data.get("opened", False))
-        self.searched = bool(data.get("searched", False))
-        self.ending = str(data.get("ending") or "")
-        self.stopped_by = str(data.get("stopped_by") or "")
-        self.stats = {str(k): int(v) for k, v in (data.get("stats") or {}).items()}
-        self._run_error = str(data.get("run_error") or "")
         self.stage_costs = {str(k): float(v) for k, v in (data.get("stage_costs") or {}).items()}
         self.gate.load_state_dict(data)
         self.final.load_state_dict(data)
-
-
-def team_shape(options: Mapping[str, Any]) -> Shape:
-    """The team the options ask for (``agents``, ``layout``, ``islands``, ``stages``,
-    ``shares``); a ``ValueError`` saying what is wrong with any of them."""
-    agents = _whole(options.get("agents", 1), "agents", 1, MAX_AGENTS)
-    layout = options.get("layout", "flat")
-    if layout not in islands_.LAYOUTS:
-        raise ValueError(f"the layout option is one of {', '.join(islands_.LAYOUTS)}, not "
-                         f"{layout!r}")
-    count = 1
-    if layout == "islands":
-        count = _whole(options.get("islands", islands_.DEFAULT_ISLANDS), "islands", 2, MAX_AGENTS)
-        if count > agents:
-            raise ValueError(f"the islands layout gives each island an agent at least: "
-                             f"{agents} agent(s) cannot work {count} islands (set agents to "
-                             f"{count} or more)")
-    elif "islands" in options:
-        raise ValueError("the islands option counts the islands of the islands layout; this "
-                         f"run's layout is {layout}")
-    name = options.get("stages", "rules")
-    if name not in policy.POLICIES:
-        raise ValueError(f"the stages option is one of {', '.join(policy.POLICIES)}, not "
-                         f"{name!r}")
-    shares = None
-    if "shares" in options:
-        if name != "fixed":
-            raise ValueError(f"the shares option is a fixed policy's shares; this run's "
-                             f"policy is {name} (set stages to fixed)")
-        shares = policy.parse_shares(options["shares"])
-    return Shape(agents=agents, layout=layout, islands=count, policy=name, shares=shares)
-
-
-def _whole(value: Any, name: str, least: int, most: int) -> int:
-    """An option that is a whole number from ``least`` to ``most`` (a number, or its digits
-    as the command line gives them); a ``ValueError`` otherwise."""
-    number = value if isinstance(value, int) and not isinstance(value, bool) else (
-        int(value) if isinstance(value, str) and value.strip().isdigit() else None)
-    if number is None or not least <= number <= most:
-        raise ValueError(f"the {name} option is a whole number from {least} to {most}, not "
-                         f"{value!r}")
-    return number
-
-
-def _saved_shape(data: Any) -> Shape:
-    """The team a strategy state holds; anything else is refused."""
-    if not isinstance(data, dict) or set(data) != {"agents", "layout", "islands", "policy",
-                                                   "shares"}:
-        raise ValueError(f"the strategy state's team is its agents, layout, islands, policy "
-                         f"and shares, not {data!r}")
-    options: dict[str, Any] = {"agents": data["agents"], "layout": data["layout"],
-                               "stages": data["policy"]}
-    if data["layout"] == "islands":
-        options["islands"] = data["islands"]
-    if data["shares"] is not None:
-        options["shares"] = data["shares"]
-    shape = team_shape(options)
-    if shape.islands != data["islands"]:
-        raise ValueError(f"the strategy state's team has {data['islands']!r} island(s) on "
-                         f"the {shape.layout} layout")
-    if data["shares"] is not None:
-        # Kept as saved: a resumed run's shares to the bit.
-        shape = Shape(shape.agents, shape.layout, shape.islands, shape.policy,
-                      {k: float(v) for k, v in data["shares"].items()})
-    return shape
-
-
-def _saved_tickets(data: Any, shape: Shape, boards: list[Island]) -> list[Ticket]:
-    """The tasks in flight a strategy state holds, each on an island and an agent of the
-    team, marking its board as it was and counting builds of strategies on that board;
-    anything else is refused."""
-    if not isinstance(data, list):
-        raise ValueError(f"the strategy state's tasks in flight are a list, not {data!r}")
-    tickets = []
-    for row in data:
-        ticket = Ticket.from_state_dict(row)
-        if (ticket.stage not in policy.STAGES or ticket.island >= len(boards)
-                or ticket.agent > shape.agents
-                or islands_.island_of(ticket.agent, len(boards)) != ticket.island):
-            raise ValueError(f"task {ticket.task} in flight is not a stage's task on an agent "
-                             f"and island of this team: {row!r}")
-        seen = boards[ticket.island].board.until(ticket.mark)
-        try:
-            islands_.strategy_counts(ticket.strategy_builds, seen)
-        except ValueError as exc:
-            raise ValueError(f"task {ticket.task} in flight: {exc}") from exc
-        tickets.append(ticket)
-    if len({t.agent for t in tickets}) != len(tickets) or len(
-            {t.task for t in tickets}) != len(tickets):
-        raise ValueError("the strategy state's tasks in flight share an agent or a number")
-    return tickets
