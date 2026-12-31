@@ -77,13 +77,16 @@ class Left:
     """What a build session left in its place, read back on its agent
     (``Workspace.read_back``): ``changed``, each thing it changed by name (empty: it built
     nothing), with what ``Workspace.make`` needs of it; ``refusals``, why it cannot be a
-    candidate (none when it can); ``ignored``, what else it wrote, named; and ``receipt``,
-    each change as the build's decision records it."""
+    candidate (none when it can); ``ignored``, what else it wrote, named; ``receipt``,
+    each change as the build's decision records it; and ``dropped``, work it left that the
+    read-back does not carry, named with why, which the engine puts on the board so a
+    person can see it."""
 
     changed: Mapping[str, Any]
     refusals: Sequence[str] = ()
     ignored: Sequence[str] = ()
     receipt: Sequence[Mapping[str, Any]] = ()
+    dropped: Sequence[str] = ()
 
 
 @dataclass(frozen=True)

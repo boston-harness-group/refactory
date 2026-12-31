@@ -156,8 +156,9 @@ run, or every build of the idle run, the run failed (``_run_error``).
 
 **The board** (``board.py``) is a board's shared state: the seed (author ``seed``, mode
 ``seed``), each judged child (author ``builder-<agent>``; its build mode and parents; a
-fresh build's strategy; the build's rationale), a refusal note for each refused build,
-and the notes, strategies and reviews the other stages write (authors
+fresh build's strategy; the build's rationale), a refusal note for each refused build, a
+``state`` note for each build whose read-back left work out (``Left.dropped``), and the
+notes, strategies and reviews the other stages write (authors
 ``researcher-<agent>``, ``strategist-<agent>``, ``reviewer-<agent>``). It never holds a
 score: a stage's view is given each board candidate's train score (``Grader.train_score``)
 and train feedback (``Grader.records``), never a selection score. So a rejected child is
@@ -796,6 +797,9 @@ class Engine:
         rationale = clip(reply, RATIONALE_CHARS)
         context.update(changed=list(left.receipt), ignored=left.ignored,
                        reply=clip(reply, REPLY_CHARS))
+        if left.dropped:
+            context["dropped"] = list(left.dropped)
+            self._dropped(island, ticket, left.dropped)
         if left.refusals:
             return self._refused(island, ticket, left.refusals, left.changed, rationale,
                                  context), None
@@ -820,6 +824,17 @@ class Engine:
                           train=graded.train, val=graded.score, incumbent=graded.incumbent,
                           accepted=graded.accepted, best=graded.best)
         return ("accepted" if graded.accepted else "rejected"), graded.score
+
+    def _dropped(self, island: Island, ticket: Ticket, dropped: Sequence[str]) -> None:
+        """Work a build left that its read-back does not carry, as a note on the board (a
+        ``state`` note), so a person -- and every later build -- can see it."""
+        count = len(dropped)
+        island.board.add_note(
+            kind="state", author=_author(ticket),
+            title=f"{ticket.mode} build from {', '.join(ticket.parents) or 'nothing'} (task "
+                  f"{ticket.task}): work not carried",
+            body=clip(f"{count} file{'' if count == 1 else 's'} not carried: "
+                      + "; ".join(dropped), REFUSAL_CHARS))
 
     def _record_build(self, island: Island, ticket: Ticket, score: float | None, *,
                       made: int) -> None:
