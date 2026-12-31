@@ -8,12 +8,13 @@ are a driver's:
 
 - **Room** (``_room``, ``_spent``). A task starts only while the team's build cap
   (``cap``: children graded, beside every build in flight) and its time have room for one
-  more build: the time left (``Envelope.left``: the op's own envelope, under the op's
-  timeout, within the run's shared time budget) must hold a grading for that build and for
-  each in flight -- the longest grading so far plus ``GRADE_SLACK_S`` each -- a build session
-  of ``MIN_BUILD_S`` at least, and ``FINISH_S`` for the op's end. A build session is bounded
-  by what is left of it (``_build_wall``); a grading by the check's own timeout or what is
-  left (``grade_timeout``). The model calls themselves are charged to the run's shared
+  more build: what a build session starting now would be given (``_build_wall``: the time
+  left -- ``Envelope.left``, the op's own envelope, under the op's timeout, within the run's
+  shared time budget -- less a grading for each agent's build, the longest grading so far
+  plus ``GRADE_SLACK_S`` each, and ``FINISH_S`` for the op's end) must be ``MIN_BUILD_S``
+  at least. Every agent may be building at once, so that wall is what any build of them
+  gets; a grading is bounded by the check's own timeout or what is left
+  (``grade_timeout``). The model calls themselves are charged to the run's shared
   ledger by the model client the op binds to it, and a spent budget's stop ends the search
   at once, as the engine says.
 - **Steering** (``_control``). At each task boundary -- before choosing, and after each
@@ -161,8 +162,7 @@ class TeamDriver(Engine):
         self._grade_s = self.grader.longest + GRADE_SLACK_S
         if self._children() + builds >= self.cap:
             return False
-        need = (builds + 1) * self._grade_s + MIN_BUILD_S + FINISH_S
-        return self.envelope.left() >= need
+        return self._build_wall() >= MIN_BUILD_S
 
     def _spent(self) -> str:
         if self._children() >= self.cap:
@@ -172,6 +172,8 @@ class TeamDriver(Engine):
                 "and its grading")
 
     def _build_wall(self) -> float:
+        """What a build session starting now is given: the time left less a grading for
+        each agent's build and the op's end."""
         return self.envelope.left() - self.shape.agents * self._grade_s - FINISH_S
 
     def grade_timeout(self) -> float:
