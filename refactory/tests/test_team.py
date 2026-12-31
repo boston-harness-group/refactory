@@ -39,7 +39,7 @@ from refactory_dsh.loop import LoopConfig
 from refactory_dsh.strategy_trace import current_call_key
 from refactory_dsh.workers import ROUTE_FIELDS, resolve_route
 
-from refactory_packages.team import build, stages, workdir
+from refactory_packages.team import build, sealed_shell, stages, workdir
 from refactory_packages.team.bandit import Pick
 from refactory_packages.team.engine import BUILD_WALL_S, FAILED_TASKS, IDLE_BUILDS
 from refactory_packages.team.loop import STATE_VERSION, TRACE, TeamLoop
@@ -504,8 +504,11 @@ def test_a_profile_routes_each_stage_by_its_node_and_seals_only_the_build(tmp_pa
     for call in client.calls:
         if call["call_key"][0] == "build":
             assert call["confine"] is True
+            # The seal's runner (here its stand-in), then HOME and TMPDIR set in the
+            # folder's .refactory/ (`sealed_shell`).
             assert call["seal"] == {"tools": ["bash"],
-                                    "runner": ["seal-runner", str(call["cwd"])]}
+                                    "runner": sealed_shell.runner(call["cwd"])}
+            assert call["seal"]["runner"][:2] == ["seal-runner", str(call["cwd"])]
         else:
             assert "cwd" not in call and "seal" not in call
 

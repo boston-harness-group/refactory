@@ -97,8 +97,9 @@ when it fails, the default shares).
 **The build session** gets tools on purpose, and only sealed ones: its routed client is
 moved onto the sealed route (``workspace.for_sealed_step``: the dsh backend in ``skip``
 mode with the team's model) and its one tool is DSH's shell, confined to the build's place
-by the workspace (``Workspace.session``; for a mode state, each command under
-``seal.runner_command`` for its folder) -- it reads and writes that place only (beside the
+by the workspace (``Workspace.session``; each command under ``sealed_shell.runner``, the
+seal's for the place with HOME and TMPDIR in its ``.refactory/``) -- it reads and writes
+that place only (beside the
 system's programs and libraries, read only), has no network and none of the run's
 variables, and DSH's in-process file and web tools are not offered. So it cannot read the
 run's records, held-out data or grader, whatever path it guesses; and the place and the

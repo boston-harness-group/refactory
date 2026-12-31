@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import os
 import re
+import subprocess
 import tempfile
 from pathlib import Path
 
@@ -216,3 +217,41 @@ def test_a_sealed_command_in_the_folder_rewrites_a_knob_file_and_cannot_read_the
         assert "\n0\n" in result.stdout, "no REFACTORY_* variable reaches a sealed command"
         assert "wrote=0" in result.stdout
         assert read_back(folder).changed == {"instruction": "Always answer ALPHA.\n"}
+
+
+#: What a project's tests and tools leave where a shell's HOME and TMPDIR say -- a
+#: temporary folder of the tests' own (as node's ``fs.mkdtempSync(os.tmpdir())`` or Python's
+#: ``tempfile.mkdtemp`` makes one), a tool's cache and its dotfile -- after printing both,
+#: once each is a folder. ``test_team_design_workspace`` runs it in a design build's clone.
+LITTER = ('[ -d "$HOME" ] && [ -d "$TMPDIR" ] && echo "HOME=$HOME" "TMPDIR=$TMPDIR"; '
+          'mkdir -p "$HOME/.cache/tool" && echo cache > "$HOME/.cache/tool/blob.txt"; '
+          'echo "setting = 1" > "$HOME/.toolrc"; '
+          'notes="$(mktemp -d "$TMPDIR/field-notes-XXXXXX")" '
+          '&& echo "<p>built</p>" > "$notes/index.html"; ')
+
+
+def test_what_a_build_s_shell_leaves_where_its_home_and_tmpdir_say_is_never_named(tmp_path):
+    """A knob build's shell runs each command under its session's runner
+    (``KnobWorkspace.session``), with its HOME and TMPDIR in the folder's own
+    ``.refactory/`` (`workspace.OWN`), each a folder before the command runs, which the
+    read-back leaves out: the temporary folder a project's tests make there, a tool's cache
+    and dotfile are not named among the files the session wrote, and its knob change still
+    comes back."""
+    from refactory_packages.team.mode_state import KnobWorkspace
+
+    ok, why = seal.available()
+    need(ok, f"no seal here: {why}")
+    knobs = KnobWorkspace(None, KNOBS)  # a session's runner and read-back reach no run
+    with opened(STATE, KNOBS, notes=NOTES) as folder:
+        runner = knobs.session(folder)["seal"]["runner"]
+        # As DSH runs a command under it: its sandbox profile's arguments, then ``--``.
+        ran = subprocess.run([*runner, "--ro-bind", "/", "/", "--", "bash", "-c",
+                              LITTER + "printf 'Say ALPHA.' > instruction.txt"],
+                             cwd=folder.path, capture_output=True, text=True, timeout=120)
+        where = Path(os.path.realpath(folder.path))
+        back = knobs.read_back(folder)
+    assert ran.returncode == 0, ran
+    assert back.refusals == [] and back.changed == {"instruction": "Say ALPHA."}
+    assert list(back.ignored) == []
+    assert ran.stdout.split() == [f"HOME={where}/.refactory/home",
+                                  f"TMPDIR={where}/.refactory/tmp"], ran

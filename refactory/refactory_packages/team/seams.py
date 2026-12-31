@@ -179,8 +179,9 @@ class Workspace(Protocol):
     def session(self, place: Any) -> Mapping[str, Any]:
         """On an agent: the build session's keywords for its client's ``complete`` (as
         ``strategy_trace.ask`` passes them), which confine it to ``place``: today ``cwd``,
-        ``confine`` and ``seal`` (``seal.runner_command`` for the place, ``SEALED_TOOLS``);
-        a git workspace adds ``clone``. ``ValueError`` or ``seal.SealError`` when it cannot
+        ``confine`` and ``seal`` (``sealed_shell.runner`` for the place: the seal's runner,
+        with HOME and TMPDIR in the place's ``.refactory/``; ``SEALED_TOOLS``); a git
+        workspace adds ``clone``. ``ValueError`` or ``seal.SealError`` when it cannot
         be confined is a failed build: a session never runs unsealed. Whoever drives the
         engine refuses, before anything is spent, a run whose machine or route cannot seal
         one (``workspace.sealed_steps``), as ``TeamLoop`` does."""

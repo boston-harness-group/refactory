@@ -14,7 +14,8 @@ is ``TeamLoop``'s, journaled with its strategy state.
   parent's beside them (``workdir.opened``), with the build's task, the first parent's
   train items in full and, read only, the files the run's Task gives a build
   (``problem.task_files``); its session is sealed to that folder
-  (``seal.runner_command``); the files it changed are read back byte-exact
+  (``seal.runner_command``, with HOME and TMPDIR in the folder's ``.refactory/``:
+  ``sealed_shell.runner``); the files it changed are read back byte-exact
   (``workdir.read_back``) and become one ``set_knob`` per knob, one compound proposal
   that ``Run.attempt`` validates before anything is spent; and ``Run.keep`` keeps the
   child.
@@ -36,14 +37,13 @@ from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from typing import Any, Callable, Mapping, Sequence
 
-from refactory_dsh import seal
 from refactory_dsh.optim import Candidate, Proposal
 from refactory_dsh.outerloop import (
     BudgetStopped, EvalRequest, FinalEvaluation, OuterLoopError, Run, ValidationGate,
 )
 from refactory_dsh.seal import SEALED_TOOLS
 
-from refactory_packages.team import build, stages, workdir
+from refactory_packages.team import build, sealed_shell, stages, workdir
 from refactory_packages.team.problem import item_traces
 from refactory_packages.team.seams import Build, Graded, Left, Parent, Refused
 
@@ -121,8 +121,9 @@ class KnobWorkspace:
     def session(self, place: workdir.Workdir) -> Mapping[str, Any]:
         """The session's keywords: its folder as its working directory, confined to it,
         its one tool the shell, each command under ``seal.runner_command`` for the
-        folder."""
-        runner = seal.runner_command(place.path)
+        folder with its HOME and TMPDIR in the folder's ``.refactory/``, which the
+        read-back leaves out (``sealed_shell.runner``)."""
+        runner = sealed_shell.runner(place.path)
         return {"cwd": place.path, "confine": True,
                 "seal": {"tools": list(SEALED_TOOLS), "runner": list(runner)}}
 
