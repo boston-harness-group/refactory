@@ -195,6 +195,23 @@ def test_a_build_that_leaves_a_file_where_an_approved_test_goes_is_refused(run):
                            ("tests", "tests/test_new.py"))]
 
 
+def test_a_set_aside_file_where_an_approved_test_goes_is_in_no_way(run):
+    """A file the build leaves under an approved test's path that the rule sets aside
+    (``tests/test_new.py/notes.py``, under a ``tests`` folder) never reaches the candidate,
+    so it stands in no approved test's way: the build is not refused for it, and the rest
+    of its change is carried."""
+    workspace, _, _ = _workspace(run, ApprovedTests(added={"tests/test_new.py": SUB_TEST}))
+    plan = workspace.build("fresh", [_parent("c0")], "", best=0.0, strategy=None,
+                           framing="").plan
+    with workspace.opened(plan) as place:
+        (place.path / "tests" / "test_new.py").unlink()
+        (place.path / "tests" / "test_new.py").mkdir()
+        (place.path / "tests" / "test_new.py" / "notes.py").write_text("X = 1\n")
+        (place.path / "calc.py").write_text(FIXED)
+        left = workspace.read_back(place)
+    assert (list(left.refusals), left.changed) == ([], {"calc.py": FIXED})
+
+
 def test_a_commit_is_the_same_on_a_resumed_run(run):
     workspace, store, _ = _workspace(run)
     left = Left(changed={"calc.py": FIXED})

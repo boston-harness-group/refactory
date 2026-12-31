@@ -274,15 +274,16 @@ class GitWorkspace:
         except ValueError as exc:
             return Left(changed={}, refusals=[f"the clone could not be read back: {exc}"])
         changed: dict[str, str | None] = {**files, **dict.fromkeys(deletes)}
-        refused = [*refused, *(
-            f"{why}: the grader lays the approved new tests over every candidate, and could "
-            "not over this one" for why in self.problem.tests.in_the_way(
-                sorted(name for name, text in changed.items() if text is not None)))]
         aside = sorted(name for name in changed if name in self.problem.tests)
         placed = self.problem.tests.added
         named = [name for name in aside if not _same(changed[name], placed.get(name))]
         for name in aside:
             del changed[name]
+        # Only a file the candidate carries can stand where an approved test goes.
+        refused = [*refused, *(
+            f"{why}: the grader lays the approved new tests over every candidate, and could "
+            "not over this one" for why in self.problem.tests.in_the_way(
+                sorted(name for name, text in changed.items() if text is not None)))]
         receipt = [{"file": name, "deleted": True} if text is None else
                    {"file": name, "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest(),
                     **({"normalised": True} if name in approximate else {})}
