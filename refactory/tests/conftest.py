@@ -20,12 +20,18 @@ import pytest
 # have to be importable by name rather than only by path.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+# Read here, before pytest registers it as a plugin below (its record of the person's DSH
+# homes, `_STARTED_WITH`), so it is marked for pytest's rewrite first, as a plugin is.
+pytest.register_assert_rewrite("model_seal")
+import model_seal  # noqa: E402
+
 # The credential probe and the hook that skips the marked tests live together in
 # `model_credential`, and a module imported by a test is not a plugin: its hooks are
 # never called unless it is registered. Registering it here is what makes the skip
 # fire, and it is also why the probe can stay deferred -- pytest calls the hook only
-# at collection, and only this conftest pulls the module in.
-pytest_plugins = ("model_credential", "repo_guard")
+# at collection, and only this conftest pulls the module in. `model_seal` removes this
+# machine's model credentials for the session unless it opted in, before anything starts.
+pytest_plugins = ("model_seal", "model_credential", "repo_guard")
 
 # PROMPT_MUTATE and expandable-KNOB_MUTATE shell out to `claude` by default.
 # For the fast, deterministic harness we point that at /bin/true (empty output),
@@ -252,15 +258,21 @@ def pytest_runtest_teardown(item: pytest.Item, nextitem: pytest.Item | None) -> 
 # and the real home and the real gh are watched while the test runs.
 #
 # Tests that need the machine's own model credential (`needs_model_credential`) or a real
-# DSH run (`integration`) keep the real DSH home: that is what they are marked for.
+# DSH run (`integration`) keep the session's DSH home: that is what they are marked for. They
+# run only in a session started with REFACTORY_TEST_ALLOW_MODEL=1, whose DSH home is the real
+# one. Any other session has no model credential in its environment at all, an empty DSH
+# home of its own, and fails if a model spent tokens (`model_seal`).
 
-#: The DSH homes this session started with: the person's, before any test moved it.
+#: The DSH homes this session started with: the person's, before any test or the model seal
+#: moved them. This module is read before ``pytest_configure``, where the seal moves them, but
+#: an xdist worker starts with the moved ones, and reads the seal's record of them instead.
+_STARTED_WITH = (os.environ[model_seal.REAL_DSH_HOMES_ENV].split(os.pathsep)
+                 if model_seal.REAL_DSH_HOMES_ENV in os.environ
+                 else [os.environ.get("DSH_HOME", ""), os.environ.get("REFACTORY_MODEL_DSH_HOME", "")])
 _REAL_DSH_HOMES = tuple(sorted({
-    form(os.path.expanduser(home))
-    for home in (os.environ.get("DSH_HOME", "").strip(),
-                 os.environ.get("REFACTORY_MODEL_DSH_HOME", "").strip(),
-                 str(Path.home() / ".dsh"))
-    if home
+    form(os.path.expanduser(home.strip()))
+    for home in (*_STARTED_WITH, str(Path.home() / ".dsh"))
+    if home.strip()
     for form in (os.path.abspath, os.path.realpath)
 }))
 _REAL_DSH_HOME_IN_TEXT = re.compile("|".join(re.escape(home) for home in _REAL_DSH_HOMES) + r"(?![\w.-])")
@@ -440,6 +452,8 @@ def _sealed(
 def _seal_dsh_home(patch: pytest.MonkeyPatch, home: Path) -> None:
     patch.setenv("DSH_HOME", str(home))
     patch.setenv("REFACTORY_MODEL_DSH_HOME", str(home))
+    # A session the test starts records its own homes (`model_seal.REAL_DSH_HOMES_ENV`).
+    patch.delenv(model_seal.REAL_DSH_HOMES_ENV, raising=False)
     # The mark of an agent's command (`workspace.AGENT_SHELL_ENV`): a suite an agent runs
     # through the run's wrapper tests refactory as a person would use it, as the DSH home
     # above does.
@@ -593,7 +607,8 @@ def pytest_configure(config: pytest.Config) -> None:
     # workers.  ``loadscope`` keeps every test in the same module on one worker.
     _xdist_options(config)
     config.addinivalue_line(
-        "markers", "integration: slow tests that spawn a real DSH CEO run"
+        "markers", "integration: slow tests that spawn a real DSH CEO run; run with "
+        "--run-integration in a session started with REFACTORY_TEST_ALLOW_MODEL=1"
     )
     config.addinivalue_line(
         "markers", "real_graphify: runs the machine's graphify (others never see it)"
@@ -611,7 +626,8 @@ def pytest_configure(config: pytest.Config) -> None:
         "markers",
         "needs_model_credential: needs a model credential the authoring sandbox "
         "accepts; the tests/model_credential.py hook skips it with a stated reason "
-        "when this machine has none",
+        "unless the session was started with REFACTORY_TEST_ALLOW_MODEL=1 and this "
+        "machine has one",
     )
     config.addinivalue_line(
         "markers",

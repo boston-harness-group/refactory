@@ -19,6 +19,7 @@ from unittest import mock
 
 import pytest
 
+import model_seal
 from refactory_dsh import tool_policy
 from refactory_dsh.nn.graph import Graph, GraphError, Node, retry_safe
 
@@ -507,6 +508,7 @@ class _Model(BaseHTTPRequestHandler):
 @pytest.fixture
 def stand_in_model(tmp_path, monkeypatch):
     """A local model endpoint Claude Code reaches as Vertex, with no credentials."""
+    model_seal.stand_in(tmp_path, monkeypatch)
     server = ThreadingHTTPServer(("127.0.0.1", 0), _Model)
     server.requests, server.calls, server.answered = [], [], False
     threading.Thread(target=server.serve_forever, daemon=True).start()

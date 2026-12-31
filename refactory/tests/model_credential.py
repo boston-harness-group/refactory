@@ -18,6 +18,10 @@ work once, at collection, and only when something marked is being collected. The
 hook lives here rather than in ``conftest.py`` because pytest loads a module
 ``conftest`` imports before it applies that module's decorators, which is exactly
 the ordering this needs.
+
+A session that did not opt in to real model calls (`model_seal`: no
+``REFACTORY_TEST_ALLOW_MODEL=1``) has no credential to probe for: the marked tests skip
+with the flag named, and the probe never runs.
 """
 
 from __future__ import annotations
@@ -27,6 +31,7 @@ from pathlib import Path
 
 import pytest
 
+import model_seal
 from refactory_dsh import sandbox
 from refactory_dsh.model import DshModelClient
 
@@ -58,10 +63,13 @@ def probe() -> str:
     return _PROBE["status"]
 
 
-#: The decorator the seven model-path tests carry, beside their `toolchain` marker.
-#: It adds nothing itself -- the collection hook above is what skips them -- but it
-#: is the marker the hook finds, and `test_toolchain_gate.NEEDS` names it so a test
-#: that skips on a missing credential cannot skip silently.
+#: The decorator a test that needs this machine's own model credential carries, beside
+#: its `toolchain` marker. It adds nothing itself -- the collection hook below is what
+#: skips the test -- but it is the marker the hook finds, and `test_toolchain_gate.NEEDS`
+#: names it so a test that skips on a missing credential cannot skip silently. Such a
+#: test makes real model calls, so it runs only in a session started with
+#: ``REFACTORY_TEST_ALLOW_MODEL=1`` (`model_seal`), and there only when the probe finds a
+#: credential; otherwise it skips, saying which.
 needs_model_credential = pytest.mark.needs_model_credential
 
 
@@ -92,6 +100,11 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
     """
     marked = _marked(items)
     if not marked:
+        return
+    if not model_seal.allowed():
+        skip = pytest.mark.skip(reason=model_seal.SKIP_REASON)
+        for item in marked:
+            item.add_marker(skip)
         return
     status = probe()
     if status in NO_CREDENTIAL:
