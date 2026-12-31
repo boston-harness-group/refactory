@@ -1,9 +1,9 @@
 """Pairwise judging against a rubric: a model compares two candidates at a time.
 
 One engine for every caller that wants a model's opinion of which of two texts meets a
-rubric better: a Task scorer that compares an item's reply with a reference
-(:func:`judge_scorer`), and a strategy's own selection, which calls
-:class:`PairwiseJudge` directly.
+rubric better: the ``judge`` draft ranker (`optim.ranking.JudgeRanker`), a Task scorer
+that compares an item's reply with a reference (:func:`judge_scorer`), and a strategy's
+own selection, which calls :class:`PairwiseJudge` directly.
 
 **Comparisons.** :meth:`PairwiseJudge.rank` compares every pair of candidates (a round
 robin, in input order). Each pair is asked ``repeats`` times, and each repeat asks twice,

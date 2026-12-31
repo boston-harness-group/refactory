@@ -6,9 +6,9 @@
 - Accounting: every call through the run's budget-bound client (charged in the ledger)
   and traced, each attempt a ``model_call`` line with its call key.
 - Routes: role ``judge``; node ``judge`` for train, ``judge_val`` for val and test.
-- A hidden rubric reaches only the judge's calls, never a trace line.
-- Use: a Task scorer through ``tasks.Task.verify``; a scorer that names no part is
-  called as before.
+- A hidden rubric reaches only the judge's calls, never a trace line or another prompt.
+- Uses: the ``judge`` draft ranker in a real loop, and a Task scorer through
+  ``tasks.Task.verify``. With no judge configured nothing reaches the judge.
 
 All with scripted clients; no model is called.
 """
@@ -18,6 +18,7 @@ from __future__ import annotations
 import copy
 import itertools
 import json
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -25,6 +26,11 @@ import pytest
 
 from refactory_dsh import pairwise_judge, tasks
 from refactory_dsh.budgets import BudgetExhausted, ResourceLimits, RunBudget
+from refactory_dsh.optim import Proposal, ProposalContext
+from refactory_dsh.optim.ranking import (
+    DraftRanker, JudgeRanker, SelfRanker, ranker_names, resolve_ranker,
+)
+from refactory_dsh.optim.types import Draft, DraftSet
 from refactory_dsh.pairwise_judge import (
     JudgeError, PairwiseJudge, judge_client, judge_scorer,
 )
@@ -259,6 +265,176 @@ def test_a_hidden_rubric_reaches_the_judges_calls_and_no_trace_line(tmp_path):
     assert secret not in written and "[hidden rubric, sha256 " in written
     assert secret not in json.dumps(ranking.to_dict())
     assert ranking.to_dict()["rubric_sha256"] == pairwise_judge._digest(secret)
+
+
+# ── the judge draft ranker ──────────────────────────────────────────────────
+
+
+def _draft(value: int, rank: int) -> Draft:
+    return Draft(proposal=Proposal(edit={"op": "set_knob", "name": "grid", "value": value},
+                                   rationale=f"grid {value}", prediction="score up"),
+                 critique=f"PROPOSER-CRITIQUE {value}", rank=rank)
+
+
+DRAFTS = DraftSet(drafts=(_draft(14, 1), _draft(18, 2), _draft(24, 3)), chosen=(0,),
+                  ranking_reasoning="14 is safest", mode="self", requested=3)
+CTX = ProposalContext(epoch=1, generation=2, mode_name="circle_packing/adaptive",
+                      best_score=0.875, guidance="Packs circles on a grid.")
+
+
+def _ranker(client: Any, tmp_path: Path) -> JudgeRanker:
+    ranker = JudgeRanker()
+    ranker.bind_model(client, workdir=tmp_path)
+    return ranker
+
+
+def test_the_judge_ranker_is_selectable_by_name_and_opt_in():
+    from refactory_dsh.loop.config import LoopConfig
+
+    assert resolve_ranker("judge") is JudgeRanker and "judge" in ranker_names()
+    assert LoopConfig().proposal_ranker == "self"
+    # The default binds nothing: its bind_model is the base class's no-op.
+    assert SelfRanker.bind_model is DraftRanker.bind_model
+    assert JudgeRanker.uses_model and not SelfRanker.uses_model
+
+
+def test_the_judge_ranker_chooses_the_judges_pick(tmp_path):
+    client = Judge(_prefers('"value": 24'))
+    ranked = _ranker(client, tmp_path).rank(CTX, DRAFTS, 1)
+    assert ranked.mode == "judge" and ranked.chosen == (2,)
+    assert [d.rank for d in ranked.drafts] == [2, 3, 1]
+    assert ranked.ranking_reasoning.startswith("judge win shares (1 repeat(s), 6 call(s), 0 failed)")
+    assert "draft 3 1.00" in ranked.ranking_reasoning
+    # The judge sees the mode, its guidance, the best score and each draft's change; not
+    # the proposer's own ranking or critique, and on the judge's route.
+    prompt = client.log[0]["prompt"]
+    assert "circle_packing/adaptive" in prompt and "Packs circles" in prompt and "0.875" in prompt
+    assert "PROPOSER-CRITIQUE" not in prompt and "14 is safest" not in prompt
+    assert {(c["node"], c["role"]) for c in client.log} == {("judge", "judge")}
+    assert (tmp_path / "judge_trace.jsonl").exists()
+
+
+def test_a_judge_without_preference_leaves_the_proposers_choice(tmp_path):
+    ranked = _ranker(Judge(lambda a, b: "A"), tmp_path).rank(CTX, DRAFTS, 1)
+    assert ranked.chosen == (0,) and ranked.mode == "judge" and not ranked.warning
+
+
+def test_a_judge_that_never_answers_leaves_the_proposers_choice_and_says_so(tmp_path):
+    with no_retry_waits():
+        ranked = _ranker(Judge(lambda a, b: RuntimeError("down")), tmp_path).rank(CTX, DRAFTS, 1)
+    assert ranked.chosen == (0,) and ranked.mode == "judge"
+    assert "the judge gave no verdict (6 call(s) failed)" in ranked.warning
+
+
+# ── in a run ────────────────────────────────────────────────────────────────
+
+MODE_ID = "circle_packing/adaptive"
+SECRET = "SECRET-DRAFT-RUBRIC: only a grid of twenty-four is acceptable to the owner."
+
+PROPOSER_REPLY = json.dumps({
+    "diagnosis": "the grid is too coarse",
+    "proposals": [{"edit": {"op": "set_knob", "name": "grid", "value": 14},
+                   "rationale": "finer grid", "prediction": "score up"}],
+    "drafts": [
+        {"draft": {"edit": {"op": "set_knob", "name": "grid", "value": 14},
+                   "rationale": "finer grid", "prediction": "score up"},
+         "critique": "safe", "rank": 1},
+        {"draft": {"edit": {"op": "set_knob", "name": "grid", "value": 18},
+                   "rationale": "finer still", "prediction": "score up"},
+         "critique": "ok", "rank": 2},
+        {"draft": {"edit": {"op": "set_knob", "name": "grid", "value": 24},
+                   "rationale": "finest", "prediction": "score up"},
+         "critique": "bold", "rank": 3},
+    ],
+    "ranking_reasoning": "14 is safest",
+})
+
+
+class RunModel:
+    """The run's scripted model: the proposer writes three drafts and picks grid 14; the
+    judge (its own system prompt) prefers grid 24. Every call is kept with its route."""
+
+    def __init__(self, log: list[dict[str, Any]], node: str = "", role: str = "") -> None:
+        self.log, self.node, self.role = log, node, role
+
+    def for_node(self, node: str, role: str = "worker") -> "RunModel":
+        return RunModel(self.log, node, role)
+
+    def with_tool_policy(self, policy: str) -> "RunModel":
+        return self
+
+    def complete(self, prompt: str, *, system: str = "", **_options: Any) -> str:
+        self.log.append({"node": self.node, "role": self.role, "system": system,
+                         "prompt": prompt})
+        if system.startswith(pairwise_judge.SYSTEM):
+            return json.dumps({"winner": _prefers('"value": 24')(*_sections(prompt)),
+                               "reason": "r"})
+        return PROPOSER_REPLY
+
+
+def _run(tmp_path: Path, **config: Any) -> tuple[Any, list[dict[str, Any]]]:
+    from refactory_dsh.loop import Loop, LoopConfig
+
+    log: list[dict[str, Any]] = []
+    loop = Loop(MODE_ID, LoopConfig(epochs=1, batch_size=1, seed=5, optimizer="autoresearch",
+                                    runs_root=tmp_path / "run", proposal_drafts=3,
+                                    integrity_judge="off", **config),
+                project=Path("."), model=RunModel(log))
+    loop.run()
+    return loop, log
+
+
+def _grids(loop: Any) -> list[Any]:
+    """The grid each proposed candidate set."""
+    return [step.get("value") for c in loop.population if c.parent
+            for step in c.edits if isinstance(step, dict) and step.get("name") == "grid"]
+
+
+def _files(root: Path) -> str:
+    return "\n".join(p.read_text(errors="replace") for p in sorted(root.rglob("*")) if p.is_file())
+
+
+def test_in_a_run_the_judge_picks_the_draft_and_its_hidden_rubric_reaches_only_the_judge(
+        tmp_path, monkeypatch):
+    monkeypatch.setattr(JudgeRanker, "rubric", SECRET)
+    monkeypatch.setattr(JudgeRanker, "hidden", True)
+    loop, log = _run(tmp_path, proposal_ranker="judge")
+    assert _grids(loop) == [24]  # the judge's pick, not the proposer's (14)
+    judged = [c for c in log if c["system"].startswith(pairwise_judge.SYSTEM)]
+    others = [c for c in log if not c["system"].startswith(pairwise_judge.SYSTEM)]
+    assert len(judged) == 6 and others
+    assert {(c["node"], c["role"]) for c in judged} == {("judge", "judge")}
+    assert all(SECRET in c["prompt"] for c in judged)
+    assert not any(SECRET in c["prompt"] or SECRET in c["system"] for c in others)
+    # Nowhere on disk either: not the journal, the report, the optimizer trace, or the
+    # judge's own trace (which holds the rubric's digest in its place).
+    written = _files(loop.root)
+    assert SECRET not in written and "[hidden rubric, sha256 " in written
+    ranked = [json.loads(line) for line in (loop.root / "optimizer_trace.jsonl").read_text()
+              .splitlines() if json.loads(line).get("kind") == "ranked_drafts"]
+    assert [(r["draft_set"]["mode"], r["draft_set"]["chosen"]) for r in ranked] == [("judge", [2])]
+
+
+def test_a_run_with_no_judge_configured_never_reaches_it(tmp_path, monkeypatch):
+    """The default ranker: the judge's module cannot even be imported, and the run goes
+    as before -- the proposer's choice installed, no judge call, no judge trace."""
+    monkeypatch.setitem(sys.modules, "refactory_dsh.pairwise_judge", None)
+    loop, log = _run(tmp_path)
+    assert _grids(loop) == [14]
+    assert log and not any(c["role"] == "judge" or c["system"].startswith("You judge")
+                           for c in log)
+    assert not list(loop.root.rglob("judge_trace.jsonl"))
+
+
+def test_a_run_without_a_model_refuses_the_judge_ranker(tmp_path):
+    from refactory_dsh.loop import Loop, LoopConfig, LoopError
+
+    loop = Loop(MODE_ID, LoopConfig(epochs=1, batch_size=1, optimizer="random",
+                                    runs_root=tmp_path / "run", proposal_drafts=3,
+                                    proposal_ranker="judge", integrity_judge="off"),
+                project=Path("."))
+    with pytest.raises(LoopError, match="proposal_ranker judge asks a model"):
+        loop.run()
 
 
 # ── a Task scorer ───────────────────────────────────────────────────────────

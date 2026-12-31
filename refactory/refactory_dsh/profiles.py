@@ -725,7 +725,8 @@ SETTING_HELP = {
                               "agent; less than max_cost_usd, and only with it (default: unset, "
                               "no reserve)",
     "proposal_ranker": "which ranker chooses among K drafts when --proposal-drafts > 1: "
-                       "self (the proposer's own choice), or one a package contributes "
+                       "self (the proposer's own choice), judge (a separate judge compares "
+                       "them two at a time against a rubric), or one a package contributes "
                        "(default: self)",
 }
 

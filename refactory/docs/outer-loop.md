@@ -1213,8 +1213,20 @@ K = 1 logs a warning.
 **Built-in ranker: `SelfRanker` ("self").**  Uses the proposer's marked choice if it
 set `chosen`; otherwise by the ranks the drafts carry; otherwise source order.
 
+**Built-in ranker: `JudgeRanker` ("judge").**  A separate judge compares the drafts two
+at a time against a rubric, through [the pairwise judge](#the-pairwise-judge), and the
+best by win share are chosen. It runs on the optimizer's route, the one the run's budget
+meters, as role and node `judge`, so `role_routes: {"judge": {"model": ...}}` gives it a
+model of its own; it has no tools. The judge is shown the mode's name and guidance, the
+run's best score and each draft's edits, rationale and prediction, never the proposer's
+own ranking or critique. Equal win shares keep the proposer's order, so a judge with no
+preference leaves its choice; when every comparison fails, the proposer's choice stands
+and the ranked `DraftSet` says so in its `warning`. Each call is traced in
+`<run>/judge_trace.jsonl`. `proposal_ranker: judge` asks a model, so a run without one
+is refused at the start. A package changes the rubric, the repeats or `hidden` by
+subclassing `JudgeRanker` under another name and listing it in `Package.rankers`.
+
 **Planned rankers** (not built in this change):
-- A separate judge model that sees the round's evidence and the `ProposalContext`.
 - Consistency ranking: pick the draft most consistent with independently sampled others.
 - Minibatch evaluation: run each draft on a small train sample (needs `Run`) and keep
   the best.
@@ -1267,11 +1279,11 @@ when K > 1.  Drafts are NOT shown to later rounds.
 ### The pairwise judge
 
 `refactory_dsh/pairwise_judge.py` is the one implementation of a model judging two
-candidates against a rubric. A Task can score an item with it
-([a scorer that asks a judge](tasks.md#a-scorer-that-asks-a-judge)), and a strategy calls
-it for its own selection: `PairwiseJudge(client, rubric, trace=..., repeats=1,
-hidden=False, context="").rank({id: text, ...})` returns a `Ranking` with the order,
-each candidate's score, each pair's outcome and every call's record.
+candidates against a rubric. The `judge` draft ranker uses it, a Task can score an item
+with it ([a scorer that asks a judge](tasks.md#a-scorer-that-asks-a-judge)), and a
+strategy calls it for its own selection: `PairwiseJudge(client, rubric, trace=...,
+repeats=1, hidden=False, context="").rank({id: text, ...})` returns a `Ranking` with the
+order, each candidate's score, each pair's outcome and every call's record.
 
 - **Comparisons.** Every pair (a round robin, in input order), `repeats` times, each
   repeat in both positions: `(a, b)`, then `(b, a)`. The judge answers `A`, `B` or `tie`.

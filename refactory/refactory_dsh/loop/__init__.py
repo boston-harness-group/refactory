@@ -361,6 +361,9 @@ class Loop(_ResumeMixin, _PartsMixin, _ForwardMixin, _EvaluateMixin, _IncidentsM
             proposer = self.model.for_node("optimizer", role="optimizer") if callable(getattr(self.model, "for_node", None)) else self.model
             self.optimizer.bind_model(proposer, workdir=self.root / "proposer")
             self._judge_model = proposer
+            # A ranker that asks a model (`optim.ranking.JudgeRanker`) gets the same metered
+            # route and keeps its trace in the run; the default one binds nothing.
+            self._ranker.bind_model(proposer, workdir=self.root)
             if self._custom_strategy is not None:
                 # A strategy's own calls (GEPA's reflection, SkillOpt's analysts) are prompt
                 # in, text out, as the optimizer's are: no tools to open the run's records
@@ -428,6 +431,11 @@ class Loop(_ResumeMixin, _PartsMixin, _ForwardMixin, _EvaluateMixin, _IncidentsM
                         raise LoopError("integrity_judge is on but this run has no model to "
                                         "judge with (the judge uses the optimizer's model "
                                         "route); turn it off or give the run a model")
+                if (self.model is None and self.config.proposal_drafts > 1
+                        and getattr(self._ranker, "uses_model", False)):
+                    raise LoopError(f"proposal_ranker {self.config.proposal_ranker} asks a model "
+                                    "to compare the drafts, and this run has no model; give "
+                                    "the run a model or use proposal_ranker self")
                 try:
                     result = super().run()
                 except (CancelledError, ModelChoiceError) as exc:
