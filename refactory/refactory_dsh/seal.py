@@ -41,9 +41,10 @@ It is the code step's sandbox (`snippet`) with a writable workspace and a shell:
   is underneath. The network namespace has only
   a down loopback, and the PID namespace shows only the step's own processes.
 - **macOS**: Seatbelt, deny by default (:func:`mac_profile`): reads of the system's
-  programs and libraries (not Homebrew's or ``/usr/local``'s data), reads and writes of
-  the workspace, starting processes from what it may read, no other process's
-  information, only named system settings, and nothing on the network. macOS has no
+  programs and libraries (not Homebrew's or ``/usr/local``'s data, but for OpenSSL's
+  configuration and certificates), reads and writes of the workspace, starting
+  processes from what it may read, no other process's information, only named system
+  settings, and nothing on the network. macOS has no
   PID namespace, so the runner ends every process left in the command's sandbox when
   the command ends (`seal_reaper`), and collecting the workspace does so again.
 
@@ -186,13 +187,21 @@ def linux_arguments(ws: str, reads: tuple[str, ...], limits: str,
 
 
 #: What a sealed macOS command may read besides its workspace: the system's programs and
-#: libraries, the command-line tools, Homebrew's programs and libraries (never its or
-#: ``/usr/local``'s ``etc``, ``var`` or anything else a person or service keeps there),
-#: and the files the shell itself opens.
+#: libraries, the command-line tools, Homebrew's programs and libraries, of its or
+#: ``/usr/local``'s ``etc`` only OpenSSL's folders (:data:`_OPENSSL_ETC`; never the rest of
+#: ``etc``, ``var`` or anything else a person or service keeps there), and the files the
+#: shell itself opens.
 _TOOLCHAIN = ("bin", "sbin", "lib", "libexec", "opt", "Cellar", "Frameworks", "include")
+#: The folders of Homebrew's ``etc`` its OpenSSL reads: its OPENSSLDIR (``openssl version
+#: -d``: ``openssl.cnf``, ``cert.pem``, ``certs``) and the CA bundle that ``cert.pem``
+#: links to. OpenSSL ignores a missing ``openssl.cnf`` but not a denied one, and node,
+#: linked to it, then stops before running anything.
+_OPENSSL_ETC = ("openssl@3", "openssl@1.1", "ca-certificates")
 MAC_READS = ("/usr/bin", "/usr/sbin", "/usr/lib", "/usr/libexec", "/usr/share", "/bin", "/sbin",
              "/System", "/Library/Developer/CommandLineTools",
              *(f"{root}/{part}" for root in ("/opt/homebrew", "/usr/local") for part in _TOOLCHAIN),
+             *(f"{root}/etc/{part}" for root in ("/opt/homebrew", "/usr/local")
+               for part in _OPENSSL_ETC),
              "/private/etc", "/private/var/select")
 #: The devices a sealed macOS command may open; ``/dev/fd`` is its own descriptors.
 MAC_DEVICES = ("/dev/null", "/dev/zero", "/dev/random", "/dev/urandom")

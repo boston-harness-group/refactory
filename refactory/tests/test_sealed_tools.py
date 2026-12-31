@@ -12,6 +12,7 @@ out of it, and the DSH process's environment.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shlex
@@ -257,6 +258,70 @@ def test_a_sealed_command_sees_its_inputs_and_nothing_else(tmp_path, seal_path):
     assert out["system secrets"].stdout == ""
     assert out["limits"].stdout.split() == ["3600", "4194304"], out["limits"]
     assert out["settings"].stdout.strip().isdigit(), out["settings"]
+
+
+#: Homebrew's prefixes: Apple silicon's, then Intel's.
+HOMEBREW = ("/opt/homebrew", "/usr/local")
+
+
+def _homebrew_node() -> str:
+    """Homebrew's node where it is installed and linked to Homebrew's OpenSSL, else ""."""
+    for root in HOMEBREW:
+        node = f"{root}/bin/node"
+        if not os.path.realpath(node).startswith(f"{root}/Cellar/"):
+            continue
+        shared = subprocess.run([node, "-p", "process.config.variables.node_shared_openssl"],
+                                capture_output=True, text=True, timeout=60)
+        if shared.stdout.strip() == "true":
+            return node
+    return ""
+
+
+def _other_homebrew_config() -> str:
+    """A non-empty file of Homebrew's ``etc`` this process can read, outside OpenSSL's
+    folders (`seal._OPENSSL_ETC`) and reached through no link, else ""."""
+    for root in HOMEBREW:
+        etc = f"{root}/etc"
+        for folder, dirs, files in os.walk(etc):
+            if folder == etc:
+                dirs[:] = [d for d in dirs if d not in seal._OPENSSL_ETC]
+            dirs.sort()
+            for name in sorted(files):
+                path = os.path.join(folder, name)
+                if (os.path.realpath(path) == path and os.path.isfile(path)
+                        and os.access(path, os.R_OK) and os.path.getsize(path) > 0):
+                    return path
+    return ""
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="Homebrew's OpenSSL under Seatbelt")
+def test_homebrew_node_runs_sealed_and_reads_its_openssl_configuration(tmp_path):
+    """Homebrew's node links Homebrew's OpenSSL, which reads ``openssl.cnf`` from its folder
+    in Homebrew's ``etc`` as it starts. Denied (not missing, which it ignores), node stops
+    with "OpenSSL configuration error" before running anything, and npm with it."""
+    _sealable()
+    node = _homebrew_node()
+    if not node:
+        pytest.skip("no Homebrew node linked to Homebrew's OpenSSL here")
+    _run, place = _layout(tmp_path)
+    script = 'console.log(require("crypto").createHash("sha256").update("x").digest("hex"))'
+    done = _sealed(place, f"{node} -e {shlex.quote(script)}")
+    assert done.returncode == 0, done
+    assert done.stdout.strip() == hashlib.sha256(b"x").hexdigest(), done
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="Homebrew's etc under Seatbelt")
+def test_the_rest_of_homebrew_s_etc_stays_unreadable_to_a_sealed_command(tmp_path):
+    """Of Homebrew's ``etc`` a sealed command reads only OpenSSL's folders: another
+    formula's configuration there (a database's or a cache's, some of it secret) is not."""
+    _sealable()
+    other = _other_homebrew_config()
+    if not other:
+        pytest.skip("no file of Homebrew's etc outside OpenSSL's folders here")
+    _run, place = _layout(tmp_path)
+    denied = _sealed(place, f"cat {shlex.quote(other)}")
+    assert denied.returncode != 0 and denied.stdout == "", (other, denied)
+    assert "Operation not permitted" in denied.stderr, (other, denied)
 
 
 def test_a_sealed_command_gets_no_descriptor_but_its_own(tmp_path, seal_path):
