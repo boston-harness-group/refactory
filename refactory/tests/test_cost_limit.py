@@ -467,9 +467,13 @@ def test_a_run_reaches_its_budgets_holds_and_without_one_holds_nothing(tmp_path)
     budget.record_usage("w", 1, estimated_cost_usd=0.1)
     assert run.workers_cost(["w"]) == pytest.approx(0.1)
     assert run.work_line_reason() == STOP_AT_THE_LINE
+    assert run.cost_limit() == (1.2, 0.55)
+    unreserved = RunBudget.open(tmp_path / "unreserved", ResourceLimits(max_cost_usd=1.2))
+    assert Run(_loop=SimpleNamespace(budget=unreserved)).cost_limit() == (1.2, 0.0)
     bare = Run(_loop=SimpleNamespace(budget=None))
     assert (bare.remaining_cost_usd(), bare.reserve_cost(1.0), bare.settle_cost(""),
-            bare.workers_cost(["w"]), bare.work_line_reason()) == (None, "", 0.0, None, None)
+            bare.workers_cost(["w"]), bare.work_line_reason(),
+            bare.cost_limit()) == (None, "", 0.0, None, None, None)
 
 
 # The search setting: ``max_cost_usd`` in a profile, as ``max_tokens`` is.

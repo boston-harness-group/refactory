@@ -765,6 +765,17 @@ class Run:
         budget = getattr(self._loop, "budget", None)
         return None if budget is None else budget.workers_cost(worker_ids)
 
+    def cost_limit(self) -> tuple[float, float] | None:
+        """The run's dollar limit and the part of it kept for the end-of-run scoring:
+        ``(max_cost_usd, validation_reserve_usd)``, the reserve 0 when none is set; ``None``
+        without a cost limit. For a strategy that tells, at launch, whether the reserve looks
+        large enough for its work (``validation_reserve_usd``)."""
+        budget = getattr(self._loop, "budget", None)
+        limits = None if budget is None else budget.limits
+        if limits is None or limits.max_cost_usd is None:
+            return None
+        return float(limits.max_cost_usd), float(limits.validation_reserve_usd or 0.0)
+
     def work_line_reason(self) -> str | None:
         """The reason the cost limit stops work with at its work line
         (``RunBudget.work_line_reason``), for a strategy that ends because the work it would
