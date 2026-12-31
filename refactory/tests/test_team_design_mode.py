@@ -27,7 +27,7 @@ from refactory_packages.team_design.design import (BUILDER, ROUTE, SHOW, TEAM, T
 from tests_support import DESIGN_DOC_ANSWER, RESEARCH_ANSWER, REVIEW_ANSWERS, FakeModel
 
 from _team_design_support import *  # noqa: F403
-from _team_design_support import COMMAND, FIXED, SEED_CALC, TESTS, git
+from _team_design_support import COMMAND, FIXED, SEED_CALC, SUB_TEST, TESTS, git
 
 #: A design run plans its delivery by asking gh for its login, so it asks the fake.
 pytestmark = pytest.mark.usefixtures("fake_gh")
@@ -133,7 +133,10 @@ def test_the_mode_is_design_s_graph_with_the_team_s_files_gate_reads_and_first_b
     prompt = base.nodes[DESIGN_STEP].prompt_template
     assert graph.nodes[DESIGN_STEP].prompt_template == prompt + TEAM_FILES
     assert graph.nodes[DESIGN_STEP].writes[-2:] == (ops.BRIEF, ops.GRADER)
-    assert graph.nodes[APPROVAL].reads == (*base.nodes[APPROVAL].reads, ops.BRIEF, ops.GRADER)
+    assert graph.nodes[APPROVAL].reads == (*base.nodes[APPROVAL].reads, ops.BRIEF, ops.GRADER,
+                                           ops.NEW_TESTS)
+    assert ops.NEW_TESTS not in graph.nodes[DESIGN_STEP].writes, "optional for the step"
+    assert graph.nodes[SHOW].writes == (ops.NEW_TESTS,) and ops.NEW_TESTS in ops.READS
     assert "{{team_card}}" in graph.nodes[APPROVAL].notes
     assert [(e.source, e.condition) for e in graph.in_edges(APPROVAL)] == [(SHOW, None)]
     assert sorted((e.source, e.condition) for e in graph.in_edges(ROUTE)) == [
@@ -185,6 +188,29 @@ def test_the_route_sends_the_first_attempt_to_the_team_and_every_later_one_to_th
     assert gate_ops.route_build(Ctx()) == "proceed"
 
 
+def test_the_card_shows_the_team_s_new_tests_or_what_is_wrong_with_them(tmp_path):
+    """The card's node makes the new tests' folder when the design step wrote none, and
+    says so; it shows each approved new test, its repository path and its text; and one
+    that is not a test file is what the card says is wrong, for the person to ask for a
+    change."""
+    from refactory_dsh.nn.executor.context import RunContext
+
+    (tmp_path / "team").mkdir()
+    (tmp_path / ops.BRIEF).write_text(TEAM_BRIEF)
+    (tmp_path / ops.GRADER).write_text(json.dumps(GRADER))
+    card = gate_ops.show_team(RunContext(tmp_path))["team_card"]
+    assert (tmp_path / ops.NEW_TESTS).is_dir() and "with no new tests" in card
+    (tmp_path / ops.NEW_TESTS / "tests").mkdir()
+    (tmp_path / ops.NEW_TESTS / "tests" / "test_sub.py").write_text(SUB_TEST)
+    card = gate_ops.show_team(RunContext(tmp_path))["team_card"]
+    assert "laid over every build, and carried in the winner's change" in card
+    assert "  tests/test_sub.py:" in card and "        self.assertEqual(sub(5, 3), 2)" in card
+    (tmp_path / ops.NEW_TESTS / "calc.py").write_text(FIXED)
+    card = gate_ops.show_team(RunContext(tmp_path))["team_card"]
+    assert card.startswith("The team cannot build from these files: team_build: team/tests/: "
+                           "an approved new test is a test file, and calc.py is not one")
+
+
 # ── a scripted design run through the walker ─────────────────────────────
 
 
@@ -227,7 +253,8 @@ def test_the_gate_s_verdict_is_bound_to_the_team_s_files_and_a_change_asks_again
         target, tmp_path, fake_dsh):
     """The strategy gate stops with the team's files among the reads it fingerprints; a
     verdict given then (`refactory steer`) is bound to their hash, so a grader changed
-    after it asks again, and the team never starts."""
+    after it asks again, as does a new test added to the team's tests after the next one,
+    and the team never starts."""
     from refactory_dsh import console
 
     log = fake_dsh()
@@ -236,7 +263,9 @@ def test_the_gate_s_verdict_is_bound_to_the_team_s_files_and_a_change_asks_again
         run, model=Designer([RESEARCH_ANSWER, "one plan", DESIGN_DOC_ANSWER]), task=_task(target))
     assert not result.exit_ok
     assert len(_gate_visits(run)) == 1
-    assert {ops.BRIEF, ops.GRADER} <= set(steering.Ledger(run).gate_reads(APPROVAL) or [])
+    assert {ops.BRIEF, ops.GRADER, ops.NEW_TESTS} <= set(
+        steering.Ledger(run).gate_reads(APPROVAL) or [])
+    assert (run / ops.NEW_TESTS).is_dir(), "the card's node makes the folder the gate reads"
     assert console.main(["steer", "--run", str(run), "--verdict", f"{APPROVAL}=proceed"]) == 0
 
     (run / ops.GRADER).write_text(json.dumps({**GRADER, "rubric": "Another rubric."}))
@@ -245,6 +274,12 @@ def test_the_gate_s_verdict_is_bound_to_the_team_s_files_and_a_change_asks_again
     assert len(_gate_visits(run)) == 2
     progress = json.loads((run / ".refactory/progress.json").read_text())
     assert (progress["node"], progress["outcome"]) == (APPROVAL, "refused")
+
+    assert console.main(["steer", "--run", str(run), "--verdict", f"{APPROVAL}=proceed"]) == 0
+    (run / ops.NEW_TESTS / "test_sub.py").write_text(SUB_TEST)
+    third = TeamDesignMode.resume(run, model=Designer([]))
+    assert not third.exit_ok and _calls(log) == []
+    assert len(_gate_visits(run)) == 3
 
 
 def test_a_steering_note_given_while_the_team_builds_reaches_every_later_build(

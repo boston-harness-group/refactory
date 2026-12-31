@@ -4,8 +4,8 @@ akashgit/refactory#14).
 
 A unittest or pytest command is asked for a report at a path the op chose, and the
 report, never the command's output, counts the tests; any other command runs as it is.
-The grader's test files are the paths it names, or the files named like tests, and
-``conftest.py`` always.
+The grader's test files are the files named like tests, the test runner's configuration
+and the paths it names; the approved new tests are test files, laid over a tree.
 """
 
 from __future__ import annotations
@@ -95,19 +95,29 @@ def test_a_junit_report_is_summed_over_its_suites_and_a_bad_one_counts_nothing(t
     ("tests/test_calc.py", (), True),
     ("pkg/tests/data/fixture.json", (), True),
     ("test_calc.py", (), True),
+    ("tests.py", (), True),
+    ("pkg/testcalc.py", (), True),
     ("pkg/calc_test.py", (), True),
     ("web/app.test.ts", (), True),
     ("web/app.spec.js", (), True),
     ("deep/conftest.py", (), True),
+    ("pytest.ini", (), True),
+    (".pytest.ini", (), True),
+    ("sub/tox.ini", (), True),
+    ("setup.cfg", (), True),
+    (".coveragerc", (), True),
+    ("pyproject.toml", (), True),
     ("calc.py", (), False),
     ("testing.md", (), False),
     ("src/contest.py", (), False),
-    ("checks/test_calc.py", ("checks/",), True),
-    ("tests/test_calc.py", ("checks",), False),
+    ("setup.py", (), False),
+    ("checks/calc_checks.py", ("checks/",), True),
+    ("tests/test_calc.py", ("checks",), True),
     ("conftest.py", ("checks",), True),
     ("checks", ("./checks/",), True),
+    ("checksum.py", ("checks",), False),
 ])
-def test_the_grader_s_test_files_are_the_paths_it_names_or_files_named_like_tests(
+def test_the_grader_s_test_files_are_files_named_like_tests_runner_config_and_named_paths(
         path, named, inside):
     assert (path in ApprovedTests(named)) is inside
 
@@ -119,5 +129,29 @@ def test_a_test_path_outside_the_repository_is_refused(named):
 
 
 def test_the_rule_reads_as_a_phrase():
-    assert ApprovedTests().describe().startswith("files under a folder named test, tests")
-    assert ApprovedTests(["checks/", "t.py"]).describe() == "checks, t.py, and any conftest.py"
+    assert ApprovedTests().describe().startswith("files named test*.py, *_test.py")
+    assert "pyproject.toml" in ApprovedTests().describe()
+    assert ApprovedTests(["checks/", "t.py"]).describe().endswith(
+        ", and everything under checks, t.py")
+
+
+def test_an_approved_new_test_is_a_test_file_laid_over_a_tree(tmp_path):
+    """An approved new test is one of the grader's files whatever its name, and is written
+    over the tree at its path; one the rule does not cover would replace code, and is
+    refused."""
+    approved = ApprovedTests(added={"tests/test_new.py": "NEW", "./test_calc.py": "OVER"})
+    assert "tests/test_new.py" in approved and list(approved.added) == [
+        "test_calc.py", "tests/test_new.py"]
+    (tmp_path / "test_calc.py").write_text("old")
+    approved.overlay(tmp_path)
+    assert (tmp_path / "test_calc.py").read_text() == "OVER"
+    assert (tmp_path / "tests" / "test_new.py").read_text() == "NEW"
+    with pytest.raises(ValueError, match="calc.py is not one"):
+        ApprovedTests(added={"calc.py": "def add(a, b):\n    return 5\n"})
+    assert "checks/calc_checks.py" in ApprovedTests(["checks"], {"checks/calc_checks.py": ""})
+    (tmp_path / "out").mkdir()
+    (tmp_path / "tree").mkdir()
+    (tmp_path / "tree" / "tests").symlink_to(tmp_path / "out")
+    with pytest.raises(OSError, match="outside the clone"):
+        ApprovedTests(added={"tests/test_x.py": "X"}).overlay(tmp_path / "tree")
+    assert not (tmp_path / "out" / "test_x.py").exists()

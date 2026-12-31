@@ -23,6 +23,7 @@ import pytest
 from _team_design_support import *  # noqa: F403  (the helpers and fixtures these tests share)
 from refactory_dsh import repo_change, seal, worktree
 from refactory_dsh.budgets import BudgetExhausted
+from refactory_dsh.create_ops import parse_emission
 from refactory_dsh.nn.executor.context import RunContext
 from refactory_dsh.steering import Ledger
 
@@ -178,6 +179,33 @@ def test_a_seed_that_passes_is_beaten_by_the_first_build_that_passes_and_ties_st
     assert "# built by task" in (run / repo_change.EMIT_FILE).read_text()
 
 
+def test_the_approved_new_tests_grade_every_build_and_ride_in_the_winner_s_emission(
+        tmp_path, sealed):
+    """The design step's new tests (``team/tests/``) are laid over every graded tree: a
+    seed that passes its own tests fails them, a build that meets the brief passes them and
+    wins, and ``emit.txt`` carries them beside its change. Each builder's clone holds them
+    and its request names them; the op's inputs record them."""
+    run = make_run(tmp_path, calc=FIXED)
+    (run / ops.NEW_TESTS).mkdir(parents=True)
+    (run / ops.NEW_TESTS / "test_sub.py").write_text(SUB_TEST)
+    seen: list[str] = []
+
+    def write(task: int, clone: Path) -> None:
+        seen.append((clone / "test_sub.py").read_text())
+        (clone / "calc.py").write_text(f"{FIXED}{SUB}# task {task}\n")
+
+    model = Scripted(write)
+    facts = ops.run(_ctx(run), model)
+    result = facts["team_build"]
+    assert result["seed_test"] < 1.0 and result["test"] == 1.0
+    files, deletes = parse_emission((run / repo_change.EMIT_FILE).read_text())
+    assert files["test_sub.py"] == SUB_TEST and SUB in files["calc.py"] and not deletes
+    assert seen and set(seen) == {SUB_TEST}
+    assert all("test_sub.py" in prompt for prompt in model.prompts("build"))
+    inputs = json.loads((run / ops.FOLDER / ops.INPUTS).read_text())
+    assert inputs["new_tests"] == ["test_sub.py"] and inputs["new_tests_sha256"]
+
+
 def test_a_person_s_steering_reaches_the_board_as_a_note_a_later_request_shows(run, sealed):
     """A constraint the person adds to the run's intent ledger while the team works goes
     on the board as a steering note at the next task boundary, and the next request's
@@ -210,7 +238,8 @@ def test_requests_show_train_evidence_the_test_command_s_own_output(run, sealed)
     research = model.prompts("research")[0]
     assert "Brief: Make add and mul in calc.py add and multiply." in research
     assert COMMAND in research and "FAILED (failures=2)" in research
-    assert "always with the seed's own test files (files under a folder named" in research
+    assert ("always with the seed's own test files and test runner configuration (files named "
+            "test*.py") in research
     assert "output counts" not in research and "vitest" not in research, (
         "no request says which lines of the output the grader counts")
     assert "test_add (test_calc.Calc.test_add)" in research or "test_add" in research
@@ -343,6 +372,12 @@ def test_the_op_refuses_before_anything_is_spent(run, tmp_path):
                                          r"shell could not find it \(it exited 127\)"):
         ops.run(_ctx(run), model)
     (run / ops.GRADER).unlink()
+    (run / ops.NEW_TESTS).mkdir()
+    (run / ops.NEW_TESTS / "calc.py").write_text(FIXED)
+    with pytest.raises(ValueError, match=r"team/tests/: an approved new test is a test file, "
+                                         r"and calc.py is not one"):
+        ops.run(_ctx(run), model)
+    (run / ops.NEW_TESTS / "calc.py").unlink()
     (run / "brief.json").write_text(json.dumps({"name": "calc", "brief": "Do it."}))
     with pytest.raises(ValueError, match=r"runs a test command \(team/grader.json, or the "
                                          r"run's --check\)"):

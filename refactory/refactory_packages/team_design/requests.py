@@ -9,8 +9,9 @@ replies -- each request ends asking for the JSON object its stage's reader reads
 
 - **The problem** is the brief the team builds (``Problem.brief``, quoted on a ``Brief:``
   line, so the steering block points at it rather than repeating it), the grader's test
-  command, and that a candidate's score is the fraction of the seed's tests that pass, with
-  the seed's own test files (``Problem.tests``) whatever a build changes in them: what the
+  command, and that a candidate's score is the fraction of the tests that pass, with the
+  seed's own test files and runner configuration whatever a build changes in them, and the
+  approved new tests, which a build's folder holds too (``Problem.tests``): what the
   team is scored by is said, never hidden, as a test command is the train side -- but not
   how the grader counts the tests. A judge's rubric, when the grader has one, is never
   shown (the selection side).
@@ -101,13 +102,17 @@ class Shown:
 
 
 def problem_lines(problem: Problem) -> list[str]:
-    """The brief, and the test command the team is scored by, on the seed's tests."""
+    """The brief, and the test command the team is scored by, on the seed's tests and the
+    approved new ones."""
+    added = list(problem.tests.added)
+    new = (f", with the new tests the person approved laid over them ({', '.join(added)}; "
+           "every build's folder holds them too)" if added else "")
     return [f"Brief: {problem.brief.strip()}", "",
             "The team's grader runs this test command in a fresh copy of the repository at "
-            "each candidate, with no network, and always with the seed's own test files "
-            f"({problem.tests.describe()}): what a build changes in those is set aside, never "
-            "part of its candidate. A candidate's train score is the fraction of the seed's "
-            "tests that pass:", "", *exact_block(problem.command)]
+            "each candidate, with no network, and always with the seed's own test files and "
+            f"test runner configuration ({problem.tests.describe()}){new}: what a build "
+            "changes in those is set aside, never part of its candidate. A candidate's train "
+            "score is the fraction of those tests that pass:", "", *exact_block(problem.command)]
 
 
 def candidate_lines(shown: Shown, problem: Problem) -> list[str]:

@@ -8,11 +8,16 @@ its delivery are design's:
 - **The team's files, approved with the design.** The design step (``front_end
   .DESIGN_STEP``), the last step before the strategy gate on every path to it (the
   strategy's, a refine's and a document-only change's), also writes the team's brief
-  (``team/brief.md``) and its grader (``team/grader.json``: ``{"command", "rubric"}``, the
-  names the ``team_build`` op reads, ``ops.BRIEF`` and ``ops.GRADER``). Both are among the
-  strategy gate's reads, so a verdict is bound to their hash as to the design's
-  (``steering.Ledger.review``): a file changed after the person answered asks again.
-  ``show_team`` (``gate_ops.py``) puts both on the gate's card, as the op will read them.
+  (``team/brief.md``), its grader (``team/grader.json``: ``{"command", "rubric",
+  "tests"}``) and, when the repository's tests cannot show the brief's change, new tests
+  under ``team/tests/`` (the names the ``team_build`` op reads, ``ops.BRIEF``,
+  ``ops.GRADER`` and ``ops.NEW_TESTS``). All three are among the strategy gate's reads, so
+  a verdict is bound to their hash as to the design's (``steering.Ledger.review``, a
+  folder by each file in it): a file changed after the person answered asks again.
+  ``show_team`` (``gate_ops.py``) puts them on the gate's card, as the op will read them.
+  The tests' folder is not among the design step's declared writes, since it is optional
+  and a declared write is an output the step must deliver: ``show_team`` declares it, and
+  makes it empty when the step wrote none.
 - **The first attempt is the team's.** ``route_build`` (``gate_ops.py``) sends the first
   arrival at the builder to the ``team_build`` op (``ops.py``), which writes the winner's
   change into ``emit.txt`` as the builder would, for ``materialise``; every later arrival
@@ -49,11 +54,11 @@ TEAM = "team_build"
 #: The builder, design's.
 BUILDER = "emit"
 
-#: What the design step is also asked for: the team's two files.
+#: What the design step is also asked for: the team's files.
 TEAM_FILES = (
-    "\n\n## The team's brief and grader\n"
-    "A team of agents builds the first attempt, from two files you write beside the design; "
-    "the person approves them with it.\n"
+    "\n\n## The team's brief, grader and tests\n"
+    "A team of agents builds the first attempt, from files you write beside the design; the "
+    "person approves them with it.\n"
     f"- `{ops.BRIEF}`: what the team builds, in a few short paragraphs: the brief, the "
     "decisions of the design a builder needs and what is out of scope. The builders read "
     "it and the code, never design.md.\n"
@@ -61,11 +66,20 @@ TEAM_FILES = (
     "`command` grades a build: a shell command run from the repository's root in a clone of "
     "the build, with no network, whose tests' pass fraction is the build's score; it runs "
     "the tests the brief needs (the check, `{{check}}`, unless that cannot grade a build). "
-    "`tests`, optional, lists the repository's test files and folders, from its root: every "
-    "build is graded with the repository's own versions of them, so they must exist now "
-    "(without it, files named like tests are). `rubric`, optional, is how a judge ranks "
-    "builds whose tests tie: what a better build does that the tests cannot show. The "
-    "builders never see the rubric.\n"
+    "Every build is graded with the repository's own test files and test runner "
+    "configuration, whatever it changes in them: files named like tests (test*.py, "
+    "*_test.py, ...), files under a test or tests folder, conftest.py, pytest.ini, tox.ini, "
+    "setup.cfg, pyproject.toml; `tests`, optional, lists more of them, files or folders from "
+    "the repository's root. `rubric`, optional, is how a judge ranks builds whose tests tie: "
+    "what a better build does that the tests cannot show. The builders never see the "
+    "rubric.\n"
+    f"- `{ops.NEW_TESTS}`, optional: new tests the brief's change must pass, each at its "
+    f"path in the repository beneath that folder (`{ops.NEW_TESTS}tests/test_feature.py` is "
+    "`tests/test_feature.py`), each a test file by the rule above. Every build is graded "
+    "with them laid over the repository's tests, and the winner's change carries them. "
+    "Write them when the repository's tests already pass, or do not test what the brief "
+    "asks for: a build is scored only by what the tests show, so tests that fail now and "
+    "pass once the brief is met give the team its aim.\n"
 )
 
 
@@ -102,14 +116,15 @@ class TeamDesignMode(DesignMode):
             writes=(*design.writes, ops.BRIEF, ops.GRADER))
         gate = graph.nodes[APPROVAL]
         graph.nodes[APPROVAL] = replace(
-            gate, reads=(*gate.reads, ops.BRIEF, ops.GRADER),
+            gate, reads=(*gate.reads, ops.BRIEF, ops.GRADER, ops.NEW_TESTS),
             notes=gate.notes.replace("{{design_card}}\n\n",
                                      "{{design_card}}\n\n{{team_card}}\n\n", 1))
         graph.add(Node(
             SHOW, "op", call=f"{GATE_OPS}:show_team",
-            reads=("brief.json", "design.md", ops.BRIEF, ops.GRADER), produces=("team_card",),
-            notes="put the team's brief and grader on the strategy gate's card, as the team "
-                  "will read them",
+            reads=("brief.json", "design.md", ops.BRIEF, ops.GRADER, ops.NEW_TESTS),
+            writes=(ops.NEW_TESTS,), produces=("team_card",),
+            notes="put the team's brief, grader and new tests on the strategy gate's card, "
+                  "as the team will read them",
         ))
         graph.add(Node(
             ROUTE, "gate", evaluator=f"{GATE_OPS}:route_build",

@@ -868,20 +868,25 @@ is a declaration rather than a special case in the library:
   `emit` is: the team engine of the `team` pack works on the run's worktree with no
   `Run` -- each candidate a commit in a store in the run (`team_build/store.git`), each
   build an agent session sealed to a clone of its own outside the run, each candidate
-  graded by the run's test command run sealed in a clone on the seed's own test files (a
-  build's changes to them are set aside; the pass fraction, read from a report the op asks
-  a unittest or pytest command for; a hidden rubric and the pairwise judge break ties) --
-  and writes the winner's change, never the seed, into `emit.txt` exactly as the single
-  builder's is written, for materialise to apply. It reads `team/brief.md` and
-  `team/grader.json` (`{"command", "rubric", "tests"}`), or else the
-  run's brief and `--check`; its knobs are `team_agents`, `team_builds`, `team_time_s`
+  graded by the run's test command run sealed in a clone on the seed's own test files and
+  test runner configuration, with the approved new tests laid over them (a build's
+  changes to the tests -- `test*.py`, `*_test.py`, `conftest.py`, files under a `tests`
+  folder or a path the grader names -- and to `pytest.ini`, `tox.ini`, `setup.cfg`,
+  `pyproject.toml` or `.coveragerc` are set aside; the pass fraction, read from a report
+  the op asks a unittest or pytest command for; a hidden rubric and the pairwise judge
+  break ties) -- and writes the winner's change, never the seed, with the approved new
+  tests, into `emit.txt` exactly as the single builder's is written, for materialise to
+  apply. It reads `team/brief.md`, `team/grader.json` (`{"command", "rubric", "tests"}`)
+  and the new tests under `team/tests/` (each at its repository path beneath it), or else
+  the run's brief and `--check`; its knobs are `team_agents`, `team_builds`, `team_time_s`
   (a time envelope under the op's timeout), `team_grade_s` (the wall of one grading) and
   `team_seed`;
   every model call is charged to the run's budget, and a spent budget ends it with the
   best candidate so far. The pack's mode, `team_design/design`, is design with three
-  changes to its graph: the design step also writes the two team files, which are among
-  the strategy gate's reads (so the verdict is bound to their hash, and the card shows
-  them, `show_team`); the first arrival at the builder goes to `team_build` instead
+  changes to its graph: the design step also writes the team files and, when the
+  repository's tests cannot show the brief's change, new tests, which are among the
+  strategy gate's reads (so the verdict is bound to their hash, and the card shows them,
+  `show_team`); the first arrival at the builder goes to `team_build` instead
   (`route_build`), every later one to design's builder; and the team's knobs. A person
   starts it as design, with design's flags and the mode named:
   `refactory design "<brief>" --check "<command>" --mode team_design/design` (with

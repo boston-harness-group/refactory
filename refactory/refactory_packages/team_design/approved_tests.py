@@ -1,60 +1,102 @@
-"""Which files of a repository are the team grader's tests: the files no build changes.
+"""The team grader's tests: the files of a repository no build changes, and the new tests
+the person approved, which every graded tree holds.
 
-The team's grader (``grader.py``) scores every candidate by the seed's own tests. A build's
-changes to them are set aside when its clone is read back (``GitWorkspace.read_back``), so
-every candidate holds the seed's test files exactly: a build cannot raise its score by
-deleting, editing or adding a test, and the emission carries no change to one. This module
-has one job: which paths those are.
+The team's grader (``grader.py``) scores every candidate by the seed's own tests with the
+approved new tests laid over them. A build's changes to the tests and to the test runner's
+configuration are set aside when its clone is read back (``GitWorkspace.read_back``), so
+every candidate holds the seed's: a build cannot raise its score by deleting, editing or
+adding a test, or by telling the runner to collect fewer, and its candidate carries no
+change to one. This module has one job: which those files are, and which new ones every
+graded tree holds.
 
-**The rule.** The paths the grader names (``tests`` in ``team/grader.json``), when it names
-any: each a path from the repository's root, a file or a folder (everything under it).
-Without them, any path under a folder named ``test``, ``tests`` or ``__tests__``, or a file
-named like a test: ``test_*.py``, ``*_test.py``, ``*_test.go``, ``*.test.<ext>`` or
-``*.spec.<ext>``. Either way, ``conftest.py`` wherever it is, which pytest runs before any
-test.
+**The rule** (``in``). Always: a file named like a test -- ``test*.py`` (unittest's own
+pattern, so ``tests.py`` too), ``*_test.py``, ``*_test.go``, ``*.test.<ext>`` or
+``*.spec.<ext>`` -- any file under a folder named ``test``, ``tests`` or ``__tests__``, any
+``conftest.py`` (pytest runs it before any test), and the test runner's configuration,
+wherever it is (``RUNNER``: ``pytest.ini``, ``.pytest.ini``, ``tox.ini``, ``setup.cfg``,
+``.coveragerc`` and the whole of ``pyproject.toml``, whose pytest table is not split from
+the rest). And every path the grader names (``tests`` in ``team/grader.json``), from the
+repository's root: a file, or a folder and everything under it.
+
+**The approved new tests** (``added``): the files the design step wrote under
+``team/tests/`` (``ops.NEW_TESTS``), which the strategy gate binds the person's verdict to
+as it binds the brief and the grader. Each one's path under that folder is its path in the
+repository, and it must be a test file by the rule above, so no build changes it and it
+replaces no code a build changes. ``overlay`` writes them into a tree: the grader's clone
+of every candidate (the seed's too), a build's clone (so a builder can run them) and the
+winner's clone the emission is taken from (so design's check sees a tested change).
 """
 
 from __future__ import annotations
 
 from fnmatch import fnmatchcase
-from pathlib import PurePosixPath
-from typing import Sequence
+from pathlib import Path, PurePosixPath
+from typing import Mapping, Sequence
 
 #: Folders whose files are tests, wherever they are.
 FOLDERS = frozenset({"test", "tests", "__tests__"})
 #: File names that are tests, wherever they are.
-NAMES = ("test_*.py", "*_test.py", "*_test.go", "*.test.*", "*.spec.*")
-#: Files that are always the tests', named or not.
+NAMES = ("test*.py", "*_test.py", "*_test.go", "*.test.*", "*.spec.*")
+#: The files a test runner runs or reads before any test, wherever they are.
 ALWAYS = frozenset({"conftest.py"})
-#: How the rule without named paths reads, to a builder.
-DEFAULT = ("files under a folder named test, tests or __tests__, files named test_*.py, "
-           "*_test.py, *_test.go, *.test.* or *.spec.*, and any conftest.py")
+RUNNER = frozenset({"pytest.ini", ".pytest.ini", "tox.ini", "setup.cfg", ".coveragerc",
+                    "pyproject.toml"})
+#: How the rule reads, to a person or a builder.
+DEFAULT = ("files named test*.py, *_test.py, *_test.go, *.test.* or *.spec.*, files under a "
+           "folder named test, tests or __tests__, any conftest.py, and the test runner's "
+           "configuration (pytest.ini, .pytest.ini, tox.ini, setup.cfg, .coveragerc, "
+           "pyproject.toml)")
 
 
 class ApprovedTests:
-    """The grader's test files (see the module docstring): the ``named`` paths, or the
-    default rule without any."""
+    """The grader's tests (see the module docstring): the rule, with the ``named`` paths,
+    and the approved new tests ``added`` (each one's path in the repository to its text)."""
 
-    def __init__(self, named: Sequence[str] = ()) -> None:
+    def __init__(self, named: Sequence[str] = (), added: Mapping[str, str] | None = None
+                 ) -> None:
         self.named = tuple(clean(path) for path in named)
+        self.added = {clean(path): text for path, text in sorted((added or {}).items())}
+        for path in self.added:
+            if not self._ruled(path):
+                raise ValueError(
+                    f"an approved new test is a test file, and {path} is not one ({DEFAULT}"
+                    f"{', or a path the grader names' if self.named else ''}): laid over "
+                    "every build, it would replace what the builds change")
 
     def __contains__(self, path: object) -> bool:
-        parts = PurePosixPath(str(path)).parts
+        return self._ruled(str(path)) or str(path) in self.added
+
+    def _ruled(self, path: str) -> bool:
+        parts = PurePosixPath(path).parts
         if not parts:
             return False
-        if parts[-1] in ALWAYS:
+        if parts[-1] in ALWAYS or parts[-1] in RUNNER:
             return True
-        if self.named:
-            return any(str(path) == named or str(path).startswith(named + "/")
-                       for named in self.named)
+        if any(path == named or path.startswith(named + "/") for named in self.named):
+            return True
         return (any(part in FOLDERS for part in parts[:-1])
                 or any(fnmatchcase(parts[-1], pattern) for pattern in NAMES))
 
     def describe(self) -> str:
-        """The rule, in a phrase a request can carry."""
-        if self.named:
-            return f"{', '.join(self.named)}, and any conftest.py"
-        return DEFAULT
+        """The rule, in a phrase a request or a card can carry."""
+        named = f", and everything under {', '.join(self.named)}" if self.named else ""
+        return DEFAULT + named
+
+    def overlay(self, tree: Path) -> None:
+        """The approved new tests written into ``tree`` (a clone's folder), each at its
+        path, over whatever is there; an ``OSError`` when a folder on its path leads out of
+        ``tree`` (a symbolic link)."""
+        root = Path(tree).resolve()
+        for path, text in self.added.items():
+            target = root / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            if not target.parent.resolve().is_relative_to(root):
+                raise OSError(f"the approved new test {path} would be written outside the "
+                              "clone: a folder on its path is a symbolic link")
+            if target.is_symlink() or target.is_dir():
+                raise OSError(f"the approved new test {path} is a symbolic link or a folder "
+                              "in the clone")
+            target.write_text(text)
 
 
 def clean(path: str) -> str:

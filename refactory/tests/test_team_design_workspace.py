@@ -19,17 +19,19 @@ from refactory_dsh import worktree
 
 from refactory_packages.team.seams import Left, Parent
 from refactory_packages.team_design import ops
+from refactory_packages.team_design.approved_tests import ApprovedTests
 from refactory_packages.team_design.git_workspace import GitWorkspace
 from refactory_packages.team_design.requests import Problem
 from refactory_packages.team_design.store import SIDE, Store
 
 
-def _workspace(run: Path) -> tuple[GitWorkspace, Store, str]:
+def _workspace(run: Path, tests: ApprovedTests | None = None
+               ) -> tuple[GitWorkspace, Store, str]:
     found = worktree.recorded(run)
     store = Store.opened(run / ops.FOLDER / ops.STORE, Path(found.target))
     seed = store.resolve(found.head)
-    workspace = GitWorkspace(store, Problem("brief", COMMAND, store.files(seed)), outside=run,
-                             output_of=lambda candidate: "")
+    problem = Problem("brief", COMMAND, store.files(seed), tests or ApprovedTests())
+    workspace = GitWorkspace(store, problem, outside=run, output_of=lambda candidate: "")
     workspace.start(seed)
     return workspace, store, seed
 
@@ -66,23 +68,37 @@ def test_what_a_build_left_is_read_back_and_made_a_commit_the_emission_carries_e
     assert workspace.made == 1
 
 
+#: How a read-back names a test file or runner configuration it set aside.
+ASIDE = ("{} (a test file or the test runner's configuration: the grader runs the seed's and "
+         "the approved new tests)")
+#: A unittest module of passing tests unittest's discovery finds (``test*.py``).
+EMPTY_TESTS = ("import unittest\n\n\nclass Empty(unittest.TestCase):\n"
+               + "".join(f"    def test_{n}(self):\n        pass\n\n" for n in range(50)))
+
+
 def test_a_build_s_changes_to_the_grader_s_test_files_are_set_aside(run):
     """What a build changes of the tests -- the seed's test file gutted, a new test that
-    passes, a conftest.py -- is set aside and named, so its candidate holds the seed's
+    passes, a conftest.py, a ``tests.py`` of 50 empty tests unittest discovers, the test
+    runner's configuration -- is set aside and named, so its candidate holds the seed's
     tests and the emission carries no change to one; a build that changed only tests
     changed nothing."""
     workspace, store, seed = _workspace(run)
     plan = workspace.build("fresh", [_parent("c0")], "", best=0.0, strategy=None,
                            framing="").plan
+    aside = ("conftest.py", "pyproject.toml", "pytest.ini", "setup.cfg", "test_calc.py",
+             "test_extra.py", "tests.py", "tox.ini")
     with workspace.opened(plan) as place:
         (place.path / "calc.py").write_text(HALF)
         (place.path / "test_calc.py").write_text("import unittest\n")
         (place.path / "test_extra.py").write_text("def test_ok():\n    pass\n")
         (place.path / "conftest.py").write_text("collect_ignore = ['test_calc.py']\n")
+        (place.path / "tests.py").write_text(EMPTY_TESTS)
+        for name in ("pytest.ini", "tox.ini", "setup.cfg"):
+            (place.path / name).write_text("[pytest]\naddopts = -k nothing\n")
+        (place.path / "pyproject.toml").write_text("[tool.pytest.ini_options]\naddopts = '-x'\n")
         left = workspace.read_back(place)
     assert left.changed == {"calc.py": HALF}
-    assert list(left.ignored) == [f"{name} (a test file: the grader runs the seed's)"
-                                  for name in ("conftest.py", "test_calc.py", "test_extra.py")]
+    assert list(left.ignored) == [ASIDE.format(name) for name in aside]
     assert [entry["file"] for entry in left.receipt] == ["calc.py"]
     child = workspace.make(left, ["c0"], "why")
     workspace.keep(child)
@@ -90,7 +106,36 @@ def test_a_build_s_changes_to_the_grader_s_test_files_are_set_aside(run):
     assert "test_" not in workspace.emission("c1")
     with workspace.opened(plan) as place:
         (place.path / "test_calc.py").unlink()
+        (place.path / "tests.py").write_text(EMPTY_TESTS)
         assert workspace.read_back(place).changed == {}
+
+
+def test_the_approved_new_tests_are_in_every_build_s_clone_and_the_winner_s_emission(run):
+    """The approved new tests are laid over a build's clone, so its builder can run them;
+    left as they were, they are no change and named nowhere, and a build's change to one is
+    set aside like any test's. The emission of a candidate carries them, beside its own
+    change, so design's check sees a tested change."""
+    new = "import unittest\n\nfrom calc import add\n\n\nclass Sub(unittest.TestCase):\n" \
+          "    def test_add(self):\n        self.assertEqual(add(1, 1), 2)\n"
+    workspace, store, seed = _workspace(run, ApprovedTests(added={"tests/test_new.py": new}))
+    plan = workspace.build("fresh", [_parent("c0")], "", best=0.0, strategy=None,
+                           framing="").plan
+    with workspace.opened(plan) as place:
+        assert (place.path / "tests" / "test_new.py").read_text() == new
+        (place.path / "calc.py").write_text(HALF)
+        left = workspace.read_back(place)
+    assert (left.changed, list(left.ignored)) == ({"calc.py": HALF}, [])
+    with workspace.opened(plan) as place:
+        (place.path / "calc.py").write_text(FIXED)
+        (place.path / "tests" / "test_new.py").write_text("import unittest\n")
+        changed = workspace.read_back(place)
+    assert changed.changed == {"calc.py": FIXED}
+    assert list(changed.ignored) == [ASIDE.format("tests/test_new.py")]
+    child = workspace.make(left, ["c0"], "why")
+    workspace.keep(child)
+    assert store.files(child.sha) == ["calc.py", "notes.txt", "test_calc.py"]
+    assert workspace.emission("c1") == single_agent_emission(
+        run, {"calc.py": HALF, "tests/test_new.py": new})
 
 
 def test_a_commit_is_the_same_on_a_resumed_run(run):

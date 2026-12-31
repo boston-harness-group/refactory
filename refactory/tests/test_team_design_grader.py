@@ -21,6 +21,7 @@ from refactory_dsh import worktree
 from refactory_dsh.strategy_trace import TraceRecorder
 
 from refactory_packages.team.seams import Left, Refused
+from refactory_packages.team_design.approved_tests import ApprovedTests
 from refactory_packages.team_design.git_workspace import GitWorkspace
 from refactory_packages.team_design.grader import NO_CHANGE, TIE_WEIGHT, CommandGrader
 from refactory_packages.team_design.requests import Problem
@@ -28,16 +29,17 @@ from refactory_packages.team_design.store import Store
 
 
 def _setup(run: Path, *, rubric: str = "", command: str = COMMAND, model=None,
-           timeout_s: float = 60):
+           timeout_s: float = 60, tests: ApprovedTests | None = None):
     found = worktree.recorded(run)
     store = Store.opened(run / "team_build" / "store.git", Path(found.target))
     seed = store.resolve(found.head)
+    tests = tests or ApprovedTests()
     workspace: GitWorkspace
     grader = CommandGrader(store, command, folder=run / "checks", outside=run,
                            timeout_s=lambda: timeout_s, change_of=lambda c: workspace.change(c),
                            rubric=rubric, model=model, context="the brief",
-                           trace=TraceRecorder(run / "trace.jsonl"))
-    workspace = GitWorkspace(store, Problem("the brief", command, store.files(seed)),
+                           trace=TraceRecorder(run / "trace.jsonl"), tests=tests)
+    workspace = GitWorkspace(store, Problem("the brief", command, store.files(seed), tests),
                              outside=run, output_of=grader.output)
     return workspace, grader, workspace.start(seed)
 
@@ -146,6 +148,20 @@ def test_a_seed_that_passes_is_never_the_winner_and_never_judged(tmp_path, seale
     broken = _child(workspace, SEED_CALC)
     assert not grader.judge(broken).accepted and not grader.eligible("c3")
     assert not grader.eligible("c0") and grader.winner == "c2"
+
+
+def test_every_candidate_is_graded_with_the_approved_new_tests_laid_over_it(tmp_path, sealed):
+    """A seed that passes its own tests fails the approved new one, so the team has
+    something to aim at; a build that meets it passes every test and can win."""
+    run = make_run(tmp_path, calc=FIXED)
+    workspace, grader, seed = _setup(run, tests=ApprovedTests(added={"test_sub.py": SUB_TEST}))
+    graded = grader.start(seed)
+    assert 0.0 < graded.train < 1.0 and grader.graded["c0"]["counted"] == 3
+    assert "test_sub" in grader.output("c0")
+    sub = _child(workspace, FIXED + SUB)
+    assert grader.judge(sub).train == 1.0
+    workspace.keep(sub)
+    assert grader.winner == "c1"
 
 
 def test_the_score_is_the_op_s_report_s_never_what_a_candidate_prints(run, sealed):

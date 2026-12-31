@@ -12,14 +12,17 @@ single builder's is written in. The mode that wires it in is ``team_design/desig
 (``design.py``, akashgit/refactory#15), from what this module declares such a node needs
 (``READS``, ``WRITES``, ``PRODUCES``, ``KNOBS``).
 
-**Inputs** (``inputs``). The brief is ``team/brief.md`` and the grader ``team/grader.json``
+**Inputs** (``inputs``). The brief is ``team/brief.md``, the grader ``team/grader.json``
 (``{"command": ..., "rubric": ..., "tests": [...]}``, the rubric and the test paths
-optional), which ``team_design/design``'s design step writes and its strategy gate binds
-the person's verdict to (#15). Without them the op falls back to the run's own: the brief
-from ``brief.json`` (with ``design.md``, the approved design, when there is one) and the
+optional) and the approved new tests the files under ``team/tests/`` (optional), which
+``team_design/design``'s design step writes and its strategy gate binds the person's
+verdict to (#15). Without the first two the op falls back to the run's own: the brief from
+``brief.json`` (with ``design.md``, the approved design, when there is one) and the
 grader's command from the run's check (``--check``: the ``check`` fact, or
-``brief.json``'s). The grader's test files are the paths it names, or the files named like
-tests (``approved_tests.py``): no build changes them.
+``brief.json``'s). The grader's tests (``approved_tests.py``) are the files named like
+tests, the test runner's configuration and the paths the grader names, which no build
+changes, with the approved new tests laid over every graded tree; each new test's path
+under ``team/tests/`` is its path in the repository, and it must be a test file.
 The run must work in a worktree (``worktree.recorded``): the seed is its recorded attempt.
 
 **Knobs.** ``team_agents`` (default 2) agents work at once on one board; ``team_builds``
@@ -33,9 +36,9 @@ team's draws. The op's node declares only these, so its timeout is an unclassifi
 which the envelope is computed from.
 
 **Before anything is spent** the op refuses a run with no worktree, no brief or no test
-command, a team its knobs cannot ask for, or a machine or route that cannot seal a build
-session (``workspace.sealed_steps``); a seed the test command cannot run on fails it before
-any model is asked.
+command, an approved new test that is not a test file, a team its knobs cannot ask for, or
+a machine or route that cannot seal a build session (``workspace.sealed_steps``); a seed
+the test command cannot run on fails it before any model is asked.
 
 **Limits.** Every model call -- each stage's, each build session, each judge call -- goes
 through the client the op is given: the run's own (``DshModelClient``, which takes the
@@ -48,12 +51,12 @@ the budget); with none, the stop goes on as it is.
 **The output.** The winner is the grader's (``CommandGrader.winner``): never the seed, but
 the build with the highest selection score among those whose tests did strictly better
 than the seed's, or passed when the seed's passed too (the first to pass, or with a rubric
-the one the judge prefers). Its change from the seed is written to ``emit.txt``
-(``GitWorkspace.emission``); a search that found none fails, saying so. The facts: ``emit``,
-a line saying what was built, and ``team_build``, the winner and its scores. Everything
-else is the op's folder, ``team_build/``: what the visit runs with (``inputs.json``), the
-store of commits, each grading's output (``checks/``), the trace of every model call and
-decision (``trace.jsonl``) and the state file (``state.json``).
+the one the judge prefers). Its change from the seed, with the approved new tests, is
+written to ``emit.txt`` (``GitWorkspace.emission``); a search that found none fails, saying
+so. The facts: ``emit``, a line saying what was built, and ``team_build``, the winner and
+its scores. Everything else is the op's folder, ``team_build/``: what the visit runs with
+(``inputs.json``), the store of commits, each grading's output (``checks/``), the trace of
+every model call and decision (``trace.jsonl``) and the state file (``state.json``).
 
 **Resume.** The op's node is dispatched again on a resumed run (or retried): it reads its
 state file back when it is for the same seed, brief, test command and rubric, and the
@@ -96,12 +99,16 @@ STORE = "store.git"
 CHECKS = "checks"
 INPUTS = "inputs.json"
 EARLIER = "earlier"
-#: The inputs the design-run's strategy stage writes (#15).
+#: The inputs the design-run's design step writes (#15): the brief, the grader, and the
+#: folder of approved new tests, each at its repository path beneath it.
 BRIEF = "team/brief.md"
 GRADER = "team/grader.json"
+NEW_TESTS = "team/tests/"
+#: What the new tests' folder may hold that is not a test: Python's caches, Finder's notes.
+SKIPPED = frozenset({"__pycache__", ".DS_Store"})
 #: What the op's node declares: what it may read (each optional but the run's brief),
 #: write and produce, and its knobs with their defaults.
-READS = ("brief.json", "design.md", BRIEF, GRADER)
+READS = ("brief.json", "design.md", BRIEF, GRADER, NEW_TESTS)
 WRITES = (EMIT_FILE, f"{FOLDER}/")
 PRODUCES = ("emit", "team_build")
 KNOBS = {"team_agents": 2, "team_builds": 6, "team_time_s": 3000, "team_grade_s": 180,
@@ -139,13 +146,16 @@ def run(ctx: Any, model: Any) -> dict[str, Any]:
     shape = team_shape({"agents": knob["team_agents"]})
     # What this visit runs with, in the op's folder (which this write makes).
     ctx.write_json(f"{FOLDER}/{INPUTS}", {
-        "command": command, "tests": list(tests.named), "knobs": knob,
-        "brief_sha256": _digest(brief), "rubric_sha256": _digest(rubric) if rubric else ""})
+        "command": command, "tests": list(tests.named), "new_tests": list(tests.added),
+        "knobs": knob, "brief_sha256": _digest(brief),
+        "rubric_sha256": _digest(rubric) if rubric else "",
+        "new_tests_sha256": _added_digest(tests)})
     folder = ctx.path(FOLDER)
     store = Store.opened(folder / STORE, Path(found.target))
     seed = store.resolve(found.head)
     key = {"seed": seed, "brief_sha256": _digest(brief), "command": command,
-           "rubric_sha256": _digest(rubric) if rubric else "", "tests": list(tests.named)}
+           "rubric_sha256": _digest(rubric) if rubric else "", "tests": list(tests.named),
+           "new_tests_sha256": _added_digest(tests)}
     ledger = Ledger(ctx.workdir)
     envelope = Envelope(min(knob["team_time_s"], DEFAULT_COMMAND_TIMEOUT_S - OP_MARGIN_S),
                         ctx.budget)
@@ -165,7 +175,8 @@ def run(ctx: Any, model: Any) -> dict[str, Any]:
     grader = CommandGrader(store, command, folder=folder / CHECKS, outside=ctx.workdir,
                            timeout_s=driver.grade_timeout,
                            change_of=lambda candidate: workspace.change(candidate),
-                           rubric=rubric, model=model, context=brief, trace=trace)
+                           rubric=rubric, model=model, context=brief, trace=trace,
+                           tests=tests)
     workspace = GitWorkspace(store, Problem(brief, command, store.files(seed), tests),
                              outside=ctx.workdir, output_of=grader.output, ledger=ledger)
     driver.attach(workspace, grader, trace)
@@ -179,7 +190,8 @@ def run(ctx: Any, model: Any) -> dict[str, Any]:
 
 class Inputs(NamedTuple):
     """What the team builds from: the ``brief``, the test ``command``, the judge's
-    ``rubric`` (empty without one) and the grader's ``tests``."""
+    ``rubric`` (empty without one) and the grader's ``tests``, the approved new ones
+    among them."""
 
     brief: str
     command: str
@@ -188,9 +200,9 @@ class Inputs(NamedTuple):
 
 
 def inputs(ctx: Any) -> Inputs:
-    """The team's inputs: the strategy stage's (``BRIEF``, ``GRADER``), or the run's own
-    (see the module docstring). A ``ValueError`` when the brief or the command is missing,
-    or the grader's file is not what it should be."""
+    """The team's inputs: the design step's (``BRIEF``, ``GRADER``, ``NEW_TESTS``), or the
+    run's own (see the module docstring). A ``ValueError`` when the brief or the command is
+    missing, or the grader's file or an approved new test is not what it should be."""
     run_brief = ctx.read_json("brief.json", {}) if ctx.exists("brief.json") else {}
     run_brief = run_brief if isinstance(run_brief, dict) else {}
     if ctx.exists(BRIEF):
@@ -220,6 +232,10 @@ def inputs(ctx: Any) -> Inputs:
         tests = ApprovedTests(grader.get("tests") or ())
     except ValueError as exc:
         raise ValueError(f"team_build: {GRADER}: {exc}") from exc
+    try:
+        tests = ApprovedTests(tests.named, new_tests(ctx))
+    except ValueError as exc:
+        raise ValueError(f"team_build: {NEW_TESTS}: {exc}") from exc
     if not brief:
         raise ValueError(f"team_build: the team needs a brief ({BRIEF}, or the run's "
                          "brief.json), and the run has none")
@@ -227,6 +243,30 @@ def inputs(ctx: Any) -> Inputs:
         raise ValueError(f"team_build: the team's grader runs a test command ({GRADER}, or the "
                          "run's --check), and the run has none")
     return Inputs(brief, command, rubric, tests)
+
+
+def new_tests(ctx: Any) -> dict[str, str]:
+    """The approved new tests: each file under ``NEW_TESTS``, by its path beneath it (its
+    path in the repository), with its text; Python's caches and Finder's ``.DS_Store``
+    left out. A ``ValueError`` for a link or a file that is not UTF-8 text."""
+    folder = ctx.path(NEW_TESTS)
+    if not folder.exists() and not folder.is_symlink():
+        return {}
+    if folder.is_symlink() or not folder.is_dir():
+        raise ValueError("it is a folder of test files, not a link or a file")
+    found: dict[str, str] = {}
+    for path in sorted(folder.rglob("*")):
+        name = path.relative_to(folder).as_posix()
+        if path.is_symlink():
+            raise ValueError(f"{name} is a symbolic link; an approved test is a text file")
+        if not path.is_file() or path.name in SKIPPED or SKIPPED & set(path.parts):
+            continue
+        try:
+            found[name] = path.read_text(encoding="utf-8")
+        except UnicodeDecodeError:
+            raise ValueError(f"{name} is not UTF-8 text; an approved test is a text "
+                             "file") from None
+    return found
 
 
 def deliver(ctx: Any, driver: TeamDriver, stop: BaseException | None) -> dict[str, Any]:
@@ -272,3 +312,8 @@ def _set_aside(folder: Path) -> None:
 
 def _digest(text: str) -> str:
     return hashlib.sha256(text.encode()).hexdigest()
+
+
+def _added_digest(tests: ApprovedTests) -> str:
+    """The approved new tests' digest, their paths and texts; empty without any."""
+    return _digest(json.dumps(tests.added, sort_keys=True)) if tests.added else ""

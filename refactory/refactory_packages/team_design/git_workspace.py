@@ -19,17 +19,20 @@ seed's files), the grader's train-side output and the run's intent ledger.
   its clone is made from: its first parent's, the seed's and, for a crossover, the second
   parent's -- immutable objects in the store, so the plan is all an agent reads -- and the
   notes its clone shows beside the tree (its task, and its first parent's whole test
-  output). On the agent: ``opened`` makes the clone outside the run (``store.clone``);
-  ``session`` seals the session to it (``seal.runner_command`` for the clone, its one tool
-  the shell, ``clone`` so its shell cannot set the working tree aside); ``read_back``
+  output). On the agent: ``opened`` makes the clone outside the run (``store.clone``),
+  with the approved new tests laid over it (``ApprovedTests.overlay``), so the builder can
+  run what the grader runs; ``session`` seals the session to it (``seal.runner_command``
+  for the clone, its one tool the shell, ``clone`` so its shell cannot set the working
+  tree aside); ``read_back``
   takes what it left as the clone's change from its parent, exactly as a single-agent emit
   collects a clone (``workspace.derive_emission``): each changed text file's whole new text
   (with the emission's normal ends of lines), each deleted file, and every refusal it names
   (a binary file, a symbolic link, a mode change, a line an emission would read as a
   header) or a git stash holding work (``attempt_guard.stash_refusal``) -- refused, never
   repaired, and a clone git cannot read is refused too. What it changed of the grader's
-  test files (``Problem.tests``, ``approved_tests.py``) is set aside, named as ignored:
-  every candidate holds the seed's tests.
+  test files and the test runner's configuration (``Problem.tests``, ``approved_tests.py``)
+  is set aside, named as ignored but for the approved new tests ``opened`` laid there and
+  the session left as they were: every candidate holds the seed's tests.
 - **A new candidate** (``make``, on the coordinator) is a commit on its first parent's
   (a crossover's second is the commit's second parent, so the store's history holds both) with
   exactly those files (``Store.commit``), so what is graded is what the emission would
@@ -37,8 +40,9 @@ seed's files), the grader's train-side output and the run's intent ledger.
   kept already. ``keep`` names it in the journal; its ref is the store's from ``make``, so
   the grader can clone it.
 - **The emission** (``emission``): the winner's change from the seed in the single-agent
-  emit's own format -- ``derive_emission`` of a clone at the winner, against the seed --
-  which materialise applies as it applies a builder's.
+  emit's own format -- ``derive_emission`` of a clone at the winner with the approved new
+  tests laid over it, against the seed, so it carries those tests -- which materialise
+  applies as it applies a builder's.
 """
 
 from __future__ import annotations
@@ -101,8 +105,9 @@ class GitWorkspace:
 
     system = requests.SYSTEM
     build_system = requests.BUILD_SYSTEM
-    unchanged = ("the session left the clone's files as they were (but for the test files, "
-                 "whose changes are set aside), so the build made nothing")
+    unchanged = ("the session left the clone's files as they were (but for the test files "
+                 "and the test runner's configuration, whose changes are set aside), so the "
+                 "build made nothing")
 
     def __init__(self, store: Store, problem: Problem, *, outside: Path,
                  output_of: Callable[[str], str], ledger: Ledger | None = None) -> None:
@@ -206,10 +211,11 @@ class GitWorkspace:
 
     @contextmanager
     def opened(self, plan: Plan) -> Iterator[Place]:
-        """On an agent: the build's clone outside the run, from ``plan`` only, removed when
-        the block ends."""
+        """On an agent: the build's clone outside the run, from ``plan`` only, with the
+        approved new tests laid over it; removed when the block ends."""
         with clone(self.store, plan.base, outside=self.outside, other=plan.other,
                    refs={SEED_REF: plan.seed}, notes=plan.notes) as path:
+            self.problem.tests.overlay(path)
             yield Place(path, plan.base)
 
     def session(self, place: Place) -> Mapping[str, Any]:
@@ -233,6 +239,8 @@ class GitWorkspace:
             return Left(changed={}, refusals=[f"the clone could not be read back: {exc}"])
         changed: dict[str, str | None] = {**files, **dict.fromkeys(deletes)}
         aside = sorted(name for name in changed if name in self.problem.tests)
+        placed = self.problem.tests.added
+        named = [name for name in aside if not _same(changed[name], placed.get(name))]
         for name in aside:
             del changed[name]
         receipt = [{"file": name, "deleted": True} if text is None else
@@ -241,8 +249,9 @@ class GitWorkspace:
                    for name, text in sorted(changed.items())
                    for data in ((text or "").encode("utf-8"),)]
         return Left(changed=changed, refusals=list(refused), receipt=receipt,
-                    ignored=[f"{name} (a test file: the grader runs the seed's)"
-                             for name in aside])
+                    ignored=[f"{name} (a test file or the test runner's configuration: the "
+                             "grader runs the seed's and the approved new tests)"
+                             for name in named])
 
     def make(self, left: Left, parents: Sequence[str], rationale: str
              ) -> Candidate | list[str]:
@@ -278,11 +287,13 @@ class GitWorkspace:
     # ── the emission ──────────────────────────────────────────────────────
 
     def emission(self, candidate: str) -> str:
-        """``candidate``'s change from the seed in the single-agent emit's format
-        (``derive_emission`` of a clone at it, against the seed); a ``ValueError`` naming
-        what it could not carry, never a part of it."""
+        """``candidate``'s change from the seed, with the approved new tests, in the
+        single-agent emit's format (``derive_emission`` of a clone at it with those tests
+        laid over it, against the seed); a ``ValueError`` naming what it could not carry,
+        never a part of it."""
         with clone(self.store, self._commit(candidate), outside=self.outside,
                    refs={SEED_REF: self.seed}) as path:
+            self.problem.tests.overlay(path)
             emission, refused, _ = derive_emission(path, self.seed)
         if refused:
             raise ValueError(f"team_build: candidate {candidate}'s change cannot be carried as "
@@ -305,6 +316,14 @@ class GitWorkspace:
         self.made = int(data.get("made", 0))
         self._pending = {}
         self._shown = {}
+
+
+def _same(left: str | None, placed: str | None) -> bool:
+    """Whether a file a session left (``None``: deleted) is the approved new test the op
+    laid there (``placed``), as an emission writes it (its ends of lines normal)."""
+    if left is None or placed is None:
+        return False
+    return left.replace("\r\n", "\n").rstrip("\n") == placed.replace("\r\n", "\n").rstrip("\n")
 
 
 def _score(records: Sequence[Mapping[str, Any]]) -> Any:

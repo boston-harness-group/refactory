@@ -7,8 +7,9 @@ candidate that is a commit (``git_workspace.py``, akashgit/refactory#14). It rea
 for its judge and the op's trace.
 
 **A grading.** Each candidate -- the seed first -- gets a fresh clone at its commit outside
-the run (``store.clone``), holding the seed's own test files (no candidate changes them,
-``approved_tests.py``), and the test command runs in it sealed (``sealed_check.run``),
+the run (``store.clone``), holding the seed's own test files and runner configuration (no
+candidate changes them, ``approved_tests.py``) with the approved new tests laid over them
+(``ApprovedTests.overlay``), and the test command runs in it sealed (``sealed_check.run``),
 under the time the op leaves it (``timeout_s``), asked for a report at a path of that
 grading's own (``reports.asked``: a unittest or pytest command writes one). Its **test
 score** is the pass fraction of the tests the report counts -- or, for a command that
@@ -69,6 +70,7 @@ from refactory_dsh.pairwise_judge import VAL_JUDGE_NODE, PairwiseJudge, judge_cl
 
 from refactory_packages.team.seams import Graded, Refused
 from refactory_packages.team_design import pass_fraction, reports, sealed_check
+from refactory_packages.team_design.approved_tests import ApprovedTests
 from refactory_packages.team_design.store import SIDE, Store, clone
 
 #: The weight of a judge's win share in a selection score: below any difference two test
@@ -92,17 +94,19 @@ _IMPORT_FAILED = re.compile(r"\b(?:ModuleNotFoundError|ImportError)\b|No module 
 
 class CommandGrader:
     """How a design run's candidates get scores (see the module docstring): ``command``
-    run sealed in a clone of each from ``store``, outside the run (``outside``), its output
-    kept in ``folder``, under ``timeout_s()`` seconds; with a ``rubric``, ties broken by the
-    judge on ``model``, shown ``context`` (the brief) and each candidate's change
-    (``change_of``), its calls traced in ``trace``."""
+    run sealed in a clone of each from ``store`` with the approved new tests of ``tests``
+    laid over it, outside the run (``outside``), its output kept in ``folder``, under
+    ``timeout_s()`` seconds; with a ``rubric``, ties broken by the judge on ``model``,
+    shown ``context`` (the brief) and each candidate's change (``change_of``), its calls
+    traced in ``trace``."""
 
     def __init__(self, store: Store, command: str, *, folder: Path, outside: Path,
                  timeout_s: Callable[[], float], change_of: Callable[[str], str],
                  rubric: str = "", model: Any = None, context: str = "",
-                 trace: Any = None) -> None:
+                 trace: Any = None, tests: ApprovedTests | None = None) -> None:
         self.store = store
         self.command = command
+        self.tests = tests if tests is not None else ApprovedTests()
         self.folder = Path(folder)
         self.outside = Path(outside)
         self.timeout_s = timeout_s
@@ -164,6 +168,7 @@ class CommandGrader:
     def _grade(self, candidate: Any) -> dict[str, Any]:
         """``candidate``'s test run in a fresh clone, scored, kept and recorded."""
         with clone(self.store, candidate.sha, outside=self.outside) as folder:
+            self.tests.overlay(folder)
             (folder / SIDE).mkdir(exist_ok=True)
             asked = reports.asked(self.command,
                                   folder / SIDE / f"report-{secrets.token_hex(8)}")

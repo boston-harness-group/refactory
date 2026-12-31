@@ -15,7 +15,10 @@ attempt from a brief and a grader the person approves at the strategy gate.
   as a single-agent emit collects it, the new commit, and the winner's emission.
 - ``grader.py``: the engine's grader (``seams.Grader``): the run's test command run sealed in
   a clone of each candidate (``sealed_check.py``), scored by its pass fraction
-  (``pass_fraction.py``), with the pairwise judge and a hidden rubric to break ties.
+  (``pass_fraction.py``, from a report ``reports.py`` asks the runner for), with the
+  pairwise judge and a hidden rubric to break ties.
+- ``approved_tests.py``: the grader's tests: the files and runner configuration no build
+  changes, and the approved new tests laid over every graded tree.
 - ``driver.py``: the engine as the op drives it, with no ``Run``: its room (a build cap,
   a time envelope under the op's timeout, the run's shared budget), a person's steering
   as board notes, and its journal.

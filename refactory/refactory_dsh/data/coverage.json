@@ -594,7 +594,7 @@
       "doc": "refactory/docs/architecture.md",
       "examples": [
         {
-          "explanation": "Design on an existing repository with a team building the first attempt: the person approves the design, team/brief.md and team/grader.json at the strategy gate; two agents build, each sealed in a clone of its own, graded by the approved test command and judge.",
+          "explanation": "Design on an existing repository with a team building the first attempt: the person approves the design, team/brief.md, team/grader.json and any new tests under team/tests/ at the strategy gate; two agents build, each sealed in a clone of its own, graded by the approved test command and judge.",
           "knobs": {
             "brief": "Turn the calculator page into a small website with a history panel",
             "check": "python3 -m unittest discover -s tests -t . -q",
@@ -610,8 +610,8 @@
         "cli": "refactory design \"<what you want>\" --check \"<command>\" --mode team_design/design",
         "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
       },
-      "purpose": "Design, with a team of agents building the first attempt (team_build) instead of design's single builder: the design step also writes team/brief.md and team/grader.json (a test command, an optional judge rubric and optional test paths), the strategy gate shows them and binds its verdict to their hash, the team's builds run sealed in clones and are graded by the command on the seed's own test files (a build's changes to them are set aside; unittest and pytest counts are read from a report the op asks for), with the pairwise judge breaking ties, and the winner -- never the seed -- is the first attempt; every later attempt, the check, the reviews and delivery are design's. team_grade_s is the wall of one grading. Unscored.",
-      "reviewed_schema": "2138a39b45709951cc6aec3ce836e5ae87408895d7bacd96aaedbcb3506708f4"
+      "purpose": "Design, with a team of agents building the first attempt (team_build) instead of design's single builder: the design step also writes team/brief.md, team/grader.json (a test command, an optional judge rubric and optional test paths) and, optionally, new tests under team/tests/; the strategy gate shows them and binds its verdict to their hash, the team's builds run sealed in clones and are graded by the command on the seed's own test files and runner configuration with the approved new tests laid over them (a build's changes to the tests and the runner's configuration are set aside; unittest and pytest counts are read from a report the op asks for), with the pairwise judge breaking ties, and the winner -- never the seed -- with the new tests is the first attempt; every later attempt, the check, the reviews and delivery are design's. team_grade_s is the wall of one grading. Unscored.",
+      "reviewed_schema": "7ba5ea2dbba47b28d817bfe1fa76eb78405047247aa4ef47e1cf0d03d744d357"
     }
   },
   "operations": {

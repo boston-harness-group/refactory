@@ -28,6 +28,10 @@ TESTS = ("import unittest\n\nfrom calc import add, mul\n\n\nclass Calc(unittest.
          "    def test_mul(self):\n        self.assertEqual(mul(2, 3), 6)\n")
 FIXED = "def add(a, b):\n    return a + b\n\n\ndef mul(a, b):\n    return a * b\n"
 HALF = "def add(a, b):\n    return a + b\n\n\ndef mul(a, b):\n    return 0\n"
+#: An approved new test (``team/tests/test_sub.py``): ``calc.sub``, which no seed has.
+SUB_TEST = ("import unittest\n\nfrom calc import sub\n\n\nclass Sub(unittest.TestCase):\n"
+            "    def test_sub(self):\n        self.assertEqual(sub(5, 3), 2)\n")
+SUB = "\n\ndef sub(a, b):\n    return a - b\n"
 RUBRIC = "PRIVATE-RUBRIC: prefer the candidate that marks its code tidy."
 REASON = "JUDGE-REASON: B is tidier."
 TIDY = "# tidy"
