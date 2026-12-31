@@ -102,26 +102,43 @@ def test_a_grading_runs_under_the_grader_s_wall_or_what_is_left(tmp_path):
     assert driver.grade_timeout() == MIN_GRADE_S
 
 
-def test_the_op_s_client_is_the_run_s_own_bound_to_the_run_s_budget(monkeypatch):
-    """``team_build`` makes the run's client (``DshModelClient``) and binds it to the
-    run's shared budget, which every call of the team is then charged to."""
+def test_the_op_s_client_is_the_run_s_own_bound_to_the_run_s_budget(monkeypatch, tmp_path):
+    """``team_build`` makes the run's client (``DshModelClient``) on the run's DSH home, its
+    receipts kept in the run, and binds it to the run's shared budget, which every call of
+    the team is then charged to. Handed no model context, it refuses rather than fall back
+    to the person's default home."""
+    import json
+
+    from refactory_dsh import op_model
+
     made: list[Any] = []
 
     class Client:
         def __init__(self) -> None:
             made.append(self)
             self.budget = None
+            self.receipts = None
+
+        def with_receipts(self, folder: Any) -> Any:
+            self.receipts = folder
+            return self
 
         def with_budget(self, budget: Any) -> Any:
             bound = Client.__new__(Client)
-            bound.budget = budget
+            bound.budget, bound.receipts = budget, self.receipts
             return bound
 
     given: list[Any] = []
     monkeypatch.setattr("refactory_dsh.model.DshModelClient", Client)
     monkeypatch.setattr(ops, "run", lambda ctx, model: given.append(model) or {})
+    monkeypatch.delenv(op_model.ENV, raising=False)
+    with pytest.raises(ValueError, match="no model context naming the run's DSH home"):
+        ops.team_build(SimpleNamespace(budget=None, workdir=tmp_path))
+    assert not made
+    monkeypatch.setenv(op_model.ENV, json.dumps({"dsh_home": str(tmp_path / "dsh-home")}))
     budget = object()
-    ops.team_build(SimpleNamespace(budget=budget))
+    ops.team_build(SimpleNamespace(budget=budget, workdir=tmp_path))
     assert len(made) == 1 and given[0] is not made[0] and given[0].budget is budget
-    ops.team_build(SimpleNamespace(budget=None))
+    assert given[0].receipts == tmp_path
+    ops.team_build(SimpleNamespace(budget=None, workdir=tmp_path))
     assert given[1] is made[1], "a run with no budget: the client as it is"
