@@ -23,11 +23,14 @@ replies -- each request ends asking for the JSON object its stage's reader reads
   selection score or a judge's verdict.
 - **The board** is the engine's view of it (train scores only), as for a mode state.
 
-A build is told what its clone holds (``store.clone``): the repository at its first
-parent's commit, the seed as ``refs/team/seed``, a crossover's second parent beside it, its
-task and its parent's whole test output in ``store.SIDE``, which git ignores; that its
-change is read back as the folder's files against its parent, text files only; and that
-the folder has no network. Its reply is the build's rationale.
+A build is told what its folder holds (``store.clone``): the repository at its first
+parent's commit, a crossover's second parent's files beside it, its task and its parent's
+whole test output in ``store.SIDE``; that its change is read back as the folder's files
+against its parent, text files only, never anything under ``SIDE``; and that the folder
+has no network. It is not told to use git, which a sealed shell may not be able to run
+(macOS's ``/usr/bin/git`` is a developer-tools shim that does not run sealed): the
+request shows its parent's change from the seed itself. Its reply is the build's
+rationale.
 
 This module has one job: those texts. Choosing the stage, the call and reading the reply
 are the engine's; reading the candidate and its evidence for a request is
@@ -49,7 +52,7 @@ from refactory_packages.team.stages import (
     ASSESS_REPLY, FRAME_REPLY, RESEARCH_REPLY, REVIEW_REPLY, STRATEGY_REPLY,
 )
 from refactory_packages.team_design.approved_tests import ApprovedTests
-from refactory_packages.team_design.store import OTHER, OTHER_REF, SEED_REF, SIDE
+from refactory_packages.team_design.store import OTHER, SIDE
 
 #: Every stage call's system prompt: the team's, for a repository.
 SYSTEM = ("You are one agent in a team of agents changing a software repository to meet a "
@@ -60,8 +63,8 @@ SYSTEM = ("You are one agent in a team of agents changing a software repository 
 #: A build session's system prompt: the team's framing, the builder's clone and its tool.
 BUILD_SYSTEM = ("You are one agent in a team of agents changing a software repository to meet "
                 "a brief. The team shares a board of notes, strategies, candidates and "
-                "reviews. You are this build's builder: your working folder is a git clone of "
-                "the repository at the candidate you build on, and you change its files there, "
+                "reviews. You are this build's builder: your working folder holds the "
+                "repository at the candidate you build on, and you change its files there, "
                 "then stop; the team runs its tests on what you leave. Your one tool is a "
                 "shell in that folder, which reads and writes that folder only and has no "
                 "network.")
@@ -239,14 +242,12 @@ def build_request(mode: str, problem: Problem, parents: Sequence[Parent],
     first = parents[0]
     what = "the repository as it was (the seed)" if shown[0].seed else f"candidate {first.id}"
     lines = [f"TASK: BUILD ({mode})", "", *framing_lines(framing),
-             f"Your working folder is a git clone of the repository at {what} (train score "
-             f"{fmt_score(first.score)}), checked out and detached; the seed is "
-             f"`{SEED_REF}`, so `git diff {SEED_REF}` shows what the team changed so far."]
+             f"Your working folder holds the repository at {what} (train score "
+             f"{fmt_score(first.score)}); what it changes from the seed is below."]
     if mode == "crossover":
         lines.append(f"Parent B, candidate {parents[1].id} (train score "
-                     f"{fmt_score(parents[1].score)}), is beside it: its files in `{OTHER}/`, "
-                     f"and its commit as `{OTHER_REF}` (`git diff HEAD {OTHER_REF}` shows how "
-                     "it differs). Read it, but make the result in the clone's own files, "
+                     f"{fmt_score(parents[1].score)}), is beside it: its files are in "
+                     f"`{OTHER}/`. Read them, but make the result in the folder's own files, "
                      "which are the only ones read back.")
     lines += ["", ASKS[mode], "", *problem_lines(problem), ""]
     for index, (parent, seen, output) in enumerate(zip(parents, shown, outputs)):
@@ -257,7 +258,7 @@ def build_request(mode: str, problem: Problem, parents: Sequence[Parent],
         lines += [*evidence_lines(parent.score, parent.records, output, whose=whose), ""]
     whose = "its" if len(parents) == 1 else "parent A's"
     lines += [f"`{SIDE}/{TASK_FILE}` holds this task and `{SIDE}/{OUTPUT_FILE}` {whose} whole "
-              "test output; git ignores that folder.", ""]
+              "test output; nothing in that folder is read back.", ""]
     if board:
         lines += ["What the team's shared board shows this build (each score is a candidate's "
                   "train score, its tests' pass fraction):", "", board, ""]
@@ -265,11 +266,10 @@ def build_request(mode: str, problem: Problem, parents: Sequence[Parent],
     lines += [f"The best train score on the board so far: {fmt_score(best)}. Change the "
               f"repository's files with your shell so that it {follow}meets the brief and "
               "passes more of the tests: edit, add or delete files, and run the tests if you "
-              "like (the folder has no network, so nothing can be installed). Commit or not, "
-              "as you like: what is read back is the folder's files against the commit you "
-              f"started from, and nothing under `{SIDE}/` is. Text files only: a binary file, "
-              "a symbolic link or a changed file mode makes the build refused, and so does a "
-              "git stash left holding work. A build that changes nothing builds nothing. When "
-              "you are done, reply with one or two sentences: what you changed and why it "
-              "should score higher."]
+              "like (the folder has no network, so nothing can be installed). What is read "
+              "back is the folder's files against the candidate you started from, and "
+              f"nothing under `{SIDE}/` is. Text files only: a binary file, a symbolic link or "
+              "a changed file mode makes the build refused. A build that changes nothing "
+              "builds nothing. When you are done, reply with one or two sentences: what you "
+              "changed and why it should score higher."]
     return "\n".join(lines)

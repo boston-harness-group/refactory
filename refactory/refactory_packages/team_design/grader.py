@@ -58,6 +58,7 @@ from __future__ import annotations
 
 import re
 import secrets
+import time
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
@@ -147,7 +148,9 @@ class CommandGrader:
                           f"{exc}") from exc
         tied = self._tied(child.id)
         if tied:
+            started = time.monotonic()
             self._rank(tied)
+            grading["judged_s"] = round(time.monotonic() - started, 3)
         scores = self.scores
         incumbent = scores[str(self._current)]
         score = scores[child.id]
@@ -266,8 +269,10 @@ class CommandGrader:
 
     @property
     def longest(self) -> float:
-        """The longest a grading has taken (seconds): what the op keeps for each grading."""
-        return max((float(g["seconds"]) for g in self.graded.values()), default=0.0)
+        """The longest a grading has taken (seconds), its judging included: what the op
+        keeps for each grading."""
+        return max((float(g["seconds"]) + float(g.get("judged_s", 0.0))
+                    for g in self.graded.values()), default=0.0)
 
     # ── the train side, shown ─────────────────────────────────────────────
 

@@ -24,9 +24,11 @@ are a driver's:
   request carries the whole ledger anyway (``GitWorkspace``). It never stops the search: a
   person stops a run through the runtime.
 - **The journal** (``_save``). The engine's state (``engine_state.state_dict``), the
-  workspace's and the grader's, the ledger entries seen, and the ``key`` the state is for
-  -- the seed, the brief, the test command and the rubric -- in the op's own state file,
-  written whole after the seed and every task applied. ``run`` resumes from it.
+  workspace's and the grader's, the ledger entries seen, the spent budget's stop that
+  ended the search (if one did), and the ``key`` the state is for -- the seed, the brief,
+  the test command, the rubric and the test paths -- in the op's own state file, written
+  whole after the seed and every task applied. ``run`` resumes from it: a search that
+  ended on a spent budget ends the op on that stop again.
 - **The stop and the log** (``_halt``, ``_log``): kept, and said on the op's output.
 - **Idle builds** (``PROGRESS``). A build graded but not accepted makes no progress here:
   a grader whose seed already passes can only see builds tie, so ``IDLE_BUILDS`` builds in
@@ -100,6 +102,8 @@ class TeamDriver(Engine):
         self._say = log or (lambda message: print(message, file=sys.stderr, flush=True))
         self.steering_seen = 0
         self.halted = ""
+        #: The spent budget's stop that ended the search, as the journal keeps it.
+        self.budget_stop: dict[str, Any] | None = None
         self._grade_s = float(GRADE_SLACK_S)
 
     def begin(self, seed: int, shape: Shape) -> None:
@@ -117,7 +121,7 @@ class TeamDriver(Engine):
         otherwise, and on a run resumed after its search)."""
         stop: BaseException | None = None
         if self.searched:
-            return None
+            return self._stopped_again()
         try:
             if not self.started:
                 self._decide("start", agents=self.shape.agents, cap=self.cap,
@@ -131,12 +135,25 @@ class TeamDriver(Engine):
         except (BudgetStopped, BudgetExhausted) as exc:
             stop = exc
             self.halted = self.halted or str(getattr(exc, "reason", "") or exc)
+            self.budget_stop = {"kind": type(exc).__name__, "message": str(exc),
+                                "reason": str(getattr(exc, "reason", "") or ""),
+                                "limit": getattr(exc, "limit", None)}
         self.searched = True
         self.ending = ""
         self.stopped_by = self.halted
         self._decide("stop", reason=self.stopped_by, tasks=self.task)
         self._save()
         return stop
+
+    def _stopped_again(self) -> BaseException | None:
+        """The spent budget's stop that ended the search, made again on a run resumed after
+        it (the journal keeps it), so the op ends as it did; ``None`` when none did."""
+        stop = self.budget_stop
+        if not stop:
+            return None
+        if stop.get("kind") == "BudgetExhausted":
+            return BudgetExhausted(str(stop.get("message")), limit=stop.get("limit"))
+        return BudgetStopped(str(stop.get("message")), reason=str(stop.get("reason") or ""))
 
     def can_seal(self) -> tuple[bool, str]:
         """Whether this machine and the build stage's route can seal a build session
@@ -218,7 +235,8 @@ class TeamDriver(Engine):
                    "engine": engine_state.state_dict(self),
                    "workspace": self.workspace.state_dict(),
                    "grader": self.grader.state_dict(),
-                   "steering_seen": self.steering_seen, "halted": self.halted}
+                   "steering_seen": self.steering_seen, "halted": self.halted,
+                   "budget_stop": self.budget_stop}
         self.state.parent.mkdir(parents=True, exist_ok=True)
         partial = self.state.with_name(self.state.name + ".partial")
         partial.write_text(json.dumps(payload, indent=1, default=str))
@@ -228,14 +246,17 @@ class TeamDriver(Engine):
 
     def saved(self) -> dict[str, Any] | None:
         """The state file, when it is this code's and for this ``key`` (the same seed,
-        brief, test command and rubric); ``None`` when there is none or it is another
-        team's (a later visit, on a new attempt), which a fresh team then overwrites."""
+        brief, test command, rubric and test paths); ``None`` when there is none or it is
+        another team's (a later visit, on a new attempt), which a fresh team then sets aside.
+        A file that cannot be read is refused (``ValueError``), never started over: it is
+        written whole, so only damage makes one."""
         if not self.state.is_file():
             return None
         try:
             data = json.loads(self.state.read_text())
-        except ValueError:
-            return None
+        except ValueError as exc:
+            raise ValueError(f"team_build: the team's state file {self.state.name} cannot be "
+                             f"read ({exc}); move it aside to start the team afresh") from exc
         if not isinstance(data, dict) or data.get("key") != self.key:
             return None
         if data.get("version") != STATE_VERSION:
@@ -251,3 +272,4 @@ class TeamDriver(Engine):
         self.grader.load_state_dict(data.get("grader") or {})
         self.steering_seen = int(data.get("steering_seen", 0))
         self.halted = str(data.get("halted") or "")
+        self.budget_stop = data.get("budget_stop") or None

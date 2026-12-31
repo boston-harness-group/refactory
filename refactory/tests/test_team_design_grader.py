@@ -11,6 +11,7 @@ command real, the judge scripted.
 from __future__ import annotations
 
 import re
+import time
 from pathlib import Path
 
 import pytest
@@ -99,6 +100,25 @@ def test_with_a_rubric_the_judge_breaks_a_tie_and_never_a_higher_test_score(run,
     worse = _child(workspace, f"{HALF}{TIDY}\n")
     assert not grader.judge(worse).accepted, "a judge never lifts a lower test score"
     assert len(model.calls) == 2
+
+
+def test_a_grading_s_time_includes_its_judging(run, sealed):
+    """The time the op keeps for each grading counts the judge's calls a tie made, on
+    the coordinator, beside the test command's own."""
+    def slow(key, count):
+        if key[0] == "judge_val":
+            time.sleep(0.3)
+
+    model = Scripted(lambda task, clone: None, before=slow)
+    workspace, grader, seed = _setup(run, rubric=RUBRIC, model=model)
+    grader.start(seed)
+    for text in (FIXED, f"{FIXED}{TIDY}\n"):
+        child = _child(workspace, text)
+        grader.judge(child)
+        workspace.keep(child)
+    tied = grader.graded["c2"]
+    assert tied["judged_s"] >= 0.6 and "judged_s" not in grader.graded["c1"]
+    assert grader.longest >= tied["seconds"] + tied["judged_s"]
 
 
 def test_a_seed_that_passes_is_never_the_winner_and_never_judged(tmp_path, sealed):

@@ -51,22 +51,24 @@ than the seed's, or passed when the seed's passed too (the first to pass, or wit
 the one the judge prefers). Its change from the seed is written to ``emit.txt``
 (``GitWorkspace.emission``); a search that found none fails, saying so. The facts: ``emit``,
 a line saying what was built, and ``team_build``, the winner and its scores. Everything
-else is the op's folder, ``team_build/``: the store of commits, each grading's output
-(``checks/``), the trace of every model call and decision (``trace.jsonl``) and the state
-file (``state.json``).
+else is the op's folder, ``team_build/``: what the visit runs with (``inputs.json``), the
+store of commits, each grading's output (``checks/``), the trace of every model call and
+decision (``trace.jsonl``) and the state file (``state.json``).
 
 **Resume.** The op's node is dispatched again on a resumed run (or retried): it reads its
 state file back when it is for the same seed, brief, test command and rubric, and the
 team goes on as the engine resumes -- each task in flight made again first, as the same
-task. A search that had ended only writes its emission again. A state file for anything
-else (a later visit to the node, on a new attempt) is set aside and the team starts
-afresh.
+task. A search that had ended only writes its emission again, or ends on the spent
+budget's stop it ended on. A state file for anything else (a later visit to the node, on a
+new attempt) is set aside with its trace and gradings (``earlier/<n>/``) and the team starts
+afresh; one that cannot be read is refused.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
+import os
 from pathlib import Path
 from typing import Any, NamedTuple
 
@@ -92,6 +94,8 @@ STATE = "state.json"
 TRACE = "trace.jsonl"
 STORE = "store.git"
 CHECKS = "checks"
+INPUTS = "inputs.json"
+EARLIER = "earlier"
 #: The inputs the design-run's strategy stage writes (#15).
 BRIEF = "team/brief.md"
 GRADER = "team/grader.json"
@@ -133,9 +137,11 @@ def run(ctx: Any, model: Any) -> dict[str, Any]:
     except ValueError as exc:
         raise ValueError(f"team_build: {exc}") from exc
     shape = team_shape({"agents": knob["team_agents"]})
+    # What this visit runs with, in the op's folder (which this write makes).
+    ctx.write_json(f"{FOLDER}/{INPUTS}", {
+        "command": command, "tests": list(tests.named), "knobs": knob,
+        "brief_sha256": _digest(brief), "rubric_sha256": _digest(rubric) if rubric else ""})
     folder = ctx.path(FOLDER)
-    ctx._note_write(f"{FOLDER}/")  # noqa: SLF001 - a declared write, its folder made in place
-    folder.mkdir(parents=True, exist_ok=True)
     store = Store.opened(folder / STORE, Path(found.target))
     seed = store.resolve(found.head)
     key = {"seed": seed, "brief_sha256": _digest(brief), "command": command,
@@ -151,6 +157,9 @@ def run(ctx: Any, model: Any) -> dict[str, Any]:
         raise ValueError("team_build: a build is an agent session whose shell is sealed to its "
                          "own clone (it reads and writes that clone only, with no network), so "
                          f"it never reads the run's records; this run cannot seal one: {why}")
+    saved = driver.saved()
+    if saved is None:
+        _set_aside(folder)
     trace = TraceRecorder(folder / TRACE)
     workspace: GitWorkspace
     grader = CommandGrader(store, command, folder=folder / CHECKS, outside=ctx.workdir,
@@ -160,7 +169,6 @@ def run(ctx: Any, model: Any) -> dict[str, Any]:
     workspace = GitWorkspace(store, Problem(brief, command, store.files(seed), tests),
                              outside=ctx.workdir, output_of=grader.output, ledger=ledger)
     driver.attach(workspace, grader, trace)
-    saved = driver.saved()
     if saved is not None:
         driver.load(saved)
     else:
@@ -245,6 +253,21 @@ def deliver(ctx: Any, driver: TeamDriver, stop: BaseException | None) -> dict[st
             f"{float(seed.get('test') or 0):.3g}) after {result['graded']} builds graded; "
             f"stopped by {driver.halted or 'nothing'}")
     return {"emit": said, "team_build": result}
+
+
+def _set_aside(folder: Path) -> None:
+    """An earlier visit's state, trace and gradings moved under ``EARLIER/<n>/``, so a
+    fresh team's trace numbers its tasks alone."""
+    kept = [folder / name for name in (STATE, TRACE, CHECKS) if (folder / name).exists()]
+    if not kept:
+        return
+    number = 1
+    while (folder / EARLIER / str(number)).exists():
+        number += 1
+    place = folder / EARLIER / str(number)
+    place.mkdir(parents=True)
+    for path in kept:
+        os.replace(path, place / path.name)
 
 
 def _digest(text: str) -> str:

@@ -216,6 +216,8 @@ def test_requests_show_train_evidence_the_test_command_s_own_output(run, sealed)
     assert "test_add (test_calc.Calc.test_add)" in research or "test_add" in research
     build = model.prompts("build")[0]
     assert "train score 0" in build and "AssertionError: 0 != 5" in build
+    assert "git " not in build and "`git" not in build and "stash" not in build, (
+        "a sealed shell may not run git, so no build is told to")
     build_call = next(c for c in model.calls if c["key"][0] == "build")
     assert build_call["system"].startswith("You are one agent in a team of agents changing")
 
@@ -238,12 +240,18 @@ def test_a_budget_stop_ends_the_op_with_the_best_so_far(run, sealed):
 
 
 def test_a_budget_stop_before_any_build_beat_the_seed_goes_on_as_it_is(run, sealed):
+    """With no winner, the stop goes on; and a run resumed after it ends on the same stop
+    (the journal keeps it), asking nothing."""
     def before(key: tuple, count: int) -> None:
-        raise BudgetExhausted("elapsed-time budget exhausted")
+        raise BudgetExhausted("elapsed-time budget exhausted", limit="max_elapsed_s")
 
     with pytest.raises(BudgetExhausted, match="elapsed-time budget exhausted"):
         ops.run(_ctx(run), Scripted(fix_all, before=before))
     assert not (run / repo_change.EMIT_FILE).exists()
+    again = Scripted(fix_all)
+    with pytest.raises(BudgetExhausted, match="elapsed-time budget exhausted") as stopped:
+        ops.run(_ctx(run), again)
+    assert stopped.value.limit == "max_elapsed_s" and again.calls == []
 
 
 def test_a_search_that_beats_no_seed_fails_saying_so(run, sealed):
@@ -290,6 +298,35 @@ def test_a_run_killed_mid_search_resumes_from_its_state_file_naming_candidates_a
     assert [c["key"][:2] for c in again.calls][0] == ("build", 6)
     judged = [d["child"] for d in _decisions(run) if d["step_type"] == "judged"]
     assert judged == ["c1", "c2"] and facts["team_build"]["graded"] == 2
+
+
+def test_a_later_visit_starts_afresh_with_an_earlier_one_s_trace_set_aside(run, sealed):
+    """A state file for another key (the brief changed: a later visit, on a new attempt)
+    is set aside with its trace and gradings, so the new team's trace numbers its tasks
+    alone; each visit says what it ran with."""
+    ops.run(_ctx(run, team_builds=1), Scripted(fix_all))
+    first = _decisions(run)
+    (run / "team").mkdir()
+    (run / ops.BRIEF).write_text("Make add and mul work, and keep calc.py short.\n")
+    ops.run(_ctx(run, team_builds=1), Scripted(fix_all))
+    folder = run / ops.FOLDER
+    earlier = folder / ops.EARLIER / "1"
+    assert sorted(p.name for p in earlier.iterdir()) == [ops.CHECKS, ops.STATE, ops.TRACE]
+    assert [d["step_type"] for d in _decisions(run)].count("start") == 1
+    kept = [json.loads(line) for line in (earlier / ops.TRACE).read_text().splitlines()]
+    assert [d for d in kept if d["type"] == "decision"] == first
+    said = json.loads((folder / ops.INPUTS).read_text())
+    assert (said["command"], said["knobs"]["team_builds"]) == (COMMAND, 1)
+
+
+def test_a_state_file_that_cannot_be_read_is_refused_not_started_over(run, sealed):
+    folder = run / ops.FOLDER
+    folder.mkdir()
+    (folder / ops.STATE).write_text("{not json")
+    model = Scripted(fix_all)
+    with pytest.raises(ValueError, match="the team's state file state.json cannot be read"):
+        ops.run(_ctx(run), model)
+    assert model.calls == [] and (folder / ops.STATE).read_text() == "{not json"
 
 
 def test_the_op_refuses_before_anything_is_spent(run, tmp_path):
