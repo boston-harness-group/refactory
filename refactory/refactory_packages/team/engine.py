@@ -7,9 +7,9 @@ candidate by its id only. It reaches candidates through its two seams (``seams.p
 left, the new candidate, keeping it), and a ``Grader``, how they are scored (the selection
 side the engine chooses by, never shown; the train side, all a request shows). Whoever
 drives it gives it those two and its model, implements the hooks that are the driver's --
-the budget's room (``_room``, ``_spent``), a person's control (``_control``), the stop
-(``_halt``), the log (``_log``) and the journal (``_save``) -- and calls ``take_seed``,
-``open`` and ``search``:
+the budget's room (``_room``, ``_spent``) and dollar work line (``_at_work_line``), a
+person's control (``_control``), the stop (``_halt``), the log (``_log``) and the journal
+(``_save``) -- and calls ``take_seed``, ``open`` and ``search``:
 
 - ``TeamLoop`` (``loop.py``), the team outer-loop strategy, is an ``Engine`` over a run: a
   mode state's workspace and grader (``mode_state.py``), its hooks the run's, and around
@@ -115,12 +115,18 @@ driver's budget has room for one more build beside every build in flight (``_roo
 ``TeamLoop``'s is the run's evaluations, rollouts, time and tokens: an evaluation each,
 and, under a rollout budget, a child's train and val rollouts each), so every build in
 flight can be graded. When none has room and nothing is in flight, the search ends on the
-budget (``_spent`` names it). A spent time or token budget ends it at once
+budget (``_spent`` names it). A spent time, token or cost budget ends it at once
 (``BudgetStopped``, ``BudgetExhausted``, raised by a grading or a call): the tasks in
 flight are cut -- their calls ended, the calls they made written to the trace, and no
 decision recorded for them, as for the task that met the end -- and ``search`` raises it
-on. A build the grader refuses to grade (``Refused``) ends the search on its reason, and
-is not counted.
+on. The dollar work line alone (``_at_work_line``; ``TeamLoop``'s is
+``Run.at_work_line``: the cost limit less its validation reserve, short of the whole
+limit) cuts nothing: it refuses every call and grading that would start, so the task that
+meets it -- a call refused, or a build's grading -- is not counted and the search ends on
+it, and the tasks in flight finish on the reserve and are applied in task order, as at any
+other end (one the line refuses is not counted either). Should their spend reach the
+whole limit, the rest are cut. A build the grader refuses to grade (``Refused``) ends the
+search on its reason, and is not counted.
 
 **The end.** The search also ends when a person stops it (``_control``), ``IDLE_BUILDS``
 builds in a row make no candidate (a failed or unchanged build, or a refused one, spends
@@ -226,8 +232,8 @@ class Engine:
     Whoever drives it -- ``TeamLoop``, or a test's fakes -- subclasses it: it sets the
     engine's state (``_fresh``), its ``model``, and what it works through (``attach``),
     then calls ``take_seed``, ``open`` and ``search``, and implements the hooks that are
-    the driver's (below: the budget's room, a person's control, the stop, the log and the
-    journal); the engine itself reads no run."""
+    the driver's (below: the budget's room and dollar work line, a person's control, the
+    stop, the log and the journal); the engine itself reads no run."""
 
     model: Any = None
 
@@ -279,6 +285,12 @@ class Engine:
         """A person's request: ``stop``, ``abort`` (stop without a test evaluation) or
         ``None``. None here."""
         return None
+
+    def _at_work_line(self) -> bool:
+        """Whether the budget stands at its dollar work line alone (``Run.at_work_line``):
+        nothing may start, and the calls running finish on the reserve, so a budget stop
+        met now ends the search without cutting the tasks in flight. Never here."""
+        return False
 
     def _halt(self, reason: str) -> str:
         """Stop the run for ``reason``; the reason it stopped for."""
@@ -387,6 +399,7 @@ class Engine:
                     self._apply_next()
                     self._save()
             except (BudgetStopped, BudgetExhausted):
+                # Any budget stop but the dollar work line's (``_apply_next``).
                 self._cut()
                 raise
             finally:
@@ -600,23 +613,36 @@ class Engine:
         done = self._agents.take(ticket.task)
         self._trace.set_epoch(ticket.task)
         done.held.replay(self._trace)
-        if done.error is not None:
-            raise done.error
         island = self.islands[ticket.island]
         try:
+            if done.error is not None:
+                raise done.error
             outcome = self._apply(island, ticket, done.value)
         except Refused as exc:
             # The grader refused to grade the build (for a mode state, the harness refused
             # its rollouts, a rollout budget too small for them): the search ends on it, and
             # the build is not counted.
-            self.inflight.remove(ticket)
-            island.uncount(ticket.stage, ticket.strategy)
+            self._drop(ticket, str(exc))
             self._decide("evaluation_refused", reason=str(exc))
-            if not self.ending:
-                self._stop(str(exc))
+            return
+        except (BudgetStopped, BudgetExhausted) as exc:
+            if not self._at_work_line():
+                raise
+            # The dollar work line refused one of the task's calls or its grading: the
+            # search ends on it, the task is not counted (no decision, as a cut task's),
+            # and the tasks still in flight finish on the reserve.
+            self._drop(ticket, getattr(exc, "reason", "") or str(exc))
             return
         self.inflight.remove(ticket)
         self._tally(ticket, outcome)
+
+    def _drop(self, ticket: Ticket, reason: str) -> None:
+        """``ticket`` taken back uncounted (a fresh build, not one of its strategy's builds
+        either), and the search ending on ``reason`` unless it is ending already."""
+        self.inflight.remove(ticket)
+        self.islands[ticket.island].uncount(ticket.stage, ticket.strategy)
+        if not self.ending:
+            self._stop(reason)
 
     def _cut(self) -> None:
         """The search ends at once: end the calls in flight, write the calls each task in

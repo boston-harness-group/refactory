@@ -10,8 +10,9 @@ own thread grades, keeps and writes the trace; the agents only call the model. A
 with builds in flight resumes them first, as the same builds, counted once, and ends as
 the run that was never killed; a strategize task made again shows the builds taken when it
 was chosen, whatever was taken since; the budget holds room for every build in flight, and a
-spent token budget cuts the tasks in flight, ending their calls and counting none of them.
-Each test fails when the behaviour it names is reverted.
+spent token budget cuts the tasks in flight, ending their calls and counting none of them,
+while at the dollar work line they finish on the reserve, unless their spend reaches the
+whole cost limit. Each test fails when the behaviour it names is reverted.
 """
 
 from __future__ import annotations
@@ -26,8 +27,8 @@ from typing import Any, Callable
 
 import pytest
 
-from refactory_dsh.budgets import BudgetExhausted
-from refactory_dsh.outerloop import Run
+from refactory_dsh.budgets import LEDGER, RESERVE_RETAINED, BudgetExhausted, RunBudget
+from refactory_dsh.outerloop import BudgetStopped, Run
 from refactory_dsh.strategy_trace import TraceRecorder, current_call_key
 
 from refactory_packages.team.loop import TRACE
@@ -530,3 +531,158 @@ def test_a_spent_token_budget_cuts_the_tasks_in_flight_and_ends_their_calls(tmp_
     assert _strategy_state(root)["inflight"] == []
     assert [e for e in _journal(root) if e.get("event") == "strategy_state"][-1]["state"][
         "searched"] is True
+
+
+# ── the dollar work line ───────────────────────────────────────────────────
+
+#: A $2 limit with $1 of it kept for the end-of-run scoring: the work line is $1.
+LINE = {"max_cost_usd": 2.0, "validation_reserve_usd": 1.0}
+#: Under the fixed policy (``TEAMS["fixed"]``) task 5 is a build, and when it is taken back
+#: tasks 6-8 -- research, a review and a build -- are in flight.
+CROSSING, IN_FLIGHT = 5, (6, 7, 8)
+#: The stop the line ends the search with.
+STOP = "cost budget exhausted" + RESERVE_RETAINED
+
+
+class Priced(Keyed):
+    """``Keyed`` charged to a cost-limited run's budget as ``DshModelClient`` charges it: a
+    call is refused before it starts by a start check (``RunBudget.checkpoint``), polls with
+    a running check while it waits, records what it cost when it answers (``cost(key)``
+    dollars) and is checked as a running call again. Task ``CROSSING``'s build waits until
+    the tasks ``IN_FLIGHT`` have begun; theirs wait until the line has refused a build's
+    grading (``refused``), then answer one after another in ``order``, or until cut."""
+
+    def __init__(self, cost: Callable[[tuple], float], *, order: tuple[int, ...] = IN_FLIGHT,
+                 budget: Any = None, cancel: threading.Event | None = None,
+                 shared: "Priced | None" = None) -> None:
+        super().__init__(cancel=cancel, shared=shared)
+        self.cost, self.order, self.budget = cost, order, budget
+        self.began = {} if shared is None else shared.began
+        self.ended = {} if shared is None else shared.ended
+        self.refused = threading.Event() if shared is None else shared.refused
+
+    def _copy(self, budget: Any, cancel: threading.Event | None) -> "Priced":
+        return Priced(self.cost, order=self.order, budget=budget, cancel=cancel, shared=self)
+
+    def with_budget(self, budget: Any) -> "Priced":
+        return self._copy(budget, self.cancel)
+
+    def with_cancellation(self, event: threading.Event) -> "Priced":
+        return self._copy(self.budget, event)
+
+    def _event(self, events: dict[int, threading.Event], task: int) -> threading.Event:
+        with self._lock:
+            return events.setdefault(task, threading.Event())
+
+    def _wait(self, *events: threading.Event) -> None:
+        """Poll as a running call does until every one of ``events`` is set; a cut ends it."""
+        deadline = time.monotonic() + 30
+        while not all(event.is_set() for event in events):
+            assert time.monotonic() < deadline, "a call waited for something that never came"
+            if self.cancel is not None and self.cancel.is_set():
+                raise CancelledError("model completion cancelled; not retried")
+            self.budget.checkpoint(running=True)
+            time.sleep(0.005)
+
+    def complete(self, prompt: str, *, system: str = "", **session: Any) -> str:
+        key = current_call_key()
+        self.budget.checkpoint()
+        call = {"call_key": key, "prompt": prompt, "thread": threading.current_thread().name,
+                "began": time.monotonic(), "ended": None}
+        with self._lock:
+            self.calls.append(call)
+        task = key[1]
+        self._event(self.began, task).set()
+        try:
+            if task == CROSSING:
+                self._wait(*(self._event(self.began, n) for n in IN_FLIGHT))
+            elif task in self.order:
+                before = self.order[:self.order.index(task)]
+                self._wait(self.refused, *(self._event(self.ended, n) for n in before))
+            self.budget.record_usage("-".join(map(str, key)), 1000,
+                                     estimated_cost_usd=self.cost(key))
+            self.budget.checkpoint(running=True)
+            return self._reply(key, session)
+        finally:
+            call["ended"] = time.monotonic()
+            self._event(self.ended, task).set()
+
+
+def _at_the_line(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cost: Callable[[tuple], float],
+                 order: tuple[int, ...] = IN_FLIGHT) -> tuple[dict[str, Any], Path]:
+    """A team run under ``LINE`` whose model is ``Priced`` at ``cost``, the tasks in flight
+    answering in ``order``, every grading the line refuses noted (``Priced.refused``); its
+    report and its run folder."""
+    client = Priced(cost, order=order)
+    original = Run.evaluate_many
+
+    def evaluate_many(self: Run, *args: Any, **kwargs: Any) -> Any:
+        try:
+            return original(self, *args, **kwargs)
+        except BudgetStopped:
+            client.refused.set()
+            raise
+
+    monkeypatch.setattr(Run, "evaluate_many", evaluate_many)
+    report = _run(tmp_path, client, options=TEAMS["fixed"], max_evaluations=12, **LINE)
+    return report, tmp_path / "run"
+
+
+def _crossing(key: tuple) -> float:
+    """A cent a call, but task ``CROSSING``'s build, which takes the run past the line."""
+    return 1.0 if key[1] == CROSSING else 0.01
+
+
+def test_at_the_dollar_work_line_the_tasks_in_flight_finish_on_the_reserve(tmp_path, monkeypatch):
+    """cap6: task 5's build takes the run past the work line, and the line refuses its
+    grading while research, a review and a build are in flight. The search ends on the line
+    without cutting them: no call is cancelled, the research and the review are applied
+    (their board entries and decisions), the build whose grading the line refuses is not
+    counted, as task 5 is not; every cost stays known, and the end-of-run scoring runs on
+    the reserve."""
+    report, root = _at_the_line(tmp_path, monkeypatch, _crossing)
+    lines = _lines(root)
+    assert not any(str(line.get("error", "")).startswith("CancelledError") for line in lines)
+    tasks = {d["task"]: d for d in _decisions(root) if "task" in d}
+    assert sorted(tasks) == [1, 2, 3, 4, 6, 7]
+    assert (tasks[6]["stage"], tasks[7]["step_type"]) == ("research", "review")
+    board = _island(root)["board"]
+    assert [r["author"] for r in board["reviews"]] == [f"reviewer-{tasks[7]['agent']}"]
+    assert {c["call_key"][1] for c in [line for line in lines if line["type"] == "model_call"]
+            if c["call_key"][1] > 0} == {1, 2, 3, 4, 5, 6, 7, 8}
+    team = report["strategy_report"]
+    assert report["bound"] == team["stopped_by"] == STOP and team["tasks"] == 8
+    assert team["stage_tasks"] == {"research": 2, "strategize": 1, "review": 1, "build": 2}
+    assert team["test_eval"] == "done", team
+    ledger = RunBudget.from_path(root / LEDGER).snapshot()
+    assert ledger["cost_status"] != "unavailable"
+    assert 1.0 <= ledger["estimated_cost_usd"] < 2.0
+    # Past the line: the crossing build's $0.04, then the three tasks in flight, a cent each.
+    spent = report["reserve_spent_at_line"]
+    assert spent["usd"] == pytest.approx(0.07)
+    assert sorted(w["worker_id"] for w in spent["workers"]) == [
+        "build-5-0-0", "build-8-0-0", "research-6-0-0", "review-7-0-0"]
+    assert _strategy_state(root)["inflight"] == []
+
+
+def test_running_work_that_reaches_the_whole_limit_is_still_cut(tmp_path, monkeypatch):
+    """The same run, but the review and the build in flight answer first, and then the
+    research takes the run past the whole $2 limit: the line no longer holds alone, so
+    the search is cut there -- the review and the build, answered, are applied no more
+    than the research is (no decision for any of them) -- and the end-of-run scoring is
+    refused, saying the reserve went to the work running at the line."""
+    def cost(key: tuple) -> float:
+        return 1.5 if key[1] == 6 else _crossing(key)
+
+    report, root = _at_the_line(tmp_path, monkeypatch, cost, order=(7, 8, 6))
+    tasks = {d["task"]: d for d in _decisions(root) if "task" in d}
+    assert sorted(tasks) == [1, 2, 3, 4]
+    calls = {line["call_key"][1]: line.get("error") for line in _lines(root)
+             if line["type"] == "model_call" and line["call_key"][1] in IN_FLIGHT}
+    assert sorted(calls) == [6, 7, 8] and not calls[7] and not calls[8], calls
+    assert calls[6].startswith("BudgetExhausted: cost budget exhausted"), calls
+    team = report["strategy_report"]
+    assert team["stopped_by"] == STOP
+    assert team["test_eval"] != "done", team
+    assert "the reserve went to work running at the line" in team["test_eval_reason"], team
+    assert _strategy_state(root)["inflight"] == []

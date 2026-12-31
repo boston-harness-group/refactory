@@ -50,8 +50,9 @@ folders, ``Run.attempt`` and ``Run.keep`` above are its ``KnobWorkspace``, and
 ``Run.evaluate_many`` with ``ValidationGate`` its ``RunGrader``. Its hooks act on the run:
 a task starts only while ``Run.budget_left`` and, under a rollout budget,
 ``Run.rollouts_left`` have room for one more build beside every build in flight (a
-child's rollouts are what the seed's took, ``rollout_cost``); a person's control is
-``Run.check_control``, and the journal ``Run.save_strategy_state``.
+child's rollouts are what the seed's took, ``rollout_cost``); the dollar work line is
+``Run.at_work_line``, a person's control ``Run.check_control``, and the journal
+``Run.save_strategy_state``.
 
 **After the search.** A run the engine ended as failed (the model failed every task of a
 run of failed tasks, or every build of a run of idle builds: ``run_error``) is not scored
@@ -171,8 +172,8 @@ class TeamLoop(Engine, OuterLoop):
                     self.open()
                 self.search()
             except (BudgetStopped, BudgetExhausted) as exc:
-                # A time or token budget stopped an evaluation or a model call; a search
-                # already ending keeps the reason it ended on.
+                # A budget stopped an evaluation or a model call; a search already ending
+                # keeps the reason it ended on.
                 if not run.stopped:
                     run.stop(getattr(exc, "reason", "") or str(exc))
             self.searched = True
@@ -248,6 +249,9 @@ class TeamLoop(Engine, OuterLoop):
 
     def _control(self) -> str | None:
         return self._held_run().check_control()
+
+    def _at_work_line(self) -> bool:
+        return self._held_run().at_work_line()
 
     def _halt(self, reason: str) -> str:
         run = self._held_run()

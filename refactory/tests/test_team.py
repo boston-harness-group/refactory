@@ -166,12 +166,13 @@ def _parts(root: Path, *, val: bool = True, val_ids: list[str] | None = None) ->
 
 def _run(tmp_path: Path, client: Any, *, options: dict[str, Any] | None = None,
          resume: bool = False, val: bool = True, val_ids: list[str] | None = None,
-         max_evaluations: int = 3, mode: type = OneKnob) -> dict[str, Any]:
-    """A team run through the Python API (``strategies.create``)."""
+         max_evaluations: int = 3, mode: type = OneKnob, **limits: Any) -> dict[str, Any]:
+    """A team run through the Python API (``strategies.create``), with the resource
+    ``limits`` named (``LoopConfig``'s)."""
     parts = _parts(tmp_path, val=val, val_ids=val_ids)
     config = LoopConfig(epochs=2, batch_size=1, optimizer="random", seed=1,
                         runs_root=tmp_path / "run", parts_manifest=str(parts),
-                        max_evaluations=max_evaluations, holdout=0.0, resume=resume)
+                        max_evaluations=max_evaluations, holdout=0.0, resume=resume, **limits)
     with _patch_mode(mode):
         loop = strategies.create("team", MODE_ID, config, strategy_options=options,
                                  project=Path("."), model=client)
