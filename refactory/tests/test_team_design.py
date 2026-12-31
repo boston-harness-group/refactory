@@ -163,11 +163,14 @@ def test_without_a_rubric_a_tie_is_not_broken_and_the_first_to_pass_wins(run, se
 
 def test_a_seed_that_passes_is_beaten_by_the_first_build_that_passes_and_ties_stop_the_team(
         tmp_path, sealed):
-    """The seed already passes its tests, so no build can score above it. The seed is
-    never the winner: the first build that still passes is, without a rubric; and since
-    every later build only ties it, the grader accepts none of them, and ``IDLE_BUILDS``
-    such builds in a row stop the team short of its cap."""
+    """The seed already passes its tests, so no build can score above it; the grader has a
+    rubric. The seed is never the winner: the first build that still passes is, when the
+    judge ranks none above it; and since every later build only ties it, the grader
+    accepts none of them, and ``IDLE_BUILDS`` such builds in a row stop the team short of
+    its cap."""
     run = make_run(tmp_path, calc=FIXED)
+    (run / "team").mkdir()
+    (run / ops.GRADER).write_text(json.dumps({"command": COMMAND, "rubric": RUBRIC}))
     model = Scripted(fix_all)
     facts = ops.run(_ctx(run, team_builds=6), model)
 
@@ -204,6 +207,26 @@ def test_the_approved_new_tests_grade_every_build_and_ride_in_the_winner_s_emiss
     assert all("test_sub.py" in prompt for prompt in model.prompts("build"))
     inputs = json.loads((run / ops.FOLDER / ops.INPUTS).read_text())
     assert inputs["new_tests"] == ["test_sub.py"] and inputs["new_tests_sha256"]
+
+
+def test_a_seed_that_passes_with_no_rubric_and_no_new_test_is_refused_before_any_model_call(
+        tmp_path, sealed):
+    """The seed passes its tests and the grader has neither a rubric nor an approved new
+    test: no build could do better, and the first that still passes -- one that only edits
+    a README -- would win, so the op refuses before any model is asked, saying why and what
+    gives the team an aim. New tests the seed passes too are no aim either."""
+    run = make_run(tmp_path, calc=FIXED)
+    model = Scripted(lambda task, clone: (clone / "README.md").write_text("Better.\n"))
+    with pytest.raises(ValueError, match=r"the team has nothing to aim at: the seed already "
+                                         r"passes every test the grader runs \(unittest: 2 "
+                                         r"passed, 0 failed\), and there is no approved new "
+                                         r"test, and the grader has no rubric"):
+        ops.run(_ctx(run), model)
+    (run / ops.NEW_TESTS).mkdir(parents=True)
+    (run / ops.NEW_TESTS / "test_more.py").write_text(TESTS.replace("Calc", "More"))
+    with pytest.raises(ValueError, match="even with the approved new tests laid over it"):
+        ops.run(_ctx(run), model)
+    assert model.calls == [] and not (run / repo_change.EMIT_FILE).exists()
 
 
 def test_a_person_s_steering_reaches_the_board_as_a_note_a_later_request_shows(run, sealed):

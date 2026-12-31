@@ -21,7 +21,11 @@ grading (``seams.Refused``: the search ends on it; the seed's is the op's error)
 fails before any model is asked: a command that ran over its time, that the shell could not
 find or execute (exit 127 or 126), that ran no test (a report that counts none or was
 never written, a final summary that counts none), or that wrote no summary and failed on an
-import. The command runs on the seal's own ``PATH`` (``seal.PATH``), so a ``python3`` that
+import. So does a seed that passes every test when there is no rubric (``aimless``): no
+build's tests can do better than its, nothing ranks builds that pass as it does, and the
+first build that still passes -- one that only edits a README -- would win. New tests the
+person approved (``team/tests/``) that the seed fails, or a rubric, give the team something
+to aim at. The command runs on the seal's own ``PATH`` (``seal.PATH``), so a ``python3`` that
 cannot run sealed -- macOS's developer-tools shim in ``/usr/bin`` when no other is on that
 PATH -- fails the seed's grading and is refused here.
 
@@ -35,7 +39,8 @@ folder (``<folder>/<id>.txt``). That is the test command's output and nothing el
 ``winner``): a candidate's selection score is its test score first. Without a rubric that
 is all it is. The seed is never the op's winner: a build can be (``eligible``) when its
 tests did strictly better than the seed's, or passed when the seed's passed too -- so a
-seed that already passes is beaten by any build that still passes. With a rubric, an
+seed that already passes (which the op takes only with a rubric) is beaten by any build
+that still passes, the judge choosing among them. With a rubric, an
 eligible child whose test score ties the best build's is ranked by the pairwise judge
 (``pairwise_judge.PairwiseJudge``, #10) among the builds at that score -- itself and the
 ``JUDGED`` - 1 best of the others by selection score, never the seed -- each shown as its
@@ -127,8 +132,9 @@ class CommandGrader:
     # ── grading ───────────────────────────────────────────────────────────
 
     def start(self, seed: Any) -> Graded:
-        """Grade the seed: it is the current and the best. A command that cannot run on it
-        is the op's error (``ValueError``), before any model is asked."""
+        """Grade the seed: it is the current and the best. A command that cannot run on it,
+        or a seed no build can beat (``aimless``), is the op's error (``ValueError``),
+        before any model is asked."""
         try:
             grading = self._grade(seed)
         except (OSError, seal.SealError) as exc:
@@ -139,6 +145,9 @@ class CommandGrader:
             tail = clip(self.output(seed.id).strip()[-RECORD_CHARS // 2:], RECORD_CHARS)
             raise ValueError(f"team_build: the test command cannot grade the team's builds: on "
                              f"the seed, {why}" + (f"; its output ends: {tail}" if tail else ""))
+        why = aimless(grading, rubric=self.rubric, added=bool(self.tests.added))
+        if why:
+            raise ValueError(f"team_build: the team has nothing to aim at: {why}")
         self._current = seed.id
         return Graded(train=grading["test"], score=self.scores[seed.id])
 
@@ -330,6 +339,21 @@ def unrunnable(grading: Mapping[str, Any], output: str) -> str:
     if counted is None and code != 0 and _IMPORT_FAILED.search(output):
         return f"it failed on an import before any test summary (it exited {code})"
     return ""
+
+
+def aimless(grading: Mapping[str, Any], *, rubric: str, added: bool) -> str:
+    """Why the team has nothing to aim at from a seed's ``grading``, in a sentence; empty
+    when it has (see the module docstring): the seed passes every test and there is no
+    ``rubric``, with or without approved new tests (``added``)."""
+    if rubric or float(grading.get("test") or 0.0) < 1.0 - EQUAL:
+        return ""
+    tests = ("even with the approved new tests laid over it" if added else
+             "and there is no approved new test")
+    return (f"the seed already passes every test the grader runs ({grading.get('how')}), "
+            f"{tests}, and the grader has no rubric, so no build can do better than the seed "
+            "and the first build that still passes, whatever it changes, would win; the design "
+            "step can write tests the brief's change must pass under team/tests/, or a rubric "
+            "in team/grader.json")
 
 
 def _records(test: float, how: str, run: sealed_check.CheckRun) -> list[dict[str, Any]]:

@@ -216,9 +216,25 @@ def test_a_seed_the_command_cannot_grade_is_refused_before_any_model_call(run, s
 def test_a_seed_the_command_grades_is_not_refused(run, sealed, command, train):
     """A command with no summary is graded by its exit status; a seed whose tests fail
     is what the team is for -- a test that fails on an import too, which the runner counts
-    (a test written before the code it imports)."""
-    _, grader, seed = _setup(run, command=command)
+    (a test written before the code it imports) -- and one that passes, when a rubric
+    ranks the builds that pass too."""
+    _, grader, seed = _setup(run, command=command, rubric=RUBRIC if train == 1.0 else "")
     assert grader.start(seed).train == train
+
+
+def test_a_seed_that_passes_is_refused_without_a_rubric(run, sealed):
+    """A seed that passes every test, with no rubric, gives the team nothing to aim at:
+    refused before any model call, with or without approved new tests it passes too."""
+    model = Scripted(lambda task, clone: None)
+    _, grader, seed = _setup(run, command="true", model=model)
+    with pytest.raises(ValueError, match="the team has nothing to aim at: the seed already "
+                                         "passes every test the grader runs"):
+        grader.start(seed)
+    _, grader, seed = _setup(run, command="true", model=model,
+                             tests=ApprovedTests(added={"test_sub.py": SUB_TEST}))
+    with pytest.raises(ValueError, match="even with the approved new tests laid over it"):
+        grader.start(seed)
+    assert model.calls == []
 
 
 def test_a_command_the_seal_cannot_run_is_refused(run, sealed, monkeypatch):

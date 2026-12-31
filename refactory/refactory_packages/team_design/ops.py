@@ -38,7 +38,9 @@ which the envelope is computed from.
 **Before anything is spent** the op refuses a run with no worktree, no brief or no test
 command, an approved new test that is not a test file, a team its knobs cannot ask for, or
 a machine or route that cannot seal a build session (``workspace.sealed_steps``); a seed
-the test command cannot run on fails it before any model is asked.
+the test command cannot run on, or one that passes every test when the grader has no
+rubric (``CommandGrader.start``: no build could do better), fails it before any model is
+asked.
 
 **Limits.** Every model call -- each stage's, each build session, each judge call -- goes
 through the client the op is given: the run's own (``DshModelClient``, which takes the

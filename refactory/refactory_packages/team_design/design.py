@@ -79,7 +79,8 @@ TEAM_FILES = (
     "with them laid over the repository's tests, and the winner's change carries them. "
     "Write them when the repository's tests already pass, or do not test what the brief "
     "asks for: a build is scored only by what the tests show, so tests that fail now and "
-    "pass once the brief is met give the team its aim.\n"
+    "pass once the brief is met give the team its aim. Without them or a rubric, the team "
+    "refuses to start on a repository whose tests already pass.\n"
 )
 
 
