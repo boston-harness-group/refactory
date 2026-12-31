@@ -1173,6 +1173,9 @@ class CreateConfig:
     #: The run's knobs as its flags gave them (`run_flags.knobs`), applied last, as
     #: `refactory run` applies its own: the same flags configure the same run.
     knobs: list[str] = field(default_factory=list)
+    #: `--omit-steering`: leave the steering ledger out of the agents' prompts, as design
+    #: does. Saved in the run's `run-config.json`, so a resume keeps it.
+    omit_steering: bool = False
 
 
 @dataclass
@@ -1263,7 +1266,8 @@ def create(config: CreateConfig, client: Any = None, *, enable_recovery: bool = 
                 invocation_name=f"default_pack-{mode_name}",
                 mode_id=f"default_pack/{mode_name}",
                 intent=config.brief,
-                transform=lambda workflow, stage_dir=None: steering.for_run(workflow, stage_dir or workdir),
+                transform=lambda workflow, stage_dir=None: steering.for_run(
+                    workflow, stage_dir or workdir, omit_steering=config.omit_steering),
                 runtime="walker",
                 command=f"python -m refactory_dsh.create",
                 resume_command=f"python -m refactory_dsh.create --resume {workdir}",
@@ -1271,7 +1275,7 @@ def create(config: CreateConfig, client: Any = None, *, enable_recovery: bool = 
                 project=project,
                 knobs=list(config.knobs),
                 model_context=walker_context(client),
-                omit_steering=getattr(config, 'omit_steering', False),
+                omit_steering=config.omit_steering,
             )
 
             # Persist up-front verdicts as run-scoped ledger entries.
@@ -1492,6 +1496,7 @@ def main(argv: list[str] | None = None) -> int:
                     # The attempts, the check and every other knob the flags set travel as
                     # the knobs `refactory run` gives the spine.
                     knobs=run_flags.knobs(args, mode_id, brief=args.brief, name=args.name),
+                    omit_steering=args.omit_steering,
                 ),
                 client=client,
                 enable_recovery=True,

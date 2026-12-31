@@ -252,6 +252,44 @@ def test_the_spine_still_gives_an_authoring_run_the_network_and_secrets(spine_fl
     assert during == {NETWORK_ENV: "1", ALLOW_SECRET_ENV: "SLACK_TOKEN"}
 
 
+@pytest.mark.parametrize("omit", [True, False], ids=["--omit-steering", "without it"])
+@pytest.mark.parametrize("verb", ["create", "edit"])
+def test_create_and_edit_leave_the_steering_ledger_out_when_told_on_a_new_run_and_a_resume(verb, omit, monkeypatch,
+                                                                                           tmp_path):
+    """create's and edit's mains took `--omit-steering` and dropped it: their agents were
+    given the steering ledger all the same. Each now leaves it out as design does, in the
+    graphs the run lowers and in every agent's prompt, and a resume keeps it out from the
+    run's own record. Without the flag the ledger is in them, as before."""
+    from refactory_dsh.run_preparation import saved_run_config
+    from refactory_dsh.steering import STEERING_START, Ledger
+    from tests_support import DESIGN_ANSWER, RESEARCH_ANSWER, FakeModel, strategy_answer
+
+    project = tmp_path / "project"
+    project.mkdir()
+    monkeypatch.setenv("REFACTORY_PROJECT", str(project))
+    monkeypatch.chdir(project)
+    run = tmp_path / "run"
+    # Scripted to the strategy gate, then, sent back from it, to the gate again.
+    models = [FakeModel([RESEARCH_ANSWER, strategy_answer("tool"), DESIGN_ANSWER]),
+              FakeModel([json.dumps({"scope": "approach", "reason": "test"}), strategy_answer("tool"),
+                         DESIGN_ANSWER])]
+    given = iter(models)
+    monkeypatch.setattr("refactory_dsh.model.DshModelClient", lambda **kwargs: next(given))
+    main, argv = WALKER_MAINS[verb]
+    assert main([*argv, "--workdir", str(run), *(["--omit-steering"] if omit else [])]) == 2
+    new_run, resumed = models
+    assert new_run.prompts and any(STEERING_START in prompt for prompt in new_run.prompts) is not omit
+    lowered = [path.read_text() for path in (run / "graphs").rglob("*") if path.is_file()]
+    assert lowered and any(STEERING_START in text for text in lowered) is not omit
+    # The run's record says so, and a resume reads it from there, as design's does.
+    assert bool(saved_run_config(run).get("omit_steering")) is omit
+    ledger = Ledger(run)
+    ledger.verdict("gate_strategy", "reloop")
+    ledger.note("correction", "use a single counting node")
+    assert main(["--resume", str(run)]) == 2
+    assert resumed.prompts and any(STEERING_START in prompt for prompt in resumed.prompts) is not omit
+
+
 @pytest.mark.parametrize("flag, value", [("--intent", "why"), ("--source", "items"),
                                          ("--source-format", "jsonl")])
 def test_a_mode_runs_flags_are_refused_by_both_authoring_commands(flag, value, monkeypatch, tmp_path, capsys):
