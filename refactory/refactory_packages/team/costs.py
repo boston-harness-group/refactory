@@ -1,4 +1,5 @@
-"""The team's dollar estimates before it has measured a task of its own.
+"""The team's dollar estimates before it has measured its own: a task's first hold, and the
+reserve a launch should keep.
 
 Under a cost limit each task holds what it is expected to cost before it starts
 (``TeamLoop._reserve``, ``loop.py``): the costliest task of its stage taken back so far.
@@ -22,11 +23,26 @@ on Vertex and twice that on Opus 5.5. A route with no price has no first hold (`
 its task holds everything left under the line, so it runs alone until it is measured (a
 cost-limited run refuses such a route's calls anyway).
 
+**The reserve** (``validation_reserve_usd``) is for the end-of-run scoring and for
+estimate error. Admission keeps the builds' holds under the work line, but a task can cost
+more than its hold, so work can run past the line; should it reach the whole limit, each
+call still running is cut and charged what it measured plus one request
+(``budgets.PARTIAL_BASIS``). So the reserve should cover a request for each agent and the
+final scoring (``reserve_advice``), and grows with the agents. One request is priced from
+``REQUEST``: the largest request two Sonnet 5.5 team runs measured cost $0.035 to $0.055
+(``largest_request_usd``); ``REQUEST`` prices at about $0.07 on the Anthropic API and $0.08
+on Vertex. The final scoring is taken as ``SCORING_RUNS`` times what the seed's own train
+and val scoring cost: up to three candidates on test and one on val, then the holdout audit
+on val again. A run warns at launch when its reserve is less (``TeamLoop._advise_reserve``),
+and does not refuse: measured spend stays within the limit either way, and a scoring the
+reserve cannot pay for is refused with a reason that says so.
+
 This module has one job: the team's prices before it has measured its own.
 """
 
 from __future__ import annotations
 
+import math
 from typing import Any, Mapping
 
 from refactory_dsh import prices
@@ -39,6 +55,14 @@ FIRST_HOLD: dict[str, dict[str, int]] = {
     "text": {"input_tokens": 0, "output_tokens": 2_500, "cache_write_tokens": 6_000,
              "cache_read_tokens": 0},
 }
+
+
+#: The tokens, by kind, of one request at its upper bound: what a call cut at the whole
+#: limit is charged beyond what it measured (``budgets.PARTIAL_BASIS``), for each agent.
+REQUEST: dict[str, int] = {"input_tokens": 0, "output_tokens": 2_000,
+                           "cache_write_tokens": 12_000, "cache_read_tokens": 40_000}
+#: The end-of-run scoring against the seed's own train and val scoring.
+SCORING_RUNS = 3
 
 
 def price(route: Mapping[str, Any] | None, tokens: Mapping[str, int]) -> float | None:
@@ -55,3 +79,14 @@ def first_hold(stage: str, route: Mapping[str, Any] | None) -> float | None:
     """What a task of ``stage`` holds before one of its stage has been taken back, on its
     stage's ``route``; ``None`` when the route has no price."""
     return price(route, FIRST_HOLD["build" if stage == "build" else "text"])
+
+
+def request_usd(route: Mapping[str, Any] | None) -> float | None:
+    """One request on ``route`` (``REQUEST``); ``None`` when the route has no price."""
+    return price(route, REQUEST)
+
+
+def reserve_advice(agents: int, request: float, scoring: float) -> float:
+    """The reserve a launch should keep: a ``request`` for each of ``agents``, and the
+    end-of-run ``scoring``; rounded up to the cent."""
+    return math.ceil(round((agents * request + scoring) * 100, 6)) / 100

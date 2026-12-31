@@ -2234,13 +2234,24 @@ refactory optimize <package>/<mode> --strategy team --profile <profile> \
     what is left of the reserve. The report's `reserve_spent_at_line` lists what the work
     running at the line took. If that work reaches the whole limit, it is cut, and a final
     evaluation that could call a model is refused, saying the reserve went to work running
-    at the line; one that calls no model still runs. A cut call is charged an estimate
-    that errs high, so the ledger can read a little over the limit. The search's reason is
+    at the line; one that calls no model still runs. Measured spend stays within the
+    limit: a request in flight when its call is cut is charged an estimate that errs high
+    (what the call measured plus one more request), so the ledger can read a little over
+    it. The search's reason is
     read again once the cut work is charged: past the whole limit it is `cost budget
     exhausted (the reserve went to work running at the line: $X)`, never "reserve
-    retained", so the report's `stopped_by` and the run's `bound` say the same. Size the reserve as
-    [the CLI reference](cli.md#profile-settings) says: the final scoring plus the work
-    running at the line, up to one task per agent.
+    retained", so the report's `stopped_by` and the run's `bound` say the same.
+  - **Sizing the reserve.** The reserve covers the final scoring and estimate error: the
+    cost holds keep the builds under the work line, so work runs past it only when a task
+    costs more than its hold, and a cut call's estimate errs high by up to a request. So
+    it should grow with the agents. After the seed is scored the run warns, on stderr and
+    in `strategy.log`, when the reserve is less than a request per agent
+    (`costs.REQUEST` on the costliest stage route: about $0.07 on Sonnet 5.5) plus three
+    times what the seed's train and val scoring cost (`costs.SCORING_RUNS`: up to three
+    candidates on test, one on val, and the holdout audit), and names the amount to set:
+    `team: the reserve ($0.15) may not cover 4 agents cut at the work line plus final
+    scoring; about $0.29 is safer (validation_reserve_usd)`. It does not refuse the run.
+    See [the CLI reference](cli.md#profile-settings).
 - **The end.** Besides the budget, the search ends when a person stops it (`refactory
   steer --run <run> --stop`; `--abort` also skips the test evaluation), when three builds
   in a row make no candidate (`IDLE_BUILDS`), or when five tasks in a row fail

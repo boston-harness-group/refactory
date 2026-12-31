@@ -973,6 +973,42 @@ def test_a_cost_limit_too_small_for_the_next_task_ends_the_search_once_none_is_i
     assert team["test_eval"] == "done" and _strategy_state(root)["inflight"] == []
 
 
+@pytest.mark.parametrize("reserve, seed_cost, safer", [
+    (0.15, 0.0, "0.29"), (0.15, 0.02, "0.35"), (0.40, 0.0, None)],
+    ids=["small", "small, a scoring that costs", "enough"])
+def test_a_reserve_too_small_for_the_team_is_warned_at_launch_with_the_amount_to_set(
+        tmp_path, monkeypatch, capsys, reserve, seed_cost, safer):
+    """The real run this follows kept $0.15 for four agents, and the work cut at its whole
+    limit took more than that. Once the seed is scored the run says, in one line, when the
+    reserve is less than a request per agent (four of $0.072, a Sonnet 5.5 request) plus
+    three times what the seed's scoring cost, and the amount to set; it does not refuse."""
+    from refactory_packages.team.engine import Engine
+
+    take_seed = Engine.take_seed
+
+    def costing(self: Any, seed: Any) -> None:
+        take_seed(self, seed)
+        if seed_cost:  # the seed's scoring, charged as a model-calling mode's would be
+            RunBudget.from_path(tmp_path / "run" / LEDGER).record_usage(
+                "seed-scoring", 1, estimated_cost_usd=seed_cost)
+
+    monkeypatch.setattr(TeamLoop, "take_seed", costing)
+    report, root, _log = _billed(tmp_path, monkeypatch, _builds_cost(0.05, 0.01),
+                                 max_cost_usd=1.0, validation_reserve_usd=reserve)
+    log = root / "strategy.log"
+    said = [line for line in (log.read_text().splitlines() if log.exists() else [])
+            if "validation_reserve_usd" in line]
+    warned = [line for line in capsys.readouterr().err.splitlines()
+              if "validation_reserve_usd" in line]
+    if safer is None:
+        assert said == [] and warned == []
+    else:
+        line = (f"team: the reserve (${reserve:.2f}) may not cover 4 agents cut at the work "
+                f"line plus final scoring; about ${safer} is safer (validation_reserve_usd)")
+        assert said == [line] and warned == ["refactory: run warning: " + line]
+    assert report["strategy_report"]["tasks"] > 1, "a warning, not a refusal"
+
+
 def test_a_stage_with_no_history_holds_its_priced_first_hold_so_builds_stay_under_the_line(
         tmp_path, monkeypatch):
     """The real run this follows: four agents, research and strategize at two cents, builds

@@ -65,7 +65,9 @@ the work line, so the only work running at the line is work whose holds fit unde
 the reserve is left for estimate error and the end-of-run scoring. The next task waits
 until a task in flight is applied and its hold settled (``Run.settle_cost``); with none in
 flight, the search ends on the line's own reason (``Run.work_line_reason``), and the log
-says which task did not fit. Without a cost limit nothing is held.
+says which task did not fit. Without a cost limit nothing is held. Once the seed is scored,
+the run warns when the reserve looks small for the team: less than a request per agent and
+the end-of-run scoring (``_advise_reserve``, ``costs.reserve_advice``).
 
 **After the search.** A run the engine ended as failed (the model failed every task of a
 run of failed tasks, or every build of a run of idle builds: ``run_error``) is not scored
@@ -259,14 +261,44 @@ class TeamLoop(Engine, OuterLoop):
     def _start(self, run: Run) -> None:
         """Roll the seed out on train and val (``take_seed``): it is the gate's first current
         and best, and each board's first candidate; what its rollouts took is a child's
-        cost."""
+        cost, and what they cost in dollars sizes the reserve the launch advises."""
         self._decide("start", seed=self.base_seed, knobs=list(self.knobs),
                      options=dict(self.options))
-        before = run.rollouts_spent()
+        before, left = run.rollouts_spent(), run.remaining_cost_usd()
         self.take_seed(run.seed())
         self.rollout_cost = run.rollouts_spent() - before
+        if left is not None:
+            self._advise_reserve(run, max(0.0, left - (run.remaining_cost_usd() or 0.0)))
         self.started = True
         self._save()
+
+    def _advise_reserve(self, run: Run, seed_scoring: float) -> None:
+        """Warn, once at launch, when the dollar reserve looks small for this team: less than
+        a request for each agent, as each call cut at the whole limit is charged one beyond
+        what it measured, and the end-of-run scoring, taken as ``costs.SCORING_RUNS`` times
+        what the seed's train and val scoring cost (``seed_scoring``; nothing for a mode
+        that calls no model). One request is priced on the costliest stage route
+        (``costs.request_usd``); a run with no priced route is not advised. A warning, not a
+        refusal: measured spend stays within the limit either way, and a scoring the
+        reserve cannot pay for is refused, saying so. Said on stderr and in
+        ``strategy.log``."""
+        from refactory_dsh import target_guard
+
+        limit = run.cost_limit()
+        requests = [usd for stage in policy.STAGES
+                    if (usd := costs.request_usd(self._route(stage))) is not None]
+        if limit is None or not requests:
+            return
+        reserve = limit[1]
+        agents = self.shape.agents
+        advice = costs.reserve_advice(agents, max(requests), costs.SCORING_RUNS * seed_scoring)
+        if reserve >= advice:
+            return
+        line = (f"team: the reserve (${reserve:.2f}) may not cover {agents} agent"
+                f"{'s' if agents != 1 else ''} cut at the work line plus final scoring; about "
+                f"${advice:.2f} is safer (validation_reserve_usd)")
+        run.log(line)
+        target_guard.warn(line)
 
     # ── the engine's hooks, on the run ────────────────────────────────────
 
