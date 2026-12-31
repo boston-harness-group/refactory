@@ -65,12 +65,19 @@ def no_real_model(monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.Temp
     scratch = tmp_path_factory.mktemp("model-scratch")
     monkeypatch.setenv("REFACTORY_MODEL_SCRATCH", str(scratch))
     yield
-    answered = []
-    for path in sorted((scratch / "refactory-model").rglob("worker-*.json")):
+    found = answered(scratch / "refactory-model")
+    assert found == [], f"a real model answered these workers: {found}"
+
+
+def answered(folder: Path) -> list[str]:
+    """The worker receipts under ``folder`` that show a provider answering: a route it
+    reached, or tokens it measured. A scripted DSH leaves receipts with neither."""
+    found = []
+    for path in sorted(Path(folder).rglob("worker-*.json")):
         receipt = json.loads(path.read_text())
         if receipt.get("actual_route") or (receipt.get("usage") or {}).get("tokens"):
-            answered.append(path.name)
-    assert answered == [], f"a real model answered these workers: {answered}"
+            found.append(path.name)
+    return found
 
 
 @pytest.fixture
