@@ -1,7 +1,9 @@
 """Pairwise judging against a rubric: a model compares two candidates at a time.
 
 One engine for every caller that wants a model's opinion of which of two texts meets a
-rubric better; a strategy's own selection calls :class:`PairwiseJudge` directly.
+rubric better: a Task scorer that compares an item's reply with a reference
+(:func:`judge_scorer`), and a strategy's own selection, which calls
+:class:`PairwiseJudge` directly.
 
 **Comparisons.** :meth:`PairwiseJudge.rank` compares every pair of candidates (a round
 robin, in input order). Each pair is asked ``repeats`` times, and each repeat asks twice,
@@ -42,8 +44,9 @@ the ranking's record carries only the digest (as it always does).
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 __all__ = [
@@ -51,11 +54,13 @@ __all__ = [
     "JUDGE_NODE",
     "JUDGE_ROLE",
     "JUDGE_TRACE",
+    "JudgeError",
     "PairOutcome",
     "PairwiseJudge",
     "Ranking",
     "VAL_JUDGE_NODE",
     "judge_client",
+    "judge_scorer",
 ]
 
 #: The role every judge call runs as (`for_node`), so ``role_routes`` can route it.
@@ -82,6 +87,10 @@ SYSTEM = (
     '"reason": "<one or two sentences>"}.'
 )
 _PRIVATE = " The rubric is private: do not quote or paraphrase it in your reason."
+
+
+class JudgeError(RuntimeError):
+    """A judgement that could not be made: every comparison failed."""
 
 
 def judge_client(model: Any, part: str | None = None) -> Any:
@@ -293,3 +302,59 @@ class PairwiseJudge:
                           self.rubric_sha256, self.hidden)
         self.trace.record_decision(f"{self.step_type}_ranking", round=round, **ranking.to_dict())
         return ranking
+
+
+def judge_scorer(rubric: str, *, reference: str | Callable[[dict[str, Any]], Any],
+                 repeats: int = 1, hidden: bool = False,
+                 context: str | Callable[[dict[str, Any]], str] = "",
+                 client: Any = None, trace: Any = None) -> Callable[..., Any]:
+    """A Task scorer (``tasks.Task(dataset, scorer=judge_scorer(...))``) that asks the
+    judge whether an item's reply meets ``rubric`` better than its reference.
+
+    ``reference`` is the item field holding the text to compare with (a gold answer, a
+    baseline's output), or a function of the item that returns it; ``context`` likewise
+    (what the item asked, shown above both). The score is the reply's win share against
+    the reference (1: preferred in every comparison, 0.5: as good, 0: never), and the item
+    passes above 0.5. A judgement in which every comparison failed raises
+    :class:`JudgeError`, so the item is recorded as failed with why, never as a 0.
+
+    The judge runs on the route :func:`judge_client` gives for the item's part (the
+    scorer takes ``part`` from ``tasks.Task.verify``), from ``client``: a model client, a
+    function that returns one, or ``None`` for the run's own (`model.DshModelClient`,
+    which takes the route, the route maps and the budget ledger the runtime gives the
+    item's grading). Each call is traced in ``trace``, by default
+    ``<the item's pass>/.refactory/judge_trace.jsonl``, written as the pass is graded,
+    after every step of the pass has run.
+    """
+    from refactory_dsh.strategy_trace import TraceRecorder
+
+    def scorer(item: dict[str, Any], output: Any, *, part: str | None = None) -> Any:
+        from refactory_dsh.tasks import TaskError, Verdict
+
+        given = reference(item) if callable(reference) else item.get(reference)
+        if given is None:
+            raise TaskError(f"item {item.get('id')!r} has no reference for the judge to compare with")
+        model = client() if callable(client) and not callable(getattr(client, "complete", None)) else client
+        if model is None:
+            from refactory_dsh.model import DshModelClient
+
+            model = DshModelClient()
+        recorder = trace
+        if recorder is None:
+            workspace = getattr(output, "workspace", None)
+            if workspace is None:
+                raise TaskError("a judge scorer records every call: give it a trace, or "
+                                "score through tasks.Task.verify, which gives the workspace")
+            recorder = TraceRecorder(Path(workspace) / ".refactory" / JUDGE_TRACE)
+        held_out = part not in (None, "", "train")
+        judge = PairwiseJudge(judge_client(model, part), rubric, trace=recorder, repeats=repeats,
+                              hidden=hidden, context=context(item) if callable(context) else context,
+                              step_type=VAL_JUDGE_NODE if held_out else JUDGE_NODE)
+        ranking = judge.rank({"reply": output.reply, "reference": str(given)})
+        share = ranking.scores["reply"]
+        if share is None:
+            raise JudgeError(f"the judge gave no verdict on item {item.get('id')!r}: "
+                             f"{ranking.failed} call(s) failed")
+        return Verdict(score=share, passed=share > 0.5, prediction=output.reply)
+
+    return scorer

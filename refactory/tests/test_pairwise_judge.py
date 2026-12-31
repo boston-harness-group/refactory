@@ -7,6 +7,8 @@
   and traced, each attempt a ``model_call`` line with its call key.
 - Routes: role ``judge``; node ``judge`` for train, ``judge_val`` for val and test.
 - A hidden rubric reaches only the judge's calls, never a trace line.
+- Use: a Task scorer through ``tasks.Task.verify``; a scorer that names no part is
+  called as before.
 
 All with scripted clients; no model is called.
 """
@@ -21,9 +23,11 @@ from typing import Any
 
 import pytest
 
-from refactory_dsh import pairwise_judge
+from refactory_dsh import pairwise_judge, tasks
 from refactory_dsh.budgets import BudgetExhausted, ResourceLimits, RunBudget
-from refactory_dsh.pairwise_judge import PairwiseJudge, judge_client
+from refactory_dsh.pairwise_judge import (
+    JudgeError, PairwiseJudge, judge_client, judge_scorer,
+)
 from refactory_dsh.strategy_trace import TraceRecorder, no_retry_waits
 
 RUBRIC = "Prefer the more polished text: complete sentences, no typos."
@@ -255,3 +259,100 @@ def test_a_hidden_rubric_reaches_the_judges_calls_and_no_trace_line(tmp_path):
     assert secret not in written and "[hidden rubric, sha256 " in written
     assert secret not in json.dumps(ranking.to_dict())
     assert ranking.to_dict()["rubric_sha256"] == pairwise_judge._digest(secret)
+
+
+# ── a Task scorer ───────────────────────────────────────────────────────────
+
+
+class Greetings(tasks.Dataset):
+    inputs = ("question",)
+
+    def __init__(self) -> None:
+        self.rows = [{"id": "q1", "question": "Greet the reader.", "baseline": "hi"}]
+
+    def __len__(self) -> int:
+        return len(self.rows)
+
+    def __getitem__(self, index: int) -> dict[str, Any]:
+        return self.rows[index]
+
+
+def _verify(tmp_path: Path, scorer: Any, reply: str, part: str | None) -> Any:
+    task = tasks.Task(Greetings(), scorer=scorer)
+    workspace = tmp_path / f"pass-{part}"
+    workspace.mkdir(parents=True)
+    (workspace / "answer.txt").write_text(reply)
+    return task.verify(task.instances()[0], workspace, part=part, seed=7), workspace
+
+
+@pytest.mark.parametrize("reply, score, passed", [
+    ("Hello there, dear reader!", 1.0, True),   # preferred over the baseline both ways
+    ("hi", 0.5, False),                          # as good as it: a tie, not a pass
+    ("hlo", 0.0, False),                         # the baseline preferred both ways
+])
+def test_a_task_scores_an_item_by_comparing_its_reply_with_a_reference(
+        tmp_path, reply, score, passed):
+    def decide(a: str, b: str) -> str:
+        rank = {"Hello there, dear reader!": 2, "hi": 1, "hlo": 0}
+        ra, rb = (next(v for k, v in rank.items() if f"\n{k}\n" in s) for s in (a, b))
+        return "A" if ra > rb else "B" if rb > ra else "tie"
+
+    client = Judge(decide)
+    scorer = judge_scorer(RUBRIC, reference="baseline",
+                          context=lambda item: item["question"], client=client)
+    result, workspace = _verify(tmp_path, scorer, reply, "train")
+    assert (result.score, result.passed, result.prediction) == (score, passed, reply)
+    assert all("Greet the reader." in c["prompt"] for c in client.log)
+    lines = _lines(workspace / ".refactory" / "judge_trace.jsonl")
+    assert [line["type"] for line in lines] == ["model_call", "model_call", "decision"]
+    assert {(c["node"], c["role"]) for c in client.log} == {("judge", "judge")}
+
+
+def test_a_val_item_is_scored_by_the_val_judge(tmp_path):
+    client = Judge(_prefers("dear"))
+    scorer = judge_scorer(RUBRIC, reference="baseline", client=lambda: client)
+    result, workspace = _verify(tmp_path, scorer, "Hello there, dear reader!", "val")
+    assert result.score == 1.0
+    assert {(c["node"], c["role"]) for c in client.log} == {("judge_val", "judge")}
+    lines = _lines(workspace / ".refactory" / "judge_trace.jsonl")
+    assert {line["step_type"] for line in lines} == {"judge_val", "judge_val_ranking"}
+
+
+def test_a_judgement_with_no_verdict_fails_the_item_loudly(tmp_path):
+    scorer = judge_scorer(RUBRIC, reference="baseline",
+                          client=Judge(lambda a, b: RuntimeError("down")))
+    with no_retry_waits(), pytest.raises(JudgeError, match="no verdict on item 'q1'"):
+        _verify(tmp_path, scorer, "Hello", "train")
+    missing = judge_scorer(RUBRIC, reference="nothing_here", client=Judge(_prefers("x")))
+    with pytest.raises(tasks.TaskError, match="no reference"):
+        _verify(tmp_path, missing, "Hello", "val")
+
+
+def test_a_scorer_that_names_no_part_is_called_as_before(tmp_path):
+    """The part reaches only a scorer that names it; one written before takes
+    ``(item, output)`` -- with ``**kwargs`` too, or a ``seed`` default of its own -- and is
+    called exactly so."""
+    seen: list[tuple[str, tuple[Any, ...], dict[str, Any]]] = []
+
+    def plain(item, output):
+        seen.append(("plain", (item["id"], output.reply), {}))
+        return 1.0
+
+    def loose(item, output, **kwargs):
+        seen.append(("loose", (item["id"], output.reply), kwargs))
+        return 1.0
+
+    def seeded(item, output, seed=42):
+        seen.append(("seeded", (item["id"], output.reply), {"seed": seed}))
+        return 1.0
+
+    def named(item, output, *, part=None):
+        seen.append(("named", (item["id"], output.reply), {"part": part}))
+        return 1.0
+
+    for scorer in (plain, loose, seeded, named):
+        result, workspace = _verify(tmp_path / scorer.__name__, scorer, "hey", "val")
+        assert result.score == 1.0
+    assert seen == [("plain", ("q1", "hey"), {}), ("loose", ("q1", "hey"), {}),
+                    ("seeded", ("q1", "hey"), {"seed": 42}),
+                    ("named", ("q1", "hey"), {"part": "val"})]

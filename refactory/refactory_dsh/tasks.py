@@ -38,6 +38,7 @@ from refactory_dsh.task import (
     TaskInstance,
     ToolEnvironment,
     VerifyResult,
+    part_seed_kwargs,
     register_task,
 )
 
@@ -137,13 +138,18 @@ class Verdict:
 # ── Scorer output ────────────────────────────────────────────────────────
 
 class ScorerOutput:
-    """The output handed to a scorer function."""
+    """The output handed to a scorer function.
 
-    __slots__ = ("reply", "files")
+    ``reply`` (the first graded file's text), ``files`` (every file of the item's
+    workspace, by name) and ``workspace`` (the workspace itself; ``None`` when a caller
+    gives none)."""
 
-    def __init__(self, reply: str, files: Mapping[str, Path]):
+    __slots__ = ("reply", "files", "workspace")
+
+    def __init__(self, reply: str, files: Mapping[str, Path], workspace: Path | None = None):
         self.reply = reply
         self.files = files
+        self.workspace = workspace
 
 
 # ── Built-in scorers ────────────────────────────────────────────────────
@@ -567,8 +573,12 @@ class Task(_BaseTask):
         for entry in sorted(workspace.iterdir()):
             if entry.is_file():
                 files[entry.name] = entry
-        output = ScorerOutput(reply=reply_text, files=files)
-        result = self._scorer_fn(item, output)
+        output = ScorerOutput(reply=reply_text, files=files, workspace=workspace)
+        # A scorer that names ``part`` is told the item's part (a judge picks its route by
+        # it, `pairwise_judge.judge_scorer`); any other is called as always, never told
+        # the seed (one may name ``seed`` for a default of its own).
+        named = part_seed_kwargs(self._scorer_fn, part=part, seed=seed, named_only=True)
+        result = self._scorer_fn(item, output, **({"part": part} if "part" in named else {}))
         if isinstance(result, (int, float)):
             score = float(result)
             return VerifyResult(passed=score > 0, score=score)

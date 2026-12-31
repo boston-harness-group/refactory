@@ -934,7 +934,7 @@ def subset_part_seed(workdir: Path) -> tuple[str | None, int | None]:
 
 
 def part_seed_kwargs(
-    method: Any, *, part: str | None, seed: int | None,
+    method: Any, *, part: str | None, seed: int | None, named_only: bool = False,
 ) -> dict[str, Any]:
     """The ``part``/``seed`` keywords a Task hook accepts, decided by its signature.
 
@@ -942,12 +942,14 @@ def part_seed_kwargs(
     passed only to a hook that names them or takes ``**kwargs``. Deciding from the
     signature rather than by calling and catching ``TypeError`` means a TypeError
     raised inside the hook is that item's failure, never a silent second call.
+    ``named_only``: only to one that names them, not to one that takes ``**kwargs``
+    (a scorer, which was never given them, is told only what it asks for).
     """
     try:
         params = inspect.signature(method).parameters
     except (TypeError, ValueError):
         return {}
-    if any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values()):
+    if not named_only and any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values()):
         return {"part": part, "seed": seed}
     accepted = (inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.KEYWORD_ONLY)
     return {

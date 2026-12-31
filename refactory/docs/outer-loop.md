@@ -1267,10 +1267,11 @@ when K > 1.  Drafts are NOT shown to later rounds.
 ### The pairwise judge
 
 `refactory_dsh/pairwise_judge.py` is the one implementation of a model judging two
-candidates against a rubric. A strategy calls it for its own selection:
-`PairwiseJudge(client, rubric, trace=..., repeats=1, hidden=False,
-context="").rank({id: text, ...})` returns a `Ranking` with the order, each candidate's
-score, each pair's outcome and every call's record.
+candidates against a rubric. A Task can score an item with it
+([a scorer that asks a judge](tasks.md#a-scorer-that-asks-a-judge)), and a strategy calls
+it for its own selection: `PairwiseJudge(client, rubric, trace=..., repeats=1,
+hidden=False, context="").rank({id: text, ...})` returns a `Ranking` with the order,
+each candidate's score, each pair's outcome and every call's record.
 
 - **Comparisons.** Every pair (a round robin, in input order), `repeats` times, each
   repeat in both positions: `(a, b)`, then `(b, a)`. The judge answers `A`, `B` or `tie`.

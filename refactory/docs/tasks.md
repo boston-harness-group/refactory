@@ -81,7 +81,42 @@ def my_scorer(item, output):
 ```
 
 `ScorerOutput.reply` is the text of the first graded file.
-`ScorerOutput.files` is `{name: Path}` for every file in the workspace.
+`ScorerOutput.files` is `{name: Path}` for every file in the workspace, and
+`ScorerOutput.workspace` the workspace itself. A scorer that names a `part` keyword is
+also given the item's part (`train`, `val`, `test`); one that does not is called with
+`(item, output)` only.
+
+### A scorer that asks a judge
+
+For a task no rule can score ("is this reply more polished than the reference?"),
+`pairwise_judge.judge_scorer` asks [the pairwise judge](outer-loop.md#the-pairwise-judge)
+to compare the item's reply with a reference text, against a rubric:
+
+```python
+from refactory_dsh import tasks
+from refactory_dsh.pairwise_judge import judge_scorer
+
+task = tasks.Task(MyDataset(), scorer=judge_scorer(
+    "Prefer the clearer, more polished answer.",
+    reference="baseline",                    # the item field to compare with
+    context=lambda item: item["question"],   # shown above both
+))
+```
+
+The score is the reply's win share against the reference: 1 when the judge prefers it
+in every comparison, 0.5 when they tie, 0 when it never does; the item passes above
+0.5. Each comparison is asked with the reply both first and second (`repeats` times),
+so the judge's position bias cancels. A judgement in which every call failed raises,
+so the item is recorded as failed with the reason, never as a 0.
+
+The judge runs on the run's own model (the route, route maps and budget ledger the
+runtime gives the item's grading), as role `judge` and node `judge` on train items and
+node `judge_val` on val and test items: `node_routes: {"judge_val": {"model": ...}}`
+scores held-out items with another model than the one the search was shaped by. Every
+call is charged to the run's budget and traced in
+`<item's pass>/.refactory/judge_trace.jsonl`, written as the pass is graded. Give
+`client=` (a model client, or a function returning one), `trace=`, `repeats=` or
+`hidden=True` (the rubric never written to the trace) to change these.
 
 ## No-code TOML cards
 
