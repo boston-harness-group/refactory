@@ -53,11 +53,16 @@ the op holds the files to the card ``show_team`` wrote, which no person saw.
 
 **Limits.** Every model call -- each stage's, each build session, each judge call -- goes
 through the client the op is given: the run's own (``DshModelClient``, which takes the
-run's route, route maps and budget ledger from the op's environment) bound to the run's
-shared ``RunBudget`` (``ctx.budget``), so each is charged where every other call of the run
-is. A spent budget's stop ends the search at once: the op then writes the winner so far,
-if there is one, and returns (the runtime stops the run on its next check of
-the budget); with none, the stop goes on as it is.
+run's route, route maps, DSH home and budget ledger from the run's model context the
+runtime hands the op, ``op_model``: the op declares it calls the run's model,
+``uses_run_model``, and refuses to run without that context rather than read the
+person's default DSH home) bound to the run's shared ``RunBudget`` (``ctx.budget``), so
+each is charged where every other call of the run is, and each keeps its worker receipt in
+the run (``.refactory/workers/``, ``with_receipts``) beside the run's other workers', never
+in the shared model scratch: a build session works in a clone outside the run, which is
+deleted, and its receipt stays. A spent budget's stop ends the search at once: the op then
+writes the winner so far, if there is one, and returns (the runtime stops the run on its
+next check of the budget); with none, the stop goes on as it is.
 
 **The output.** The winner is the grader's (``CommandGrader.winner``): never the seed, but
 the build with the highest selection score among those whose tests did strictly better
@@ -91,6 +96,7 @@ from typing import Any, NamedTuple
 
 from refactory_dsh import worktree
 from refactory_dsh.lowering import DEFAULT_COMMAND_TIMEOUT_S
+from refactory_dsh.op_model import require_home, uses_run_model
 from refactory_dsh.optim.evidence import clip
 from refactory_dsh.repo_change import EMIT_FILE
 from refactory_dsh.steering import Ledger
@@ -136,12 +142,14 @@ OP_MARGIN_S = 300
 DESIGN_CHARS = 8000
 
 
+@uses_run_model
 def team_build(ctx: Any) -> dict[str, Any]:
     """The op (see the module docstring), on the run's own model client bound to its
-    shared budget."""
+    shared budget, its calls' receipts kept in the run."""
     from refactory_dsh.model import DshModelClient
 
-    model = DshModelClient()
+    require_home("team_build")
+    model = DshModelClient().with_receipts(ctx.workdir)
     if ctx.budget is not None:
         model = model.with_budget(ctx.budget)
     return run(ctx, model)

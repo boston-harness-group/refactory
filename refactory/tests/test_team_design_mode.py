@@ -381,6 +381,43 @@ def test_a_design_run_s_first_attempt_is_the_team_s_and_the_rest_is_design_s(
                    if call["node"] != "judge_val")
 
 
+@pytest.mark.parametrize("person", ["no DSH home", "another model chosen"])
+def test_the_team_s_calls_run_on_the_run_s_dsh_home_and_keep_their_receipts_in_the_run(
+        target, tmp_path, fake_dsh, sealed, monkeypatch, person):
+    """The op's client is the run's: with ``HOME`` pointed at a folder with no DSH home, or
+    one whose own home chose another model, every call of the team -- each stage's, each
+    build session's, each judge call's -- runs on the run's DSH home (the sealed one, its
+    model choice) and keeps its worker receipt in the run, none in the shared model scratch.
+    A package op runs with the DSH homes dropped, so before the walker handed the op the
+    run's model context its client read ``~/.dsh``: ``No model chosen``, or the other one.
+
+    Mutation: drop the op's ``with_receipts`` -> the receipts are in the scratch."""
+    from tests_support import TEST_MODEL_CHOICE, store_model_choice
+
+    elsewhere = tmp_path / "person-home"
+    elsewhere.mkdir()
+    if person == "another model chosen":
+        store_model_choice(elsewhere / ".dsh", "decoyprov", "decoy-model")
+    monkeypatch.setenv("HOME", str(elsewhere))
+    scratch = tmp_path / "model-scratch"
+    monkeypatch.setenv("REFACTORY_MODEL_SCRATCH", str(scratch))
+    log = fake_dsh()
+    run = tmp_path / "run"
+    model = Designer([RESEARCH_ANSWER, "one plan", DESIGN_DOC_ANSWER, *AFTER_GATE])
+    result = _mode(team_builds=2).run(run, model=model, verdicts={APPROVAL: "proceed"},
+                                      task=_task(target))
+    assert result.exit_ok, result.error
+    calls = _calls(log)
+    assert {call["node"] for call in calls} >= {"team_research", "team_build"}
+    workers = (run / ".refactory" / "workers").resolve()
+    for call in calls:
+        receipt = Path(call["receipt"])
+        assert receipt.resolve().parent == workers, call["node"]
+        route = json.loads(receipt.read_text())["requested_route"]
+        assert {key: route[key] for key in TEST_MODEL_CHOICE} == TEST_MODEL_CHOICE, call["node"]
+    assert not list(scratch.rglob("worker-*.json"))
+
+
 def test_the_gate_s_verdict_is_bound_to_the_team_s_files_and_a_change_asks_again(
         target, tmp_path, fake_dsh):
     """The strategy gate stops with the team's files among the reads it fingerprints; a

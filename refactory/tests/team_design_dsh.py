@@ -13,7 +13,8 @@ which call it is from the worker receipt (``REFACTORY_WORKER_RECEIPT``'s ``node_
   ``refactory steer --note ... --kind constraint`` would while the team builds;
 - ``judge_val``: the pairwise judge, preferring the candidate marked ``# tidy``.
 
-Every call is appended to ``FAKE_TEAM_LOG``: the node, the prompt and the working directory.
+Every call is appended to ``FAKE_TEAM_LOG``: the node, the prompt, the working directory and
+the worker receipt the client opened for it.
 """
 
 from __future__ import annotations
@@ -59,7 +60,8 @@ def main() -> int:
     prompt = sys.stdin.read()
     node = _node()
     cwd = Path.cwd()
-    number = _log({"node": node, "prompt": prompt, "cwd": str(cwd)}) + 1
+    number = _log({"node": node, "prompt": prompt, "cwd": str(cwd),
+                   "receipt": os.environ.get("REFACTORY_WORKER_RECEIPT", "")}) + 1
     if node in STAGES:
         answer = json.dumps(STAGES[node](number))
     elif node == "team_build":
