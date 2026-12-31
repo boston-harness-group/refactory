@@ -16,9 +16,11 @@ starters cannot all begin when only one more fits. ``validation_reserve_usd`` ke
 part of it for final validation. Unlike the time and token reserves, its line, the limit
 less the reserve, starts nothing new but cuts no call already running: such a call
 finishes on the reserve, and what it spends past the line is recorded
-(``past_line_usd``); only the whole limit cuts a call mid-request. A worker a limit's own
-stop ends mid-request is charged an estimate from its node's measured workers
-(``RunBudget.record_usage``), so the stop does not leave final validation an unknown cost.
+(``past_line_usd``); only the whole limit cuts a call mid-request. A search reads that
+line (``RunBudget.at_work_line``) to let its running work finish rather than cut it. A
+worker a limit's own stop, or refactory's own cancel, ends mid-request is charged an
+estimate from its node's measured workers (``RunBudget.record_usage``), never the partial
+cost its receipt measured, so the stop does not leave final validation an unknown cost.
 """
 
 from __future__ import annotations
@@ -76,6 +78,12 @@ COST_TOLERANCE = 1e-9
 #: found less of it than was kept: ``.format(spent=..., reserve=...)``.
 RESERVE_SPENT = " (the reserve went to work running at the line: ${spent:.2f})"
 RESERVE_PART_SPENT = " (${spent:.2f} of the ${reserve:.2f} reserve went to work running at the line)"
+#: What ends a worker while it runs, its receipt missing the request in flight, as a
+#: cost-limited ledger counts it (``workers.account_usage``'s ``ended_by``): a limit's stop
+#: (one of ``LIMITS``) or refactory's own cancel (``CANCELLED``). Under a cost limit such a
+#: worker is charged an estimate, never what it measured (``RunBudget.record_usage``); one
+#: ended any other way, by another refusal included, keeps what it measured.
+MID_REQUEST = (*LIMITS, CANCELLED)
 
 
 class BudgetExhausted(RuntimeError):
@@ -368,10 +376,11 @@ class RunBudget:
         flight, or one that has just answered): the dollar work line does not cut it, and
         only the whole ``max_cost_usd`` does, so a call running when the priced total
         crosses the line finishes on the reserve and is measured in full. The line still
-        refuses every start (a check without ``running``), and is recorded as reached. The
-        time and token lines cut running work as before."""
+        refuses every start (a check without ``running``), and is recorded as reached, and
+        whether it is the dollar work line alone that stops work (:meth:`at_work_line`).
+        The time and token lines cut running work as before."""
         reason = limit = None
-        running_on = False
+        at_line = False
         with self._locked() as state:
             if phase is not None:
                 if phase not in ("work", "final_validation"):
@@ -404,9 +413,10 @@ class RunBudget:
                              for entry in state.get("workers", {}).values())
                 reserve = (limits.get("validation_reserve_usd") or 0) if work else 0
                 if priced >= cost_limit - reserve:
-                    # Running work past the dollar work line, under the whole limit, and
-                    # stopped by nothing else: it goes on (``running``).
-                    running_on = running and bool(reserve) and reason is None and priced < cost_limit
+                    # Past the dollar work line, under the whole limit, every cost known
+                    # and stopped by nothing else: running work goes on (``running``).
+                    at_line = (bool(reserve) and reason is None and priced < cost_limit
+                               and summary["cost_status"] != "unavailable")
                     reason = "cost budget exhausted" + (RESERVE_RETAINED if reserve
                                                         else self._spent_at_line(state))
                     limit = "cost"
@@ -415,8 +425,22 @@ class RunBudget:
                     limit = None
             state["exhausted"] = reason is not None
             state["reason"] = reason
-        if reason and not running_on:
+            if at_line:
+                state["at_work_line"] = True
+            else:
+                state.pop("at_work_line", None)
+        if reason and not (running and at_line):
             raise BudgetExhausted(reason, limit=limit)
+
+    def at_work_line(self) -> bool:
+        """Whether the last check found the dollar work line alone stopping work: the
+        priced total past ``max_cost_usd`` less ``validation_reserve_usd``, short of the
+        whole limit, with no other limit reached and every cost known. Then no call may
+        start, and the calls running finish on the reserve (:meth:`checkpoint`). False
+        without a cost limit or a dollar reserve, in final validation, and once a later
+        check finds the whole limit reached (running work spent the reserve). Read from
+        what the check recorded, never from its reason's words."""
+        return bool(self.snapshot().get("at_work_line"))
 
     @staticmethod
     def _spent_at_line(state: dict[str, Any]) -> str:
@@ -493,12 +517,13 @@ class RunBudget:
 
         Under a cost limit the entry also keeps the most one of the worker's requests is
         known to have cost (``largest_request_usd``, :meth:`_largest_request`), and a worker
-        a limit's stop ended while it ran (``ended_by`` one of ``LIMITS``) misses the request
-        in flight in its receipt, so its cost is estimated from its node's measured workers
-        (:meth:`_stop_estimate`), read in the same locked step. The entry says so
-        (``cost_basis``). What the worker spent beyond the dollar work line is kept too
-        (``past_line_usd``, :meth:`_past_line`): the part of the reserve work running at the
-        line took."""
+        ended while it ran (``ended_by`` one of ``MID_REQUEST``: a limit's stop or
+        refactory's own cancel) misses the request in flight in its receipt, so its cost is
+        estimated from its node's measured workers (:meth:`_stop_estimate`), read in the
+        same locked step, and is unknown when nothing bounds it; never the partial cost it
+        measured. The entry says so (``cost_basis``). What the worker spent beyond the dollar
+        work line is kept too (``past_line_usd``, :meth:`_past_line`): the part of the
+        reserve work running at the line took."""
         if not worker_id or status not in ("measured", "estimated", "unavailable"):
             raise ValueError("usage needs a worker identity and measured/estimated/unavailable status")
         if tokens is not None and (isinstance(tokens, bool) or int(tokens) != tokens or tokens < 0):
@@ -538,10 +563,13 @@ class RunBudget:
                     entry.update(tokens=None, status="unavailable")
                 elif tokens is not None:
                     entry["token_basis"] = CANCELLED_UNBOUNDED
-            if capped and receipt is not None and ended_by in LIMITS:
+            if capped and receipt is not None and ended_by in MID_REQUEST:
+                # Never what it measured, which misses the request in flight: an estimate
+                # on its basis, or unknown.
                 estimate = self._stop_estimate(state, worker_id, node_id, receipt)
-                if estimate is not None:
-                    entry["estimated_cost_usd"], entry["cost_basis"] = estimate
+                entry["estimated_cost_usd"], basis = estimate or (None, None)
+                if basis:
+                    entry["cost_basis"] = basis
             if capped:
                 past = self._past_line(state, previous, entry, priced_before)
                 if past:
@@ -619,16 +647,16 @@ class RunBudget:
     @staticmethod
     def _stop_estimate(state: dict[str, Any], worker_id: str, node_id: str,
                        receipt: Mapping[str, Any]) -> tuple[float, str] | None:
-        """What a worker a limit's stop ended mid-request is charged, and on what basis;
-        ``None`` (its cost stays unknown) when nothing measured bounds it.
+        """What a worker a limit's stop or a cancel ended mid-request is charged, and on
+        what basis; ``None`` (its cost is unknown) when nothing measured bounds it.
 
         Only workers of its own node bound it, never another node's (a build session and a
         solve rollout differ by orders of magnitude); a worker with no node has only its
-        own requests. A worker that measured requests before the stop is charged those
+        own requests. A worker that measured requests before the end is charged those
         plus one more, as costly as the costliest request its node measured
         (``PARTIAL_BASIS``). One that measured nothing is charged as much as the costliest
         measured worker of its node (``PEER_BASIS``). A measured usage that has no price
-        is not the stop's doing, and stays unknown."""
+        stays unknown."""
         entries = state["workers"]
         entry = entries[worker_id]
         group = {worker_id} | ({other for other, node in (state.get("node_workers") or {}).items()

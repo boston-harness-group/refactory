@@ -6,6 +6,7 @@ import json
 import sys
 import threading
 import time
+from concurrent.futures import CancelledError
 from pathlib import Path
 
 import pytest
@@ -910,6 +911,67 @@ def test_the_final_scorings_refusal_says_what_the_reserve_went_to(tmp_path, spen
         plain.checkpoint()
 
 
+@pytest.mark.parametrize("limits, costs, alone", [
+    (SOFT, [0.70], True),
+    ({**SOFT, "max_elapsed_s": 10, "validation_reserve_s": 9.999}, [0.70], False),
+    (SOFT, [1.25], False),
+    ({"max_cost_usd": 1.2}, [0.70], False),
+    ({"max_cost_usd": 1.2}, [1.25], False),
+    (SOFT, [0.70, None], False),
+    (SOFT, [0.10, None], False),
+    (SOFT, [0.10], False),
+    ({}, [0.70], False),
+], ids=["the line alone", "the line and the time line", "the whole limit", "no reserve, under the limit",
+        "no reserve, at the limit", "the line and an unknown cost", "cost unavailable", "under the line",
+        "no cost limit"])
+def test_the_dollar_work_line_alone_is_what_the_last_check_found(tmp_path, limits, costs, alone):
+    """``at_work_line``: the check found the priced total past the line, short of the whole
+    limit, with no other limit reached and every cost known -- whether it was a start's
+    check or a running call's. It is the run's too (``Run.at_work_line``), and only then is
+    it written to the ledger."""
+    from types import SimpleNamespace
+
+    from refactory_dsh.outerloop import Run
+
+    budget = RunBudget.open(tmp_path, ResourceLimits(**limits))
+    for n, cost in enumerate(costs):
+        budget.record_usage(f"w{n}", 1 if cost is not None else None, estimated_cost_usd=cost,
+                            status="measured" if cost is not None else "unavailable")
+    time.sleep(0.01)
+    for running in (False, True):
+        try:
+            budget.checkpoint(running=running)
+        except BudgetExhausted:
+            pass
+        assert budget.at_work_line() is alone, running
+    assert Run(_loop=SimpleNamespace(budget=budget)).at_work_line() is alone
+    assert ("at_work_line" in json.loads(budget.path.read_text())) is alone
+
+
+def test_the_dollar_work_line_reads_false_once_running_work_reaches_the_whole_limit(tmp_path):
+    """It follows the latest check, never the reason's words (the same at the line and at
+    the whole limit in the work phase): running work that spends the reserve ends it, and
+    final validation is never at it. A run without a budget is not either."""
+    from types import SimpleNamespace
+
+    from refactory_dsh.outerloop import Run
+
+    budget = RunBudget.open(tmp_path, ResourceLimits(**SOFT))
+    budget.record_usage("w", 1, estimated_cost_usd=0.70)
+    budget.checkpoint(running=True)
+    assert budget.at_work_line() and budget.snapshot()["reason"] == STOP
+    budget.record_usage("w", 1, estimated_cost_usd=1.25)
+    with pytest.raises(BudgetExhausted) as cut:
+        budget.checkpoint(running=True)
+    assert str(cut.value) == STOP and not budget.at_work_line()
+
+    scoring = RunBudget.open(tmp_path / "scoring", ResourceLimits(**SOFT))
+    scoring.record_usage("w", 1, estimated_cost_usd=0.70)
+    scoring.checkpoint("final_validation")
+    assert not scoring.at_work_line()
+    assert Run(_loop=SimpleNamespace(budget=None)).at_work_line() is False
+
+
 def _measure(client: DshModelClient, given: int, written: int) -> None:  # type: ignore[no-untyped-def]
     """``client``'s receipt measures these tokens on the route (nothing when ``given`` is 0)."""
     if not given:
@@ -1083,6 +1145,89 @@ def test_an_answer_at_the_work_line_is_kept_and_the_next_call_refused(tmp_path, 
     assert json.loads(receipt.read_text())["state"] == "completed"
     assert reserve_spent_at_line(budget.snapshot())["usd"] == pytest.approx(0.05)
     del rollouts
+
+
+# A call refactory cancels mid-request is estimated, never "measured".
+
+
+def _ending(monkeypatch, ending: BaseException) -> None:  # type: ignore[no-untyped-def]
+    """``DshModelClient._complete`` as scripted ``solve`` calls, by prompt:
+    "answer:<input>:<output>" measures those tokens and answers; "end:<input>:<output>:
+    <input>:<output>" measures the first pair, polls as a running call does, measures the
+    second, its total, polls again, and is then ended by ``ending`` with a request in flight:
+    refactory's own cancel (``with_cancellation``), a person's Ctrl-C, or a failure."""
+    def complete(self, prompt, *, system="", workdir=None, target_workdir=None):  # type: ignore[no-untyped-def]
+        how, *tokens = prompt.split(":")
+        _measure(self, int(tokens[0]), int(tokens[1]))
+        if how == "answer":
+            return "answer"
+        self._checkpoint(running=True)
+        _measure(self, int(tokens[2]), int(tokens[3]))
+        self._checkpoint(running=True)
+        raise ending
+
+    monkeypatch.setattr(DshModelClient, "_complete", complete)
+
+
+def _ended(budget: RunBudget, workdir: Path, prompt: str) -> str:
+    """A ``solve`` call's answer, or the name of what ended it."""
+    client = DshModelClient(provider="anthropic", model="claude-sonnet-5-5").for_node("solve")
+    try:
+        return client.with_tool_policy("none").with_budget(budget).complete(prompt, workdir=workdir)
+    except BaseException as error:  # noqa: BLE001 - Ctrl-C included
+        return type(error).__name__
+
+
+@pytest.mark.parametrize("ending, state, partial, nothing", [
+    (CancelledError("model completion cancelled; not retried"), "cancelled", (0.70, PARTIAL_BASIS),
+     (0.40, PEER_BASIS)),
+    (KeyboardInterrupt(), "cancelled", (0.70, PARTIAL_BASIS), (0.40, PEER_BASIS)),
+    (RuntimeError("the provider failed"), "failed", (0.30, None), (None, None)),
+], ids=["refactory's cancel", "Ctrl-C", "a failure"])
+def test_a_call_cancelled_mid_request_is_estimated_never_measured(tmp_path, monkeypatch, ending, state,
+                                                                  partial, nothing):
+    """cap6's build 9: a call refactory cancels in flight has a receipt that misses the
+    request it cancelled. It is charged what it measured ($0.30, its costliest request $0.20)
+    plus one request as costly as its node's costliest ($0.40), or, having measured nothing,
+    its node's costliest worker, each with its basis -- never the partial cost as measured.
+    A call that failed on its own keeps what it measured."""
+    _ending(monkeypatch, ending)
+    budget = RunBudget.open(tmp_path / "ledger", ResourceLimits(max_cost_usd=5.0))
+    run = tmp_path / "run"
+    assert _ended(budget, run, "answer:100000:20000") == "answer"  # $0.40, one request
+    assert _ended(budget, run, "end:25000:5000:75000:15000") == type(ending).__name__  # $0.10, then $0.30
+    assert _ended(budget, run, "end:0:0:0:0") == type(ending).__name__  # nothing measured
+    entries = {entry["tokens"]: entry for entry in budget.snapshot()["workers"].values()}
+
+    def charged(entry: dict) -> tuple:
+        cost = entry["estimated_cost_usd"]
+        return (None if cost is None else round(cost, 6), entry.get("cost_basis"))
+
+    assert (charged(entries[90_000]), charged(entries[None])) == (partial, nothing)
+    assert entries[90_000]["status"] == "measured", "its tokens stay as measured"
+    states = sorted(json.loads(path.read_text())["state"]
+                    for path in (run / ".refactory" / "workers").glob("*.json"))
+    assert states == sorted(["completed", state, state])
+    listed = sorted(e["basis"] for e in cost_estimates(budget.snapshot()))
+    assert listed == sorted(basis for _, basis in (partial, nothing) if basis)
+
+
+def test_a_call_cancelled_with_nothing_of_its_node_to_bound_it_leaves_its_cost_unknown(tmp_path, monkeypatch):
+    """Cancelled before it measured anything, with no measured worker of its node (another
+    node's never counts), or having measured $0 with no request of its node priced: its cost
+    is unknown, never $0, and the end-of-run scoring is refused as "cost unavailable"."""
+    _ending(monkeypatch, CancelledError("model completion cancelled; not retried"))
+    budget = RunBudget.open(tmp_path / "ledger", ResourceLimits(max_cost_usd=5.0, validation_reserve_usd=1.0))
+    workers.account_usage(budget, _solve("build-1", 100_000, 10_000, node="build"), final=True)
+    assert _ended(budget, tmp_path / "run", "end:0:0:0:0") == "CancelledError"
+    workers.account_usage(budget, _solve("zero", 0, 0, node="score"), final=True, ended_by="cancelled")
+    entries = budget.snapshot()["workers"]
+    cut = [entry for worker, entry in entries.items() if worker != "build-1"]
+    assert len(cut) == 2
+    assert all(entry["estimated_cost_usd"] is None and "cost_basis" not in entry for entry in cut)
+    with pytest.raises(BudgetExhausted, match="^cost unavailable"):
+        budget.checkpoint("final_validation")
+    assert cost_estimates(budget.snapshot()) == []
 
 
 def _during_level_7(monkeypatch, running: list[str], finished: list[str]) -> None:  # type: ignore[no-untyped-def]

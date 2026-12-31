@@ -1170,8 +1170,9 @@ def account_usage(budget: Any, receipt: dict[str, Any], *, final: bool = False,
     """Keep measured DSH calls while exposing incomplete delegated coverage.
 
     The receipt goes with the usage, so a cost-limited ledger prices it
-    (``RunBudget.record_usage``), and estimates the cost of a worker a limit's stop ended
-    while it ran (``ended_by``).
+    (``RunBudget.record_usage``), and estimates the cost of a worker a limit's stop or
+    refactory's own cancel ended while it ran (``ended_by``, one of
+    ``budgets.MID_REQUEST``) rather than keep the partial cost it measured.
 
     ``ended_by`` is what ended the worker before it answered (``budgets.CANCELLED``,
     ``STARTUP_FAILED`` or one of ``budgets.LIMITS``), when the model client knows; under a

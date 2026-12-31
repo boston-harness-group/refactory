@@ -726,6 +726,17 @@ class Run:
             left = min(left, rollout_left)
         return left
 
+    def at_work_line(self) -> bool:
+        """Whether the run's spend stands at the dollar work line alone: past
+        ``max_cost_usd`` less ``validation_reserve_usd``, short of the whole limit, and no
+        other limit reached (``RunBudget.at_work_line``). Then no evaluation or model call
+        may start, and the calls running finish on the validation reserve: a strategy with
+        work in flight that meets a budget stop (``BudgetStopped``, ``BudgetExhausted``)
+        while this holds waits for that work rather than cutting it. False without a cost
+        limit or a dollar reserve."""
+        budget = getattr(self._loop, "budget", None)
+        return budget is not None and budget.at_work_line()
+
     def rollouts_spent(self) -> int:
         """Item rollouts the run has spent so far (every part), the count
         ``LoopConfig.max_rollouts`` caps."""
