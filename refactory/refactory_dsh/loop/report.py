@@ -22,6 +22,7 @@ if TYPE_CHECKING:
     from refactory_dsh.nn.mode import RunResult
 
 from refactory_dsh import history as run_history
+from refactory_dsh.budgets import cancelled_unbounded
 from refactory_dsh import events
 from refactory_dsh import observe as progress_file
 from refactory_dsh import task as task_module
@@ -386,6 +387,15 @@ def _selection_section(selection: dict[str, Any]) -> list[str]:
                         budget.get("tokens") if budget.get("tokens") is not None
                         else budget.get("known_tokens"), budget.get("elapsed_s")]]),
             ""]
+
+def _undercount_lines(resources: dict[str, Any] | None) -> list[str]:
+    """The report's one line on workers our own cancel ended mid-request with nothing to
+    estimate their tokens from (`budgets.cancelled_unbounded`); nothing when there are none."""
+    count = cancelled_unbounded(resources)
+    if not count:
+        return []
+    return [f"{count} worker(s) were cancelled mid-request with nothing to estimate from; "
+            "their tokens may be undercounted.", ""]
 
 def _strategy_report_section(report: dict[str, Any]) -> list[str]:
     """A custom strategy's own figures as a report section, or nothing when it has none."""
@@ -1139,6 +1149,7 @@ class _ReportMixin:
             *_analysts_section(payload.get("analysts") or {}),
             *memory_report_lines(payload.get("optimizer_memory")),
             *_selection_section(payload.get("selection") or {}),
+            *_undercount_lines(payload.get("resources")),
             *_integrity_section(payload.get("integrity")),
             "## Leaderboard",
             "",

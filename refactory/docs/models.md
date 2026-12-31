@@ -399,6 +399,19 @@ but their observations remain separate from the DSH parent's route: known DSH
 tokens stay visible and total usage is explicitly unavailable. A completed DSH
 request without valid usage likewise prevents claiming a measured total.
 
+Under a token limit two workers that end before answering are recorded from what ended
+them, and the ledger entry says on what basis (`token_basis`). A worker whose DSH failed to
+start (`dsh: startup failed: ...`) and whose receipt shows no request counts 0 tokens,
+rather than making the run's usage unavailable. A worker that a limit's stop or
+refactory's own cancel (Ctrl-C, a fork ending its sibling branches) ended mid-request is
+estimated, never measured, since its receipt misses the request in flight: what it measured
+plus one request as large as its node's largest, or its node's largest measured worker
+when it measured nothing. When no measured worker of its node bounds it, a limit's stop
+leaves its usage unavailable, since the run is ending anyway. A cancel then keeps what its
+receipt says, as before estimates existed, because a fork ends its sibling branches as
+routine work. A measured partial count kept so may be short: the entry is marked
+`cancelled, partial only`, and a search report says how many such workers there were.
+
 A `DshModelClient` deadline fails the completion without replaying its prompt: the
 agent may already have written files or started tool work.
 

@@ -103,12 +103,14 @@ class CompletionFailed(RuntimeError):
     refuses: the next session fails the same way) or ``worker`` (the worker or the
     product failed). In a data pass the runtime gives a crashed agent step a fresh
     session (`refactory_dsh.node_retry`, ``retry.on: ["crash"]``); the message is the
-    same ``model completion failed ...`` text as before.
+    same ``model completion failed ...`` text as before. ``at_startup`` says DSH itself
+    failed to start (`STARTUP_FAILED_LINE`), before the session made any model request.
     """
 
-    def __init__(self, message: str, *, kind: str = "worker") -> None:
+    def __init__(self, message: str, *, kind: str = "worker", at_startup: bool = False) -> None:
         super().__init__(message)
         self.kind = kind
+        self.at_startup = at_startup
 
 
 # The harness's own failures (`incidents`): defined in a module of their own, with no
@@ -669,6 +671,12 @@ SHUTDOWN_EVENT = "model_shutdown_unconfirmed"
 
 #: What a headless run that stopped at its output limit says (`failure_cause`).
 MAX_TOKENS_LINE = "dsh: max-tokens: the model reached its output token limit before it finished"
+
+#: How the line begins that DSH's launcher reports a failed start with (its
+#: ``StartupError``: a required plugin did not activate), as the cause `failure_cause`
+#: picks. DSH exits 1 then, as for any failure; the line is its only sign that the
+#: process stopped before any session or model request.
+STARTUP_FAILED_LINE = "dsh: startup failed: "
 
 
 def from_json_events(stdout: str, stderr: str) -> tuple[str, str]:
@@ -1735,6 +1743,7 @@ class DshModelClient:
             client._budget.require_usage_capability(self._worker_backend == "dsh")
         client._worker_receipt = workers.begin(receipts, self.route(), node=self._node_id, role=self._role,
                                                tool_policy=getattr(self, '_tool_policy', ''))
+        answered = False
         try:
             client._resume_session = _adopt_session(client) if original_workdir is not None else ""
             try:
@@ -1749,6 +1758,7 @@ class DshModelClient:
                               "running a fresh session")
                 client._resume_session = ""
                 result = client._complete(prompt, system=system, workdir=run_dir, target_workdir=original_workdir)
+            answered = True
             client._checkpoint(final=True)
         except BaseException as error:
             state = "failed"
@@ -1761,8 +1771,16 @@ class DshModelClient:
             elif type(error).__name__ == "BudgetExhausted":
                 state = "budget_exhausted"
             if client._budget is not None:
+                from refactory_dsh import budgets
+                # What ended a call that had not answered, when that is known: a limit's stop
+                # or our own cancel cut a request short, and a failed start made none
+                # (`budgets.RunBudget.record_usage`).
+                ended_by = None if answered else (
+                    getattr(error, "limit", None) if state == "budget_exhausted"
+                    else budgets.CANCELLED if state == "cancelled"
+                    else budgets.STARTUP_FAILED if getattr(error, "at_startup", False) else None)
                 receipt = json.loads(client._worker_receipt.read_text())
-                workers.account_usage(client._budget, receipt, final=True)
+                workers.account_usage(client._budget, receipt, final=True, ended_by=ended_by)
             workers.finish(client._worker_receipt, state, error=str(error))
             raise
         finally:
@@ -2038,7 +2056,7 @@ class DshModelClient:
                             kind = "turn_cap"
                         raise CompletionFailed(
                             f"model completion failed (exit {proc.returncode}): {cause}",
-                            kind=kind)
+                            kind=kind, at_startup=cause.startswith(STARTUP_FAILED_LINE))
                     last = cause or f"exit {proc.returncode}"
                 if attempt >= self._attempts:
                     break

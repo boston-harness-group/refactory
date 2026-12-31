@@ -16,6 +16,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from refactory_dsh.budgets import STARTUP_FAILED
 from refactory_dsh.tool_policy import no_effect
 
 BACKENDS = ('dsh', 'codex', 'claude_code', 'openshell')
@@ -1129,16 +1130,28 @@ def observer_patch(path: Path, route: dict[str, Any],
     path.write_text(json.dumps(rows) + '\n')
 
 
-def account_usage(budget: Any, receipt: dict[str, Any], *, final: bool = False) -> None:
-    """Keep measured DSH calls while exposing incomplete delegated coverage."""
+def account_usage(budget: Any, receipt: dict[str, Any], *, final: bool = False,
+                  ended_by: str | None = None) -> None:
+    """Keep measured DSH calls while exposing incomplete delegated coverage.
+
+    ``ended_by`` is what ended the worker before it answered (``budgets.CANCELLED``,
+    ``STARTUP_FAILED`` or one of ``budgets.LIMITS``), when the model client knows; under a
+    token limit the ledger then estimates the request in flight where it can, or counts a
+    worker whose DSH failed to start as no tokens (``RunBudget.record_usage``). A failed start
+    counts so only while the receipt shows no request either: no route, which the worker
+    observer records at a session's first request, and no session a client retry ran
+    before it (``earlier_sessions``)."""
     usage = receipt.get('usage', {})
     identifier = receipt['worker_id']
     node_id = receipt.get('node_id', '')
+    if ended_by == STARTUP_FAILED and (receipt.get('actual_route') or receipt.get('earlier_sessions')):
+        ended_by = None
     if usage.get('incomplete_nested_usage'):
         budget.record_usage(identifier, usage.get('known_tokens'), status='measured', node_id=node_id)
         budget.record_usage(identifier + ':unmetered-descendants', None, status='unavailable', node_id=node_id)
     elif final or usage.get('status') == 'measured':
-        budget.record_usage(identifier, usage.get('tokens'), status=usage.get('status', 'unavailable'), node_id=node_id)
+        budget.record_usage(identifier, usage.get('tokens'), status=usage.get('status', 'unavailable'), node_id=node_id,
+                            ended_by=ended_by)
     # Check per-step warning threshold after recording.
     if node_id:
         node_total = budget.node_tokens(node_id)

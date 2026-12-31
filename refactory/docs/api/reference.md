@@ -1313,7 +1313,7 @@ Worker routes and durable receipts over DSH's named-provider registry.
 |---|---|---|
 | class | `GraphTelemetry` | `(workdir: 'Path', context: 'dict[str, Any]', budget: 'Any' = None)` |
 | class | `StepRoutes` | `(base: 'dict[str, Any]', role_routes: 'dict[str, Any] \| None' = None, node_routes: 'dict[str, Any] \| None' = None) -> 'None'` |
-| function | `account_usage` | `(budget: 'Any', receipt: 'dict[str, Any]', *, final: 'bool' = False) -> 'None'` |
+| function | `account_usage` | `(budget: 'Any', receipt: 'dict[str, Any]', *, final: 'bool' = False, ended_by: 'str \| None' = None) -> 'None'` |
 | function | `agent_roles` | `(state: 'dict[str, Any]') -> 'dict[str, str]'` |
 | function | `begin` | `(workdir: 'Path', route: 'dict[str, Any]', *, node: 'str' = '', role: 'str' = 'worker', tool_policy: 'str' = '') -> 'Path'` |
 | function | `bundled_claude_code` | `(runtime_root: 'Path \| str') -> 'dict[str, str] \| None'` |
