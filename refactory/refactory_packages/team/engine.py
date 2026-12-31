@@ -128,7 +128,7 @@ finish on the reserve and are applied in task order, as at any other end (one th
 refuses is not counted either, and decided the same way). So every task number up to the
 last has one decision, which a cut never leaves but at the tail. Should their spend reach
 the whole limit, the rest are cut. A build the grader refuses to grade (``Refused``) ends the
-search on its reason, and is not counted.
+search on its reason, and is not counted, its decision ``evaluation_refused``.
 
 **The end.** The search also ends when a person stops it (``_control``), ``IDLE_BUILDS``
 builds in a row make no candidate (a failed or unchanged build, or a refused one, spends
@@ -625,7 +625,7 @@ class Engine:
             # its rollouts, a rollout budget too small for them): the search ends on it, and
             # the build is not counted.
             self._drop(ticket, str(exc))
-            self._decide("evaluation_refused", reason=str(exc))
+            self._decide_task("evaluation_refused", ticket, [], reason=str(exc))
             return
         except (BudgetStopped, BudgetExhausted) as exc:
             if not self._at_work_line():

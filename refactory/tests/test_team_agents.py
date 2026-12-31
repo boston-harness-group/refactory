@@ -28,7 +28,7 @@ from typing import Any, Callable
 import pytest
 
 from refactory_dsh.budgets import LEDGER, RESERVE_RETAINED, BudgetExhausted, RunBudget
-from refactory_dsh.outerloop import BudgetStopped, Run
+from refactory_dsh.outerloop import BudgetStopped, OuterLoopError, Run
 from refactory_dsh.strategy_trace import TraceRecorder, current_call_key
 
 from refactory_packages.team.loop import TRACE
@@ -531,6 +531,37 @@ def test_a_spent_token_budget_cuts_the_tasks_in_flight_and_ends_their_calls(tmp_
     assert _strategy_state(root)["inflight"] == []
     assert [e for e in _journal(root) if e.get("event") == "strategy_state"][-1]["state"][
         "searched"] is True
+
+
+def test_a_build_the_harness_refuses_to_grade_is_decided_in_task_order_with_those_after_it(
+        tmp_path, monkeypatch):
+    """The harness refuses the first child's rollouts (``Refused``: a rollout budget too small
+    for them). The search ends on it and the build is not counted, but its decision
+    ``evaluation_refused`` carries its task, so with the tasks in flight after it decided as
+    they finish, every task number has its one decision, in order."""
+    original, graded = Run.evaluate_many, []
+
+    def evaluate_many(self: Run, requests: Any, *args: Any, **kwargs: Any) -> Any:
+        graded.append(requests[0].candidate.id)
+        if len(graded) == 2:  # the seed's, then the first child's
+            raise OuterLoopError("the rollout budget is spent (12 of 12); a strategy must ask "
+                                 "budget_left() before evaluating")
+        return original(self, requests, *args, **kwargs)
+
+    monkeypatch.setattr(Run, "evaluate_many", evaluate_many)
+    report = _run(tmp_path, Keyed(_early_first), options=TEAMS["fixed"], max_evaluations=12)
+    root = tmp_path / "run"
+    applied = _assert_task_order(root)
+    decided = [d for d in _decisions(root) if "task" in d]
+    (refused,) = [d for d in decided if d["step_type"] == "evaluation_refused"]
+    assert (refused["stage"], refused["landed"]) == ("build", [])
+    assert refused["reason"].startswith("the rollout budget is spent")
+    assert refused["task"] < applied, "the tasks in flight after it were decided"
+    team = report["strategy_report"]
+    assert team["stopped_by"] == refused["reason"] and team["tasks"] == applied
+    counted = Counter(d["stage"] for d in decided if d is not refused)
+    assert team["stage_tasks"] == {stage: counted[stage]
+                                   for stage in ("research", "strategize", "review", "build")}
 
 
 # ── the dollar work line ───────────────────────────────────────────────────

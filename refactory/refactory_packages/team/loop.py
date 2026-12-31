@@ -68,7 +68,8 @@ task's outcome with its ``stage``, its ``task`` number, the board entries it ``l
 and candidate, a build's ``judged`` with the child's train and val scores, the
 incumbent's and the verdict, or ``refused`` with its reasons and its refusal note, or a
 stage's ``_failed`` / ``_unreadable`` / ``build_unchanged`` with its error, or
-``stopped_at_line`` with the reason of the dollar work line that refused it (uncounted,
+``stopped_at_line`` with the reason of the dollar work line that refused it, or a build's
+``evaluation_refused`` with the reason the harness refused its rollouts (both uncounted,
 ``engine.py``'s budget paragraph); a build's
 decision also names its mode, parents and strategy, the knobs it changed (``changed``:
 each knob's file, the sha256 and size of its new value), the files the session wrote that
