@@ -240,6 +240,87 @@ def test_the_card_shows_the_team_s_new_tests_or_what_is_wrong_with_them(tmp_path
                            "an approved new test is a test file, and calc.py is not one")
 
 
+#: The request of the history scenario: it asks for unit tests.
+HISTORY_REQUEST = ("Keep the last 10 calculations in calc.py, newest first, with clear(). Add "
+                   "unit tests for the 10-item cap, the newest-first order, clear(), and that a "
+                   "failed calculation records nothing.")
+HISTORY_TESTS = ("import unittest\n\nfrom calc import History\n\n\n"
+                 "class HistoryTest(unittest.TestCase):\n    def test_cap(self):\n"
+                 "        self.assertEqual(len(History().items), 0)\n")
+
+
+def _history_card(tmp_path: Path, brief: str, tests: dict[str, str]) -> tuple[str, Any]:
+    """The card for the history scenario's request, with ``brief`` as the team's brief
+    and ``tests`` (each repository path to its text) approved, and its context."""
+    from refactory_dsh.nn.executor.context import RunContext
+
+    (tmp_path / "brief.json").write_text(json.dumps(
+        {"name": "calc", "brief": HISTORY_REQUEST, "check": COMMAND}))
+    (tmp_path / "team").mkdir()
+    (tmp_path / ops.BRIEF).write_text(brief)
+    (tmp_path / ops.GRADER).write_text(json.dumps(GRADER))
+    for path, text in tests.items():
+        (tmp_path / ops.NEW_TESTS / path).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / ops.NEW_TESTS / path).write_text(text)
+    ctx = RunContext(tmp_path)
+    return gate_ops.show_team(ctx)["team_card"], ctx
+
+
+def test_the_card_warns_when_the_brief_names_a_test_file_builds_cannot_change(tmp_path):
+    """The first card of the real run: a brief that tells the team to edit
+    tests/test_calc.py, which the set-aside rule covers. The card warns under the brief,
+    and is still a card the person can approve; what the gate is bound to is unchanged."""
+    card, ctx = _history_card(
+        tmp_path, "Edit calc.py and tests/test_calc.py only: add CalcTest methods for the "
+                  "cap and the order, next to tests/test_history.py.",
+        {"tests/test_history.py": HISTORY_TESTS})
+    assert ("WARNING: the brief names tests/test_calc.py, a test file: a build's changes to "
+            "test files are set aside, never graded or delivered, so if the brief asks the "
+            "team to change it, no build can.") in card
+    assert card.count("WARNING") == 1  # not calc.py, nor the approved test it names
+    assert card.index("WARNING") < card.index("The team's grader")
+    assert json.loads((tmp_path / ops.APPROVED).read_text()) == ops.shown(ops.inputs(ctx))
+
+
+def test_the_card_warns_when_the_request_asks_for_tests_and_none_are_approved(tmp_path):
+    """The request asks for unit tests and team/tests/ holds none: the card warns, under
+    the files it shows, of what that means -- builds cannot be told apart by tests, and
+    the delivery carries no new tests."""
+    card, ctx = _history_card(tmp_path, "Edit calc.py only: keep the last 10 results.", {})
+    warning = ("WARNING: the request asks for tests to be written, but team/tests/ holds "
+               "none, and no build can write them (a build's changes to test files are set "
+               "aside): builds cannot be told apart by tests, and the delivered change will "
+               "carry no new tests. Ask for a change: the design step writes them under "
+               "team/tests/.")
+    assert warning in card and card.count("WARNING") == 1
+    assert card.index("with no new tests") < card.index("ranked by a judge") < card.index(
+        warning)
+    assert json.loads((tmp_path / ops.APPROVED).read_text()) == ops.shown(ops.inputs(ctx))
+
+
+def test_a_brief_limited_to_code_with_approved_tests_warns_of_nothing(tmp_path):
+    """The second, right card: a brief limited to calc.py -- naming the approved test it
+    must pass, which no build changes -- and ten approved tests under team/tests/."""
+    card, _ = _history_card(
+        tmp_path, "Edit calc.py only. The approved tests in tests/test_history.py must pass.",
+        {"tests/test_history.py": HISTORY_TESTS})
+    assert "WARNING" not in card and "  tests/test_history.py:" in card
+
+
+@pytest.mark.parametrize(("request_text", "asks"), [
+    (HISTORY_REQUEST, True),
+    ("Write tests for the parser.", True),
+    ("Fix the overflow and add a regression test.", True),
+    ("Please include unit tests.", True),
+    ("Make add and multiply work; the tests call add and mul.", False),
+    ("The tests already pass; tidy the code.", False),
+    ("Add a cache to fetch().", False),
+])
+def test_a_request_asks_for_tests_when_a_verb_of_writing_comes_just_before_test(
+        request_text, asks):
+    assert gate_ops.asks_for_tests(request_text) is asks
+
+
 def test_the_card_records_what_it_showed_and_says_where_a_cut_test_is_whole(tmp_path):
     """The card's node records the digests of the team's files it showed
     (``team/approved.json``), which the op holds the files to; a test too long for the card

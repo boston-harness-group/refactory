@@ -209,12 +209,18 @@ class Inputs(NamedTuple):
     tests: ApprovedTests
 
 
+def run_request(ctx: Any) -> dict[str, Any]:
+    """The run's ``brief.json`` -- the person's request (``brief``) and its ``check`` -- or
+    an empty one when the run has none."""
+    found = ctx.read_json("brief.json", {}) if ctx.exists("brief.json") else {}
+    return found if isinstance(found, dict) else {}
+
+
 def inputs(ctx: Any) -> Inputs:
     """The team's inputs: the design step's (``BRIEF``, ``GRADER``, ``NEW_TESTS``), or the
     run's own (see the module docstring). A ``ValueError`` when the brief or the command is
     missing, or the grader's file or an approved new test is not what it should be."""
-    run_brief = ctx.read_json("brief.json", {}) if ctx.exists("brief.json") else {}
-    run_brief = run_brief if isinstance(run_brief, dict) else {}
+    run_brief = run_request(ctx)
     if ctx.exists(BRIEF):
         brief = ctx.read_text(BRIEF).strip()
     else:

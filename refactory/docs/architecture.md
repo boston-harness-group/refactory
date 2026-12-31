@@ -893,9 +893,12 @@ is a declaration rather than a special case in the library:
   changes to its graph: the design step also writes the team files and, when the
   repository's tests cannot show the brief's change, new tests, which are among the
   strategy gate's reads (so the verdict is bound to their hash, and the card shows them,
-  `show_team`, saying where a file it cuts is whole); the card records the digests of
-  what it showed (`team/approved.json`, a gate read too), and `team_build` refuses,
-  before any model call, team files that changed after the card showed them (an upfront
+  `show_team`, saying where a file it cuts is whole, and warning, never refusing, when
+  `team/brief.md` names a test file no build can change, or when the request asks for
+  tests and `team/tests/` holds none, since builds cannot write them); the card records
+  the digests of what it showed (`team/approved.json`, a gate read too), and
+  `team_build` refuses, before any model call, team files that changed after the card
+  showed them (an upfront
   `--approve`, given before any card, binds no hash: the op then holds the files to the
   card no person saw); the first arrival at the builder goes to `team_build` instead
   (`route_build`), every later one to design's builder; and the team's knobs. A person
