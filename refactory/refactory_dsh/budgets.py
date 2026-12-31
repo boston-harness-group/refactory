@@ -13,7 +13,10 @@ the workers' receipts come to at list prices (``prices``). A call whose price is
 unknown is refused before it starts; an unknown cost is never $0. Work about to
 start can hold part of the limit (``RunBudget.reserve_cost``), so concurrent
 starters cannot all begin when only one more fits. ``validation_reserve_usd`` keeps
-part of it for final validation, as ``validation_reserve_tokens`` does for tokens.
+part of it for final validation, as ``validation_reserve_tokens`` does for tokens. A
+worker a limit's own stop ends mid-request is charged an estimate from its node's
+measured workers (``RunBudget.record_usage``), so the stop does not leave final
+validation an unknown cost.
 """
 
 from __future__ import annotations
@@ -56,7 +59,8 @@ STARTUP_FAILED = "startup_failed"
 #: request, the largest measured worker of its node when it measured nothing, or none at
 #: all when its DSH failed to start. ``CANCELLED_UNBOUNDED`` marks a worker our own cancel
 #: ended mid-request with nothing to estimate from: it keeps the partial total it
-#: measured, which may be short (`cancelled_unbounded`).
+#: measured, which may be short (`cancelled_unbounded`). Under a cost limit the first two
+#: are also the bases of a worker's estimated cost (a ledger worker's ``cost_basis``).
 PARTIAL_BASIS = "partial + one request"
 PEER_BASIS = "peer max"
 STARTUP_BASIS = "startup failed before any request"
@@ -376,7 +380,8 @@ class RunBudget:
             if cost_limit is not None:
                 # What is priced already reaching the limit exhausts it, whatever else is
                 # unknown (an unknown cost only adds): a worker this stop ends mid-request
-                # has no price, and must not turn the reason into "cost unavailable".
+                # with no measured worker of its node to estimate it by has no price
+                # (`_stop_estimate`), and must not turn the reason into "cost unavailable".
                 priced = sum(entry.get("estimated_cost_usd") or 0
                              for entry in state.get("workers", {}).values())
                 reserve = (limits.get("validation_reserve_usd") or 0) if work else 0
@@ -449,8 +454,15 @@ class RunBudget:
         - its DSH failed to start (``STARTUP_FAILED``): its usage is unknown only because
           it made no request, so it counts 0 tokens, measured.
 
-        The entry says which (``token_basis``). Without a token limit the entry is what the
-        caller gave, whatever ended the worker."""
+        The entry says which (``token_basis``). Without a token limit its tokens are what
+        the caller gave, whatever ended the worker.
+
+        Under a cost limit the entry also keeps the most one of the worker's requests is
+        known to have cost (``largest_request_usd``, :meth:`_largest_request`), and a worker
+        a limit's stop ended while it ran (``ended_by`` one of ``LIMITS``) misses the request
+        in flight in its receipt, so its cost is estimated from its node's measured workers
+        (:meth:`_stop_estimate`), read in the same locked step. The entry says so
+        (``cost_basis``)."""
         if not worker_id or status not in ("measured", "estimated", "unavailable"):
             raise ValueError("usage needs a worker identity and measured/estimated/unavailable status")
         if tokens is not None and (isinstance(tokens, bool) or int(tokens) != tokens or tokens < 0):
@@ -458,7 +470,8 @@ class RunBudget:
         if estimated_cost_usd is not None and (not math.isfinite(estimated_cost_usd) or estimated_cost_usd < 0):
             raise ValueError("estimated cost must be nonnegative or unavailable")
         with self._locked() as state:
-            if receipt is not None and state.get("limits", {}).get("max_cost_usd") is not None:
+            capped = state.get("limits", {}).get("max_cost_usd") is not None
+            if receipt is not None and capped:
                 estimated_cost_usd = prices.receipt_cost(receipt)
             entries = state.setdefault("workers", {})
             entry: dict[str, Any] = {
@@ -470,6 +483,10 @@ class RunBudget:
                 largest = self._largest_request_tokens(entries.get(worker_id) or {}, entry)
                 if largest is not None:
                     entry["largest_request_tokens"] = largest
+            if capped:
+                largest = self._largest_request(entries.get(worker_id) or {}, estimated_cost_usd)
+                if largest is not None:
+                    entry["largest_request_usd"] = largest
             entries[worker_id] = entry
             if node_id:
                 state.setdefault("node_workers", {})[worker_id] = node_id
@@ -483,6 +500,10 @@ class RunBudget:
                     entry.update(tokens=None, status="unavailable")
                 elif tokens is not None:
                     entry["token_basis"] = CANCELLED_UNBOUNDED
+            if capped and receipt is not None and ended_by in LIMITS:
+                estimate = self._stop_estimate(state, worker_id, node_id, receipt)
+                if estimate is not None:
+                    entry["estimated_cost_usd"], entry["cost_basis"] = estimate
 
     @staticmethod
     def _largest_request_tokens(previous: dict[str, Any], entry: dict[str, Any]) -> int | None:
@@ -518,6 +539,52 @@ class RunBudget:
             requests = [peer["largest_request_tokens"] for peer in measured.values() if "largest_request_tokens" in peer]
             return (so_far + max(requests), PARTIAL_BASIS) if requests else None
         peers = [peer["tokens"] for other, peer in measured.items() if other != worker_id]
+        return (max(peers), PEER_BASIS) if peers else None
+
+    @staticmethod
+    def _largest_request(previous: Mapping[str, Any], cost: float | None) -> float | None:
+        """The most one of a worker's requests is known to have cost: the most its priced
+        total rose between two of its recordings. The model client records the worker each
+        time it polls, a tenth of a second apart, so a rise is one request, or several,
+        never less than the costliest of them."""
+        largest = previous.get("largest_request_usd")
+        if cost is None:
+            return largest
+        before = 0.0 if previous.get("cost_basis") else (previous.get("estimated_cost_usd") or 0.0)
+        if cost - before > 0:
+            largest = max(largest or 0.0, cost - before)
+        return largest
+
+    @staticmethod
+    def _stop_estimate(state: dict[str, Any], worker_id: str, node_id: str,
+                       receipt: Mapping[str, Any]) -> tuple[float, str] | None:
+        """What a worker a limit's stop ended mid-request is charged, and on what basis;
+        ``None`` (its cost stays unknown) when nothing measured bounds it.
+
+        Only workers of its own node bound it, never another node's (a build session and a
+        solve rollout differ by orders of magnitude); a worker with no node has only its
+        own requests. A worker that measured requests before the stop is charged those
+        plus one more, as costly as the costliest request its node measured
+        (``PARTIAL_BASIS``). One that measured nothing is charged as much as the costliest
+        measured worker of its node (``PEER_BASIS``). A measured usage that has no price
+        is not the stop's doing, and stays unknown."""
+        entries = state["workers"]
+        entry = entries[worker_id]
+        group = {worker_id} | ({other for other, node in (state.get("node_workers") or {}).items()
+                                if node == node_id} if node_id else set())
+        measured = [entries[other] for other in sorted(group) if other in entries
+                    and not entries[other].get("cost_basis")
+                    and entries[other].get("estimated_cost_usd") is not None]
+        usage = receipt.get("usage") or {}
+        if usage.get("status") == "measured":
+            requests = [peer["largest_request_usd"] for peer in measured
+                        if peer.get("largest_request_usd") is not None]
+            if entry["estimated_cost_usd"] is None or not requests:
+                return None
+            return entry["estimated_cost_usd"] + max(requests), PARTIAL_BASIS
+        if usage.get("tokens") is not None or usage.get("incomplete_nested_usage"):
+            return None
+        peers = [peer["estimated_cost_usd"] for peer in measured if peer is not entry]
         return (max(peers), PEER_BASIS) if peers else None
 
     def reserve_cost(self, usd: float) -> str | None:
@@ -691,6 +758,17 @@ class RunBudget:
         except BudgetExhausted:
             self.pause()
             raise
+
+
+def cost_estimates(resources: Mapping[str, Any] | None) -> list[dict[str, Any]]:
+    """The workers of a ledger snapshot whose cost is an estimate (``cost_basis``): each
+    one's id, node, basis and dollars, as a report lists them. Empty without a cost
+    limit, where nothing is estimated."""
+    entries = (resources or {}).get("workers") or {}
+    nodes = (resources or {}).get("node_workers") or {}
+    return [{"worker_id": worker_id, "node_id": nodes.get(worker_id, ""),
+             "basis": entry["cost_basis"], "usd": entry["estimated_cost_usd"]}
+            for worker_id, entry in sorted(entries.items()) if entry.get("cost_basis")]
 
 
 def main(argv: list[str] | None = None) -> int:

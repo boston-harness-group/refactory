@@ -52,6 +52,7 @@ from refactory_dsh.optim.memory import report_lines as memory_report_lines
 from refactory_dsh.outerloop import (
     BudgetStopped, EvalRequest, FinalEvaluation, OuterLoop, OuterLoopError, Run, ValidationGate, train_batch_seed,
 )
+from refactory_dsh.budgets import cost_estimates
 from refactory_dsh.paths import project_for_nodes, project_root
 from refactory_dsh.workers import StepRoutes
 
@@ -161,6 +162,16 @@ def _uncapped_lines(uncapped: Mapping[str, Any] | None) -> list[str]:
         return []
     return ["", f"Sealed steps ran without a whole-step memory cap "
                 f"({uncapped.get('dispatches')} step(s)): {uncapped.get('why')}."]
+
+def _estimate_lines(estimates: Sequence[dict[str, Any]] | None) -> list[str]:
+    """The report's say on the workers whose cost is an estimate (`budgets.cost_estimates`):
+    a line saying why, then one per worker."""
+    if not estimates:
+        return []
+    return ["", f"The cost of {len(estimates)} worker(s) is an estimate: a budget stop ended "
+                "them mid-request, so their node's measured workers priced what they spent.",
+            *(f"- `{e['worker_id']}` ({e['node_id'] or 'no node'}): ${e['usd']:.4f}, {e['basis']}"
+              for e in estimates)]
 
 def _incident_lines(incidents: Sequence[dict[str, Any]]) -> list[str]:
     """The report's say on harness incidents (`Loop._settle_incidents`): one line per
@@ -745,6 +756,7 @@ class _ReportMixin:
         # G33: when a custom strategy is set, report its name and epoch count.
         optimizer_name = self.search_name()
         epochs_completed = getattr(strategy, '_epoch', self.epoch) if strategy is not None else self.epoch
+        resources = self.budget.snapshot() if self.budget else None
 
         payload = {
             "exit_ok": exit_ok,
@@ -774,7 +786,7 @@ class _ReportMixin:
                               "parts_reused": sorted(self._seed_cache_used),
                               "parts_measured": sorted(self._seed_cache_missed - self._seed_cache_used)}
                              if self.config.seed_results else None),
-            "resources": self.budget.snapshot() if self.budget else None,
+            "resources": resources,
             "population": len(self.population),
             "unevaluated": self._unevaluated(),
             "best": self._row(best, detail=True) if best else None,
@@ -834,6 +846,9 @@ class _ReportMixin:
             # with no dollar reserve for the end-of-run scoring.
             **({"cost_limit_without_reserve": warning}
                if (warning := cost_reserve_warning(self.config)) else {}),
+            # The workers a limit's stop ended mid-request, charged an estimate from their
+            # node's measured workers (`budgets.cost_estimates`); only under a cost limit.
+            **({"cost_estimates": estimates} if (estimates := cost_estimates(resources)) else {}),
         }
         if gated and best is not None:
             payload.update(self.best_score_fields(best))
@@ -1156,6 +1171,7 @@ class _ReportMixin:
             *_uncapped_lines(payload.get("sealed_without_cap")),
             *(["", f"**Warning: {payload['cost_limit_without_reserve']}.**"]
               if payload.get("cost_limit_without_reserve") else []),
+            *_estimate_lines(payload.get("cost_estimates")),
             *(["", f"The seed's first measurement on {', '.join(payload['seed_results']['parts_reused'])} "
                f"was reused from {payload['seed_results']['source']} (--seed-results), not run again."]
               if (payload.get("seed_results") or {}).get("parts_reused") else []),
