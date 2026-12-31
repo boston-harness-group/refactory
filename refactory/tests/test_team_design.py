@@ -291,7 +291,7 @@ def test_requests_show_train_evidence_the_test_command_s_own_output(run, sealed)
     assert COMMAND in research and "FAILED (failures=2)" in research
     assert ("always with the seed's own test files and test runner configuration (files named "
             "test*.py") in research
-    assert "output counts" not in research and "vitest" not in research, (
+    assert "output counts" not in research and "vitest's" not in research, (
         "no request says which lines of the output the grader counts")
     assert "test_add (test_calc.Calc.test_add)" in research or "test_add" in research
     build = model.prompts("build")[0]

@@ -870,9 +870,11 @@ is a declaration rather than a special case in the library:
   build an agent session sealed to a clone of its own outside the run, each candidate
   graded by the run's test command run sealed in a clone on the seed's own test files and
   test runner configuration, with the approved new tests laid over them (a build's
-  changes to the tests -- `test*.py`, `*_test.py`, `conftest.py`, files under a `tests`
-  folder or a path the grader names -- and to `pytest.ini`, `tox.ini`, `setup.cfg`,
-  `pyproject.toml` or `.coveragerc` are set aside; the pass fraction, read from a report
+  changes to the tests -- `test*.py`, `*_test.py`, `*_spec.rb`, `conftest.py`, files under
+  a `tests`, `spec` or `testdata` folder or a path the grader names -- and to what a test
+  runner reads, `pytest.ini`, `tox.ini`, `setup.cfg`, `pyproject.toml`, `package.json`, a
+  `Makefile`, `jest.config.*` and the like, are set aside, whatever the case of their
+  names; the pass fraction, read from a report
   the op asks a unittest or pytest command for; a hidden rubric and the pairwise judge
   break ties) -- and writes the winner's change, never the seed, with the approved new
   tests, into `emit.txt` exactly as the single builder's is written, for materialise to

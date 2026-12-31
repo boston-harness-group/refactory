@@ -271,10 +271,49 @@ def test_a_report_says_how_each_test_ended(tmp_path, runner):
     ("conftest.py", ("checks",), True),
     ("checks", ("./checks/",), True),
     ("checksum.py", ("checks",), False),
+    ("package.json", (), True),
+    ("web/jest.config.js", (), True),
+    ("vitest.config.mts", (), True),
+    (".mocharc.yml", (), True),
+    (".mocharc", (), True),
+    ("karma.conf.js", (), True),
+    ("Makefile", (), True),
+    ("GNUmakefile", (), True),
+    ("noxfile.py", (), True),
+    ("pytest.toml", (), True),
+    (".pytest.toml", (), True),
+    ("pkg/testdata/golden.txt", (), True),
+    ("spec/models/user.rb", (), True),
+    ("lib/user_spec.rb", (), True),
+    ("spec_helper.rb", (), True),
+    ("package-lock.json", (), False),
+    ("src/special.rb", (), False),
+    ("jest.setup.js", (), False),
+    # A case-insensitive file system holds one file under each of these names.
+    ("Tests/Test_Calc.py", (), True),
+    ("TEST_calc.py", (), True),
+    ("pkg/Calc_Test.py", (), True),
+    ("web/App.Spec.ts", (), True),
+    ("Conftest.py", (), True),
+    ("PyProject.toml", (), True),
+    ("SETUP.CFG", (), True),
+    ("Package.JSON", (), True),
+    ("makefile", (), True),
+    ("Spec/user.rb", (), True),
+    ("TestData/golden.txt", (), True),
+    ("Checks/calc_checks.py", ("checks",), True),
+    ("Calc.py", (), False),
 ])
 def test_the_grader_s_test_files_are_files_named_like_tests_runner_config_and_named_paths(
         path, named, inside):
     assert (path in ApprovedTests(named)) is inside
+
+
+def test_an_approved_new_test_is_found_whatever_the_case_of_its_path():
+    """On a case-insensitive file system a build's ``Tests/Data.json`` is the approved
+    ``tests/data.json``: the rule finds it as the approved file."""
+    approved = ApprovedTests(added={"tests/data.json": "{}"})
+    assert "TESTS/DATA.JSON" in approved
 
 
 @pytest.mark.parametrize("named", ["/etc/passwd", "../outside", "a/../../b", ""])

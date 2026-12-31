@@ -10,13 +10,19 @@ change to one. This module has one job: which those files are, and which new one
 graded tree holds.
 
 **The rule** (``in``). Always: a file named like a test -- ``test*.py`` (unittest's own
-pattern, so ``tests.py`` too), ``*_test.py``, ``*_test.go``, ``*.test.<ext>`` or
-``*.spec.<ext>`` -- any file under a folder named ``test``, ``tests`` or ``__tests__``, any
-``conftest.py`` (pytest runs it before any test), and the test runner's configuration,
-wherever it is (``RUNNER``: ``pytest.ini``, ``.pytest.ini``, ``tox.ini``, ``setup.cfg``,
-``.coveragerc`` and the whole of ``pyproject.toml``, whose pytest table is not split from
-the rest). And every path the grader names (``tests`` in ``team/grader.json``), from the
-repository's root: a file, or a folder and everything under it.
+pattern, so ``tests.py`` too), ``*_test.py``, ``*_test.go``, ``*.test.<ext>``,
+``*.spec.<ext>``, ``*_spec.rb`` or ``spec_helper.rb`` -- any file under a folder named
+``test``, ``tests``, ``__tests__``, ``spec`` or ``testdata``, any ``conftest.py`` (pytest
+runs it before any test), and what a test runner reads or a test command runs, wherever it
+is (``RUNNER``): ``pytest.ini``, ``.pytest.ini``, ``pytest.toml``, ``.pytest.toml``,
+``tox.ini``, ``setup.cfg``, ``.coveragerc``, ``noxfile.py``, a ``Makefile``, and the whole of
+``pyproject.toml`` and ``package.json``, whose test settings and scripts are not split from
+the rest; and ``jest.config.*``, ``vitest.config.*``, ``.mocharc*`` and ``karma.conf.*``.
+And every path the grader names (``tests`` in ``team/grader.json``), from the repository's
+root: a file, or a folder and everything under it. Names are matched whatever their case,
+as a case-insensitive file system holds one file under ``Tests/Test_Calc.py`` and
+``tests/test_calc.py``. Code the tests import is not covered, nor any other runner's
+configuration: a build may change those, and the tests run on what it left.
 
 **The approved new tests** (``added``): the files the design step wrote under
 ``team/tests/`` (``ops.NEW_TESTS``), which the strategy gate binds the person's verdict to
@@ -33,19 +39,25 @@ from fnmatch import fnmatchcase
 from pathlib import Path, PurePosixPath
 from typing import Mapping, Sequence
 
-#: Folders whose files are tests, wherever they are.
-FOLDERS = frozenset({"test", "tests", "__tests__"})
+#: Folders whose files are tests, wherever they are (all names in lower case: the rule
+#: matches whatever the case).
+FOLDERS = frozenset({"test", "tests", "__tests__", "spec", "testdata"})
 #: File names that are tests, wherever they are.
-NAMES = ("test*.py", "*_test.py", "*_test.go", "*.test.*", "*.spec.*")
+NAMES = ("test*.py", "*_test.py", "*_test.go", "*.test.*", "*.spec.*", "*_spec.rb",
+         "spec_helper.rb")
 #: The files a test runner runs or reads before any test, wherever they are.
 ALWAYS = frozenset({"conftest.py"})
-RUNNER = frozenset({"pytest.ini", ".pytest.ini", "tox.ini", "setup.cfg", ".coveragerc",
-                    "pyproject.toml"})
+RUNNER = frozenset({"pytest.ini", ".pytest.ini", "pytest.toml", ".pytest.toml", "tox.ini",
+                    "setup.cfg", ".coveragerc", "noxfile.py", "makefile", "gnumakefile",
+                    "pyproject.toml", "package.json"})
+RUNNER_NAMES = ("jest.config.*", "vitest.config.*", ".mocharc*", "karma.conf.*")
 #: How the rule reads, to a person or a builder.
-DEFAULT = ("files named test*.py, *_test.py, *_test.go, *.test.* or *.spec.*, files under a "
-           "folder named test, tests or __tests__, any conftest.py, and the test runner's "
-           "configuration (pytest.ini, .pytest.ini, tox.ini, setup.cfg, .coveragerc, "
-           "pyproject.toml)")
+DEFAULT = ("files named test*.py, *_test.py, *_test.go, *.test.*, *.spec.*, *_spec.rb or "
+           "spec_helper.rb, files under a folder named test, tests, __tests__, spec or "
+           "testdata, any conftest.py, and what a test runner reads or a test command runs "
+           "(pytest.ini, .pytest.ini, pytest.toml, .pytest.toml, tox.ini, setup.cfg, "
+           ".coveragerc, noxfile.py, Makefile, pyproject.toml, package.json, jest.config.*, "
+           "vitest.config.*, .mocharc*, karma.conf.*), whatever their case")
 
 
 class ApprovedTests:
@@ -64,18 +76,20 @@ class ApprovedTests:
                     "every build, it would replace what the builds change")
 
     def __contains__(self, path: object) -> bool:
-        return self._ruled(str(path)) or str(path) in self.added
+        return self._ruled(str(path)) or str(path).lower() in {p.lower() for p in self.added}
 
     def _ruled(self, path: str) -> bool:
+        path = path.lower()
         parts = PurePosixPath(path).parts
         if not parts:
             return False
         if parts[-1] in ALWAYS or parts[-1] in RUNNER:
             return True
-        if any(path == named or path.startswith(named + "/") for named in self.named):
+        if any(path == named.lower() or path.startswith(named.lower() + "/")
+               for named in self.named):
             return True
         return (any(part in FOLDERS for part in parts[:-1])
-                or any(fnmatchcase(parts[-1], pattern) for pattern in NAMES))
+                or any(fnmatchcase(parts[-1], pattern) for pattern in (*NAMES, *RUNNER_NAMES)))
 
     def describe(self) -> str:
         """The rule, in a phrase a request or a card can carry."""
