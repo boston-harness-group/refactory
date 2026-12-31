@@ -339,18 +339,26 @@ def test_a_seed_the_command_grades_is_not_refused(run, sealed, command, train):
     assert grader.start(seed).train == train
 
 
-def test_a_seed_that_passes_is_refused_without_a_rubric(run, sealed):
+def test_a_seed_that_passes_is_refused_without_a_rubric(tmp_path, sealed):
     """A seed that passes every test, with no rubric, gives the team nothing to aim at:
-    refused before any model call, with or without approved new tests it passes too."""
+    refused before any model call, with or without approved new tests it passes too --
+    each counted by the real test command's report."""
     model = Scripted(lambda task, clone: None)
-    _, grader, seed = _setup(run, command="true", model=model)
-    with pytest.raises(ValueError, match="the team has nothing to aim at: the seed already "
-                                         "passes every test the grader runs"):
+    (tmp_path / "own").mkdir()
+    (tmp_path / "approved").mkdir()
+    _, grader, seed = _setup(make_run(tmp_path / "own", calc=FIXED), model=model)
+    with pytest.raises(ValueError, match=re.escape(
+            "the team has nothing to aim at: the seed already passes every test the grader "
+            "runs (unittest: 2 of 2 tests passed, 0 failed), and there is no approved new "
+            "test")):
         grader.start(seed)
-    _, grader, seed = _setup(run, command="true", model=model,
+    _, grader, seed = _setup(make_run(tmp_path / "approved", calc=FIXED + SUB), model=model,
                              tests=ApprovedTests(added={"test_sub.py": SUB_TEST}))
-    with pytest.raises(ValueError, match="even with the approved new tests laid over it"):
+    with pytest.raises(ValueError, match=re.escape(
+            "(unittest: 3 of 3 tests passed, 0 failed), even with the approved new tests laid "
+            "over it")):
         grader.start(seed)
+    assert "Ran 3 tests" in grader.output("c0")
     assert model.calls == []
 
 
