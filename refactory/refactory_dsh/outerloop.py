@@ -737,6 +737,41 @@ class Run:
         budget = getattr(self._loop, "budget", None)
         return budget is not None and budget.at_work_line()
 
+    # The dollars work about to start may count on (``RunBudget.reserve_cost``): a strategy
+    # that starts work in parallel holds an estimate of each part before it starts it, and
+    # starts only what fits under the work line, so work the limit would cut is not begun.
+    def remaining_cost_usd(self) -> float | None:
+        """Dollars a new hold may still take under the work line (``max_cost_usd`` less
+        ``validation_reserve_usd``): less what is spent and held, 0 when a spend has no
+        price; ``None`` without a cost limit."""
+        budget = getattr(self._loop, "budget", None)
+        return None if budget is None else budget.remaining_cost_usd()
+
+    def reserve_cost(self, usd: float) -> str | None:
+        """Hold ``usd`` for work about to start (``RunBudget.reserve_cost``): the hold's id,
+        or ``None`` when it does not fit under the work line, and the work must not start.
+        Hand the id to ``settle_cost`` when the work ends."""
+        budget = getattr(self._loop, "budget", None)
+        return "" if budget is None else budget.reserve_cost(usd)
+
+    def settle_cost(self, hold: str) -> float:
+        """Release a hold its work no longer needs, once; the dollars released."""
+        budget = getattr(self._loop, "budget", None)
+        return 0.0 if budget is None or not hold else budget.settle_cost(hold)
+
+    def workers_cost(self, worker_ids: Iterable[str]) -> float | None:
+        """What the run's ledger charges these workers together (``workers.noting_workers``
+        says which workers some calls made); ``None`` when one has no price."""
+        budget = getattr(self._loop, "budget", None)
+        return None if budget is None else budget.workers_cost(worker_ids)
+
+    def work_line_reason(self) -> str | None:
+        """The reason the cost limit stops work with at its work line
+        (``RunBudget.work_line_reason``), for a strategy that ends because the work it would
+        start does not fit under the line; ``None`` without a cost limit."""
+        budget = getattr(self._loop, "budget", None)
+        return None if budget is None else budget.work_line_reason()
+
     def rollouts_spent(self) -> int:
         """Item rollouts the run has spent so far (every part), the count
         ``LoopConfig.max_rollouts`` caps."""

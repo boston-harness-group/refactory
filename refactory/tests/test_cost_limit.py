@@ -21,6 +21,8 @@ from refactory_dsh.model import (
 )
 
 ROUTE = {"worker_backend": "dsh", "provider": "anthropic", "model": "claude-sonnet-5-5"}
+#: The stop at a dollar work line with a reserve held back.
+STOP_AT_THE_LINE = "cost budget exhausted" + RESERVE_RETAINED
 
 
 def _receipt(worker="worker-1", route=ROUTE, input_tokens=1_000_000, output_tokens=100_000):
@@ -369,6 +371,100 @@ def test_resume_clears_holds_a_stopped_run_left(tmp_path):
     budget.resume()
     assert "cost_holds" not in budget.snapshot()
     assert budget.remaining_cost_usd() == pytest.approx(1.0)
+
+
+def test_a_hold_fits_under_the_work_line_not_the_whole_limit(tmp_path):
+    """Outside final validation a hold may count on ``max_cost_usd`` less
+    ``validation_reserve_usd`` only: the reserve is for the end-of-run scoring and the work
+    running at the line, so work about to start never counts on it."""
+    budget = RunBudget.open(tmp_path, ResourceLimits(max_cost_usd=1.2, validation_reserve_usd=0.55))
+    assert budget.remaining_cost_usd() == pytest.approx(0.65)
+    assert budget.reserve_cost(0.66) is None
+    assert budget.reserve_cost(0.65) is not None
+
+
+def test_a_context_notes_the_workers_its_calls_begin_and_no_other(tmp_path):
+    """``noting_workers``: every receipt begun in the block, on its thread, is noted, in
+    order; one begun outside it or on another thread is not. Nothing else changes."""
+    noted: list[str] = []
+    outside = workers.begin(tmp_path, ROUTE).stem
+    elsewhere: list[str] = []
+    with workers.noting_workers(noted):
+        first = workers.begin(tmp_path, ROUTE, node="solve").stem
+        thread = threading.Thread(target=lambda: elsewhere.append(workers.begin(tmp_path, ROUTE).stem))
+        thread.start()
+        thread.join()
+        second = workers.begin(tmp_path, ROUTE).stem
+    after = workers.begin(tmp_path, ROUTE).stem
+    assert noted == [first, second]
+    assert not {outside, after, *elsewhere} & set(noted)
+
+
+def test_a_set_of_workers_costs_what_the_ledger_charges_them(tmp_path):
+    """Measured and estimated alike; unknown when one of them has no price or is not in the
+    ledger at all, never $0 for it."""
+    budget = RunBudget.open(tmp_path, ResourceLimits(max_cost_usd=5.0))
+    workers.account_usage(budget, _solve("solve-1", 100_000, 10_000), final=True)  # $0.30
+    workers.account_usage(budget, _cut("solve-2"), final=True, ended_by="cost")  # peer max $0.30
+    workers.account_usage(budget, _cut("unknown", node="other"), final=True, ended_by="cost")
+    assert budget.workers_cost(["solve-1", "solve-2"]) == pytest.approx(0.60)
+    assert budget.workers_cost([]) == 0.0
+    assert budget.workers_cost(["solve-1", "unknown"]) is None
+    assert budget.workers_cost(["solve-1", "never-recorded"]) is None
+
+
+@pytest.mark.parametrize("limits, said", [
+    ({"max_cost_usd": 1.2, "validation_reserve_usd": 0.55}, STOP_AT_THE_LINE),
+    ({"max_cost_usd": 1.2}, "cost budget exhausted"),
+    ({}, None),
+], ids=["with a dollar reserve", "without one", "no cost limit"])
+def test_the_work_lines_reason_is_the_one_its_stop_gives(tmp_path, limits, said):
+    """What a strategy that will not start work the line cannot fit ends on: the very reason
+    the budget's own stop gives at the line."""
+    budget = RunBudget.open(tmp_path, ResourceLimits(**limits))
+    assert budget.work_line_reason() == said
+    if said is not None:
+        budget.record_usage("w", 1, estimated_cost_usd=1.25)
+        with pytest.raises(BudgetExhausted) as stopped:
+            budget.checkpoint()
+        assert str(stopped.value) == said
+
+
+def test_while_a_spend_has_no_price_the_line_refuses_as_the_stop_does(tmp_path):
+    """No hold fits while a spend has no price, so a strategy that ends because none does
+    names the stop's own reason: cost unavailable, short of the line; the line's, once what
+    is priced reaches it whatever else is unknown."""
+    budget = RunBudget.open(tmp_path, ResourceLimits(max_cost_usd=1.2, validation_reserve_usd=0.55))
+    budget.record_usage("priced", 1, estimated_cost_usd=0.5)
+    budget.record_usage("unpriced", 1, estimated_cost_usd=None)
+    assert budget.reserve_cost(0.01) is None and budget.remaining_cost_usd() == 0.0
+    for said in ("cost unavailable; cost-limited work cannot continue", STOP_AT_THE_LINE):
+        assert budget.work_line_reason() == said
+        with pytest.raises(BudgetExhausted) as stopped:
+            budget.checkpoint()
+        assert str(stopped.value) == said
+        budget.record_usage("priced", 1, estimated_cost_usd=0.7)
+
+
+def test_a_run_reaches_its_budgets_holds_and_without_one_holds_nothing(tmp_path):
+    """``Run``'s reservations are the run's ledger's; a run without a budget holds nothing,
+    settles nothing and knows no cost or line."""
+    from types import SimpleNamespace
+
+    from refactory_dsh.outerloop import Run
+
+    budget = RunBudget.open(tmp_path, ResourceLimits(max_cost_usd=1.2, validation_reserve_usd=0.55))
+    run = Run(_loop=SimpleNamespace(budget=budget))
+    hold = run.reserve_cost(0.5)
+    assert hold and budget.snapshot()["cost_holds"] == {hold: 0.5}
+    assert run.remaining_cost_usd() == pytest.approx(0.15) and run.reserve_cost(0.2) is None
+    assert run.settle_cost(hold) == 0.5 and "cost_holds" not in budget.snapshot()
+    budget.record_usage("w", 1, estimated_cost_usd=0.1)
+    assert run.workers_cost(["w"]) == pytest.approx(0.1)
+    assert run.work_line_reason() == STOP_AT_THE_LINE
+    bare = Run(_loop=SimpleNamespace(budget=None))
+    assert (bare.remaining_cost_usd(), bare.reserve_cost(1.0), bare.settle_cost(""),
+            bare.workers_cost(["w"]), bare.work_line_reason()) == (None, "", 0.0, None, None)
 
 
 # The search setting: ``max_cost_usd`` in a profile, as ``max_tokens`` is.

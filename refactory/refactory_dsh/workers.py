@@ -12,9 +12,11 @@ import re
 import subprocess
 import sys
 import uuid
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Iterator, Mapping
 
 from refactory_dsh.budgets import STARTUP_FAILED
 from refactory_dsh.tool_policy import no_effect
@@ -465,12 +467,33 @@ def event(workdir: Path, record: dict[str, Any], state: str, summary: str) -> No
         stream.write(json.dumps(payload, separators=(',', ':')) + '\n')
 
 
+#: The worker ids the receipts begun in this context are noted in (`noting_workers`), or
+#: ``None``: nowhere.
+_NOTED: ContextVar[list[str] | None] = ContextVar('refactory_noted_workers', default=None)
+
+
+@contextmanager
+def noting_workers(sink: list[str]) -> Iterator[list[str]]:
+    """Note in ``sink`` the id of every worker receipt begun in this context (this thread,
+    while the block runs): a caller that must know which workers its calls made -- a team's
+    task, priced from the ledger by its workers -- reads them there. Nothing is written
+    anywhere else."""
+    token = _NOTED.set(sink)
+    try:
+        yield sink
+    finally:
+        _NOTED.reset(token)
+
+
 def begin(workdir: Path, route: dict[str, Any], *, node: str = '', role: str = 'worker',
           tool_policy: str = '', price_facts: dict[str, Any] | None = None) -> Path:
     """Start a worker's receipt. ``price_facts`` (`price_facts`) is recorded when given:
     a cost-limited caller gives it, so a receipt without a cost limit holds what it held
-    before the facts existed."""
+    before the facts existed. Its id is noted where the context asks (`noting_workers`)."""
     identifier = 'worker-' + uuid.uuid4().hex
+    noted = _NOTED.get()
+    if noted is not None:
+        noted.append(identifier)
     path = workdir / '.refactory' / 'workers' / (identifier + '.json')
     path.parent.mkdir(parents=True, exist_ok=True)
     record = {'schema_version': 1, 'worker_id': identifier, 'run_id': str(workdir.resolve()),

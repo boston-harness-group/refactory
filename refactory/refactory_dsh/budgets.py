@@ -34,7 +34,7 @@ import math
 import os
 from pathlib import Path
 import time
-from typing import Any, Iterator, Mapping
+from typing import Any, Iterable, Iterator, Mapping
 import uuid
 
 from refactory_dsh import prices
@@ -70,6 +70,10 @@ PARTIAL_BASIS = "partial + one request"
 PEER_BASIS = "peer max"
 STARTUP_BASIS = "startup failed before any request"
 CANCELLED_UNBOUNDED = "cancelled, partial only"
+#: How the cost limit's stop begins its reason.
+COST_STOP = "cost budget exhausted"
+#: The cost limit's stop while spend short of it has no price.
+COST_UNAVAILABLE = "cost unavailable; cost-limited work cannot continue"
 #: How a hold id taken without a cost limit begins: it held nothing, and settles to 0.
 UNCAPPED_HOLD = "uncapped-"
 #: Slack for float sums of dollars: ten holds of $0.10 fit a $1 limit.
@@ -415,19 +419,18 @@ class RunBudget:
                 # unknown (an unknown cost only adds): a worker this stop ends mid-request
                 # with no measured worker of its node to estimate it by has no price
                 # (`_stop_estimate`), and must not turn the reason into "cost unavailable".
-                priced = sum(entry.get("estimated_cost_usd") or 0
-                             for entry in state.get("workers", {}).values())
+                priced = self._priced(state)
                 reserve = (limits.get("validation_reserve_usd") or 0) if work else 0
                 if priced >= cost_limit - reserve:
                     # Past the dollar work line, under the whole limit, every cost known
                     # and stopped by nothing else: running work goes on (``running``).
                     at_line = (bool(reserve) and reason is None and priced < cost_limit
                                and summary["cost_status"] != "unavailable")
-                    reason = "cost budget exhausted" + (RESERVE_RETAINED if reserve
-                                                        else self._spent_at_line(state))
+                    reason = COST_STOP + (RESERVE_RETAINED if reserve
+                                          else self._spent_at_line(state))
                     limit = "cost"
                 elif state.get("workers") and summary["cost_status"] == "unavailable":
-                    reason = "cost unavailable; cost-limited work cannot continue"
+                    reason = COST_UNAVAILABLE
                     limit = None
             state["exhausted"] = reason is not None
             state["reason"] = reason
@@ -725,6 +728,31 @@ class RunBudget:
                 state.pop("cost_holds", None)
             return released
 
+    def work_line_reason(self) -> str | None:
+        """The reason the cost limit refuses work with at its work line, as
+        :meth:`checkpoint` says it: ``COST_STOP``, with ``RESERVE_RETAINED`` when a dollar
+        reserve is held back; or ``COST_UNAVAILABLE`` while what is priced is short of the
+        line and a spend has no price (then no hold fits either). A caller that will not
+        start work because its hold does not fit (:meth:`reserve_cost`) ends on it. ``None``
+        without a cost limit."""
+        state = self.snapshot()
+        limits = state["limits"]
+        if limits.get("max_cost_usd") is None:
+            return None
+        reserve = limits.get("validation_reserve_usd") or 0
+        if (self._priced(state) < limits["max_cost_usd"] - reserve and state.get("workers")
+                and state["cost_status"] == "unavailable"):
+            return COST_UNAVAILABLE
+        return COST_STOP + (RESERVE_RETAINED if reserve else "")
+
+    def workers_cost(self, worker_ids: Iterable[str]) -> float | None:
+        """What the ledger charges ``worker_ids`` together, measured or estimated
+        (``cost_basis``); ``None`` when one of them has no price or is not in the ledger."""
+        ids = list(worker_ids)
+        entries = self.snapshot().get("workers", {})
+        costs = [(entries.get(worker) or {}).get("estimated_cost_usd") for worker in ids]
+        return None if any(cost is None for cost in costs) else float(sum(costs))
+
     def remaining_cost_usd(self) -> float | None:
         """Dollars a new hold may still take; ``None`` with no cost limit, 0 when the
         spend so far cannot be priced."""
@@ -734,6 +762,11 @@ class RunBudget:
                 return None
             committed = self._committed_cost(state)
             return 0.0 if committed is None else max(0.0, limit - committed)
+
+    @staticmethod
+    def _priced(state: dict[str, Any]) -> float:
+        """The dollars priced so far, measured or estimated; an unknown cost adds nothing."""
+        return sum(entry.get("estimated_cost_usd") or 0 for entry in state.get("workers", {}).values())
 
     @staticmethod
     def _cost_ceiling(state: dict[str, Any]) -> float | None:
