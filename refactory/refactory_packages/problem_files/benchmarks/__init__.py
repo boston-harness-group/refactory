@@ -1,2 +1,2 @@
-"""Two of Swarm Refactory's benchmark problem files, ``job_shop`` and ``vm_sort``: problem
-files, not modules (``generate_pack`` reads them by path)."""
+"""One of Swarm Refactory's benchmark problem files, ``job_shop``: a problem file, not a
+module (``generate_pack`` reads it by path)."""

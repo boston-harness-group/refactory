@@ -21,7 +21,7 @@ from pathlib import Path
 
 import pytest
 
-from problem_files_support import sealed  # noqa: F401  (a fixture)
+from problem_files_support import JOB_SHOP, VM_SORT, sealed  # noqa: F401  (sealed: a fixture)
 from refactory_dsh import nn, registry
 from refactory_dsh import task as task_module
 from refactory_dsh.evaluators import WalkerEvaluator
@@ -29,7 +29,8 @@ from refactory_packages import problem_files
 from refactory_packages.problem_files import problem_file
 from refactory_packages.problem_files.problem_file import Graded, ProblemFileError
 
-BENCHMARKS = Path(problem_files.__file__).parent / "benchmarks"
+#: Swarm's benchmark problem files: job_shop is bundled with the pack, vm_sort a test fixture.
+BENCHMARKS = {"job_shop": JOB_SHOP, "vm_sort": VM_SORT}
 
 
 def _problem(tmp_path: Path, text: str, stem: str = "toy") -> Path:
@@ -327,7 +328,7 @@ def test_a_benchmarks_seed_grades_through_the_walker_to_swarms_score(tmp_path, s
     packages = project / ".factory" / "packages"
     packages.mkdir(parents=True)
     name = f"pf_{benchmark}"
-    problem_files.generate_pack(BENCHMARKS / f"{benchmark}.py", packages, name=name)
+    problem_files.generate_pack(BENCHMARKS[benchmark], packages, name=name)
     scores = {}
     for part in SWARM_SEED_SCORES[benchmark]:
         result = _grade(project, name, part)

@@ -21,8 +21,11 @@ test by ``test`` (no test part where there is none). The generated README says w
 What runs model-written code -- the ``run`` step, and a problem file's own graders
 through ``kit.run_harness`` -- runs it under refactory's seal with Python 3.12, numpy and
 scipy (`kit`, Swarm's ``swarm.problems.kit`` ported; a problem file importing that
-module gets this one where Swarm is not installed). Two of Swarm's benchmarks come with
-it, ``benchmarks/job_shop.py`` and ``benchmarks/vm_sort.py``, their imports adapted.
+module gets this one where Swarm is not installed). One of Swarm's benchmarks comes with
+it, ``benchmarks/job_shop.py``, its imports adapted. Swarm's vm_sort is a fixture of the
+tests instead: its grader turns the candidate's program into Python and runs it in the
+grading process, outside the seal. A problem file a person converts is graded by its own
+grader, their code.
 
 Boundary: ``product`` (``refactory_dsh/data/boundary.json``). The pack declares no mode
 of its own: its modes are the ones it generates.

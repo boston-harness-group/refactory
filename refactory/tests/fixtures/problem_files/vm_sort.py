@@ -3,7 +3,11 @@
     python -m refactory_packages.problem_files <this file> <project>/.factory/packages
 
 Swarm Refactory's benchmarks/vm_sort.py (at a007e3e), its usage line and its kit import
-(`refactory_packages.problem_files.kit`) adapted to this pack; nothing else differs.
+(`refactory_packages.problem_files.kit`) adapted to refactory's problem_files pack; nothing else
+differs. A test fixture for that pack's tests, not one of its bundled benchmarks: the grader
+assembles a candidate's text, compiles it to Python and exec()s it in the grading process, and
+a shipped package runs no exec (test_c12_confined_execution). It could ship if its VM ran in
+the sealed subprocess, as candidate code does.
 
 Task: program.py defines `program() -> str`, the assembly text of ONE program for the VM in
 VM_SRC below. The VM starts with n in r0 and an array of n integers in memory[0:n]; the program

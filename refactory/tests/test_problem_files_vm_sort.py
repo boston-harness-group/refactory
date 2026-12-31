@@ -1,10 +1,10 @@
-"""Tests for the vm_sort benchmark (``refactory_packages/problem_files/benchmarks/vm_sort.py``:
-sorting on a register VM with an exact instruction-count cost).
+"""Tests for the vm_sort benchmark, a test fixture (``tests/fixtures/problem_files/vm_sort.py``):
+sorting on a register VM with an exact instruction-count cost.
 
-Swarm Refactory's tests/test_bench_vm_sort.py (at a007e3e), ported: the problem file is this
-pack's copy, Swarm's ``FileProblem`` is ``problem_file.ProblemFile``, ``swarm check`` (the seed
-is valid) is that grader on the seed, and the candidates run under refactory's seal (every test
-is skipped where there is none).
+Swarm Refactory's tests/test_bench_vm_sort.py (at a007e3e), ported: the problem file is the
+fixture copy, Swarm's ``FileProblem`` is ``problem_file.ProblemFile``, ``swarm check`` (the
+seed is valid) is that grader on the seed, and the candidates run under refactory's seal (every
+test is skipped where there is none).
 
 No model calls, no network. The whole file runs in about 18 s (10 s of it waits for the
 program() time limit test).
@@ -60,16 +60,12 @@ import random
 import re
 import subprocess
 import time
-from pathlib import Path
 
 import pytest
 
-from problem_files_support import sealed  # noqa: F401  (a fixture)
-from refactory_packages import problem_files
+from problem_files_support import VM_SORT as PATH, sealed  # noqa: F401  (sealed: a fixture)
 from refactory_packages.problem_files.kit import gap_closure
 from refactory_packages.problem_files.problem_file import ProblemFile
-
-PATH = Path(problem_files.__file__).parent / "benchmarks" / "vm_sort.py"
 
 
 @pytest.fixture(scope="module")
