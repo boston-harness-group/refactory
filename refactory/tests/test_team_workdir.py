@@ -44,6 +44,15 @@ KNOBS = ["instruction", "solver"]
 NOTES = {TASK_FILE: "TASK: BUILD (refine)\n", ITEMS_FILE: "### Item t1 — passed\n"}
 
 
+@pytest.fixture
+def own_temp(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """The system's temporary folder, for this test alone (``tempfile.tempdir``): the
+    shared one is where every other test worker, and any other run on the machine, makes
+    and removes build folders while this test looks."""
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    return tmp_path
+
+
 def test_the_folder_holds_the_knob_files_byte_exact_the_notes_and_nothing_else():
     with opened(STATE, [*KNOBS, "empty"], notes=NOTES) as folder:
         assert folder.files == {"instruction": "instruction.txt", "solver": "solver.py",
@@ -126,11 +135,11 @@ def test_the_tasks_files_sit_read_only_in_their_folder_and_are_never_read_back()
 
 
 @pytest.mark.parametrize("name", ["../escape.py", "sub/vm.py", ".hidden", ""])
-def test_a_task_file_that_is_no_plain_file_name_is_refused_before_anything_is_written(name):
-    before = set(Path(tempfile.gettempdir()).glob(f"{workdir.PREFIX}*"))
+def test_a_task_file_that_is_no_plain_file_name_is_refused_before_anything_is_written(
+        name, own_temp):
     with pytest.raises(ValueError, match="no plain file name"):
         materialise(STATE, KNOBS, task_files={name: b"x"})
-    assert set(Path(tempfile.gettempdir()).glob(f"{workdir.PREFIX}*")) == before
+    assert list(own_temp.glob(f"{workdir.PREFIX}*")) == []
 
 
 @pytest.mark.parametrize("damage, says", [
@@ -166,14 +175,13 @@ def test_a_value_exactly_at_the_bound_is_read_back():
                                   "rule": {"spec": {"kind": "str"}}}},
      "knobs 'Rule' and 'rule' would share the file 'rule.txt'"),
 ])
-def test_a_knob_that_cannot_be_a_plain_file_of_its_own_is_refused(knobs, state, says):
+def test_a_knob_that_cannot_be_a_plain_file_of_its_own_is_refused(knobs, state, says, own_temp):
     with pytest.raises(ValueError, match=None) as refused:
         file_names(state, knobs)
     assert says in str(refused.value)
-    before = set(Path(tempfile.gettempdir()).glob(workdir.PREFIX + "*"))
     with pytest.raises(ValueError):
         materialise(state, knobs)
-    assert set(Path(tempfile.gettempdir()).glob(workdir.PREFIX + "*")) == before
+    assert list(own_temp.glob(workdir.PREFIX + "*")) == []
 
 
 def test_a_sealed_command_in_the_folder_rewrites_a_knob_file_and_cannot_read_the_run(tmp_path):
