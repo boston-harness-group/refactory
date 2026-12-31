@@ -401,17 +401,19 @@ class TeamLoop(Engine, OuterLoop):
 
     def strategy_state_dict(self) -> dict[str, Any]:
         """The engine's state (``engine_state.state_dict``) under this code's version, with
-        the knobs a build may edit, a child's rollouts, the gate and the final evaluation."""
-        return {
-            "team_state_version": STATE_VERSION,
-            **engine_state.state_dict(self),
-            "knobs": list(self.knobs),
-            "rollout_cost": self.rollout_cost,
-            # Only under a cost limit: a run without one journals what it did before.
-            **({"stage_costs": dict(self.stage_costs)} if self.stage_costs else {}),
-            **self.gate.state_dict(),
-            **self.final.state_dict(),
-        }
+        the knobs a build may edit, a child's rollouts, the gate and the final evaluation.
+        The knobs follow ``base_seed``, the rollouts ``last_failure`` and, under a cost limit,
+        ``stage_costs`` the tasks in flight, where they stood before the engine's part moved
+        out, so the journal reads byte for byte as it did."""
+        own = {"base_seed": {"knobs": list(self.knobs)},
+               "last_failure": {"rollout_cost": self.rollout_cost},
+               # Only under a cost limit: a run without one journals what it did before.
+               "inflight": {"stage_costs": dict(self.stage_costs)} if self.stage_costs else {}}
+        state: dict[str, Any] = {"team_state_version": STATE_VERSION}
+        for key, value in engine_state.state_dict(self).items():
+            state[key] = value
+            state.update(own.get(key, {}))
+        return {**state, **self.gate.state_dict(), **self.final.state_dict()}
 
     def load_strategy_state(self, data: dict[str, Any]) -> None:
         if not data:

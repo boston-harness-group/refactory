@@ -1060,6 +1060,14 @@ def test_a_strategy_state_of_another_version_or_malformed_is_refused(tmp_path):
     _run(tmp_path, Team(ALPHA, BETA))
     state = _strategy_state(tmp_path / "run")
     assert state["team_state_version"] == STATE_VERSION == 6
+    # The keys in the order the team has always journaled them, so its journal reads byte
+    # for byte as before the engine's part moved to engine_state.
+    assert list(state) == [
+        "team_state_version", "base_seed", "knobs", "shape", "task", "idle", "failed",
+        "failed_builds", "last_failure", "rollout_cost", "started", "opened", "searched",
+        "ending", "stopped_by", "stats", "run_error", "islands", "inflight", "val_cache",
+        "current_candidate_id", "current_score", "best_candidate_id", "best_score",
+        "final_eval", "completed_phases", "traced_phases"]
     assert state["shape"] == {"agents": 1, "layout": "flat", "islands": 1, "policy": "rules",
                               "shares": None}
     assert state["inflight"] == [] and len(state["islands"]) == 1
