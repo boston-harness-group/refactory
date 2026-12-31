@@ -899,7 +899,9 @@ class OuterLoop:
         The client makes every call with ``tool_policy`` ``none``, as the optimizer's
         calls are made: no tools. A call that needs tools (a sealed session's
         ``complete(..., seal=...)``) takes the route's own back on its own client,
-        ``self.model.with_tool_policy("")``.
+        ``self.model.with_tool_policy("")``. A call that names no ``workdir`` keeps its
+        worker receipt in the run beside the optimizer's (``proposer/``), not in the
+        shared scratch folder (`DshModelClient.with_receipts`).
         """
         self.model = model
 

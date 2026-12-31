@@ -72,6 +72,19 @@ def test_a_completion_without_a_run_directory_deletes_its_store(monkeypatch, tmp
     assert seen['receipt'].exists()
 
 
+def test_a_runs_call_without_a_workdir_keeps_its_store_beside_its_receipt(monkeypatch, tmp_path):
+    """A call a run makes with no run directory of its own (a strategy's) keeps its receipt
+    in the run (`with_receipts`), so its store stays there, as a run directory's does."""
+    monkeypatch.delenv(workers.SESSIONS_ENV, raising=False)
+    monkeypatch.setenv('REFACTORY_MODEL_SCRATCH', str(tmp_path / 'scratch'))
+    client = DshModelClient(provider='p', model='m').with_receipts(tmp_path / 'run' / 'proposer')
+    seen = _complete(monkeypatch, tmp_path, client)
+    store = seen['receipt'].with_suffix('.dsh')
+    assert store.parent == (tmp_path / 'run' / 'proposer' / '.refactory' / 'workers').resolve()
+    assert (store / 'sessions').is_dir()
+    assert not list((tmp_path / 'scratch').glob('**/worker-*'))
+
+
 def test_the_coordinator_keeps_its_sessions_in_the_run(monkeypatch, tmp_path):
     monkeypatch.delenv(workers.SESSIONS_ENV, raising=False)
     telemetry = workers.GraphTelemetry(tmp_path, DshModelClient(provider='p', model='m').context(), None)
