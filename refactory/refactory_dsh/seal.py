@@ -68,6 +68,7 @@ from __future__ import annotations
 
 import functools
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -187,27 +188,19 @@ def linux_arguments(ws: str, reads: tuple[str, ...], limits: str,
 
 
 #: What a sealed macOS command may read besides its workspace: the system's programs and
-#: libraries, the command-line tools, Homebrew's programs and libraries, of its or
-#: ``/usr/local``'s ``etc`` only OpenSSL's folders (:data:`_OPENSSL_ETC`, less
-#: :data:`MAC_DENIED`; never the rest of ``etc``, ``var`` or anything else a person or
-#: service keeps there), and the files the shell itself opens.
+#: libraries, the command-line tools, Homebrew's programs and libraries (never its or
+#: ``/usr/local``'s ``etc``, but for OpenSSL's folders there, :func:`openssl_etc`; never
+#: ``var`` or anything else a person or service keeps there), and the files the shell
+#: itself opens.
 _HOMEBREW = ("/opt/homebrew", "/usr/local")
 _TOOLCHAIN = ("bin", "sbin", "lib", "libexec", "opt", "Cellar", "Frameworks", "include")
-#: The folders of Homebrew's ``etc`` its OpenSSL reads: its OPENSSLDIR (``openssl version
-#: -d``: ``openssl.cnf``, ``cert.pem``, ``certs``) and the CA bundle that ``cert.pem``
-#: links to. OpenSSL ignores a missing ``openssl.cnf`` but not a denied one, and node,
-#: linked to it, then stops before running anything.
-_OPENSSL_ETC = ("openssl@3", "openssl@1.1", "ca-certificates")
 MAC_READS = ("/usr/bin", "/usr/sbin", "/usr/lib", "/usr/libexec", "/usr/share", "/bin", "/sbin",
              "/System", "/Library/Developer/CommandLineTools",
              *(f"{root}/{part}" for root in _HOMEBREW for part in _TOOLCHAIN),
-             *(f"{root}/etc/{part}" for root in _HOMEBREW for part in _OPENSSL_ETC),
              "/private/etc", "/private/var/select")
-#: What a sealed macOS command may neither read nor run inside :data:`MAC_READS`: each
-#: OpenSSL's ``private`` folder, where a person may keep keys (OpenSSL itself starts
-#: without it). Denied after the reads, since in Seatbelt the last rule that matches wins.
-MAC_DENIED = tuple(f"{root}/etc/{part}/private" for root in _HOMEBREW
-                   for part in ("openssl@3", "openssl@1.1"))
+#: The name of an OpenSSL formula's folder in Homebrew's ``etc``: ``openssl@`` and a
+#: version, which Homebrew moves (``openssl@1.1``, ``openssl@3``, ``openssl@4``).
+_OPENSSL_NAME = re.compile(r"openssl@[0-9]+(\.[0-9]+)*")
 #: The devices a sealed macOS command may open; ``/dev/fd`` is its own descriptors.
 MAC_DEVICES = ("/dev/null", "/dev/zero", "/dev/random", "/dev/urandom")
 #: The system settings a sealed macOS command may read (`sysctlbyname`): the machine's
@@ -240,16 +233,51 @@ def _check(workspace: Path, readable: tuple[str, ...]) -> str:
     return path
 
 
+def openssl_etc(roots: tuple[str, ...] = _HOMEBREW) -> tuple[list[str], list[str]]:
+    """What of Homebrew's ``etc`` under ``roots`` a sealed macOS command may read, and what
+    inside that it may not, found as its profile is made.
+
+    Read: each OpenSSL formula's folder there (:data:`_OPENSSL_NAME`, its OPENSSLDIR:
+    ``openssl version -d``), with the ``openssl.cnf`` OpenSSL reads as it starts, its
+    ``cert.pem`` and ``certs``; and ``ca-certificates``, the CA bundle ``cert.pem`` links
+    to. Each must be a folder itself, not a link. OpenSSL ignores a missing
+    ``openssl.cnf`` but not a denied one, and node, linked to it, then stops before
+    running anything.
+
+    Not read: each OpenSSL folder's ``private``, by its name and where it leads, there yet
+    or not: where a person may keep keys (OpenSSL starts without it). The profile denies
+    it after the reads, since in Seatbelt the last rule that matches wins."""
+    reads: list[str] = []
+    denied: list[str] = []
+    for root in roots:
+        etc = os.path.join(root, "etc")
+        try:
+            names = sorted(os.listdir(etc))
+        except OSError:
+            continue
+        for name in names:
+            path = os.path.join(etc, name)
+            openssl = _OPENSSL_NAME.fullmatch(name) is not None
+            wanted = openssl or name == "ca-certificates"
+            if not wanted or os.path.islink(path) or not os.path.isdir(path):
+                continue
+            reads.append(path)
+            if openssl:
+                private = os.path.join(path, "private")
+                denied.extend(dict.fromkeys((private, os.path.realpath(private))))
+    return reads, denied
+
+
 def mac_profile(workspace: Path, extra: tuple[str, ...] = ()) -> str:
     """The deny-by-default Seatbelt profile a sealed macOS command runs under; ``extra``
     are more directories it may read and run programs from (a Task's interpreter's,
     :func:`tool_path`)."""
-    reads = [path for path in (*MAC_READS, *extra) if os.path.exists(path)]
+    openssl, private = openssl_etc(_HOMEBREW)
+    reads = [path for path in (*MAC_READS, *openssl, *extra) if os.path.exists(path)]
     ws = _check(workspace, tuple(reads))
     above = sorted({parent for path in (*reads, ws) for parent in snippet._ancestors(path)})
     readable = " ".join(f"(subpath {snippet._sbpl(path)})" for path in reads)
-    denied = " ".join(f"(subpath {snippet._sbpl(path)})" for path in MAC_DENIED
-                      if os.path.exists(path))
+    denied = " ".join(f"(subpath {snippet._sbpl(path)})" for path in private)
     devices = " ".join(f"(literal {snippet._sbpl(path)})" for path in MAC_DEVICES)
     metadata = " ".join(f"(literal {snippet._sbpl(path)})" for path in above)
     return ("(version 1)\n"
