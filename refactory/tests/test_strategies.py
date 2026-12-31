@@ -8,6 +8,8 @@ the claim the abstraction is making.
 from __future__ import annotations
 
 import copy
+import json
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -19,6 +21,14 @@ from refactory_dsh.optim import Candidate, Proposal
 from refactory_dsh.outerloop import OuterLoop, Run
 
 MODE = "circle_packing/adaptive"
+
+
+@pytest.fixture(autouse=True)
+def _no_provider_credentials(monkeypatch):
+    """These tests drive runs: none of them may reach a real model."""
+    for name in ("ANTHROPIC_API_KEY", "ANTHROPIC_VERTEX_PROJECT_ID", "CLAUDE_CODE_USE_VERTEX",
+                 "CLOUD_ML_REGION", "GOOGLE_APPLICATION_CREDENTIALS"):
+        monkeypatch.delenv(name, raising=False)
 
 
 def _loop(name: str, root: Path, **overrides: object) -> Loop:
@@ -325,6 +335,79 @@ def test_a_custom_strategy_calls_without_tools_unless_a_call_asks_for_them(tmp_p
     loop.set_custom_strategy(strategy)
     loop.run()
     assert client.policies == ["none", ""]
+
+
+#: A dsh that answers like a scripted model: it logs where it ran and, as the worker
+#: observer does, writes a measured usage into the worker's receipt.
+_FAKE_DSH = '''
+import json, os, sys
+sys.stdin.read()
+with open(os.environ["FAKE_DSH_LOG"], "a") as log:
+    log.write(json.dumps({"cwd": os.getcwd()}) + "\\n")
+receipt = os.environ["REFACTORY_WORKER_RECEIPT"]
+with open(receipt) as handle:
+    record = json.load(handle)
+record["usage"] = {"status": "measured", "tokens": 7}
+with open(receipt, "w") as handle:
+    json.dump(record, handle)
+print("an answer")
+'''
+
+
+def test_a_strategys_model_call_leaves_its_receipt_in_the_run(tmp_path, monkeypatch):
+    """A strategy's call names no run directory (`strategy_trace.ask` calls
+    ``complete(user, system=...)``), and its worker receipt went to the shared scratch
+    folder: the run folder under-counted the run's calls, and concurrent runs' receipts
+    mingled there. It is in the run, beside the optimizer's (``proposer/``); the call
+    still works in the scratch folder, and the run's ledger counts it once."""
+    from refactory_dsh import strategy_trace
+    from refactory_dsh.budgets import LEDGER
+    from refactory_dsh.model import DshModelClient
+
+    script = tmp_path / "fake_dsh.py"
+    script.write_text(_FAKE_DSH)
+    fake = tmp_path / "dsh"
+    fake.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{script}" "$@"\n')
+    fake.chmod(0o755)
+    log = tmp_path / "calls.jsonl"
+    # Every DSH process, a walker's child included, goes to the fake.
+    monkeypatch.setenv("DSH_CLI", str(fake))
+    monkeypatch.setenv("FAKE_DSH_LOG", str(log))
+    monkeypatch.setenv("REFACTORY_MODEL_SCRATCH", str(tmp_path / "scratch"))
+    monkeypatch.delenv("REFACTORY_BUDGET_LEDGER", raising=False)
+    answers: list[str | None] = []
+
+    class AskOnce(OuterLoop):
+        name = "ask_once"
+        requires_model = True
+
+        def strategy(self, run: Run) -> None:
+            trace = strategy_trace.TraceRecorder(tmp_path / "trace.jsonl")
+            answers.append(strategy_trace.ask(self.model, trace, "reflect", "a prompt",
+                                              system="", call_key=("reflect", 0, 0, 0)))
+            run.stop("done")
+
+    client = DshModelClient(provider="p", model="m", dsh_home=tmp_path / "home", attempts=1)
+    root = tmp_path / "run"
+    loop = Loop(MODE, LoopConfig(epochs=1, batch_size=1, optimizer="random", seed=1,
+                                 runs_root=root), project=Path("."), model=client)
+    strategy = AskOnce()
+    strategy.configure(model=client)
+    loop.set_custom_strategy(strategy)
+    loop.run()
+
+    assert [answer.strip() for answer in answers if answer] == ["an answer"]
+    receipts = sorted(root.glob("**/.refactory/workers/worker-*.json"))
+    assert [path.parent.resolve() for path in receipts] == [
+        (root / "proposer" / ".refactory" / "workers").resolve()]
+    assert not list((tmp_path / "scratch").glob("**/worker-*.json"))
+    # Only the receipt moved: the call ran where a call with no run directory runs.
+    assert [json.loads(line)["cwd"] for line in log.read_text().splitlines()] == [
+        str((tmp_path / "scratch" / "refactory-model").resolve())]
+    receipt = json.loads(receipts[0].read_text())
+    assert receipt["state"] == "completed"
+    ledger = json.loads((root / LEDGER).read_text())
+    assert {key: entry["tokens"] for key, entry in ledger["workers"].items()} == {receipt["worker_id"]: 7}
 
 
 # ── a strategy's decision must reach the proposal ──────────────────────────

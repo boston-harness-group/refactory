@@ -366,7 +366,12 @@ class Loop(_ResumeMixin, _PartsMixin, _ForwardMixin, _EvaluateMixin, _IncidentsM
                 # in, text out, as the optimizer's are: no tools to open the run's records
                 # with. A call that needs tools sets its own policy (`OuterLoop.bind_model`).
                 no_tools = getattr(proposer, "with_tool_policy", None)
-                self._custom_strategy.bind_model(no_tools("none") if callable(no_tools) else proposer)
+                strategy_model = no_tools("none") if callable(no_tools) else proposer
+                # Its calls name no run directory (`strategy_trace.ask`), so their receipts
+                # go where the optimizer's do, in the run, not the shared scratch folder.
+                receipts = getattr(strategy_model, "with_receipts", None)
+                self._custom_strategy.bind_model(
+                    receipts(self.root / "proposer") if callable(receipts) else strategy_model)
         self.evaluator.budget = budget
 
     def run(self) -> dict[str, Any]:

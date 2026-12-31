@@ -1269,6 +1269,16 @@ class DshModelClient:
         client._resume_from = Path(receipt)
         return client
 
+    def with_receipts(self, folder: Path) -> DshModelClient:
+        """A copy whose completions with no ``workdir`` of their own keep their receipt
+        (and its patch and session store) in ``folder`` instead of the shared scratch
+        directory: a run's call that names no run directory (a strategy's,
+        `Loop.bind_budget`) is on the run's record. Where the call works and how it is
+        confined do not change; a completion given a ``workdir`` keeps its receipt there."""
+        client = copy.copy(self)
+        client._receipt_dir = Path(folder).expanduser().resolve()
+        return client
+
     def for_node(self, node: str, role: str = "worker") -> DshModelClient:
         from refactory_dsh.workers import resolve_route
         route = resolve_route(self.route(), node=node, role=role,
@@ -1649,6 +1659,7 @@ class DshModelClient:
     ) -> str:
         """One completion. ``workdir`` is the run directory: the worker's receipt and
         patch are written there, and the run's worktree environment is found from it.
+        Without one they go to the folder `with_receipts` names, else the scratch directory.
         ``cwd`` is where the agent works, the run directory unless given (an agent
         workspace, `workspace.py`); ``env`` overrides its environment last, a None value
         removing the name; ``confine`` makes DSH's sandbox policy workspace-write, rooted
@@ -1663,6 +1674,10 @@ class DshModelClient:
         original_workdir = workdir
         run_dir = Path(workdir).expanduser().resolve() if workdir is not None else scratch
         run_dir.mkdir(parents=True, exist_ok=True)
+        # Where the receipt goes: the run directory, else the folder a run gave this client
+        # (`with_receipts`), else the scratch directory. Only the receipt follows it.
+        receipt_dir = getattr(self, "_receipt_dir", None) if workdir is None else None
+        receipts = receipt_dir if receipt_dir is not None else run_dir
         # A built mode's run confines every agent to its folder (`run_confine`): one that
         # works in the run itself is confined there, a workspace's stays its workspace's.
         from refactory_dsh import run_confine
@@ -1718,7 +1733,7 @@ class DshModelClient:
         client._checkpoint()
         if client._budget is not None:
             client._budget.require_usage_capability(self._worker_backend == "dsh")
-        client._worker_receipt = workers.begin(run_dir, self.route(), node=self._node_id, role=self._role,
+        client._worker_receipt = workers.begin(receipts, self.route(), node=self._node_id, role=self._role,
                                                tool_policy=getattr(self, '_tool_policy', ''))
         try:
             client._resume_session = _adopt_session(client) if original_workdir is not None else ""
@@ -1751,7 +1766,7 @@ class DshModelClient:
             workers.finish(client._worker_receipt, state, error=str(error))
             raise
         finally:
-            if original_workdir is None:
+            if original_workdir is None and receipt_dir is None:
                 # The scratch directory is every caller's, so it keeps no session store;
                 # a run directory keeps its own beside the receipt (`workers.session_store`).
                 store = workers.session_store(client._worker_receipt, getattr(client, "_dsh_sessions", None))
