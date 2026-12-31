@@ -1,0 +1,136 @@
+"""Helpers and fixtures the team-design tests share (``test_team_design*.py``,
+akashgit/refactory#14).
+
+A design run's folder on a worktree of a fixture repository -- a calculator whose two
+tests fail -- with its brief and test command (``python3 -m unittest``), a scripted model
+whose build sessions edit their clone as a builder's shell would, and what a single
+builder's emit would write for a change. Nothing here is collected.
+"""
+
+from __future__ import annotations
+
+import json
+import threading
+from pathlib import Path
+from typing import Any, Callable
+
+import pytest
+
+from refactory_dsh import clones, seal, worktree
+from refactory_dsh.strategy_trace import current_call_key
+from refactory_dsh.workspace import derive_emission
+from shield_support import need
+
+COMMAND = "python3 -m unittest"
+SEED_CALC = "def add(a, b):\n    return 0\n\n\ndef mul(a, b):\n    return 0\n"
+TESTS = ("import unittest\n\nfrom calc import add, mul\n\n\nclass Calc(unittest.TestCase):\n"
+         "    def test_add(self):\n        self.assertEqual(add(2, 3), 5)\n\n"
+         "    def test_mul(self):\n        self.assertEqual(mul(2, 3), 6)\n")
+FIXED = "def add(a, b):\n    return a + b\n\n\ndef mul(a, b):\n    return a * b\n"
+HALF = "def add(a, b):\n    return a + b\n\n\ndef mul(a, b):\n    return 0\n"
+RUBRIC = "PRIVATE-RUBRIC: prefer the candidate that marks its code tidy."
+REASON = "JUDGE-REASON: B is tidier."
+TIDY = "# tidy"
+REPLIES = {
+    "research": lambda task: {"notes": [{"title": f"Note of task {task}",
+                                         "body": "The tests call add and mul."}]},
+    "strategize": lambda task: {"title": f"Strategy of task {task}",
+                                "approach": "Write add and mul.", "rationale": "Tests pass.",
+                                "differs_from": "No strategy yet."},
+    "review": lambda task: {"diagnosis": f"Diagnosis of task {task}.", "keep": "The names.",
+                            "next_steps": ["Mark it tidy."]},
+}
+
+
+@pytest.fixture(autouse=True)
+def no_retry_waits(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("refactory_dsh.strategy_trace._sleep", lambda _s: None)
+
+
+@pytest.fixture
+def sealed() -> None:
+    ok, why = seal.available()
+    need(ok, f"no seal here: {why}")
+
+
+def git(repo: Path, *args: str) -> str:
+    return worktree.git(repo, *args, env={**worktree.os.environ, **worktree.COMMITTER})
+
+
+@pytest.fixture
+def run(tmp_path: Path) -> Path:
+    """A design run's folder on a worktree of a target whose tests fail, with its brief
+    (``brief.json``, as design's prepare writes it)."""
+    target = tmp_path / "target"
+    target.mkdir()
+    git(target, "init", "-q", "-b", "main")
+    (target / "calc.py").write_text(SEED_CALC)
+    (target / "test_calc.py").write_text(TESTS)
+    (target / "notes.txt").write_text("scratch notes\n")
+    git(target, "add", ".")
+    git(target, "commit", "-q", "-m", "a calculator")
+    folder = tmp_path / "run"
+    folder.mkdir()
+    worktree.create(target, "HEAD", "team0001", folder)
+    (folder / "brief.json").write_text(json.dumps(
+        {"name": "calc", "brief": "Make add and mul in calc.py add and multiply.",
+         "check": COMMAND}))
+    return folder
+
+
+class Scripted:
+    """A scripted model: each stage answers ``REPLIES`` for its task; a build session
+    edits its clone with ``write(task, clone)`` and replies with a rationale; a judge call
+    prefers the candidate whose change says ``TIDY``. Each call is recorded (its key,
+    system, prompt and session); ``before(key, calls)`` runs first and may raise."""
+
+    def __init__(self, write: Callable[[int, Path], None],
+                 before: Callable[[tuple, int], None] | None = None) -> None:
+        self.write = write
+        self.before = before
+        self.calls: list[dict[str, Any]] = []
+        self._lock = threading.Lock()
+
+    def complete(self, prompt: str, *, system: str = "", **session: Any) -> str:
+        key = current_call_key()
+        with self._lock:
+            self.calls.append({"key": key, "system": system, "prompt": prompt,
+                               "session": session})
+            count = len(self.calls)
+        if self.before is not None:
+            self.before(key, count)
+        if key[0] == "judge_val":
+            first, second = prompt.split("## Candidate B")
+            winner = "A" if TIDY in first else "B" if TIDY in second else "tie"
+            return json.dumps({"winner": winner, "reason": REASON})
+        if key[0] == "build":
+            self.write(key[1], Path(session["cwd"]))
+            return f"why build of task {key[1]}"
+        return json.dumps(REPLIES[key[0]](key[1]))
+
+    def prompts(self, stage: str) -> list[str]:
+        return [call["prompt"] for call in self.calls if call["key"][0] == stage]
+
+
+def fix_all(task: int, clone: Path) -> None:
+    """Every build fixes what is broken, and says which task it was (so no two builds make
+    the same files)."""
+    (clone / "calc.py").write_text(f"{FIXED}\n\n# built by task {task}\n")
+
+
+def single_agent_emission(run: Path, files: dict[str, str | None]) -> str:
+    """What a single builder's emit would write for the same change: its clone
+    (``clones.clone_shared`` at the run's attempt), the files changed there, and
+    ``derive_emission`` against the attempt, as ``workspace.collect`` takes it."""
+    found = worktree.recorded(run)
+    clone = run.parent / "single-agent-clone"
+    clones.clone_shared(Path(found.target), clone, found.head)
+    for name, text in files.items():
+        if text is None:
+            (clone / name).unlink()
+        else:
+            (clone / name).parent.mkdir(parents=True, exist_ok=True)
+            (clone / name).write_text(text)
+    emission, refused, _ = derive_emission(clone, found.head)
+    assert refused == []
+    return emission

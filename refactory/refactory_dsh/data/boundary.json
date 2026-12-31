@@ -409,6 +409,7 @@
     "skillopt": "core",
     "gepa": "core",
     "team": "core",
+    "team_design": "product",
     "sympy_pack": "core",
     "game24": "core",
     "banking77": "core"
