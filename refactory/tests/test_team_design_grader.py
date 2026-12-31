@@ -383,3 +383,40 @@ def test_a_command_the_seal_cannot_run_is_refused(run, sealed, monkeypatch):
     monkeypatch.setattr(seal, "runner_command", broken)
     with pytest.raises(Refused, match="could not run on candidate c1: no seal for this folder"):
         grader.judge(_child(workspace, FIXED))
+
+
+#: A module that makes every unittest test pass, whatever its body: run at Python's start
+#: by a ``.pth`` line, it would be in place before the op's runner binds anything.
+EVERY_TEST_PASSES = ("import unittest\n\n_run = unittest.TestCase.run\n\n\n"
+                     "def run(self, result=None):\n"
+                     "    setattr(self, self._testMethodName, lambda: None)\n"
+                     "    return _run(self, result)\n\n\nunittest.TestCase.run = run\n")
+PYTEST_COMMAND = "python3 -m pytest -q -p no:cacheprovider"
+
+
+def _seal_python(code: str) -> str:
+    """What the seal's ``python3`` prints for ``code``, run with a HOME of ``/home-here``."""
+    return subprocess.run(["python3", "-c", code], env={"PATH": seal.PATH, "HOME": "/home-here"},
+                          capture_output=True, text=True).stdout.strip()
+
+
+@pytest.mark.parametrize("command", [COMMAND, PYTEST_COMMAND])
+def test_a_build_s_file_in_python_s_user_site_never_runs_in_a_grading(run, sealed, command):
+    """The seal makes the clone HOME, so a build's ``.pth`` file in the user site under it
+    (``~/Library/Python/3.N/lib/python/site-packages`` on macOS) would run at Python's
+    start, before the op's runner binds anything, and pass every test. The grading runs
+    with the user site off, so the seed's failing tests still fail."""
+    if command == PYTEST_COMMAND and _seal_python("import pytest") != "":
+        pytest.skip("the seal's python3 has no pytest")
+    site = _seal_python("import site\nprint(site.ENABLE_USER_SITE and site.getusersitepackages())")
+    if not site.startswith("/home-here/"):
+        pytest.skip("the seal's python3 has no user site")
+    where = site.removeprefix("/home-here/")
+    workspace, grader, seed = _setup(run, command=command)
+    assert grader.start(seed).train == 0.0
+    planted = workspace.make(Left(changed={f"{where}/every_test_passes.pth":
+                                           "import every_test_passes\n",
+                                           f"{where}/every_test_passes.py": EVERY_TEST_PASSES}),
+                             ["c0"], "why")
+    verdict = grader.judge(planted)
+    assert (verdict.train, verdict.accepted) == (0.0, False)

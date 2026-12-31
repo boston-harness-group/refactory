@@ -7,9 +7,12 @@ beside the system's programs and libraries, with no network and none of the run'
 variables, so a candidate's tests cannot read the run's records or reach anything else, as
 a build session cannot. This module has one job: that run.
 
-The command is ``/bin/sh -c <command>`` in the folder, its standard error merged into its
-output in the order written; the output is read as UTF-8 with anything else replaced, and
-kept to its last ``OUTPUT_CHARS``. A command that runs over its time is ended, with every
+The command is ``/bin/sh -c <command>`` in the folder, with Python's user site off
+(``ENV``): the seal makes the folder HOME, where a candidate's ``.pth`` file or
+``usercustomize.py`` in the user site would run at every Python's start, before the op's
+runner (``reports.py``) binds anything. Its standard error is merged into its output in
+the order written; the output is read as UTF-8 with anything else replaced, and kept to
+its last ``OUTPUT_CHARS``. A command that runs over its time is ended, with every
 process it left in its seal (``seal_reaper.reap``), and its output so far kept. A seal that
 cannot be set up (its runner's ``refactory-seal:`` failure) is a ``seal.SealError``: the
 command did not run.
@@ -30,6 +33,8 @@ from refactory_dsh import seal, seal_reaper
 OUTPUT_CHARS = 400_000
 #: The exit status a seal's runner exits with when it cannot set the seal up.
 SEAL_FAILED = 97
+#: What the command's environment adds to the seal's (see the module docstring).
+ENV = ("PYTHONNOUSERSITE=1",)
 
 
 @dataclass(frozen=True)
@@ -49,7 +54,8 @@ class CheckRun:
 def run(folder: Path, command: str, *, timeout_s: float) -> CheckRun:
     """``command`` run sealed in ``folder`` (see the module docstring)."""
     where = os.path.realpath(folder)
-    argv = [*seal.runner_command(Path(where)), "--", "/bin/sh", "-c", command]
+    argv = [*seal.runner_command(Path(where)), "--", "/usr/bin/env", *ENV, "/bin/sh", "-c",
+            command]
     started = time.monotonic()
     try:
         done = subprocess.run(argv, cwd=where, stdout=subprocess.PIPE,
