@@ -2202,11 +2202,19 @@ refactory optimize <package>/<mode> --strategy team --profile <profile> \
     time, token and cost limits (`max_elapsed_s`, `max_tokens`, `max_cost_usd`) are
     checked there too.
   - **Cost holds.** Under `max_cost_usd` a task holds what it is expected to cost before it
-    starts (`Run.reserve_cost`): the costliest task of its stage taken back so far, or,
-    before one, an even share among the agents of what is left under the dollar work line.
-    A task that does not fit does not start, and each hold settles as its task is taken
-    back to be decided or is cut (`Run.settle_cost`), so the next task may fit then; with
-    none in flight, the search ends on the line's own reason (`Run.work_line_reason`). A
+    starts (`Run.reserve_cost`): the costliest task of its stage taken back so far. Before
+    one, it holds its stage's first hold, priced on the stage's route at list prices
+    (`costs.first_hold`, from measured receipts with room: about $0.28 for a Sonnet 5.5
+    build on the Anthropic API, $0.31 on Vertex, twice that on Opus 5.5, and $0.05 for a
+    Sonnet research, strategize or review call); on a route with no price, everything left
+    under the line. A task starts only when what is spent, what the tasks in flight hold
+    and its own hold fit under the dollar work line, so the work running at the line is
+    only work whose holds fit under it. A task that does not fit does not start, and each
+    hold settles as its task is taken back to be decided or is cut (`Run.settle_cost`), so
+    the next task may fit then; with none in flight, the search ends on the line's own
+    reason (`Run.work_line_reason`), and `strategy.log` says which task did not fit. A
+    small limit can end the search before any build fits: a build needs its first hold
+    under the line beside research and strategize. A
     call refactory cancels mid-request with nothing of its node to estimate from, as a cut
     task's may be, is counted at its measured partial cost and flagged: the report says
     the dollar total may be low by up to one in-flight request per such worker.

@@ -71,8 +71,8 @@ evaluation and trace, and any helper it duplicated has been moved to core.
   build, and `Run.at_work_line` lets the tasks in flight finish at the dollar work line.
   Under a cost limit (`max_cost_usd`) each task also holds what it is expected to cost
   before it starts (`Run.reserve_cost`: the costliest task of its stage so far, or, before
-  one, what is left under the work line shared by the agents), so the team starts only the
-  tasks that fit under the work line, and the rest wait for a task in flight to be applied
+  one, its stage's first hold priced on its route, `costs.first_hold`), so the team starts
+  only the tasks that fit under the work line, and the rest wait for a task in flight to be applied
   and its hold settled (`Run.settle_cost`); when none fits and none is in flight, the
   search ends on the line's own reason (`Run.work_line_reason`).
   The package keeps only what is the team's: the engine, the board, the stage policy,

@@ -13,11 +13,12 @@ was chosen, whatever was taken since; the budget holds room for every build in f
 spent token budget cuts the tasks in flight, ending their calls and counting none of them,
 while at the dollar work line they finish on the reserve, unless their spend reaches the
 whole cost limit; a cost or unpriced stop on an agent cuts them as a token stop does. Under
-a cost limit each task holds its stage's estimate (the costliest of its own tasks' workers)
-before it starts: only the tasks that fit under the work line start, the next waits for a
-settle, a line too small ends the search on its own reason once none is in flight, a run
-killed with holds outstanding resumes with them cleared and holds again; without one nothing
-is held. Each test fails when the behaviour it names is reverted.
+a cost limit each task holds its stage's estimate (the costliest of its own tasks' workers,
+or before one its first hold, priced on its route) before it starts: only the tasks that fit
+under the work line start, the next waits for a settle, a line too small ends the search on
+its own reason once none is in flight, a run killed with holds outstanding resumes with them
+cleared and holds again; without one nothing is held. Each test fails when the behaviour it
+names is reverted.
 """
 
 from __future__ import annotations
@@ -610,6 +611,11 @@ class Priced(Keyed):
     def with_cancellation(self, event: threading.Event) -> "Priced":
         return self._copy(self.budget, event)
 
+    @staticmethod
+    def route() -> dict[str, str]:
+        """The priced route its stages' first holds are priced on (``costs.first_hold``)."""
+        return dict(ROUTE)
+
     def _event(self, events: dict[int, threading.Event], task: int) -> threading.Event:
         with self._lock:
             return events.setdefault(task, threading.Event())
@@ -766,6 +772,12 @@ class Billed(Keyed):
     def with_cancellation(self, event: threading.Event) -> "Billed":
         return self._copy(self.budget, event)
 
+    @staticmethod
+    def route() -> dict[str, str]:
+        """The route every stage's calls go to, as ``DshModelClient.route`` names it: a
+        stage's first hold is priced on it (``costs.first_hold``)."""
+        return dict(ROUTE)
+
     def taken(self, task: int) -> threading.Event:
         with self._lock:
             return self.taking.setdefault(task, threading.Event())
@@ -862,10 +874,11 @@ def _waits_for_a_settle(log: list[tuple[Any, ...]], at: int) -> bool:
 def test_under_a_cost_limit_four_agents_start_only_the_builds_whose_holds_fit_the_line(
         tmp_path, monkeypatch):
     """A $2.20 limit with $1 kept for the scoring: a $1.20 work line. Before a build is
-    taken back each holds what is left under the line shared by the four agents, so four
-    are in flight; once those four are taken back, the first at $0.30, each holds $0.30, so
-    never more than two are in flight (a third would cross the line, which the whole limit
-    would not stop): the third waits until a task is applied and its hold settled. Each stage's
+    taken back each holds its first hold, priced on its route ($0.28 a Sonnet 5.5 build),
+    so four fit and are in flight; once those four are taken back, the first at $0.30, each
+    holds $0.30, so never more than two are in flight (a third would cross the line, which
+    the whole limit would not stop): the third waits until a task is applied and its hold
+    settled. Each stage's
     estimate is what its own tasks' workers cost (no other task's), journaled; every hold
     is settled, the line never crossed, the tasks applied in task order -- and a second run
     starts the same tasks at the same points."""
@@ -910,6 +923,84 @@ def test_a_cost_limit_too_small_for_the_next_task_ends_the_search_once_none_is_i
     ledger = RunBudget.from_path(root / LEDGER).snapshot()
     assert "cost_holds" not in ledger and ledger["estimated_cost_usd"] <= 0.4
     assert team["test_eval"] == "done" and _strategy_state(root)["inflight"] == []
+
+
+def test_a_stage_with_no_history_holds_its_priced_first_hold_so_builds_stay_under_the_line(
+        tmp_path, monkeypatch):
+    """The real run this follows: four agents, research and strategize at two cents, builds
+    at $0.25. Before a build had been taken back each held a share of what was left under
+    the line, which always fits, so four builds started together, crossed the line and the
+    whole limit cut them (a $1 limit, its $0.40 reserve spent, the ledger over the limit).
+    Now a stage with no history holds its first hold, priced on its route
+    (``costs.first_hold``: $0.28 a Sonnet 5.5 build, $0.049 a text call), never nothing:
+    one build starts beside the first three tasks, the next waits until it is measured, and
+    every build after holds $0.25, the most one has cost. No call is refused or cut, nothing
+    is estimated, the spend stays under the $0.60 work line, the reserve is untouched and the
+    search ends on the line's own reason with its test score."""
+    from refactory_packages.team import costs
+
+    held: list[float] = []
+    reserve = RunBudget.reserve_cost
+
+    def watched(self: RunBudget, usd: float) -> str | None:
+        hold = reserve(self, usd)
+        if hold:
+            held.append(usd)
+        return hold
+
+    monkeypatch.setattr(RunBudget, "reserve_cost", watched)
+    report, root, log = _billed(tmp_path, monkeypatch, _builds_cost(0.25, 0.02),
+                                max_cost_usd=1.0, validation_reserve_usd=0.4)
+    first = costs.first_hold("build", ROUTE)
+    assert first == pytest.approx(0.282) and costs.first_hold("research", ROUTE) > 0
+    builds = [usd for usd, entry in zip(held, [e for e in log if e[0] == "hold"])
+              if entry[1] == "build"]
+    assert builds[0] == pytest.approx(first) and set(builds[1:]) == {0.25}, (builds, log)
+    assert max(entry[2] + 1 for entry in log if entry[:2] == ("hold", "build")) == 1, log
+    assert not any(line.get("error") for line in _lines(root)), "no call refused or cut"
+    ledger = RunBudget.from_path(root / LEDGER).snapshot()
+    assert "cost_holds" not in ledger and ledger["estimated_cost_usd"] <= 0.6
+    assert "cost_estimates" not in report and report.get("reserve_spent_at_line") is None
+    team = report["strategy_report"]
+    assert team["stopped_by"] == report["bound"] == STOP
+    assert team["test_eval"] == "done"
+    assert team.get("count_accepted", 0) + team.get("count_rejected", 0) == len(builds)
+    assert _assert_task_order(root) == team["tasks"]
+
+
+def test_a_tasks_hold_is_its_stages_costliest_else_its_first_hold_else_everything_left():
+    """``TeamLoop._reserve`` on its own: the costliest task of the stage taken back so far;
+    before one (or after one that cost nothing, which is no history) the stage's first hold,
+    priced on its route, a build's above a text call's and Vertex's above the Anthropic
+    API's; on a route with no price, everything left under the line. Never nothing, and
+    never a share of what is left."""
+    from types import SimpleNamespace
+
+    from refactory_packages.team import costs
+
+    vertex = {**ROUTE, "provider": "google-vertex"}
+    assert (costs.first_hold("build", vertex) > costs.first_hold("build", ROUTE)
+            > costs.first_hold("review", ROUTE) > 0)
+    assert costs.first_hold("build", {**ROUTE, "provider": "openai"}) is None
+    assert costs.first_hold("build", None) is None
+
+    held: list[float] = []
+
+    def hold_for(model: Any, stage: str, learned: dict[str, float]) -> float:
+        loop = TeamLoop()
+        loop.configure(model=model)
+        loop._capped, loop.stage_costs = True, dict(learned)
+        loop._run = SimpleNamespace(remaining_cost_usd=lambda: 0.5,  # type: ignore[assignment]
+                                    reserve_cost=lambda usd: held.append(usd) or "hold")
+        assert loop._reserve(stage) == "hold"
+        return held[-1]
+
+    priced = SimpleNamespace(route=lambda: dict(ROUTE))
+    assert hold_for(priced, "build", {}) == pytest.approx(costs.first_hold("build", ROUTE))
+    assert hold_for(priced, "build", {"build": 0.0}) == pytest.approx(0.282)
+    assert hold_for(priced, "build", {"build": 0.25, "research": 0.4}) == 0.25
+    assert hold_for(priced, "research", {"build": 0.25}) == pytest.approx(0.049)
+    assert hold_for(SimpleNamespace(), "build", {}) == 0.5, "no price: everything left"
 
 
 def test_a_run_killed_with_holds_outstanding_resumes_clear_and_holds_again(

@@ -135,9 +135,9 @@ search on its reason, and is not counted, its decision ``evaluation_refused``; o
 grader finds unfit to grade (``Unfit``) is refused as a candidate the workspace refused is,
 and the search goes on. Before a task starts, the driver holds what one of its stage is
 expected to cost (``_reserve``; ``TeamLoop``'s, under a cost limit, the costliest task of
-that stage taken back so far, or before one, what is left under the work line shared by
-the agents): a task that does not fit does not start, and is chosen again once a task in
-flight has been applied, or, with none in flight, the search ends on the budget
+that stage taken back so far, or before one, its stage's first hold priced on its route,
+``costs.first_hold``): a task that does not fit does not start, and is chosen again once a
+task in flight has been applied, or, with none in flight, the search ends on the budget
 (``_spent``: ``TeamLoop`` names the work line's own reason). Each hold is settled once, as
 its task is taken back or cut (``_settle``).
 

@@ -56,11 +56,16 @@ child's rollouts are what the seed's took, ``rollout_cost``); the dollar work li
 
 **Under a cost limit** (``max_cost_usd``) each task holds what it is expected to cost
 before it starts (``Run.reserve_cost``): the costliest task of its stage taken back so far
-(``stage_costs``, from the worker receipts its calls began, ``Run.workers_cost``), or,
-before one, what is left under the work line shared by the agents. So the team starts only
-the tasks that fit under the line, and the next waits until a task in flight is applied
-and its hold settled (``Run.settle_cost``); with none in flight, the search ends on the
-line's own reason (``Run.work_line_reason``). Without a cost limit nothing is held.
+(``stage_costs``, from the worker receipts its calls began, ``Run.workers_cost``; a task
+that cost nothing is no history), or, before one, its stage's first hold, priced on the
+stage's route (``costs.first_hold``: a build session's measured tokens, with room, at the
+route's list prices), or, on a route with no price, everything left under the line. A task
+starts only when what is spent, what the tasks in flight hold and its own hold fit under
+the work line, so the only work running at the line is work whose holds fit under it, and
+the reserve is left for estimate error and the end-of-run scoring. The next task waits
+until a task in flight is applied and its hold settled (``Run.settle_cost``); with none in
+flight, the search ends on the line's own reason (``Run.work_line_reason``), and the log
+says which task did not fit. Without a cost limit nothing is held.
 
 **After the search.** A run the engine ended as failed (the model failed every task of a
 run of failed tasks, or every build of a run of idle builds: ``run_error``) is not scored
@@ -111,7 +116,7 @@ from refactory_dsh.outerloop import (
 from refactory_dsh.strategy_trace import TraceRecorder
 from refactory_dsh.workspace import sealed_steps
 
-from refactory_packages.team import engine_state, island as islands_, policy, workdir
+from refactory_packages.team import costs, engine_state, island as islands_, policy, workdir
 from refactory_packages.team.engine import Engine, Shape
 from refactory_packages.team.engine_state import team_shape
 from refactory_packages.team.mode_state import KnobWorkspace, RunGrader
@@ -148,9 +153,11 @@ class TeamLoop(Engine, OuterLoop):
         #: The run ``strategy`` drives: the engine's hooks act on it.
         self._run: Run | None = None
         #: Whether the run has a cost limit, so tasks hold their estimate before they
-        #: start (``_reserve``); and whether one did not fit since a hold was released.
+        #: start (``_reserve``); whether one did not fit since a hold was released, and
+        #: the last that did not: its stage, its estimate and what was left.
         self._capped = False
         self._short = False
+        self._misfit: tuple[str, float | None, float] | None = None
 
     def _fresh(self, seed: int, shape: Shape) -> None:
         """The state before the seed is scored, every rollout seeded by ``seed``, for the
@@ -269,6 +276,12 @@ class TeamLoop(Engine, OuterLoop):
         if self._capped and (self._short or run.remaining_cost_usd() == 0):
             # The next task's hold did not fit under the dollar work line, or nothing is
             # left under it (or a spend has no price): the line's own reason.
+            if self._short and self._misfit is not None:
+                stage, estimate, left = self._misfit
+                held = f"${estimate:.2f}" if estimate is not None else "everything left"
+                self._log(f"team: the next {stage} task would hold {held} and ${left:.2f} is "
+                          "left under the dollar work line, with no task in flight: the "
+                          "search ends")
             return run.work_line_reason() or "time or token budget"
         return "time or token budget"
 
@@ -278,18 +291,28 @@ class TeamLoop(Engine, OuterLoop):
     def _reserve(self, stage: str) -> str | None:
         """Under a cost limit, hold what a task of ``stage`` is expected to cost under the
         work line (``Run.reserve_cost``): the costliest of its stage taken back so far, or,
-        before one, what is left under the line shared by the agents. ``None`` when it does
-        not fit, or nothing is left; ``""`` (nothing held) without a cost limit."""
+        before one, its first hold priced on its route (``costs.first_hold``), or, on a
+        route with no price, everything left under the line, so it runs alone. Never
+        nothing, and never a share of what is left, which always fits. ``None`` when it
+        does not fit, or nothing is left; ``""`` (nothing held) without a cost limit."""
         if not self._capped:
             return ""
         run = self._held_run()
         left = run.remaining_cost_usd()
-        estimate = self.stage_costs.get(stage)
+        estimate = self.stage_costs.get(stage) or costs.first_hold(stage, self._route(stage))
         hold = None
         if left:
-            hold = run.reserve_cost(left / self.shape.agents if estimate is None else estimate)
+            hold = run.reserve_cost(left if estimate is None else estimate)
         self._short = hold is None
+        if hold is None:
+            self._misfit = (stage, estimate, left or 0.0)
         return hold
+
+    def _route(self, stage: str) -> dict[str, Any] | None:
+        """The route ``stage``'s calls go to (its routed client's ``route()``; a build's
+        sealed session keeps its provider and model); ``None`` when the client names none."""
+        route = getattr(self._routed(stage), "route", None)
+        return route() if callable(route) else None
 
     def _settle(self, hold: str, stage: str, workers: Sequence[str] | None) -> None:
         """Under a cost limit, learn what a task taken back cost (``Run.workers_cost`` of
@@ -301,7 +324,9 @@ class TeamLoop(Engine, OuterLoop):
         run = self._held_run()
         if workers is not None:
             cost = run.workers_cost(workers)
-            if cost is not None and cost > self.stage_costs.get(stage, -1.0):
+            # A task that cost nothing (its call failed before any request) says nothing of
+            # what its stage costs: it is no history, and the next one keeps its first hold.
+            if cost is not None and cost > self.stage_costs.get(stage, 0.0):
                 self.stage_costs[stage] = cost
         run.settle_cost(hold)
 
