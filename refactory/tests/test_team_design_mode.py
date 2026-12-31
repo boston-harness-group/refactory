@@ -145,9 +145,10 @@ def test_the_mode_is_design_s_graph_with_the_team_s_files_gate_reads_and_first_b
     assert graph.nodes[DESIGN_STEP].prompt_template == prompt + TEAM_FILES
     assert graph.nodes[DESIGN_STEP].writes[-2:] == (ops.BRIEF, ops.GRADER)
     assert graph.nodes[APPROVAL].reads == (*base.nodes[APPROVAL].reads, ops.BRIEF, ops.GRADER,
-                                           ops.NEW_TESTS)
+                                           ops.NEW_TESTS, ops.APPROVED)
     assert ops.NEW_TESTS not in graph.nodes[DESIGN_STEP].writes, "optional for the step"
-    assert graph.nodes[SHOW].writes == (ops.NEW_TESTS,) and ops.NEW_TESTS in ops.READS
+    assert graph.nodes[SHOW].writes == (ops.NEW_TESTS, ops.APPROVED)
+    assert ops.NEW_TESTS in ops.READS and ops.APPROVED in ops.READS
     assert "{{team_card}}" in graph.nodes[APPROVAL].notes
     assert [(e.source, e.condition) for e in graph.in_edges(APPROVAL)] == [(SHOW, None)]
     assert sorted((e.source, e.condition) for e in graph.in_edges(ROUTE)) == [
@@ -220,6 +221,28 @@ def test_the_card_shows_the_team_s_new_tests_or_what_is_wrong_with_them(tmp_path
     card = gate_ops.show_team(RunContext(tmp_path))["team_card"]
     assert card.startswith("The team cannot build from these files: team_build: team/tests/: "
                            "an approved new test is a test file, and calc.py is not one")
+
+
+def test_the_card_records_what_it_showed_and_says_where_a_cut_test_is_whole(tmp_path):
+    """The card's node records the digests of the team's files it showed
+    (``team/approved.json``), which the op holds the files to; a test too long for the card
+    is shown cut, the card saying so and where the whole file is."""
+    from refactory_dsh.nn.executor.context import RunContext
+
+    (tmp_path / "team").mkdir()
+    (tmp_path / ops.BRIEF).write_text(TEAM_BRIEF)
+    (tmp_path / ops.GRADER).write_text(json.dumps(GRADER))
+    (tmp_path / ops.NEW_TESTS / "tests").mkdir(parents=True)
+    long = SUB_TEST + "".join(f"\n    def test_{n}(self):\n        pass\n" for n in range(200))
+    (tmp_path / ops.NEW_TESTS / "tests" / "test_sub.py").write_text(long)
+    card = gate_ops.show_team(RunContext(tmp_path))["team_card"]
+    whole = tmp_path / ops.NEW_TESTS / "tests" / "test_sub.py"
+    assert (f"  tests/test_sub.py, cut at its first {gate_ops.CARD_TEST_CHARS} of {len(long)} "
+            f"characters (the whole file is {whole}):") in card
+    assert "    def test_199(self):" not in card
+    shown = json.loads((tmp_path / ops.APPROVED).read_text())
+    assert shown == ops.shown(ops.inputs(RunContext(tmp_path)))
+    assert shown["new_tests_sha256"] and shown["command"] == GRADER["command"]
 
 
 # ── a scripted design run through the walker ─────────────────────────────

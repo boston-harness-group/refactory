@@ -25,11 +25,12 @@ from _team_design_support import *  # noqa: F403  (the helpers and fixtures thes
 from refactory_dsh import repo_change, seal, worktree
 from refactory_dsh.budgets import BudgetExhausted
 from refactory_dsh.create_ops import parse_emission
+from refactory_dsh.front_end import APPROVAL
 from refactory_dsh.nn.executor.context import RunContext
 from refactory_dsh.steering import Ledger
 
 from refactory_packages.team.engine import IDLE_BUILDS
-from refactory_packages.team_design import ops
+from refactory_packages.team_design import gate_ops, ops
 from refactory_packages.team_design.store import SIDE, Store
 
 
@@ -279,6 +280,30 @@ def test_a_build_that_leaves_a_file_where_an_approved_test_goes_is_refused_and_t
     [refused] = [d for d in _decisions(run) if d["step_type"] == "refused"]
     assert "tests is where the approved new test tests/__init__.py goes" in refused["reasons"][0]
     assert facts["team_build"]["test"] == 1.0
+
+
+def test_team_files_changed_since_the_gate_showed_them_are_refused_before_any_model_call(
+        run, sealed):
+    """The strategy gate's card records what it showed of the team's files
+    (``team/approved.json``, among the gate's reads, so the person's verdict is bound to
+    it): an approved new test changed after it, or that record gone once the gate has
+    answered, stops the op before any model is asked."""
+    (run / ops.NEW_TESTS).mkdir(parents=True)
+    (run / ops.NEW_TESTS / "test_sub.py").write_text(SUB_TEST)
+    gate_ops.show_team(RunContext(run))
+    assert json.loads((run / ops.APPROVED).read_text())["new_tests_sha256"]
+    (run / ops.NEW_TESTS / "test_sub.py").write_text(SUB_TEST.replace("2)", "3)"))
+    model = Scripted(lambda task, clone: None)
+    with pytest.raises(ValueError, match=r"team_build: the approved new tests \(team/tests/\) "
+                                         r"changed since the strategy gate showed them"):
+        ops.run(_ctx(run), model)
+    (run / ops.APPROVED).unlink()
+    Ledger(run).verdict(APPROVAL, "approve", approval=True)
+    with pytest.raises(ValueError, match=r"the strategy gate has answered, but its record of "
+                                         r"the team's files it showed \(team/approved.json\) "
+                                         r"is gone"):
+        ops.run(_ctx(run), model)
+    assert model.calls == []
 
 
 def test_a_person_s_steering_reaches_the_board_as_a_note_a_later_request_shows(run, sealed):

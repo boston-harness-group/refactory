@@ -123,13 +123,13 @@ class TeamDesignMode(DesignMode):
             writes=(*design.writes, ops.BRIEF, ops.GRADER))
         gate = graph.nodes[APPROVAL]
         graph.nodes[APPROVAL] = replace(
-            gate, reads=(*gate.reads, ops.BRIEF, ops.GRADER, ops.NEW_TESTS),
+            gate, reads=(*gate.reads, ops.BRIEF, ops.GRADER, ops.NEW_TESTS, ops.APPROVED),
             notes=gate.notes.replace("{{design_card}}\n\n",
                                      "{{design_card}}\n\n{{team_card}}\n\n", 1))
         graph.add(Node(
             SHOW, "op", call=f"{GATE_OPS}:show_team",
             reads=("brief.json", "design.md", ops.BRIEF, ops.GRADER, ops.NEW_TESTS),
-            writes=(ops.NEW_TESTS,), produces=("team_card",),
+            writes=(ops.NEW_TESTS, ops.APPROVED), produces=("team_card",),
             notes="put the team's brief, grader and new tests on the strategy gate's card, "
                   "as the team will read them",
         ))

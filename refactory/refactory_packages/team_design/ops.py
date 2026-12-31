@@ -36,11 +36,20 @@ team's draws. The op's node declares only these, so its timeout is an unclassifi
 which the envelope is computed from.
 
 **Before anything is spent** the op refuses a run with no worktree, no brief or no test
-command, an approved new test that is not a test file, a team its knobs cannot ask for, or
-a machine or route that cannot seal a build session (``workspace.sealed_steps``); a seed
-the test command cannot run on, or one that passes every test when the grader has no
-rubric (``CommandGrader.start``: no build could do better), fails it before any model is
-asked.
+command, an approved new test that is not a test file, team files that are not the ones
+the strategy gate showed (``as_shown``), a team its knobs cannot ask for, or a machine or
+route that cannot seal a build session (``workspace.sealed_steps``); approved new tests
+no emission could carry (``GitWorkspace.start``), a seed the test command cannot run on,
+or one that passes every test when the grader has no rubric (``CommandGrader.start``: no
+build could do better), fail it before any model is asked.
+
+**What the person approved.** The strategy gate's verdict is bound to the hash of what it
+reads -- the team's brief, grader and new tests among them, and ``APPROVED``, the digests
+of those the card showed (``shown``). The op holds the files it builds from to that record
+(``as_shown``): a brief, test command, rubric or new test that changed after the card
+showed it, or a record gone once the gate has answered, is refused. An upfront approval
+(``--approve`` given with the run) is bound to no hash: it was given before any card, so
+the op holds the files to the card ``show_team`` wrote, which no person saw.
 
 **Limits.** Every model call -- each stage's, each build session, each judge call -- goes
 through the client the op is given: the run's own (``DshModelClient``, which takes the
@@ -106,11 +115,14 @@ EARLIER = "earlier"
 BRIEF = "team/brief.md"
 GRADER = "team/grader.json"
 NEW_TESTS = "team/tests/"
+#: What the strategy gate's card showed of them (``gate_ops.show_team``): their digests
+#: (``shown``), among the gate's reads, so the person's verdict is bound to it.
+APPROVED = "team/approved.json"
 #: What the new tests' folder may hold that is not a test: Python's caches, Finder's notes.
 SKIPPED = frozenset({"__pycache__", ".DS_Store"})
 #: What the op's node declares: what it may read (each optional but the run's brief),
 #: write and produce, and its knobs with their defaults.
-READS = ("brief.json", "design.md", BRIEF, GRADER, NEW_TESTS)
+READS = ("brief.json", "design.md", BRIEF, GRADER, NEW_TESTS, APPROVED)
 WRITES = (EMIT_FILE, f"{FOLDER}/")
 PRODUCES = ("emit", "team_build")
 KNOBS = {"team_agents": 2, "team_builds": 6, "team_time_s": 3000, "team_grade_s": 180,
@@ -138,7 +150,8 @@ def run(ctx: Any, model: Any) -> dict[str, Any]:
     if found is None:
         raise ValueError("team_build: the team builds on a run's worktree (a design run on a "
                          "target repository), and this run has none")
-    brief, command, rubric, tests = inputs(ctx)
+    brief, command, rubric, tests = found_inputs = inputs(ctx)
+    as_shown(ctx, found_inputs)
     try:
         knob = {name: whole(ctx.knob(name, default), name, 0 if name == "team_seed" else 1,
                             MAX_AGENTS if name == "team_agents" else None, kind="knob")
@@ -147,17 +160,12 @@ def run(ctx: Any, model: Any) -> dict[str, Any]:
         raise ValueError(f"team_build: {exc}") from exc
     shape = team_shape({"agents": knob["team_agents"]})
     # What this visit runs with, in the op's folder (which this write makes).
-    ctx.write_json(f"{FOLDER}/{INPUTS}", {
-        "command": command, "tests": list(tests.named), "new_tests": list(tests.added),
-        "knobs": knob, "brief_sha256": _digest(brief),
-        "rubric_sha256": _digest(rubric) if rubric else "",
-        "new_tests_sha256": _added_digest(tests)})
+    ctx.write_json(f"{FOLDER}/{INPUTS}", {**shown(found_inputs),
+                                          "new_tests": list(tests.added), "knobs": knob})
     folder = ctx.path(FOLDER)
     store = Store.opened(folder / STORE, Path(found.target))
     seed = store.resolve(found.head)
-    key = {"seed": seed, "brief_sha256": _digest(brief), "command": command,
-           "rubric_sha256": _digest(rubric) if rubric else "", "tests": list(tests.named),
-           "new_tests_sha256": _added_digest(tests)}
+    key = {"seed": seed, **shown(found_inputs)}
     ledger = Ledger(ctx.workdir)
     envelope = Envelope(min(knob["team_time_s"], DEFAULT_COMMAND_TIMEOUT_S - OP_MARGIN_S),
                         ctx.budget)
@@ -310,6 +318,48 @@ def _set_aside(folder: Path) -> None:
     place.mkdir(parents=True)
     for path in kept:
         os.replace(path, place / path.name)
+
+
+def shown(found: Inputs) -> dict[str, Any]:
+    """What the team builds from, by digest: what the strategy gate's card records
+    (``APPROVED``) and the op's state is keyed by."""
+    brief, command, rubric, tests = found
+    return {"brief_sha256": _digest(brief), "command": command,
+            "rubric_sha256": _digest(rubric) if rubric else "", "tests": list(tests.named),
+            "new_tests_sha256": _added_digest(tests)}
+
+
+#: What each of ``shown``'s entries is, to a person.
+SHOWN = {"brief_sha256": "the team's brief", "command": "the test command",
+         "rubric_sha256": "the rubric", "tests": "the grader's test paths",
+         "new_tests_sha256": f"the approved new tests ({NEW_TESTS})"}
+
+
+def as_shown(ctx: Any, found: Inputs) -> None:
+    """Refuse ``found`` -- the files the op builds from -- unless they are what the
+    strategy gate's card recorded it showed (see the module docstring); with no record and
+    no answer at the gate (the op run outside the mode's graph), there is nothing to hold
+    them to."""
+    from refactory_dsh.front_end import APPROVAL
+
+    if not ctx.exists(APPROVED):
+        if APPROVAL in Ledger(ctx.workdir).verdicts():
+            raise ValueError(f"team_build: the strategy gate has answered, but its record of the "
+                             f"team's files it showed ({APPROVED}) is gone, so what the person "
+                             "approved cannot be told from what the team would build from")
+        return
+    try:
+        recorded = json.loads(ctx.read_text(APPROVED))
+    except ValueError as exc:
+        raise ValueError(f"team_build: {APPROVED} cannot be read: {exc}") from exc
+    now = shown(found)
+    changed = [SHOWN[name] for name in SHOWN if not isinstance(recorded, dict)
+               or recorded.get(name) != now[name]]
+    if changed:
+        raise ValueError(f"team_build: {', '.join(changed)} changed since the strategy gate "
+                         "showed them, and the person's verdict covers what it showed, so the "
+                         "team does not build from anything else; ask for the design again "
+                         "to have the gate show these")
 
 
 def _digest(text: str) -> str:
