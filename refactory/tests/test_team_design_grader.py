@@ -237,6 +237,16 @@ def test_a_seed_that_passes_is_refused_without_a_rubric(run, sealed):
     assert model.calls == []
 
 
+def test_a_seed_that_passes_is_taken_when_a_rubric_ranks_the_builds(run, sealed):
+    """With a rubric the judge ranks the builds that pass, so a seed that passes every test
+    is taken -- approved new tests it passes too do not make it aimless."""
+    model = Scripted(lambda task, clone: None)
+    _, grader, seed = _setup(run, command="true", model=model, rubric=RUBRIC,
+                             tests=ApprovedTests(added={"test_sub.py": SUB_TEST}))
+    assert grader.start(seed).train == 1.0
+    assert model.calls == []
+
+
 def test_a_command_the_seal_cannot_run_is_refused(run, sealed, monkeypatch):
     workspace, grader, seed = _setup(run)
     grader.start(seed)
