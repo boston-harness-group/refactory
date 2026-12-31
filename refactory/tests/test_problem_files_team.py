@@ -23,7 +23,7 @@ from typing import Any
 
 import pytest
 
-from problem_files_support import sealed  # noqa: F401  (a fixture)
+from problem_files_support import JOB_SHOP, VM_SORT, sealed  # noqa: F401  (sealed: a fixture)
 from refactory_dsh import cli, registry
 from refactory_dsh import model as model_module
 from refactory_dsh import task as task_module
@@ -36,8 +36,6 @@ from refactory_packages.team.loop import TRACE
 from refactory_packages.team.problem import task_files
 from test_problem_files_job_shop import OBVIOUS, OBVIOUS_SCORES, SEED_SCORES
 
-BENCHMARKS = Path(problem_files.__file__).parent / "benchmarks"
-JOB_SHOP, VM_SORT = BENCHMARKS / "job_shop.py", BENCHMARKS / "vm_sort.py"
 REPLIES = {
     "research": {"notes": [{"title": "Rules", "body": "A dispatching rule beats FIFO."}]},
     "strategize": {"title": "Dispatch", "approach": "Schedule by most work remaining.",
