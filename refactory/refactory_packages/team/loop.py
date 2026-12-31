@@ -43,7 +43,21 @@ builds, otherwise build -- or ``fixed`` or ``adaptive`` shares):
 
 The team at work -- its agents and layout, choosing, making and applying each task, the
 calls, the build session, the budget, the end and the board -- is the engine's
-(``engine.py``'s docstring): ``TeamLoop`` is an ``Engine`` with the strategy around it.
+(``engine.py``'s docstring), and ``TeamLoop`` is an ``Engine`` with the strategy around it
+(akashgit/refactory#13). The engine reaches candidates only through its two seams
+(``seams.py``); ``TeamLoop`` gives it a mode state's (``mode_state.py``): the knob-file
+folders, ``Run.attempt`` and ``Run.keep`` above are its ``KnobWorkspace``, and
+``Run.evaluate_many`` with ``ValidationGate`` its ``RunGrader``. Its hooks act on the run:
+a task starts only while ``Run.budget_left`` and, under a rollout budget,
+``Run.rollouts_left`` have room for one more build beside every build in flight (a
+child's rollouts are what the seed's took, ``rollout_cost``); a person's control is
+``Run.check_control``, and the journal ``Run.save_strategy_state``.
+
+**After the search.** A run the engine ended as failed (the model failed every task of a
+run of failed tasks, or every build of a run of idle builds: ``run_error``) is not scored
+on test. Otherwise ``FinalEvaluation`` scores the seed, the best and the final candidate
+on test with the run's seed (through the grader, ``RunGrader.final_evaluation``; skipped,
+with the reason, when the parts manifest has no test part or a person aborted).
 
 Every model call and every decision goes to ``team_trace.jsonl`` (``TraceRecorder``): the
 start (knobs, options), the seed's scores, the frame and assess calls' outcomes, each
@@ -86,6 +100,7 @@ from refactory_dsh.workspace import sealed_steps
 from refactory_packages.team import island as islands_, policy, workdir
 from refactory_packages.team.engine import Engine, Shape
 from refactory_packages.team.island import Island
+from refactory_packages.team.mode_state import KnobWorkspace, RunGrader
 from refactory_packages.team.problem import editable
 from refactory_packages.team.scheduler import MAX_AGENTS, Agents, Ticket
 
@@ -116,36 +131,19 @@ class TeamLoop(Engine, OuterLoop):
         self._fresh(0, Shape())
         self._trace: TraceRecorder | None = None
         self._agents: Agents | None = None
+        #: The run ``strategy`` drives: the engine's hooks act on it.
+        self._run: Run | None = None
 
     def _fresh(self, seed: int, shape: Shape) -> None:
         """The state before the seed is scored, every rollout seeded by ``seed``, for the
-        team ``shape`` describes."""
-        self.base_seed = int(seed)
-        self.shape = shape
+        team ``shape`` describes: the engine's, and the strategy's own -- the gate, the
+        final evaluation, the knobs a build may edit and what a child's rollouts cost."""
+        super()._fresh(seed, shape)
         self.gate = ValidationGate(seed=self.base_seed)
         self.final = FinalEvaluation(label="team")
         self.knobs: list[str] = []
-        self.islands = [Island(index, shares=self._shares(shape)) for index in range(shape.islands)]
-        self.elite_k = islands_.elite_k(shape.layout, shape.agents)
-        #: The tasks in flight, and tasks so far (the last task's number).
-        self.inflight: list[Ticket] = []
-        self.task = 0
-        #: Builds in a row with no candidate, tasks in a row that failed, and builds in a
-        #: row that failed; the last failure, said.
-        self.idle = 0
-        self.failed = 0
-        self.failed_builds = 0
-        self.last_failure = ""
         #: A child's train and val rollouts (what the seed's took), for the budget's room.
         self.rollout_cost = 0
-        self.started = False
-        self.opened = False
-        self.searched = False
-        #: The search's end, decided while tasks were in flight: why it stopped.
-        self.ending = ""
-        self.stopped_by = ""
-        self.stats: dict[str, int] = {}
-        self._run_error = ""
 
     # ── the search ────────────────────────────────────────────────────────
 
@@ -154,11 +152,14 @@ class TeamLoop(Engine, OuterLoop):
             knobs, shape = self._check(run)
             self._fresh(run.run_seed(), shape)
             self.knobs = knobs
-        self._trace = TraceRecorder(run.root / TRACE)
+        self._run = run
+        trace = TraceRecorder(run.root / TRACE)
         # Every model call counts as a proposal round in the run report, so a run whose
         # model never answered says so (``Loop._proposer_health``).
-        self._trace.listener = run.record_proposal_round
-        self.final.record = self._trace.record_decision
+        trace.listener = run.record_proposal_round
+        self.final.record = trace.record_decision
+        self.attach(KnobWorkspace(run, self.knobs),
+                    RunGrader(run, self.gate, self.final, seed=self.base_seed), trace)
         if self.searched:
             # Resumed after the search: it stays ended, for the reason it ended on.
             run.stop(self.stopped_by)
@@ -167,8 +168,8 @@ class TeamLoop(Engine, OuterLoop):
                 if not self.started:
                     self._start(run)
                 if not self.opened:
-                    self._open(run)
-                self._search(run)
+                    self.open()
+                self.search()
             except (BudgetStopped, BudgetExhausted) as exc:
                 # A time or token budget stopped an evaluation or a model call; a search
                 # already ending keeps the reason it ended on.
@@ -178,7 +179,7 @@ class TeamLoop(Engine, OuterLoop):
             self.ending = ""
             self.stopped_by = str(run.stopped or "")
             self._decide("stop", reason=self.stopped_by, tasks=self.task)
-            self._save(run)
+            self._save()
         self._final_evaluation(run)
 
     def _check(self, run: Run) -> tuple[list[str], Shape]:
@@ -211,34 +212,68 @@ class TeamLoop(Engine, OuterLoop):
         return knobs, shape
 
     def _start(self, run: Run) -> None:
-        """Roll the seed out on train and val; it is the gate's first current and best, and
-        each board's first candidate."""
-        seed = run.seed()
+        """Roll the seed out on train and val (``take_seed``): it is the gate's first current
+        and best, and each board's first candidate; what its rollouts took is a child's
+        cost."""
         self._decide("start", seed=self.base_seed, knobs=list(self.knobs),
                      options=dict(self.options))
         before = run.rollouts_spent()
-        self._roll_out(run, seed)
+        self.take_seed(run.seed())
         self.rollout_cost = run.rollouts_spent() - before
-        score = self.gate.start(run, seed)
-        for each in self.islands:
-            each.board.add_candidate(seed.id, author="seed", mode="seed")
-        self._decide("seed", candidate=seed.id, train=seed.score, val=score)
         self.started = True
-        self._save(run)
+        self._save()
+
+    # ── the engine's hooks, on the run ────────────────────────────────────
+
+    def _room(self, builds: int) -> bool:
+        """Whether the run's budget (``Run.budget_left``: evaluations, rollouts, time and
+        tokens) has room for one more build beside the ``builds`` in flight: an evaluation
+        each and, under a rollout budget, a child's rollouts each."""
+        run = self._held_run()
+        if run.budget_left() <= builds:
+            return False
+        left = run.rollouts_left()
+        return left is None or not self.rollout_cost or left > builds * self.rollout_cost
+
+    def _spent(self) -> str:
+        """The budget that ended the search: evaluations and rollouts named as the default
+        loop names them."""
+        run = self._held_run()
+        if run.evaluations_left() <= 0:
+            return "evaluations"
+        left = run.rollouts_left()
+        if left is not None and left <= 0:
+            return "rollouts"
+        return "time or token budget"
+
+    def _control(self) -> str | None:
+        return self._held_run().check_control()
+
+    def _halt(self, reason: str) -> str:
+        run = self._held_run()
+        run.stop(reason)
+        return str(run.stopped or "")
+
+    def _log(self, message: str) -> None:
+        self._held_run().log(message)
+
+    def _save(self) -> None:
+        self._held_run().save_strategy_state()
+
+    def _held_run(self) -> Run:
+        if self._run is None:
+            raise OuterLoopError("team: the engine's hooks act on the run strategy() drives, "
+                                 "and none is running")
+        return self._run
 
     # ── after the search ──────────────────────────────────────────────────
 
     def _final_evaluation(self, run: Run) -> None:
-        """The seed, the best and the final candidate on test (``FinalEvaluation``), unless
-        the run cannot or should not be scored there."""
+        """The seed, the best and the final candidate on test (``FinalEvaluation``, through
+        the grader), unless the run cannot or should not be scored there."""
         if self.final.result.get("status") in ("done", "skipped"):
             return
-        save = lambda: self._save(run)  # noqa: E731
-        reason = self._final_eval_skip(run)
-        if reason:
-            self.final.skip(run, reason, save)
-            return
-        self.final.run(run, self.gate, seed=self.base_seed, save=save)
+        self.grader.final_evaluation(skip=self._final_eval_skip(run), save=self._save)
 
     def _final_eval_skip(self, run: Run) -> str:
         """Why the test evaluation does not run; empty when it does."""

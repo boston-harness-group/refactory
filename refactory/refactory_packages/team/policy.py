@@ -13,7 +13,7 @@ works on next -- research, strategize, build or review:
   feasible stage furthest below its share.
 - **adaptive** (``Shares("adaptive")``): like fixed, but the starting shares come from one
   model call that rates how much the problem needs each stage, 0-3
-  (``shares_from_ratings``; the loop makes it), and they move during the run: while
+  (``shares_from_ratings``; the engine makes it), and they move during the run: while
   builds stop raising the best, research and strategize get more of the tasks; while
   builds keep making invalid candidates, review does (``Shares.shares``).
 

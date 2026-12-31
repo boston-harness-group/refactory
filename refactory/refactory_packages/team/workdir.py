@@ -2,7 +2,8 @@
 
 A build is an agent session (akashgit/refactory#6) that works in a folder of its own, and
 this module makes that folder and reads it back. It has one job: the files. The session
-itself -- its request, its seal, its call -- is the loop's and ``build.py``'s.
+itself -- its request, its seal, its call -- is ``build.py``'s, ``mode_state.py``'s and the
+engine's.
 
 **What goes in** (``materialise``). A fresh folder in the system's temporary directory
 (``tempfile.mkdtemp``, prefix ``PREFIX``), never inside the run's directory, holding only:
@@ -15,8 +16,8 @@ itself -- its request, its seal, its call -- is the loop's and ``build.py``'s.
 - for a crossover, the second parent's knob files under ``OTHER``, file for file.
 
 No path into the run, no val or test item, no score but the train ones the caller's
-texts hold: what the session can read is what this module wrote, and its seal (the
-loop's) lets its shell read nothing else.
+texts hold: what the session can read is what this module wrote, and its seal
+(``mode_state.KnobWorkspace.session``) lets its shell read nothing else.
 
 **What comes out** (``read_back``). The knob files at the folder's top, each read as it
 is, byte-exact, never repaired:

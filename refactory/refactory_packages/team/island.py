@@ -17,7 +17,8 @@ layouts (``RunConfig.shape``), for the two layouts the ``layout`` option names
   share, and a task runs on its agent's island.
 
 An island holds no score: its board's elites, best and bandit reward are chosen by the
-loop from the run's gate (val means, on the selection side), never shown to a model.
+engine from the grader's selection scores (``Grader.scores``: for a mode state, the gate's
+val means), never shown to a model.
 
 **The counts** are the policy's: the tasks each stage has taken, in all and since the last
 build, and the fresh builds taken following each strategy (the swarm's

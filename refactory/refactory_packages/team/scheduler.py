@@ -35,7 +35,7 @@ so a run does not depend on which call ends first.
 
 This module has one job: tasks in flight -- what each is, the threads that make them, and
 taking them back in order. It reads no run and no board; which task comes next, and what
-applying it does, are the loop's.
+applying it does, are the engine's (``engine.py``).
 """
 
 from __future__ import annotations

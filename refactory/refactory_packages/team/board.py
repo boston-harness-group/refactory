@@ -46,7 +46,7 @@ and strategize views show the findings (``FINDINGS``) only.
 ..., strategies ``s1``, ..., reviews ``r1``, ..., in the order added; a candidate entry
 has its run candidate's id.
 
-Who writes what, today (``loop.py``): the team loop adds the seed and every judged child,
+Who writes what, today (``engine.py``): the engine adds the seed and every judged child,
 with the strategy it followed and its parents (two for a crossover), and a refusal note
 for every refused build (akashgit/refactory#6); the research stage adds research notes,
 the strategize stage strategies and the review stage reviews (akashgit/refactory#5).

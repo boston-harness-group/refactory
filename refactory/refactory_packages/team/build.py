@@ -3,12 +3,13 @@
 A build is an agent session (akashgit/refactory#6): the builder works in a folder of its
 own (``workdir.py``) that holds one file per knob the team may edit, with the parent's
 value, and rewrites the files of the knobs it changes. Its one tool is a shell sealed to
-that folder (the loop's ``_session``): it reads and writes the folder only, with no
-network, so what it knows of the run is what this request and the folder say.
+that folder (the engine's build session, confined by ``mode_state.KnobWorkspace.session``):
+it reads and writes the folder only, with no network, so what it knows of the run is what
+this request and the folder say.
 
 Ported from refactory-swarm ``src/swarm/tasks.py`` (``build_prompt``), adapted: the
 artifact is the knob files, the swarm's ``evaluate`` and ``submit`` tools are gone (the
-loop grades what the session leaves, after it stops), and the swarm's mode texts stay:
+team grades what the session leaves, after it stops), and the swarm's mode texts stay:
 
 - **fresh** (the swarm's ``new``): the files hold the seed's values; start a new line of
   attack from the strategy it follows, not a tweak of the seed.
@@ -25,18 +26,21 @@ of attack (``problem.framing_lines``). Never a val or test score or item, nor a 
 the run (V17). The reply is the build's rationale: one or two sentences, which the board
 keeps.
 
-This module has one job: the request. The loop picks the mode and parents
-(``bandit.py``), makes the folder, runs the session and reads the files back.
+This module has one job: the request for a mode state's build. The engine picks the
+mode and parents (``bandit.py``) and runs the session; ``mode_state.KnobWorkspace`` makes
+this request and the folder and reads the files back. A build's ``Parent`` is
+``seams.Parent``; a workspace whose candidates live elsewhere (a git clone,
+akashgit/refactory#14) writes its own request.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 from typing import Any, Mapping, Sequence
 
 from refactory_dsh.optim.base import fmt_score
 
 from refactory_packages.team.problem import framing_lines, result_lines, results_summary
+from refactory_packages.team.seams import Parent
 from refactory_packages.team.workdir import ITEMS_FILE, OTHER, TASK_FILE
 
 #: The session's system prompt: the stages' framing, the builder's folder and its tool.
@@ -53,16 +57,6 @@ ASKS = {
     "refine": "Improve this candidate. Keep what works; change what limits it.",
     "crossover": "Combine the strengths of A and B into one candidate that beats both.",
 }
-
-
-@dataclass(frozen=True)
-class Parent:
-    """A build's parent as the request shows it: its id, its train score and its train
-    records."""
-
-    id: str
-    score: Any
-    records: Sequence[Mapping[str, Any]]
 
 
 def request(mode: str, state: Mapping[str, Any], files: Mapping[str, str],

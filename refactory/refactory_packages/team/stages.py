@@ -40,9 +40,12 @@ train results:
 - assess (the adaptive policy): ``{"research", "strategize", "build", "review",
   "rationale"}``, each stage's need rated 0-3 (``RATINGS``).
 
-This module has one job: those requests and readers. The loop (``loop.py``) chooses the
-stage, makes the call (``strategy_trace.ask``) and adds what a reader returns to the board
-(or, for frame and assess, keeps it with the island and the policy).
+This module has one job: those requests and readers. The engine (``engine.py``) chooses
+the stage, makes the call (``strategy_trace.ask``) and adds what a reader returns to the
+board (or, for frame and assess, keeps it with the island and the policy). The requests
+are a mode state's -- its open knobs -- and ``mode_state.KnobWorkspace`` makes them; a
+workspace whose candidates live elsewhere (a git clone, akashgit/refactory#14) writes its
+own, asking for the replies these readers read.
 """
 
 from __future__ import annotations

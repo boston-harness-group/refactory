@@ -16,7 +16,11 @@ files (``build.py``, ``workdir.py``, #6), in the mode the swarm's bandit picks
 (``bandit.py``: a fresh line, a refinement or a crossover), whose changed files become
 the proposal. Several agents work at once (``scheduler.py``, #7): agent threads make the
 tasks' calls and the strategy's own thread applies them in task order, on one board or on
-isolated islands (``island.py``); see ``loop.py``.
+isolated islands (``island.py``); see ``loop.py``. The team at work is an engine
+(``engine.py``, #13) that reaches candidates only through two seams (``seams.py``): a
+workspace, where they live, and a grader, how they are scored. ``TeamLoop`` drives it over
+a mode state in a run (``mode_state.py``); the design-run op drives it over git clones
+and a test command (#14).
 
 Boundary: ``core`` (``refactory_dsh/data/boundary.json``). The pack holds the team
 *method* -- the outer-loop strategy, its board and its scheduler -- and a method is a core pack, as ``gepa`` and ``skillopt`` are (``docs/methods.md``). So it
