@@ -928,8 +928,10 @@ is a declaration rather than a special case in the library:
   note on the team's boards and in every request made after it. Without `--mode`,
   `refactory design` is unchanged. The op's model client is the run's: it declares that
   it calls the run's model (`op_model.uses_run_model`), so the walker hands it the run's
-  model context as the spine hands every node command, and it refuses to run without one
-  rather than read the person's default DSH home; every team call's worker receipt is in
+  model context as the spine hands every node command (and the dollar limit refuses the
+  op at its work line as it does an agent node, `Node.calls_model`), and it refuses to
+  run without one rather than read the person's default DSH home; every team call's
+  worker receipt is in
   the run (`.refactory/workers/`), none in the shared model scratch. The op's folder is
   its journal (`Package.journals`): a run stopped while the team builds (`refactory
   stop`), acknowledged and resumed (`graph-control acknowledge`, `graph-control resume`)
