@@ -708,10 +708,10 @@ class _ReportMixin:
                     gap=parts_audit.get("gap"),
                     overfit=parts_audit.get("overfit"),
                 )
-                if gated:
-                    # Adopting reads holdout.json: it checks the audit the report shows.
-                    self.holdout_audit = parts_audit
-                    self._write(HOLDOUT_FILE, parts_audit)
+                # Adopting reads holdout.json: it checks the audit the report shows, under
+                # a custom strategy as under the default loop's validation gate.
+                self.holdout_audit = parts_audit
+                self._write(HOLDOUT_FILE, parts_audit)
 
         # G32: a run whose every proposal round failed is not a success.
         proposer = self._proposer_health()

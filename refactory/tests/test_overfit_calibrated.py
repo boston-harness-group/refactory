@@ -8,15 +8,18 @@ Each test fails when the behaviour it names is reverted.
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from refactory_dsh.loop import Loop, LoopConfig, gap_standard_error
-from refactory_dsh.optim import Candidate
+from refactory_dsh.optim import Candidate, Proposal
+from refactory_dsh.outerloop import FinalEvaluation, OuterLoop, Run, ValidationGate
 
 from test_skillopt import _patch_mode
-from test_val_gate import LevelProbe, _loop
+from test_val_gate import LevelProbe, _level, _loop
 
 
 def _audit(tmp_path: Path, *, seed: tuple[float, float] | None, winner: tuple[float, float] | None,
@@ -153,3 +156,97 @@ def test_an_unmeasured_audit_has_its_own_line(tmp_path):
     line = _holdout_line(loop.audit_parts(child))
     assert "— unmeasured (val vs test)" in line
     assert "holds up" not in line and "overfit (" not in line
+
+
+# ── a strategy's run: adopt checks the audit the report shows ──────────────
+
+
+class TrainThenGate(OuterLoop):
+    """Score the seed and one child (level 7) on train, gate the child on val, then
+    run the post-training block, which scores the seed and the best on test: a
+    strategy's run whose winner has a train, a val and a test score."""
+
+    name = "train_then_gate"
+    required_ops = ("set_knob",)
+
+    def configure(self, **options: Any) -> None:
+        self.gate = ValidationGate(seed=7)
+        self.final = FinalEvaluation()
+
+    def strategy(self, run: Run) -> None:
+        seed = run.evaluate(run.seed(), part="train")
+        self.gate.start(run, seed)
+        child = run.attempt(Proposal(edit={"op": "set_knob", "name": "level", "value": 7},
+                                     parent=seed.id), seed)
+        assert isinstance(child, Candidate), child
+        self.gate.judge(run, run.keep(run.evaluate(child, part="train")))
+        self.final.run(run, self.gate, seed=7, save=run.save_strategy_state)
+        run.stop("done")
+
+    def strategy_state_dict(self) -> dict[str, Any]:
+        return {**self.gate.state_dict(), **self.final.state_dict()}
+
+    def load_strategy_state(self, state: dict[str, Any]) -> None:
+        self.gate.load_state_dict(state)
+        self.final.load_state_dict(state)
+
+    def best_candidate(self, population: list[Candidate]) -> Candidate | None:
+        return self.gate.best_in(population)
+
+
+def _strategy_run(tmp_path: Path, monkeypatch: Any, child: dict[str, float]):
+    """A ``TrainThenGate`` run, with the default holdout fraction, in which the seed
+    scores 0.5 on every part and the child ``child[part]``. The train-vs-holdout
+    audit's own rollout (part ``holdout``) runs a strategy run's val items, so it
+    scores what val does. The child wins on val. Returns the loop and its report."""
+    original = Loop._measure
+
+    def measure(self, candidate, workdir, part, **kwargs):  # type: ignore[no-untyped-def]
+        result, summary = original(self, candidate, workdir, part, **kwargs)
+        scores = child if _level(candidate) == 7 else {}
+        result.score = scores.get("val" if part == "holdout" else part, 0.5)
+        return result, summary
+
+    monkeypatch.setattr(Loop, "_measure", measure)
+    with _patch_mode(LevelProbe):
+        loop = _loop(tmp_path, TrainThenGate(), holdout=0.3)
+        loop.config.strategy = TrainThenGate.name  # what a run started by its name records
+        report = loop.run()
+    assert _level(next(c for c in loop.population if c.id == report["best"]["id"])) == 7
+    return loop, report
+
+
+def test_a_strategy_runs_winner_the_report_passes_is_adopted(tmp_path, monkeypatch):
+    """Train 1.0, val 0.8, test 0.8: val and test agree, so the report says the winner
+    holds up, though its train-vs-val gap (0.2) is over the threshold. Adopt checks
+    that same val-vs-test audit and takes the winner without --allow-overfit."""
+    from refactory_dsh.adopt import _check_holdout, best
+
+    loop, report = _strategy_run(tmp_path, monkeypatch, {"train": 1.0, "val": 0.8, "test": 0.8})
+    assert report["holdout"]["overfit"] is False and report["exit_ok"] is True, report["error"]
+    winner = best(loop.root)
+    assert winner["candidate"] == report["best"]["id"]
+    _check_holdout(loop.root, winner["candidate"], allow_overfit=False)
+    assert json.loads((loop.root / "holdout.json").read_text()) == report["holdout"]
+
+
+def test_a_strategy_runs_winner_the_report_calls_overfit_is_refused(tmp_path, monkeypatch):
+    """Train 0.9, val 0.9, test 0.7: the search added 0.2 between val and test, so the
+    report calls the winner overfit, though train and val agree. Adopt refuses it
+    without --allow-overfit, and the refusal and `best` give the numbers, never None."""
+    from refactory_dsh import console
+    from refactory_dsh.adopt import AdoptionError, _check_holdout, best
+
+    loop, report = _strategy_run(tmp_path, monkeypatch, {"train": 0.9, "val": 0.9, "test": 0.7})
+    audit = report["holdout"]
+    assert audit["overfit"] is True and report["exit_ok"] is False
+    assert audit["added_gap"] == pytest.approx(0.2)
+    winner = best(loop.root)["candidate"]
+    assert winner == report["best"]["id"]
+    with pytest.raises(AdoptionError, match="allow-overfit") as refused:
+        _check_holdout(loop.root, winner, allow_overfit=False)
+    assert str(audit["added_gap"]) in str(refused.value) and "None" not in str(refused.value)
+    _check_holdout(loop.root, winner, allow_overfit=True)
+    assert json.loads((loop.root / "holdout.json").read_text()) == audit
+    finding = console._best_payload(loop.root, keep_state=False)["overfit_finding"]
+    assert "None" not in finding and "0.9" in finding and "0.7" in finding

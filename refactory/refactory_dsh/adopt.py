@@ -47,6 +47,7 @@ from typing import Any
 
 from refactory_dsh import registry
 from refactory_dsh.loop.config import _tiebreak_key
+from refactory_dsh.loop.report import _holdout_line
 from refactory_dsh.optim import Candidate
 from refactory_dsh.paths import project_for_nodes
 
@@ -688,11 +689,12 @@ def _check_holdout(run_root: Path, candidate_id: str, *, allow_overfit: bool) ->
     if status not in ("measured", "not_applicable"):
         raise AdoptionError(f"cannot adopt: {audit.get('note') or 'the required held-out audit is unavailable'}")
     if audit.get("overfit") and not allow_overfit:
-        raise AdoptionError(
-            f"the gap the search added between val and test, {audit.get('added_gap')}, "
-            f"exceeds {audit.get('threshold')}; "
-            "pass --allow-overfit to adopt it anyway"
-        )
+        added = audit.get("added_gap")
+        # The train-vs-holdout audit has no added gap: it says what it has, as the report does.
+        found = (f"the gap the search added between val and test, {added}, "
+                 f"exceeds {audit.get('threshold')}" if isinstance(added, (int, float))
+                 else f"the winner overfit ({_holdout_line(audit)})")
+        raise AdoptionError(f"{found}; pass --allow-overfit to adopt it anyway")
 
 
 def adopt(

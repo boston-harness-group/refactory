@@ -1166,6 +1166,13 @@ def holdout(run_root: Path) -> dict[str, Any] | None:
 
 def _overfit_finding(audit: dict[str, Any]) -> str:
     """What an overfit audit means for a reader who is about to keep the winner."""
+    if "val" in audit and "test" in audit:  # the val-vs-test audit (``Loop.audit_parts``)
+        return (
+            f"the winner scores {audit.get('val')} on val and {audit.get('test')} on the "
+            f"test items nothing selected on; the gap the search added between them, "
+            f"{audit.get('added_gap')}, is over the threshold {audit.get('threshold')}; it "
+            "may not work on items it was not tuned against"
+        )
     return (
         f"the winner scores {audit.get('train')} on the items it was searched on and "
         f"{audit.get('holdout')} on the held-out items, a gap of {audit.get('gap')} "
