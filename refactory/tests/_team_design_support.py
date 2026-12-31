@@ -42,9 +42,30 @@ REPLIES = {
 }
 
 
+#: The variables a model route takes its credentials from. ``no_real_model`` only deletes
+#: them; their values are never read.
+CREDENTIALS = ("ANTHROPIC_API_KEY", "ANTHROPIC_VERTEX_PROJECT_ID", "CLAUDE_CODE_USE_VERTEX",
+               "CLOUD_ML_REGION", "GOOGLE_APPLICATION_CREDENTIALS")
+
+
 @pytest.fixture(autouse=True)
 def no_retry_waits(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("refactory_dsh.strategy_trace._sleep", lambda _s: None)
+
+
+@pytest.fixture(autouse=True)
+def no_real_model(monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory):
+    """No team test can reach a real model: the route's credentials are gone from the
+    environment (which every child process inherits), so a real client fails instead of
+    spending, and the model's scratch is a folder of the test's own, where no real worker
+    may have left a receipt by the end."""
+    for name in CREDENTIALS:
+        monkeypatch.delenv(name, raising=False)
+    scratch = tmp_path_factory.mktemp("model-scratch")
+    monkeypatch.setenv("REFACTORY_MODEL_SCRATCH", str(scratch))
+    yield
+    workers = sorted(path.name for path in (scratch / "refactory-model").rglob("worker-*"))
+    assert workers == [], f"a real model worker started: {workers}"
 
 
 @pytest.fixture
