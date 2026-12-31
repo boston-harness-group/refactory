@@ -50,10 +50,12 @@ cannot run sealed -- macOS's developer-tools shim in ``/usr/bin`` when no other 
 PATH -- fails the seed's grading and is refused here.
 
 The report is written by the op's runner (``reports.py``), from the library's own modules,
-in the process that runs the code under test: that code can still change the runner's
-objects while it runs. Only the tests -- the seed's and the approved ones, which no build
-changes -- and design's own check of the emitted attempt stand against that; the judge
-only ranks builds whose tests tie, so it never demotes one with a higher test score.
+bound before any of the repository's code is imported, in the process that runs the code
+under test: what is left is that code changing the runner's objects as it runs
+(monkeypatching at runtime). Only the tests -- the seed's and the approved ones, which no
+build changes -- and design's own check of the emitted attempt stand against that; the
+judge does not, since it only orders builds whose test scores tie and never puts one above
+a higher test score.
 
 **The train side**, all a request or a board view shows (``train_score``, ``records``,
 ``output``): the test score; the records -- the command's own summary first (``test

@@ -904,14 +904,35 @@ is a declaration rather than a special case in the library:
   `--target`, `--no-pr` and the rest as design takes them). A steering note given while
   the team builds (`refactory steer --run <run> --note "..." --kind constraint`) is a
   note on the team's boards and in every request made after it. Without `--mode`,
-  `refactory design` is unchanged. Its known limits: the code under test runs in the
-  same process as its test runner and can rewrite the report a score is read from (the
-  judge and design's own check of the emitted attempt bound what that can do; a grading
-  is not proof against it); a seed that fails only because a dependency is missing passes
-  the seed check, and the team then spends `IDLE_BUILDS` builds that cannot do better; a
-  run resumed with a raised budget still ends on the budget stop it ended on; and a
-  build's clone is read back without the run's generated files or skip list
-  (`derive_emission` with no `generate_owned` or `skip`).
+  `refactory design` is unchanged. Its known limits:
+  - The op's test runner imports and binds what writes the report before any of the
+    repository's code, so a module of the candidate's cannot stand in for it; what is
+    left is the code under test changing the runner's objects as it runs (monkeypatching
+    at runtime), which only the seed's and the approved tests, and design's own check of
+    the emitted attempt, stand against. A grading is not proof against it. The judge does
+    not either: it only orders builds whose test scores tie, and never puts one above a
+    higher test score.
+  - Every candidate is scored on one fixed set of tests, named from the seed's report
+    before any build; a command with no report (another runner, a shell line) is scored by
+    its output's final summary instead, with no test ids to hold a build to.
+  - The tests of an approved module the seed cannot import are read from its file, so
+    approved tests whose ids only their run makes are refused before any model call, not
+    supported yet: a parametrizing decorator, fixture `params`, a `pytest_generate_tests`
+    hook, a `subTest` under pytest, a `load_tests` function, a test defined under an `if`
+    or a loop or made by an assignment, or a test class deriving from a class another file
+    defines. The reading follows pytest's default naming, not a `python_functions` or
+    `python_classes` setting.
+  - A test module of the seed's own that fails to load on the seed counts as one failed
+    test, and a build that makes it load is refused for running tests outside the set; a
+    test the seed's run skips counts for no candidate, an approved one included.
+  - A seed that fails only because a dependency is missing passes the seed check, and the
+    team then spends `IDLE_BUILDS` builds that cannot do better.
+  - A run resumed with a raised budget still ends on the budget stop it ended on.
+  - A run started on the code of 9f3fa1871d and resumed on later code sets its team
+    state aside and starts the team afresh: the state's key has since gained the approved
+    new tests' digest, so the earlier state matches no key.
+  - A build's clone is read back without the run's generated files or skip list
+    (`derive_emission` with no `generate_owned` or `skip`).
 - **A plain folder is a target too, and only read (C31).** A `target` that no git
   repository holds is copied into the run as `<run>/target-snapshot/<name>` (writable,
   without `.factory`, nested `.git` directories, or the run folder when the target holds
