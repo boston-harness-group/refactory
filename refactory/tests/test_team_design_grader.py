@@ -406,7 +406,7 @@ def test_a_build_s_file_in_python_s_user_site_never_runs_in_a_grading(run, seale
     (``~/Library/Python/3.N/lib/python/site-packages`` on macOS) would run at Python's
     start, before the op's runner binds anything, and pass every test. The grading runs
     with the user site off, so the seed's failing tests still fail."""
-    if command == PYTEST_COMMAND and _seal_python("import pytest") != "":
+    if command == PYTEST_COMMAND and _seal_python("import pytest; print('ok')") != "ok":
         pytest.skip("the seal's python3 has no pytest")
     site = _seal_python("import site\nprint(site.ENABLE_USER_SITE and site.getusersitepackages())")
     if not site.startswith("/home-here/"):
@@ -436,7 +436,7 @@ def test_a_build_whose_package_would_be_imported_in_place_of_a_test_module_is_un
     aside -- is what Python imports for ``test_calc``, so both runners would run its empty
     tests under the seed's names (it scored 1.0). The build is refused (``Unfit``) before
     its run, never graded; a later one is graded."""
-    if command == PYTEST_COMMAND and _seal_python("import pytest") != "":
+    if command == PYTEST_COMMAND and _seal_python("import pytest; print('ok')") != "ok":
         pytest.skip("the seal's python3 has no pytest")
     workspace, grader, seed = _setup(run, command=command)
     assert grader.start(seed).train == 0.0
@@ -456,7 +456,7 @@ def test_a_build_s_pytest_plugin_entry_point_is_set_aside_and_never_loaded(run, 
     ``pytest11`` plugin would load it and pass every test. Its metadata is set aside when
     the build is read back, as the runner's configuration is, so the seed's failing tests
     still fail."""
-    if _seal_python("import pytest") != "":
+    if _seal_python("import pytest; print('ok')") != "ok":
         pytest.skip("the seal's python3 has no pytest")
     workspace, grader, seed = _setup(run, command=PYTEST_COMMAND)
     assert grader.start(seed).train == 0.0
