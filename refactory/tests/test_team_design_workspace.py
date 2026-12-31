@@ -15,13 +15,14 @@ import os
 import shlex
 import shutil
 import subprocess
+import time
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 from _team_design_support import *  # noqa: F403  (the helpers and fixtures these tests share)
-from refactory_dsh import worktree
+from refactory_dsh import seal_reaper, worktree
 
 from refactory_packages.team.seams import Left, Parent
 from refactory_packages.team_design import ops
@@ -388,6 +389,42 @@ def test_what_a_build_s_shell_leaves_where_its_home_and_tmpdir_say_is_never_read
     assert (list(left.ignored), list(left.dropped)) == ([], [])
     assert ran.stdout.split() == [f"HOME={clone}/.refactory/home",
                                   f"TMPDIR={clone}/.refactory/tmp"], ran
+
+
+def test_read_back_ends_what_a_session_left_running_in_its_seal_before_it_reads(run, sealed):
+    """A process a build's session left running in its seal -- its runner still going when
+    the session ends, or killed outright before it could end what it started -- is ended
+    before the clone is read, as core ends a sealed step's before it collects its folder
+    (``workspace.collect``), so nothing sealed changes the clone while it is read: a writer
+    the session left in the background stops, and its runner ends with it."""
+    workspace, _, _ = _workspace(run)
+    plan = workspace.build("fresh", [_parent("c0")], "", best=0.0, strategy=None,
+                           framing="").plan
+    with workspace.opened(plan) as place:
+        tick = place.path / "tick"
+        runner = subprocess.Popen(_under_session(
+            workspace, place,
+            "(n=0; while true; do n=$((n + 1)); echo $n > tick; sleep 0.2; done) & sleep 600"),
+            cwd=place.path)
+        try:
+            for _ in range(100):
+                if tick.exists():
+                    break
+                time.sleep(0.1)
+            assert tick.exists() and not _ticks_stopped(tick), "the writer runs before"
+            left = workspace.read_back(place)
+            assert runner.wait(timeout=10) is not None
+            assert _ticks_stopped(tick), "the writer is ended by the read-back"
+        finally:
+            seal_reaper.reap(os.path.realpath(place.path))  # whatever a failure left
+            runner.kill()
+    assert left.refusals == [] and set(left.changed) == {"tick"}
+
+
+def _ticks_stopped(tick: Path) -> bool:
+    before = tick.read_text()
+    time.sleep(1.0)
+    return tick.read_text() == before
 
 
 def test_a_crossover_s_clone_holds_its_second_parent_beside_the_first(run):

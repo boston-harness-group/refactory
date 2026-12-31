@@ -27,7 +27,9 @@ seed's files), the grader's train-side output and the run's intent ledger.
   folders, caches and dotfiles its tools leave there are never read back
   (``team/sealed_shell.py``); ``read_back`` takes what it left as the clone's change from
   its parent, exactly as a single-agent emit collects a clone
-  (``workspace.derive_emission``): each
+  (``workspace.derive_emission``), once every process the session left in its seal is
+  ended and the clone is moved off the path its seal may write, as core collects a sealed
+  step's folder (``_sealed_off``): each
   changed text file's whole new text (with the emission's normal ends of lines), each
   deleted file, and every refusal it names (a binary file, a symbolic link, a mode change,
   a line an emission would read as a header) -- refused, never repaired, and a clone git
@@ -76,7 +78,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Iterator, Mapping, Sequence
 
-from refactory_dsh import clone_git, worktree
+from refactory_dsh import clone_git, seal_reaper, worktree
 from refactory_dsh.create_ops import parse_emission
 from refactory_dsh.seal import SEALED_TOOLS
 from refactory_dsh.steering import Ledger, prompt_with_ledger
@@ -95,6 +97,9 @@ SEED = "c0"
 #: dir is moved to be read; and the most of one of its files read.
 LEFT = "left"
 STASH_BYTES = 1 << 20
+#: What a build's clone is renamed to while it is read back (``_sealed_off``): its own
+#: name with this after it, beside it, off the one path its session's seal may write.
+READING = ".reading"
 
 
 @dataclass(frozen=True)
@@ -298,10 +303,11 @@ class GitWorkspace:
         it (see the module docstring)."""
         left = place.git.parent / LEFT
         try:
-            _restore(place.path, place.git, left)
-            dropped = _dropped(place.path, left)
-            emission, refused, approximate = derive_emission(place.path, place.base)
-            files, deletes = parse_emission(emission)
+            with _sealed_off(place.path) as clone:
+                _restore(clone, place.git, left)
+                dropped = _dropped(clone, left)
+                emission, refused, approximate = derive_emission(clone, place.base)
+                files, deletes = parse_emission(emission)
         except (OSError, ValueError) as exc:
             return Left(changed={}, refusals=[f"the clone could not be read back: {exc}"])
         changed: dict[str, str | None] = {**files, **dict.fromkeys(deletes)}
@@ -388,6 +394,28 @@ class GitWorkspace:
         self.made = int(data.get("made", 0))
         self._pending = {}
         self._shown = {}
+
+
+@contextmanager
+def _sealed_off(clone: Path) -> Iterator[Path]:
+    """``clone``, the folder a build session's commands were sealed to, ready to be read:
+    every process still sealed in it ended (``seal_reaper.reap``: a runner killed outright,
+    by a timeout, cannot end what it started), then the folder renamed off the one path its
+    seal may write, as core collects a sealed step's folder (``workspace.collect``), so
+    nothing sealed changes it, or swaps a link in, while it is read; renamed back after, so
+    the place is whole for whoever removes it, or reads it again."""
+    sealed = os.path.realpath(clone)
+    seal_reaper.reap(sealed)
+    off = sealed + READING
+    os.rename(sealed, off)
+    try:
+        yield Path(off)
+    finally:
+        try:
+            os.rename(off, sealed)
+        except OSError:
+            shutil.rmtree(off, ignore_errors=True)
+            raise
 
 
 def _restore(clone: Path, git: Path, left: Path) -> None:
