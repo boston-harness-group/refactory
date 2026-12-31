@@ -7,6 +7,7 @@ import pytest
 
 from refactory_dsh.budgets import BudgetExhausted, ResourceLimits, RunBudget
 from refactory_dsh import nn
+from refactory_dsh.op_model import uses_run_model
 
 
 def test_shared_nested_usage_is_idempotent_and_reserves_validation(tmp_path):
@@ -313,6 +314,33 @@ def test_a_cost_limit_stops_a_graph_run_at_the_next_node_that_calls_a_model(tmp_
                                 resource_limits=ResourceLimits(max_elapsed_s=600))
     assert resumed.exit_ok, resumed.error
     assert (tmp_path / "first.txt").read_text() == "completed once\n"
+
+
+@uses_run_model
+def ask_the_run_model(ctx):  # pragma: no cover - the cost limit refuses it before it runs
+    ctx.write_text("second.txt", "asked\n")
+
+
+class CostlyThenDeclaredMode(nn.Mode):
+    """An op that spends $2, then an op that declares it calls the run's model."""
+
+    name = "costly_then_declared"
+
+    def build(self):
+        graph = nn.Graph()
+        graph.add(nn.Node("first", "op", call=f"{__name__}:spend_dollars", writes=("first.txt",)))
+        graph.add(nn.Node("second", "op", call=f"{__name__}:ask_the_run_model",
+                          writes=("second.txt",)))
+        graph.connect("first", "second")
+        return graph
+
+
+def test_a_cost_limit_stops_an_op_that_declares_it_calls_the_run_model(tmp_path):
+    """An op that calls the run's model says so (`op_model.uses_run_model`); the dollar limit
+    reads the same declaration, so it refuses that op as it refuses an agent node."""
+    result = CostlyThenDeclaredMode().run(tmp_path, resource_limits=ResourceLimits(max_cost_usd=1.0))
+    assert not result.exit_ok and "cost budget exhausted" in str(result.error)
+    assert not (tmp_path / "second.txt").exists()
 
 
 def test_a_cost_limit_never_stops_a_node_that_calls_no_model(tmp_path):

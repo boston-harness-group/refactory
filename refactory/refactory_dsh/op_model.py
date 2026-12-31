@@ -17,12 +17,21 @@ client's own context (``context()``) when the run's model is a DSH client, and o
 the DSH home the walker's own environment names, resolved before the drop
 (`handed_context`). An op that needs the run's home refuses to run without one
 (`require_home`) rather than read the person's default.
+
+The declaration is also what the dollar limit reads: a node whose op declares it can spend,
+so the limit refuses it at the work line as it refuses an agent node (`nn.graph.Node
+.calls_model`). A graph is checked where its package's code is never imported (the walker's
+own process, the outer loop's), so the declaration is read from the op's source
+(`declared_at`), never by importing it.
 """
 
 from __future__ import annotations
 
+import ast
 import json
 import os
+from importlib.machinery import PathFinder
+import sys
 from pathlib import Path
 from typing import Any, Callable, TypeVar
 
@@ -44,6 +53,102 @@ def uses_run_model(op: Op) -> Op:
 def declared(op: Any) -> bool:
     """Whether ``op`` declared it calls the run's model (`uses_run_model`)."""
     return getattr(op, ATTRIBUTE, False) is True
+
+
+def declared_at(target: str) -> bool:
+    """Whether the op ``target`` names (``"module.path:function"`` or ``"module.path.function"``,
+    as a node's ``call``) declares it calls the run's model: its definition decorated with
+    `uses_run_model` (under that name or an alias imported from this module), or its name
+    bound to ``uses_run_model(...)``. Read from the module's source, found on the import path
+    without importing it or its packages; ``False`` when the source cannot be found or
+    read, or names no such definition."""
+    if not isinstance(target, str) or not target:
+        return False
+    module, _, name = target.partition(":") if ":" in target else target.rpartition(".")
+    origin = _source(module) if module and name else None
+    if origin is None:
+        return False
+    try:
+        stamp = origin.stat().st_mtime_ns
+    except OSError:
+        return False
+    key = (str(origin), stamp, name)
+    if key not in _DECLARED:
+        _DECLARED[key] = _declares(origin, name)
+    return _DECLARED[key]
+
+
+#: ``declared_at``'s answers, by source file, its modification time and the name.
+_DECLARED: dict[tuple[str, int, str], bool] = {}
+
+
+def _source(module: str) -> Path | None:
+    """The source file of ``module``, found as the import system would find it, with no
+    module or package of it imported: an imported package's own search path, else the
+    path finder's."""
+    parts = module.split(".")
+    path: list[str] | None = None
+    origin: str | None = None
+    for index in range(len(parts)):
+        name = ".".join(parts[:index + 1])
+        loaded = sys.modules.get(name)
+        if loaded is not None and getattr(loaded, "__spec__", None) is not None:
+            # A package extends its search path as it runs (a workspace's packages).
+            origin = getattr(loaded, "__file__", None) or loaded.__spec__.origin
+            path = list(getattr(loaded, "__path__", None) or []) or None
+            continue
+        try:
+            spec = PathFinder.find_spec(name, path)
+        except (ImportError, ValueError):
+            return None
+        if spec is None:
+            return None
+        origin = spec.origin
+        path = list(spec.submodule_search_locations or []) or None
+    return Path(origin) if origin and origin.endswith(".py") else None
+
+
+def _declares(origin: Path, name: str) -> bool:
+    """Whether ``name`` (dotted for a class's method) is declared in ``origin``'s source."""
+    try:
+        tree = ast.parse(origin.read_text())
+    except (OSError, SyntaxError, ValueError):
+        return False
+    marks = {uses_run_model.__name__}
+    modules = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.module == __name__:
+            marks |= {alias.asname or alias.name for alias in node.names
+                      if alias.name == uses_run_model.__name__}
+        elif isinstance(node, ast.ImportFrom) and node.module == __name__.rpartition(".")[0]:
+            modules |= {alias.asname or alias.name for alias in node.names
+                        if alias.name == __name__.rpartition(".")[2]}
+        elif isinstance(node, ast.Import):
+            modules |= {alias.asname for alias in node.names
+                        if alias.name == __name__ and alias.asname}
+
+    def mark(expression: ast.expr) -> bool:
+        if isinstance(expression, ast.Call):
+            expression = expression.func
+        if isinstance(expression, ast.Name):
+            return expression.id in marks
+        return (isinstance(expression, ast.Attribute) and expression.attr == uses_run_model.__name__
+                and (not isinstance(expression.value, ast.Name) or expression.value.id in modules))
+
+    body: list[ast.stmt] = tree.body
+    *owners, last = name.split(".")
+    for owner in owners:
+        found = next((node for node in body if isinstance(node, ast.ClassDef) and node.name == owner), None)
+        if found is None:
+            return False
+        body = found.body
+    for node in body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == last:
+            return any(mark(decorator) for decorator in node.decorator_list)
+        if (isinstance(node, ast.Assign) and isinstance(node.value, ast.Call) and mark(node.value.func)
+                and any(isinstance(t, ast.Name) and t.id == last for t in node.targets)):
+            return True
+    return False
 
 
 def handed_context(model: Any) -> dict[str, Any]:

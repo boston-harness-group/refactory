@@ -791,10 +791,17 @@ class Node:
     @property
     def calls_model(self) -> bool:
         """Whether a visit of this node can call a model, and so spend dollars: an agent
-        node, or a gate an agent answers. Nothing else calls one of its own; an op that
-        calls ``ctx.model`` is checked by that client, as every model call is. The cost
-        limit refuses only work that can spend (``RunBudget.checkpoint``'s ``spends``)."""
-        return self.kind == "agent" or (self.kind == "gate" and self.gate_kind == "agent")
+        node, a gate an agent answers, or a node whose callable declares it calls the run's
+        model (`op_model.uses_run_model`, read from its source: `op_model.declared_at`).
+        An op is handed no model (``ctx.model`` is ``None``); any model client other code
+        of a run builds is bound to the run's ledger and checks it before each call
+        (`budgets.charging`). The cost limit refuses only work that can spend
+        (``RunBudget.checkpoint``'s ``spends``)."""
+        if self.kind == "agent" or (self.kind == "gate" and self.gate_kind == "agent"):
+            return True
+        from refactory_dsh.op_model import declared_at
+
+        return bool(self.call) and declared_at(self.call)
 
     def to_state(self) -> dict[str, Any]:
         return {
