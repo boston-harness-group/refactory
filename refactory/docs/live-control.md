@@ -421,6 +421,13 @@ recorded values under `.refactory/set-aside/<timestamp>/`, and lists them in the
 command's output and in a `manifest.json` inside the directory. Only the latest
 three set-aside directories are kept; older ones are removed automatically.
 
+One kind of output stays where it is: an op's own resumable journal, a folder that one
+of refactory's own packages declares in its code (`Package.journals`) for an op whose
+node writes it, and that the op reads back and validates itself when it is dispatched
+again (`recovery.kept_journals`). The manifest lists it under `kept_journals`, and the
+resume does not hold it to the checkpoint's fingerprint. Every other output is set aside
+as above.
+
 For a fork with some branches completed before the crash: completed branches'
 outputs match the checkpoint's recorded fingerprints and stay in place.
 Only in-flight branches' partial outputs differ and are set aside. After

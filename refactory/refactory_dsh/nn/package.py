@@ -112,6 +112,14 @@ class Package:
     #: Draft rankers (``optim.DraftRanker`` subclasses) the package contributes,
     #: each selected by its class-level ``name`` (``optim.resolve_ranker``).
     rankers: tuple[type, ...] = ()
+    #: Output folders an op of the package keeps as its own resumable journal, each
+    #: ``(op target, folder)``: the op's node writes ``folder`` (a relative path ending in
+    #: ``/``), and the op reads it back, and validates it, when it is dispatched again. A
+    #: trusted package's journal is left in place when a stopped run is acknowledged and is
+    #: not held to the checkpoint's fingerprint when it resumes (`recovery.kept_journals`);
+    #: every other output is set aside as before. Opt-in, and declared here, in code: never
+    #: by a file in the folder.
+    journals: tuple[tuple[str, str], ...] = ()
 
     def __post_init__(self) -> None:
         _check(self.name, "package")
@@ -133,6 +141,15 @@ class Package:
                     raise PackageError(
                         f"{self.name}: {label} class {cls.__name__} needs a class-level 'name'"
                     )
+        for entry in self.journals:
+            target, folder = entry if isinstance(entry, tuple) and len(entry) == 2 else ("", "")
+            parts = folder.rstrip("/").split("/")
+            if (":" not in target or not folder.endswith("/") or folder.startswith("/")
+                    or not folder.rstrip("/") or any(part in ("", ".", "..") for part in parts)
+                    or parts[0] == ".refactory"):
+                raise PackageError(
+                    f"{self.name}: a journal is (\"<module>:<op>\", \"<folder>/\"), the folder "
+                    f"a relative path in the run outside .refactory; not {entry!r}")
         if self.extends:
             _check(self.extends, "extended package")
         for requirement in self.requires:

@@ -131,14 +131,18 @@ def _pending_markers(root: Path) -> list[Path]:
     return sorted(path for path in pending.glob('*.json') if path.is_file() and path.name not in stopped)
 
 
-def _require_settled(root: Path, saved: dict[str, Any], *, acknowledge_command: str) -> None:
+def _require_settled(root: Path, saved: dict[str, Any], *, acknowledge_command: str,
+                     kept: frozenset[str] = frozenset()) -> None:
     """No dispatched worker's outcome is unknown, and no declared input or output changed
-    since the checkpoint recorded it."""
+    since the checkpoint recorded it, but for ``kept``: the journals an op validates itself
+    (:func:`kept_journals`)."""
     if _pending_markers(root):
         raise ValueError(
             'a dispatched worker outcome is unknown; set it aside first with:\n'
             f'  {acknowledge_command}')
     for name, expected in (saved.get('file_fingerprints') or {}).items():
+        if name in kept:
+            continue
         if fingerprint(Path(root) / name) != expected:
             raise ValueError(f'input/output {name!r} changed; dependent results need explicit invalidation')
 
@@ -170,6 +174,30 @@ def next_resume_command(root: Path) -> str:
     if status == 'failed' and not _acknowledged(root, payload, 'acknowledge_failed'):
         return fail_cmd
     return resume_cmd
+
+
+def kept_journals(config: dict[str, Any]) -> frozenset[str]:
+    """The output folders an op of the run's mode keeps as its own resumable journal: each
+    one of refactory's own packages declares in its code (`nn.Package.journals`) whose op
+    a node of the mode calls and writes it. Acknowledge leaves them in place (:func:`set_aside`) and a
+    resume does not hold them to the checkpoint's fingerprint (:func:`_require_settled`),
+    since the op reads them back and validates them itself when it is dispatched again.
+    Read from the mode's code (``config``'s ``project`` and ``mode``, as
+    `configuration_fingerprints` reads it), never from the run's files; empty when the mode
+    declares none or cannot be read, which is every other mode's recovery as before."""
+    try:
+        from refactory_dsh import registry
+        if not (registry.packages_root() / str(config['mode']).split('/', 1)[0]).is_dir():
+            return frozenset()  # only refactory's own packages: no other code is imported here
+        manifest, mode = registry.resolve(Path(config['project']), str(config['mode']))
+        declared = tuple(getattr(manifest, 'journals', ()) or ())
+        if not declared or getattr(manifest, 'trust', '') != 'trusted':
+            return frozenset()
+        nodes = mode().graph().nodes.values()
+    except Exception:  # noqa: BLE001 - nothing is kept that the code does not say to keep
+        return frozenset()
+    return frozenset(folder for target, folder in declared for node in nodes
+                     if node.call == target and folder in node.writes)
 
 
 def check_configuration(root: Path, config: dict[str, Any], *, skip_driver_paths: str | None = None) -> None:
@@ -259,9 +287,15 @@ def prepare(root: Path, name: str, *, resource_limits: dict[str, Any] | None = N
                         acknowledge_executing=_acknowledged(root, payload, 'acknowledge_executing'),
                         acknowledge_command=f'refactory graph-control acknowledge --run {root}',
                         failed_command=f'refactory graph-control resume --acknowledge-failure --run {root}')
-    _require_settled(root, saved, acknowledge_command=f'refactory graph-control acknowledge --run {root}')
+    config_path = root / '.refactory/run-config.json'
+    try:
+        config = json.loads(config_path.read_text())
+    except (OSError, ValueError):
+        config = None  # refused below by name, unless the caller checked it already
+    _require_settled(root, saved, acknowledge_command=f'refactory graph-control acknowledge --run {root}',
+                     kept=kept_journals(config) if isinstance(config, dict) else frozenset())
     if not skip_configuration:
-        config = json.loads((root / '.refactory/run-config.json').read_text())
+        config = json.loads(config_path.read_text())
         check_configuration(root, config, skip_driver_paths=skip_driver_paths)
     if resource_limits:
         from refactory_dsh.budgets import ResourceLimits, RunBudget
@@ -359,14 +393,17 @@ def _walker_acknowledge_command(config: dict[str, Any], root: Path) -> str:
 
 
 def set_aside(root: Path, *, fingerprints: dict[str, Any], markers: list[Path], status: Any,
-              owner_pid: Any, controls: list[Path] = ()) -> tuple[Path, list[dict[str, Any]]]:
+              owner_pid: Any, controls: list[Path] = (),
+              kept: frozenset[str] = frozenset()) -> tuple[Path, list[dict[str, Any]]]:
     """Move what a stopped boundary cannot vouch for under ``.refactory/set-aside/<time>/``.
 
     Pending delivery markers, ``controls`` (queued controls the stopped run no longer
     needs), and outputs whose fingerprint differs from the checkpoint's: the file system
     is put back in the state the fingerprints describe, so the resume's fingerprint check
-    sees a consistent run. A manifest says what moved where. Both runtimes' acknowledge
-    use this (`graph_control.acknowledge`, :func:`acknowledge_walked`).
+    sees a consistent run. ``kept`` (:func:`kept_journals`) stays where it is: an op's
+    journal, which the op validates itself; the manifest names it. A manifest says what
+    moved where. Both runtimes' acknowledge use this (`graph_control.acknowledge`,
+    :func:`acknowledge_walked`).
     """
     import shutil
     from datetime import datetime, timezone
@@ -376,6 +413,7 @@ def set_aside(root: Path, *, fingerprints: dict[str, Any], markers: list[Path], 
     directory = root / '.refactory/set-aside' / timestamp
     directory.mkdir(parents=True, exist_ok=True)
     files: list[dict[str, Any]] = []
+    journals: list[str] = []
     for kind, paths in (('pending', markers), ('graph-controls', controls)):
         for path in paths:
             dest = directory / kind / path.name
@@ -394,6 +432,9 @@ def set_aside(root: Path, *, fingerprints: dict[str, Any], markers: list[Path], 
         output = root / name
         if not output.exists() or fingerprint(output) == expected:
             continue
+        if name in kept:
+            journals.append(name)
+            continue
         dest = directory / 'outputs' / name
         dest.parent.mkdir(parents=True, exist_ok=True)
         if output.is_dir():
@@ -404,7 +445,8 @@ def set_aside(root: Path, *, fingerprints: dict[str, Any], markers: list[Path], 
                       'size': dest.stat().st_size if dest.is_file() else -1})
     (directory / 'manifest.json').write_text(json.dumps({
         'at': datetime.now(timezone.utc).isoformat(), 'checkpoint_status_before': status,
-        'owner_pid': owner_pid, 'files': files}, indent=2))
+        'owner_pid': owner_pid, 'files': files,
+        **({'kept_journals': journals} if journals else {})}, indent=2))
     prune_set_aside(root)
     return directory, files
 
@@ -464,8 +506,10 @@ def acknowledge_walked(root: Path, mode_id: str) -> dict[str, Any] | None:
         return None
     from refactory_dsh import run_state
 
+    config = _walked_config(root, mode_id)
     directory, files = set_aside(root, fingerprints=saved.get('file_fingerprints') or {}, markers=markers,
-                                 status=status, owner_pid=run_state.owner_pid(root))
+                                 status=status, owner_pid=run_state.owner_pid(root),
+                                 kept=kept_journals(config))
     request: dict[str, Any] = {'checkpoint_sha256': hashlib.sha256(payload).hexdigest()}
     if status == 'failed':
         request['acknowledge_failed'] = True
@@ -508,7 +552,7 @@ def prepare_walked(root: Path, mode_id: str, *, acknowledge_failed: bool = False
                         acknowledge_failed=acknowledge_failed or _acknowledged(root, payload, 'acknowledge_failed'),
                         acknowledge_executing=_acknowledged(root, payload, 'acknowledge_executing'),
                         acknowledge_command=command, failed_command=command)
-    _require_settled(root, saved, acknowledge_command=command)
+    _require_settled(root, saved, acknowledge_command=command, kept=kept_journals(config))
     # The walker has no pin: it resumes on the checkout as it is now, as it always has.
     # So the driver checkout's own files are not held to their launch fingerprints (the
     # spine skips them too, and re-runs under its pin); the run's graphs, declarations

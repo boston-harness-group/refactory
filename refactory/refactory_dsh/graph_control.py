@@ -387,9 +387,13 @@ def _acknowledge(root: Path, checkpoint: Path, saved: dict[str, Any]) -> dict[st
         if isinstance(queued, dict) and queued.get('action') == 'stop':
             stops.append(control)
     checkpoint_status = saved.get('status', 'executing')
+    # An op's own journal, which its package declares in code and the op validates when it
+    # is dispatched again, stays in place (`recovery.kept_journals`).
+    config = read(root / '.refactory/run-config.json')
     set_aside_dir, manifest_files = recovery.set_aside(
         root, fingerprints=saved.get('file_fingerprints', {}), markers=pending_markers,
-        controls=stops, status=checkpoint_status, owner_pid=owner_pid)
+        controls=stops, status=checkpoint_status, owner_pid=owner_pid,
+        kept=recovery.kept_journals(config) if config else frozenset())
     withdrawn_stops = [control.stem for control in stops]
     for control_id in withdrawn_stops:
         emit(root, 'control_requested', state='withdrawn',
