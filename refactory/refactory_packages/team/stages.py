@@ -73,6 +73,20 @@ RATED = ("research", "strategize", "build", "review")
 
 _SETTINGS = "The pipeline's open settings, which the team's builders rewrite:"
 
+#: The JSON object each call's reply is, as its request ends asking for it: what the call's
+#: reader (``read_research`` ...) reads. A workspace whose requests are its own (a git
+#: clone's, akashgit/refactory#14) ends them with these too, so every reply reads alike.
+RESEARCH_REPLY = ('Reply with one JSON object: {"notes": [{"title": "<a short title>", '
+                  '"body": "<the note>"}, ...]}')
+STRATEGY_REPLY = ('Reply with one JSON object: {"title": "<a short title>", "approach": "<the '
+                  'steps>", "rationale": "<why>", "differs_from": "<how it is new>"}')
+REVIEW_REPLY = ('Reply with one JSON object: {"diagnosis": "<what limits it>", "keep": "<what '
+                'to preserve>", "next_steps": ["<a change>", ...]}')
+FRAME_REPLY = ('Reply with one JSON object: {"framings": [{"title": "<a short title>", '
+               '"description": "<the angle>"}, ...]}')
+ASSESS_REPLY = ('Reply with one JSON object: {"research": <0-3>, "strategize": <0-3>, '
+                '"build": <0-3>, "review": <0-3>, "rationale": "<why>"}')
+
 
 def research_request(state: Mapping[str, Any], knobs: Sequence[str],
                      records: Sequence[Mapping[str, Any]], board: str, *,
@@ -90,8 +104,7 @@ def research_request(state: Mapping[str, Any], knobs: Sequence[str],
               "it), pitfalls. Do not repeat the notes already on the board. Mark anything "
               "you are unsure of as uncertain. Each body at most ~120 words.",
               "",
-              'Reply with one JSON object: {"notes": [{"title": "<a short title>", '
-              '"body": "<the note>"}, ...]}']
+              RESEARCH_REPLY]
     return "\n".join(lines)
 
 
@@ -111,8 +124,7 @@ def strategize_request(state: Mapping[str, Any], knobs: Sequence[str], board: st
              "`rationale`: why it should score higher. `differs_from`: how it differs from "
              "the strategies above.",
              "",
-             'Reply with one JSON object: {"title": "<a short title>", "approach": "<the '
-             'steps>", "rationale": "<why>", "differs_from": "<how it is new>"}']
+             STRATEGY_REPLY]
     return "\n".join(lines)
 
 
@@ -129,8 +141,7 @@ def review_request(state: Mapping[str, Any], knobs: Sequence[str], board: str, *
              "what is good and must be preserved. `next_steps`: 2-5 concrete changes, most "
              "promising first, each one a builder can try in one build.",
              "",
-             'Reply with one JSON object: {"diagnosis": "<what limits it>", "keep": "<what '
-             'to preserve>", "next_steps": ["<a change>", ...]}']
+             REVIEW_REPLY]
     return "\n".join(lines)
 
 
@@ -146,8 +157,7 @@ def frame_request(state: Mapping[str, Any], knobs: Sequence[str],
              "solutions (different ideas, techniques or designs), not variations in effort "
              "or parameters. Each description: 2-4 sentences.",
              "",
-             'Reply with one JSON object: {"framings": [{"title": "<a short title>", '
-             '"description": "<the angle>"}, ...]}']
+             FRAME_REPLY]
     return "\n".join(lines)
 
 
@@ -173,8 +183,7 @@ def assess_request(state: Mapping[str, Any], knobs: Sequence[str],
              "failures, and how much would a diagnosis help the next attempt? Give a "
              "one-paragraph rationale.",
              "",
-             'Reply with one JSON object: {"research": <0-3>, "strategize": <0-3>, '
-             '"build": <0-3>, "review": <0-3>, "rationale": "<why>"}']
+             ASSESS_REPLY]
     return "\n".join(lines)
 
 
