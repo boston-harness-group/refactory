@@ -706,7 +706,10 @@ def run(
                 raise ValueError(f"--approve takes GATE=VALUE, not {pair!r}")
             # After prepare(), so the intent seed and the verdicts are both in the ledger.
             steering.Ledger(workdir).verdict(gate.strip(), value.strip(), approval=True)
-        if identifier == "default_pack/design" and not resume:
+        from refactory_dsh.run_flags import is_design
+
+        # Design, or a design variant (`refactory design --mode`, #15).
+        if not resume and is_design(identifier):
             # The approval gate shows delivery.md; one answered up front shows nothing,
             # so the person is told here instead (#350).
             from refactory_dsh import delivery

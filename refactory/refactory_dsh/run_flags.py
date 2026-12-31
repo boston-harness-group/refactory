@@ -52,6 +52,26 @@ RESUME_RETAINS = ("resume retains saved inputs, knobs, instructions and routes; 
                   "explicit invalidation")
 
 
+def is_design(identifier: str) -> bool:
+    """Whether ``identifier`` names design or a design variant: a shipped mode built on
+    design's (``DesignMode``), as ``team_design/design`` is (#15). A variant takes design's
+    flags and is started and delivered as design is (``refactory design --mode``)."""
+    if identifier in DESIGN_MODES:
+        return True
+    if identifier.count("/") != 1:
+        return False
+    from refactory_dsh import registry
+    from refactory_dsh.design import DesignMode
+
+    package_name, mode_name = identifier.split("/")
+    try:
+        package = registry.load(package_name)
+    except Exception:  # noqa: BLE001 - a name that loads no package names no variant
+        return False
+    return any(mode.name == mode_name and issubclass(mode, DesignMode)
+               for mode in package.modes)
+
+
 def slug(text: str, *, words: int = 3) -> str:
     """A name for what was asked for, when the asker did not give one."""
     kept = [part for part in re.findall(r"[a-z0-9]+", text.lower()) if part]

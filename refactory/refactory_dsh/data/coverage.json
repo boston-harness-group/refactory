@@ -760,11 +760,11 @@
       ],
       "interfaces": {
         "chat": "Equivalent to ceo --mode design; use the ceo operation.",
-        "cli": "refactory design \"<what you want>\" --check \"<command>\"",
+        "cli": "refactory design \"<what you want>\" --check \"<command>\" [--mode <package>/<mode>]",
         "panel": "Equivalent to ceo --mode design; use the ceo operation."
       },
-      "purpose": "Design a checked artifact. This is the default authoring mode. Equivalent to refactory run --mode design.",
-      "reviewed_schema": "18ebf31b50b441432e97b927467153287d6ba465f181df2c65587e4ee847d803"
+      "purpose": "Design a checked artifact. This is the default authoring mode. Equivalent to refactory run --mode design. --mode <package>/<mode> runs a design variant (a shipped mode built on design) in design's place, with design's flags; any other name is refused.",
+      "reviewed_schema": "bc8f4ca94863e0dd46cf1b0636abb93c68e1b7ee0dc8e4127ab87e73321b89fd"
     },
     "cli:doctor": {
       "doc": "refactory/docs/cli.md",

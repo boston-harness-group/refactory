@@ -14,6 +14,7 @@ Saved configurations use [optimization profiles](optimization-profiles.md); dura
 | command | what it does |
 |---|---|
 | `refactory design "<what you want>" --check "<command>"` | design a checked artifact instead of a package; this is the default mode. |
+| `refactory design "<what you want>" --check "<command>" --mode <package>/<mode>` | run a design variant in design's place, with design's flags; a name that is not a shipped mode built on design is refused. |
 | `refactory create "<what you want>" --task <module:Class>` | build a harness for a class of work: the Task lists the items and judges each pass, and the produced package binds a `data` node to it. Research, a strategy you approve, a build, structural admission, registration and canonical smoke, then three parallel reviews and an audit; runtime depends on model latency and the number of review/repair cycles. |
 | `refactory create "<what you want>" --single` | the special case: a harness that runs once, for one input, with no Task binding. |
 | `refactory edit "<what you want>" --revise <package>/<mode>` | revise a mode; refuse a measured regression by default and report unavailable comparisons explicitly. |
