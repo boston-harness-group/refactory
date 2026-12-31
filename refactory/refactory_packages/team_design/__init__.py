@@ -30,6 +30,12 @@ attempt from a brief and a grader the person approves at the strategy gate.
 Its known limits are listed where design's architecture describes it
 (``docs/architecture.md``, "A team can build the first attempt").
 
+Its ``ops`` name every module its mode's nodes call -- its own two, and the library's that
+design's nodes call, which the mode runs as design does -- and ``repo_change``, through which
+design's steps change the repository, as ``default_pack`` names them for design: a resumed
+run pins the modules ``ops`` names (``recovery.configuration_fingerprints``), so a design
+module could not change under a team_design run any more than under a design run.
+
 Boundary: ``product`` (``refactory_dsh/data/boundary.json``). It imports product modules
 (``worktree``, ``create_ops``, ``check_digest``, ``repo_change``) and the ``team`` pack, a
 core pack, which never imports it; nothing in core does.
@@ -44,6 +50,8 @@ PACKAGE = Package(
     description="Team build for design runs: a team of agents builds a repository change "
                 "where a design run's single builder would.",
     modes=(TeamDesignMode,),
-    ops=("refactory_packages.team_design.ops",),
+    ops=("refactory_packages.team_design.ops", "refactory_packages.team_design.gate_ops",
+         "refactory_dsh.code_graph", "refactory_dsh.create_ops", "refactory_dsh.design_claims",
+         "refactory_dsh.design_ops", "refactory_dsh.repo_change", "refactory_dsh.delivery"),
     requires=("team",),
 )
