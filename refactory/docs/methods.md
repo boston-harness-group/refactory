@@ -82,7 +82,8 @@ evaluation and trace, and any helper it duplicated has been moved to core.
   and the end-of-run scoring (`costs.reserve_advice`).
   The package keeps only what is the team's: the engine, the board, the stage policy,
   the build-mode bandit, the scheduler and the islands. Its engine reaches candidates
-  through two seams (`seams.py`: a `Workspace` and a `Grader`). The
+  through two seams (`seams.py`: a `Workspace` and a `Grader`), so the `team_design`
+  pack drives the same engine over git commits and a test command, with no `Run`. The
   policy and the bandit are ports of Swarm Refactory's;
   `test_a_fixed_seed_trace_is_unchanged` pins the bandit's choices. Its options and run
   files are in [the outer loop](outer-loop.md#the-team---strategy-team).
