@@ -30,11 +30,11 @@ build sealed in its own clone and scored by a test command's pass fraction; desi
 builder makes every later attempt. Choose it when that score is fast, automatic and has
 room to improve, and wall time matters. In Swarm Refactory's study (Sonnet 5.5, 5
 problems, 140 runs; https://github.com/akashgit/refactory-swarm/blob/main/RESULTS.md) a
-team of 4 showed no quality difference from one agent at equal dollars, and finished
-about 3.6× sooner. No quality gain has been shown: Refactory's runs so far check the
-process, and their judge tied in every comparison. A brief that fixes the code leaves
-builds nothing to differ on; the team has room only where the design leaves the how
-open. On a small change it cost about as much as plain design.
+team of 4 matched one agent's quality at equal dollars (no difference was detected),
+and finished about 3.6× sooner. No quality gain has been shown: Refactory's runs so far
+check the process, and their judge tied in every comparison. A brief that fixes the
+code leaves builds nothing to differ on; the team has room only where the design leaves
+the how open. On a small change it cost about as much as plain design.
 
 The strategy gate's card adds the team's files the design step writes: `team/brief.md`
 (what builders read, with the code), `team/grader.json` (`command`; optional `rubric`,
