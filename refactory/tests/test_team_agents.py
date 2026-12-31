@@ -658,7 +658,12 @@ def _at_the_line(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cost: Callable
                  order: tuple[int, ...] = IN_FLIGHT) -> tuple[dict[str, Any], Path]:
     """A team run under ``LINE`` whose model is ``Priced`` at ``cost``, the tasks in flight
     answering in ``order``, every grading the line refuses noted (``Priced.refused``); its
-    report and its run folder."""
+    report and its run folder. The toy's graph calls no model, and the cost limit never
+    refuses such a grading, so here it counts as one that calls a model (``Loop._spends``)
+    and the line refuses it."""
+    from refactory_dsh.loop import Loop
+
+    monkeypatch.setattr(Loop, "_spends", staticmethod(lambda candidate: True))
     client = Priced(cost, order=order)
     original = Run.evaluate_many
 
@@ -738,6 +743,32 @@ def test_running_work_that_reaches_the_whole_limit_is_still_cut(tmp_path, monkey
     assert team["test_eval"] != "done", team
     assert "the reserve went to work running at the line" in team["test_eval_reason"], team
     assert _strategy_state(root)["inflight"] == []
+
+
+@pytest.mark.parametrize("model", [False, True], ids=["no model", "a model"])
+def test_a_build_finished_on_the_reserve_is_graded_when_its_grading_calls_no_model(
+        tmp_path, monkeypatch, model):
+    """The real run this follows: builds that finished on the reserve past the work line
+    had their gradings -- a sealed program run, no model -- refused at the line, each
+    decided ``stopped_at_line``, their work thrown away. Only a model call costs dollars:
+    the first build takes the run past the $0.60 line ($0.71 of $1), and its grading, which
+    calls no model, still runs, so it is judged and kept. A grading that can spend (here the
+    toy counted as one that calls a model) is refused at the line as before. Either way the
+    search ends on the line's own reason, and the end-of-run scoring runs on the reserve."""
+    from refactory_dsh.loop import Loop
+
+    if model:
+        monkeypatch.setattr(Loop, "_spends", staticmethod(lambda candidate: True))
+    report, root, _log = _billed(tmp_path, monkeypatch, _builds_cost(0.65, 0.02),
+                                 max_cost_usd=1.0, validation_reserve_usd=0.4)
+    builds = [d for d in _decisions(root) if d.get("stage") == "build"]
+    assert [d["step_type"] for d in builds] == (["stopped_at_line"] if model else ["judged"])
+    assert len(_island(root)["board"]["candidates"]) == (1 if model else 2)
+    team = report["strategy_report"]
+    assert team["stopped_by"] == report["bound"] == STOP
+    assert team["test_eval"] == "done", team
+    assert report["reserve_spent_at_line"]["usd"] == pytest.approx(0.11)
+    assert not any(line.get("error") for line in _lines(root)), "no call refused or cut"
 
 
 # ── holding a task's cost before it starts ─────────────────────────────────

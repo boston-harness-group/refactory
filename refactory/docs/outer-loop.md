@@ -2225,13 +2225,16 @@ refactory optimize <package>/<mode> --strategy team --profile <profile> \
     them.
   - **The dollar work line.** With `max_cost_usd` and `validation_reserve_usd` in the
     profile, the line is the limit less the reserve (`Run.at_work_line`). At the line no
-    call or grading starts, but nothing running is cut. The task that meets the line is
-    not counted, and its decision is `stopped_at_line`. The tasks in flight finish on the
+    model call starts, nor a grading whose mode calls a model, but nothing running is cut.
+    A grading that calls no model (a problem-file mode's sealed program run, say) is never
+    refused by the dollar limit, so a build finished on the reserve is still judged. A task
+    the line refuses is not counted, and its decision is `stopped_at_line`. The tasks in flight finish on the
     reserve and are applied in task order. The search ends with `cost budget exhausted
     (final validation reserve retained)`, and the final evaluation runs on what is left of
     the reserve. The report's `reserve_spent_at_line` lists what the work running at the
-    line took. If that work reaches the whole limit, it is cut, and the final evaluation is
-    refused, saying the reserve went to work running at the line. Size the reserve as
+    line took. If that work reaches the whole limit, it is cut, and a final evaluation that
+    could call a model is refused, saying the reserve went to work running at the line; one
+    that calls no model still runs. Size the reserve as
     [the CLI reference](cli.md#profile-settings) says: the final scoring plus the work
     running at the line, up to one task per agent.
 - **The end.** Besides the budget, the search ends when a person stops it (`refactory
