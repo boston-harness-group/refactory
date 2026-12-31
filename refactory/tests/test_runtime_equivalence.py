@@ -46,6 +46,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -2284,3 +2285,80 @@ def test_team_design_runs_on_the_spine_from_the_card_to_a_local_branch(tmp_path,
     nodes = [call["node"] for call in calls]
     assert TEAM_NOTE in json.loads((world.run / "facts.json").read_text())["gate_corrections"]
     assert nodes.index("apply_corrections") < nodes.index("emit")
+
+
+def test_team_design_stopped_in_the_middle_of_team_build_resumes_its_team_after_acknowledge(
+        tmp_path, _real_gh_shim):
+    """`refactory stop` in the middle of `team_build` (the seed and the first build graded,
+    the second build working), then what a person does next: `graph-control resume` refuses
+    (the op's outcome is unknown), `graph-control acknowledge` sets aside what the checkpoint
+    cannot vouch for but leaves the op's folder, its journal (`Package.journals`), and
+    `graph-control resume` goes on. The team resumes from its state file: one `start`
+    decision, no task decided twice, the seed graded once, and the person's steering note,
+    given during the first build, on the board of every build after the resume."""
+    from shield_support import need
+
+    from refactory_dsh import seal
+
+    ok, why = seal.available()
+    need(ok, f"no seal here: {why}")
+    world = _team_world(tmp_path / "stopped", _real_gh_shim[0], steer=True)
+    scenario = json.loads((world.dsh / "scenario.json").read_text())
+    # The second build works until the run is stopped.
+    scenario["team_build"][1] = {**scenario["team_build"][1], "hold_s": 900}
+    (world.dsh / "scenario.json").write_text(json.dumps(scenario))
+    calls = world.dsh / "calls.jsonl"
+
+    def team_calls() -> list[dict[str, Any]]:
+        rows = [json.loads(line) for line in calls.read_text().splitlines()] if calls.exists() else []
+        return [row for row in rows if row["node"] == "team_build"]
+
+    first = subprocess.Popen(
+        [REFACTORY, "design", CALC_BRIEF, "--mode", TEAM_MODE, "--name", "calc", "--check", CALC_CHECK,
+         "--target", str(world.base / "app"), "--workdir", str(world.run), "--headless", "--no-pr",
+         "--knob", f"team_builds={TEAM_BUILDS}", "--knob", "team_agents=1"],
+        env=world.env, cwd=REPO_ROOT, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        start_new_session=True)
+    try:
+        deadline = time.monotonic() + 900
+        while len(team_calls()) < 2:
+            assert first.poll() is None, first.communicate()[1][-5000:]
+            assert time.monotonic() < deadline, "the team's second build never started"
+            time.sleep(0.5)
+        stopped = world.call([REFACTORY, "stop", "--run", str(world.run)])
+        assert stopped.returncode == 0, stopped.stdout + stopped.stderr[-3000:]
+        assert json.loads(stopped.stdout)["stopped"] is True, stopped.stdout
+        first.communicate(timeout=300)
+    finally:
+        if first.poll() is None:
+            os.killpg(first.pid, signal.SIGKILL)
+            first.communicate()
+    folder = world.run / "team_build"
+    before = json.loads((folder / "state.json").read_text())
+    assert sorted(before["grader"]["graded"]) == ["c0", "c1"]
+    decided = [json.loads(line) for line in (folder / "trace.jsonl").read_text().splitlines()]
+    assert any(entry.get("step_type") == "steering" for entry in decided)
+
+    refused = world.call([REFACTORY, "graph-control", "resume", "--run", str(world.run), "--json"])
+    assert refused.returncode != 0
+    assert "last node outcome is unknown" in refused.stdout + refused.stderr, refused.stdout
+    acknowledged = world.call([REFACTORY, "graph-control", "acknowledge", "--run", str(world.run),
+                               "--json"])
+    assert acknowledged.returncode == 0, acknowledged.stdout + acknowledged.stderr[-3000:]
+    moved = [entry["original_path"] for entry in json.loads(acknowledged.stdout)["files"]]
+    assert "team_build/" not in moved and (folder / "state.json").is_file()
+
+    assert _spine_resume(world) == "done", (world.base / "commands.log").read_text()[-8000:]
+    facts = json.loads((world.run / "facts.json").read_text())
+    built = facts["team_build"]
+    assert built["graded"] == TEAM_BUILDS and "restarted" not in built
+    trace = [json.loads(line) for line in (folder / "trace.jsonl").read_text().splitlines()]
+    decisions = [entry for entry in trace if entry.get("type") == "decision"]
+    steps = [entry["step_type"] for entry in decisions]
+    assert steps.count("start") == 1 and steps.count("seed") == 1
+    tasks = [entry["task"] for entry in decisions if "stage" in entry and "task" in entry]
+    assert tasks and len(tasks) == len(set(tasks)), tasks
+    assert not (folder / "earlier").exists()
+    after = team_calls()[2:]
+    assert after and all(f"The person said (constraint)" in call["prompt"] and TEAM_NOTE in call["prompt"]
+                         for call in after)

@@ -30,6 +30,9 @@ attempt from a brief and a grader the person approves at the strategy gate.
 Its known limits are listed where design's architecture describes it
 (``docs/architecture.md``, "A team can build the first attempt").
 
+Its ``journals`` name the op's folder, ``team_build/``, as the op's own resumable journal,
+which an acknowledged stop leaves in place (``recovery.kept_journals``).
+
 Its ``ops`` name every module its mode's nodes call -- its own two, and the library's that
 design's nodes call, which the mode runs as design does -- and ``repo_change``, through which
 design's steps change the repository, as ``default_pack`` names them for design: a resumed
@@ -43,6 +46,7 @@ core pack, which never imports it; nothing in core does.
 
 from refactory_dsh.nn import Package
 
+from refactory_packages.team_design import ops
 from refactory_packages.team_design.design import TeamDesignMode
 
 PACKAGE = Package(
@@ -54,4 +58,7 @@ PACKAGE = Package(
          "refactory_dsh.code_graph", "refactory_dsh.create_ops", "refactory_dsh.design_claims",
          "refactory_dsh.design_ops", "refactory_dsh.repo_change", "refactory_dsh.delivery"),
     requires=("team",),
+    # The op's folder is its own resumable journal: an acknowledged stop leaves it in place,
+    # and the op reads it back and validates it (``ops.py``, "Resume").
+    journals=((f"{ops.__name__}:team_build", f"{ops.FOLDER}/"),),
 )

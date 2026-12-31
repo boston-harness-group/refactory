@@ -28,7 +28,11 @@ are a driver's:
   ended the search (if one did), and the ``key`` the state is for -- the seed, the brief,
   the test command, the rubric and the test paths -- in the op's own state file, written
   whole after the seed and every task applied. ``run`` resumes from it: a search that
-  ended on a spent budget ends the op on that stop again.
+  ended on a spent budget ends the op on that stop again. A state file that cannot be
+  read, is another version's, or does not load back is never trusted: the op sets it
+  aside and starts a fresh team (``saved``, ``unusable``). A fresh team puts on its boards
+  every steering entry recorded since the approval it builds under (``begin``), so what
+  a person said to a team whose work was set aside reaches the next.
 - **The stop and the log** (``_halt``, ``_log``): kept, and said on the op's output.
 - **Idle builds** (``PROGRESS``). A build graded but not accepted makes no progress here:
   a grader whose seed already passes can only see builds tie, so ``IDLE_BUILDS`` builds in
@@ -62,6 +66,15 @@ GRADE_SLACK_S = 30
 MIN_GRADE_S = 10
 #: The version of the state file this code writes and reads.
 STATE_VERSION = 1
+
+
+def _gate_of(entry: Mapping[str, Any]) -> str:
+    """The gate a bookkeeping entry of the ledger names (its ``gate:`` line)."""
+    for line in str(entry.get("text") or "").splitlines():
+        key, separator, value = line.partition(":")
+        if separator and key.strip() == "gate":
+            return value.strip()
+    return ""
 
 
 class Envelope:
@@ -104,14 +117,35 @@ class TeamDriver(Engine):
         self.halted = ""
         #: The spent budget's stop that ended the search, as the journal keeps it.
         self.budget_stop: dict[str, Any] | None = None
+        #: Where an earlier team's work was set aside when this one started afresh, and why
+        #: (the op's, on its ``start`` decision).
+        self.restarted: dict[str, Any] | None = None
+        #: Why the state file (``saved``) could not be used, when it could not.
+        self.unusable = ""
         self._grade_s = float(GRADE_SLACK_S)
 
-    def begin(self, seed: int, shape: Shape) -> None:
+    def begin(self, seed: int, shape: Shape, *, after: str = "") -> None:
         """A fresh team: the engine's state, and the ledger's entries now taken as seen
-        (every request carries them already)."""
+        (every request carries them already) -- but for those recorded after the last visit
+        or verdict of the gate ``after`` names, the approval the team builds under: those
+        were said about the build, perhaps to an earlier team whose work was set aside, and
+        go on every board as steering notes at the team's first boundary (``_control``)."""
         self._fresh(seed, shape)
-        self.steering_seen = len(self._steering())
+        self.steering_seen = self._said_before(after)
         self.halted = ""
+
+    def _said_before(self, gate: str) -> int:
+        """How many of the ledger's steering entries (``_steering``) were recorded before the
+        last visit or verdict of ``gate``; all of them when it names none or the ledger has no
+        such entry."""
+        entries = self.ledger.entries() if self.ledger is not None else []
+        cut = None
+        for index, entry in enumerate(entries):
+            if gate and entry.get("kind") in BOOKKEEPING_KINDS and _gate_of(entry) == gate:
+                cut = index
+        if cut is None:
+            return len(self._steering())
+        return sum(1 for entry in entries[:cut] if entry.get("kind") not in BOOKKEEPING_KINDS)
 
     # ── the run ───────────────────────────────────────────────────────────
 
@@ -125,7 +159,8 @@ class TeamDriver(Engine):
         try:
             if not self.started:
                 self._decide("start", agents=self.shape.agents, cap=self.cap,
-                             envelope_s=round(self.envelope.seconds), key=self.key)
+                             envelope_s=round(self.envelope.seconds), key=self.key,
+                             **({"restarted": self.restarted} if self.restarted else {}))
                 self.take_seed(seed)
                 self.started = True
                 self._save()
@@ -246,22 +281,25 @@ class TeamDriver(Engine):
 
     def saved(self) -> dict[str, Any] | None:
         """The state file, when it is this code's and for this ``key`` (the same seed,
-        brief, test command, rubric and test paths); ``None`` when there is none or it is
-        another team's (a later visit, on a new attempt), which a fresh team then sets aside.
-        A file that cannot be read is refused (``ValueError``), never started over: it is
-        written whole, so only damage makes one."""
+        brief, test command, rubric and test paths); ``None`` when there is none, when it is
+        another team's (a later visit, on a new attempt), and when it cannot be read or is
+        another version of this code's: it is written whole, so only damage or other code
+        makes those, and ``unusable`` says which. The op then sets it aside and starts a
+        fresh team, saying so; ``load`` checks the rest of what it reads back."""
+        self.unusable = ""
         if not self.state.is_file():
             return None
         try:
             data = json.loads(self.state.read_text())
         except ValueError as exc:
-            raise ValueError(f"team_build: the team's state file {self.state.name} cannot be "
-                             f"read ({exc}); move it aside to start the team afresh") from exc
+            self.unusable = f"its state file {self.state.name} could not be read ({exc})"
+            return None
         if not isinstance(data, dict) or data.get("key") != self.key:
             return None
         if data.get("version") != STATE_VERSION:
-            raise ValueError(f"team_build: cannot resume the team's state version "
-                             f"{data.get('version')!r}; this code reads {STATE_VERSION}")
+            self.unusable = (f"its state file is version {data.get('version')!r}, and this "
+                             f"code reads {STATE_VERSION}")
+            return None
         return data
 
     def load(self, data: Mapping[str, Any]) -> None:

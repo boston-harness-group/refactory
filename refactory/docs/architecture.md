@@ -913,7 +913,18 @@ is a declaration rather than a special case in the library:
   `--target`, `--no-pr` and the rest as design takes them). A steering note given while
   the team builds (`refactory steer --run <run> --note "..." --kind constraint`) is a
   note on the team's boards and in every request made after it. Without `--mode`,
-  `refactory design` is unchanged. Its known limits:
+  `refactory design` is unchanged. The op's model client is the run's: it declares that
+  it calls the run's model (`op_model.uses_run_model`), so the walker hands it the run's
+  model context as the spine hands every node command, and it refuses to run without one
+  rather than read the person's default DSH home; every team call's worker receipt is in
+  the run (`.refactory/workers/`), none in the shared model scratch. The op's folder is
+  its journal (`Package.journals`): a run stopped while the team builds (`refactory
+  stop`), acknowledged and resumed (`graph-control acknowledge`, `graph-control resume`)
+  keeps its folder, and the team goes on from its state file, nothing graded again; a
+  state file it cannot validate, or one for another key, is set aside under
+  `team_build/earlier/<n>/` and a fresh team starts, saying where the earlier work is and
+  what the run had spent, with every steering note given since the strategy gate's
+  approval on its boards. Its known limits:
   - The op's test runner imports and binds what writes the report before any of the
     repository's code, so a module of the candidate's cannot stand in for it; what is
     left is the code under test changing the runner's objects as it runs (monkeypatching

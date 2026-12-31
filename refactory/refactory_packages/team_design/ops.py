@@ -77,13 +77,24 @@ op's folder, ``team_build/``: what the visit runs with
 (``inputs.json``), the store of commits, each grading's output (``checks/``), the trace of
 every model call and decision (``trace.jsonl``) and the state file (``state.json``).
 
-**Resume.** The op's node is dispatched again on a resumed run (or retried): it reads its
-state file back when it is for the same seed, brief, test command and rubric, and the
-team goes on as the engine resumes -- each task in flight made again first, as the same
-task. A search that had ended only writes its emission again, or ends on the spent
-budget's stop it ended on. A state file for anything else (a later visit to the node, on a
-new attempt) is set aside with its trace and gradings (``earlier/<n>/``) and the team starts
-afresh; one that cannot be read is refused.
+**Resume.** The op's folder is its journal: the package declares it in its code
+(``Package.journals``), so when a run stopped in the middle of the op is acknowledged
+(``refactory graph-control acknowledge``, or a walked run's ``--acknowledge-failure``) core
+leaves the folder in place, where it sets aside every other output the checkpoint cannot
+vouch for, and a resume does not hold it to the checkpoint's fingerprint
+(``recovery.kept_journals``). The op's node is dispatched again on the resumed run (or
+retried): it reads its state file back when it is for the same seed, brief, test command
+and rubric, and loads back whole, and the team goes on as the engine resumes -- each task
+in flight made again first, as the same task; nothing graded is graded again, and the
+board keeps what it had, the person's steering notes among them. A search that had ended
+only writes its emission again, or ends on the spent budget's stop it ended on. A state
+file for anything else (a later visit to the node, on a new attempt), or one that cannot
+be read, is another version's or does not load back, is never trusted: it is set aside
+with its trace and gradings (``earlier/<n>/``) and a fresh team starts, saying where the
+earlier work is and what the run had spent (on its output, its ``start`` decision and its
+facts). A fresh team puts on its boards every steering note the run's ledger recorded
+since the approval it builds under (``TeamDriver.begin``), so what a person said to the
+earlier team reaches the new one's builds.
 """
 
 from __future__ import annotations
@@ -180,33 +191,72 @@ def run(ctx: Any, model: Any) -> dict[str, Any]:
     ledger = Ledger(ctx.workdir)
     envelope = Envelope(min(knob["team_time_s"], DEFAULT_COMMAND_TIMEOUT_S - OP_MARGIN_S),
                         ctx.budget)
-    driver = TeamDriver(model=model, state=folder / STATE, envelope=envelope,
-                        cap=knob["team_builds"], grade_s=knob["team_grade_s"],
-                        ledger=ledger, key=key)
+
+    def team(attached: bool = True) -> TeamDriver:
+        """The team over the op's folder as it is, its workspace and grader attached."""
+        driver = TeamDriver(model=model, state=folder / STATE, envelope=envelope,
+                            cap=knob["team_builds"], grade_s=knob["team_grade_s"],
+                            ledger=ledger, key=key)
+        if not attached:
+            return driver
+        trace = TraceRecorder(folder / TRACE)
+        workspace: GitWorkspace
+        grader = CommandGrader(store, command, folder=folder / CHECKS, outside=ctx.workdir,
+                               timeout_s=driver.grade_timeout,
+                               change_of=lambda candidate: workspace.change(candidate),
+                               rubric=rubric, model=model, context=brief, trace=trace,
+                               tests=tests)
+        workspace = GitWorkspace(store, Problem(brief, command, store.files(seed), tests),
+                                 outside=ctx.workdir, output_of=grader.output, ledger=ledger)
+        driver.attach(workspace, grader, trace)
+        return driver
+
+    driver = team(attached=False)
     ok, why = driver.can_seal()
     if not ok:
         raise ValueError("team_build: a build is an agent session whose shell is sealed to its "
                          "own clone (it reads and writes that clone only, with no network), so "
                          f"it never reads the run's records; this run cannot seal one: {why}")
-    saved = driver.saved()
-    if saved is None:
-        _set_aside(folder)
-    trace = TraceRecorder(folder / TRACE)
-    workspace: GitWorkspace
-    grader = CommandGrader(store, command, folder=folder / CHECKS, outside=ctx.workdir,
-                           timeout_s=driver.grade_timeout,
-                           change_of=lambda candidate: workspace.change(candidate),
-                           rubric=rubric, model=model, context=brief, trace=trace,
-                           tests=tests)
-    workspace = GitWorkspace(store, Problem(brief, command, store.files(seed), tests),
-                             outside=ctx.workdir, output_of=grader.output, ledger=ledger)
-    driver.attach(workspace, grader, trace)
+    # The state file is read back only when it is this team's, and loads back whole; any
+    # other is set aside, never trusted, and a fresh team starts, saying so.
+    saved, unusable = driver.saved(), driver.unusable
     if saved is not None:
-        driver.load(saved)
-    else:
-        driver.begin(knob["team_seed"], shape)
-    stop = driver.run(workspace.start(seed) if not driver.started else None)
+        driver = team()
+        try:
+            driver.load(saved)
+        except ValueError as exc:
+            saved, unusable = None, f"its state file did not load back: {exc}"
+    if saved is None:
+        from refactory_dsh.front_end import APPROVAL
+
+        place = _set_aside(folder)
+        driver = team()
+        driver.begin(knob["team_seed"], shape, after=APPROVAL)
+        if place is not None:
+            driver.restarted = restarted(ctx, place, unusable)
+            driver._log(f"team_build: {driver.restarted['said']}")
+    stop = driver.run(driver.workspace.start(seed) if not driver.started else None)
     return deliver(ctx, driver, stop)
+
+
+def restarted(ctx: Any, place: Path, why: str) -> dict[str, Any]:
+    """What a team that starts afresh says of the earlier team's work, set aside in
+    ``place`` (the op's ``earlier/<n>/``) because of ``why`` (empty for an earlier team's
+    other key: a later visit, on a new attempt): where it is, and what the run had spent
+    when the new team started, as its ledger has it."""
+    where = place.relative_to(ctx.workdir).as_posix() if place.is_relative_to(ctx.workdir) \
+        else str(place)
+    cost = None
+    if ctx.budget is not None:
+        try:
+            cost = ctx.budget.snapshot().get("estimated_cost_usd")
+        except (OSError, ValueError):
+            cost = None
+    spent = (f"about ${cost:.2f} already spent on this run" if isinstance(cost, (int, float))
+             else "what it spent is in the run's ledger")
+    said = (f"the team's earlier work was set aside under {where}"
+            f"{f' ({why})' if why else ''}; the team restarts ({spent})")
+    return {"set_aside": where, "why": why, "spent_usd": cost, "said": said}
 
 
 class Inputs(NamedTuple):
@@ -309,19 +359,22 @@ def deliver(ctx: Any, driver: TeamDriver, stop: BaseException | None) -> dict[st
         if stop is not None:
             raise stop
         why = driver.failure or driver.halted
+        earlier = f"; {driver.restarted['said']}" if driver.restarted else ""
         raise ValueError(f"team_build: no build beat the seed's tests (test score "
                          f"{seed.get('test')}: {seed.get('how')}), nor passed as they did, so "
-                         f"there is nothing to emit; the search stopped on {why}{lost}")
+                         f"there is nothing to emit; the search stopped on {why}{lost}{earlier}")
     ctx.write_text(EMIT_FILE, workspace.emission(winner))
     won = grader.graded[winner]
     result = {"winner": winner, "commit": workspace.commits[winner], "test": won["test"],
               "how": won["how"], "seed_test": seed.get("test"),
               "graded": len(grader.graded) - 1, "judged": grader.rounds,
-              "stopped_by": driver.halted, "tasks": driver.task, "not_carried": dropped}
+              "stopped_by": driver.halted, "tasks": driver.task, "not_carried": dropped,
+              **({"restarted": driver.restarted} if driver.restarted else {})}
     driver.decide("emitted", **result)
     said = (f"team: candidate {winner} (test score {won['test']:.3g} against the seed's "
             f"{float(seed.get('test') or 0):.3g}) after {result['graded']} builds graded; "
-            f"stopped by {driver.halted or 'nothing'}{lost}")
+            f"stopped by {driver.halted or 'nothing'}{lost}"
+            f"{'; ' + driver.restarted['said'] if driver.restarted else ''}")
     return {"emit": said, "team_build": result}
 
 
@@ -339,12 +392,13 @@ def not_carried(trace: Path) -> int:
     return count
 
 
-def _set_aside(folder: Path) -> None:
+def _set_aside(folder: Path) -> Path | None:
     """An earlier visit's state, trace and gradings moved under ``EARLIER/<n>/``, so a
-    fresh team's trace numbers its tasks alone."""
+    fresh team's trace numbers its tasks alone; where they went, or None when there were
+    none."""
     kept = [folder / name for name in (STATE, TRACE, CHECKS) if (folder / name).exists()]
     if not kept:
-        return
+        return None
     number = 1
     while (folder / EARLIER / str(number)).exists():
         number += 1
@@ -352,6 +406,7 @@ def _set_aside(folder: Path) -> None:
     place.mkdir(parents=True)
     for path in kept:
         os.replace(path, place / path.name)
+    return place
 
 
 def shown(found: Inputs) -> dict[str, Any]:

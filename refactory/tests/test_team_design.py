@@ -474,14 +474,81 @@ def test_a_later_visit_starts_afresh_with_an_earlier_one_s_trace_set_aside(run, 
     assert (said["command"], said["knobs"]["team_builds"]) == (COMMAND, 1)
 
 
-def test_a_state_file_that_cannot_be_read_is_refused_not_started_over(run, sealed):
+NOTE = "STEER-NOTE: keep calc.py free of imports."
+
+
+def _killed_after_a_note(run: Path) -> None:
+    """A team, approved at the strategy gate, whose first build makes a person add ``NOTE``
+    to the run's ledger, killed during its second build, after the note is on its board."""
+    class Killed(BaseException):
+        pass
+
+    def before(key: tuple, count: int) -> None:
+        if key[:2] == ("build", 4):
+            Ledger(run).note("constraint", NOTE)
+        if key[:2] == ("build", 6):
+            raise Killed()
+
+    gate_ops.show_team(RunContext(run))
+    Ledger(run).verdict(APPROVAL, "proceed", approval=True)
+    with pytest.raises(Killed):
+        ops.run(_ctx(run), Scripted(fix_all, before=before))
+    assert any(d["step_type"] == "steering" for d in _decisions(run))
+
+
+@pytest.mark.parametrize("damage", ["unreadable", "another version", "does not load"])
+def test_a_state_file_the_op_cannot_validate_is_set_aside_and_a_fresh_team_says_so(
+        run, sealed, damage):
+    """A state file that cannot be read, is another version's, or does not load back is
+    never trusted: it is set aside with its trace and gradings, and a fresh team starts,
+    saying on its output, its ``start`` decision and its facts where the earlier work is."""
+    _killed_after_a_note(run)
     folder = run / ops.FOLDER
-    folder.mkdir()
-    (folder / ops.STATE).write_text("{not json")
-    model = Scripted(fix_all)
-    with pytest.raises(ValueError, match="the team's state file state.json cannot be read"):
-        ops.run(_ctx(run), model)
-    assert model.calls == [] and (folder / ops.STATE).read_text() == "{not json"
+    state = folder / ops.STATE
+    saved = json.loads(state.read_text())
+    if damage == "unreadable":
+        state.write_text("{not json")
+    elif damage == "another version":
+        state.write_text(json.dumps({**saved, "version": 99}))
+    else:
+        state.write_text(json.dumps({**saved, "engine": {**saved["engine"], "islands": "x"}}))
+    damaged = state.read_text()
+    facts = ops.run(_ctx(run), Scripted(fix_all))
+    earlier = folder / ops.EARLIER / "1"
+    assert (earlier / ops.STATE).read_text() == damaged
+    said = facts["team_build"]["restarted"]
+    assert said["set_aside"] == f"{ops.FOLDER}/{ops.EARLIER}/1" and said["why"]
+    assert said["said"].startswith(f"the team's earlier work was set aside under "
+                                   f"{ops.FOLDER}/{ops.EARLIER}/1 (")
+    assert "; the team restarts (" in said["said"] and said["said"] in facts["emit"]
+    [start] = [d for d in _decisions(run) if d["step_type"] == "start"]
+    assert start["restarted"] == said
+
+
+def test_a_team_that_restarts_puts_the_steering_said_to_the_earlier_one_on_its_boards(
+        run, sealed):
+    """What a person said to a team whose work was then set aside reaches the next team's
+    builds as a steering note on its boards, read again from the run's ledger, where core
+    keeps it, never from the set-aside board."""
+    _killed_after_a_note(run)
+    (run / ops.FOLDER / ops.STATE).write_text("{not json")
+    again = Scripted(fix_all)
+    ops.run(_ctx(run), again)
+    landed = [d for d in _decisions(run) if d["step_type"] == "steering"]
+    assert [d["kind"] for d in landed] == ["constraint"]
+    builds = again.prompts("build")
+    assert builds and all(f"The person said (constraint)" in prompt and NOTE in prompt
+                          for prompt in builds)
+
+
+def test_a_fresh_team_takes_what_was_said_before_its_approval_as_seen(run, sealed):
+    """A first visit is as it was: what the ledger holds from before the strategy gate's
+    approval is in every request, and on no board."""
+    Ledger(run).note("constraint", NOTE)
+    gate_ops.show_team(RunContext(run))
+    Ledger(run).verdict(APPROVAL, "proceed", approval=True)
+    ops.run(_ctx(run), Scripted(fix_all))
+    assert not [d for d in _decisions(run) if d["step_type"] == "steering"]
 
 
 def test_the_op_refuses_before_anything_is_spent(run, tmp_path):
