@@ -26,6 +26,7 @@ from typing import Any
 
 import pytest
 
+import model_seal
 from refactory_dsh import seal
 from refactory_dsh import task as task_module
 from refactory_dsh.evaluators import WalkerEvaluator
@@ -494,6 +495,7 @@ def _tool_calls(work: Path, turns: int, capped: bool) -> None:
 def swe_sdk(tmp_path, monkeypatch, sb2_env, office):
     """Every Node process DSH starts resolves the Agent SDK to the agent above, which writes
     the item's answer (7) to output.xlsx through the seal, then stops at its turn cap."""
+    model_seal.stand_in(tmp_path, monkeypatch)
     from test_claude_code_route import _HOOKS, _REGISTER
 
     hooks = tmp_path / "sdk-hooks"

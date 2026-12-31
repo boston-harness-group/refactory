@@ -19,6 +19,8 @@ from pathlib import Path
 
 import pytest
 
+import model_seal
+
 ROOT = Path(__file__).resolve().parents[2]
 ADAPTER = ROOT / "node_modules" / "@deepseek-ai" / "dsh-subagent-claude-code" / "lib" / "index.js"
 
@@ -162,6 +164,7 @@ _REGISTER = "import { register } from 'node:module'\nregister('./hooks.mjs', imp
 @pytest.fixture
 def fake_sdk(tmp_path, monkeypatch):
     """Every Node process DSH starts resolves the Agent SDK to the recording fake."""
+    model_seal.stand_in(tmp_path, monkeypatch)
     hooks = tmp_path / "sdk-hooks"
     hooks.mkdir()
     (hooks / "fake-sdk.mjs").write_text(_FAKE_SDK)

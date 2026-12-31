@@ -24,6 +24,7 @@ from typing import Any
 
 import pytest
 
+import model_seal
 from refactory_dsh import task as task_module
 from refactory_dsh.evaluators import WalkerEvaluator
 from refactory_dsh.task import TaskError
@@ -552,6 +553,7 @@ def sealed_sdk_v2(tmp_path, monkeypatch, sb2_env):
     """The sealed fake Agent SDK of the SB agent tests, pointed at V2's data: the item's
     golden, a sibling task's input (it holds the answer), the shared Debugging golden,
     ``tasks.json`` and the prepared directory."""
+    model_seal.stand_in(tmp_path, monkeypatch)
     from test_claude_code_route import _HOOKS, _REGISTER
     from test_spreadsheetbench_agent import _SEALED_SDK
 

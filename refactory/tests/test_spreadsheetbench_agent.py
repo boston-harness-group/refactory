@@ -24,6 +24,7 @@ from typing import Any
 
 import pytest
 
+import model_seal
 from refactory_dsh import task as task_module
 from refactory_dsh.evaluators import WalkerEvaluator
 from refactory_packages.spreadsheetbench import (
@@ -493,6 +494,7 @@ export function query({ prompt, options }) {
 @pytest.fixture
 def sealed_sdk(tmp_path, monkeypatch, sb_env):
     """Every Node process DSH starts resolves the Agent SDK to the sealed agent above."""
+    model_seal.stand_in(tmp_path, monkeypatch)
     from test_claude_code_route import _HOOKS, _REGISTER
 
     hooks = tmp_path / "sdk-hooks"

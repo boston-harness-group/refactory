@@ -25,6 +25,7 @@ from typing import Any
 
 import pytest
 
+import model_seal
 from refactory_dsh import task as task_module
 from refactory_dsh.evaluators import WalkerEvaluator
 from refactory_dsh.workspace import SEALED_SESSION, is_session_log
@@ -675,6 +676,7 @@ STEP_TURNS = {"inspect": 2, "plan": 3, "implement": 5, "verify": 7}
 def steps_sdk(tmp_path, monkeypatch, sb2_env, office):
     """Every Node process DSH starts resolves the Agent SDK to the stand-in above, which
     runs each step's commands (implement writes 8, verify corrects it to 7)."""
+    model_seal.stand_in(tmp_path, monkeypatch)
     from test_claude_code_route import _HOOKS, _REGISTER
 
     hooks = tmp_path / "sdk-hooks"

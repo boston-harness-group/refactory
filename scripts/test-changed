@@ -47,7 +47,8 @@ SUITE = "refactory/tests"
 #: `refactory/tests/test_test_changed.py` fails when one is missing.
 SUITE_WIDE = frozenset({
     "conftest.py", "pytest.ini", "pyproject.toml", "setup.py", "setup.cfg", "tox.ini",
-    "uv.lock", "refactory/tests/model_credential.py", "refactory/tests/repo_guard.py",
+    "uv.lock", "refactory/tests/model_credential.py", "refactory/tests/model_seal.py",
+    "refactory/tests/repo_guard.py",
 })
 
 #: The tests that read a document's content, and the census that reads every document: a
