@@ -6,8 +6,9 @@ part the Task's manifest names. Each grader return form is read as Swarm's
 ``custom._result`` reads it; an invalid result scores 0 with its reason as feedback; a
 ``score`` problem's ``main()`` runs sealed with the problem's FILES beside it, within
 TIMEOUT_S; a problem file without a SEED starts from a stub that scores 0; without
-``validate`` val is graded as train is, without ``test`` there is no test part. No model
-calls, no network.
+``validate`` val is graded as train is, without ``test`` there is no test part. Swarm's own
+two benchmarks grade their seeds here to the score Swarm gives them. No model calls, no
+network.
 """
 
 from __future__ import annotations
@@ -27,6 +28,8 @@ from refactory_dsh.evaluators import WalkerEvaluator
 from refactory_packages import problem_files
 from refactory_packages.problem_files import problem_file
 from refactory_packages.problem_files.problem_file import Graded, ProblemFileError
+
+BENCHMARKS = Path(problem_files.__file__).parent / "benchmarks"
 
 
 def _problem(tmp_path: Path, text: str, stem: str = "toy") -> Path:
@@ -284,3 +287,34 @@ def test_python_m_writes_the_pack_and_says_how_to_run_it(tmp_path):
     again = subprocess.run([sys.executable, "-m", "refactory_packages.problem_files", str(path),
                             str(tmp_path / "out")], capture_output=True, text=True, timeout=120)
     assert again.returncode == 2 and "already exists" in again.stderr
+
+
+# ── Swarm's benchmarks, graded here as Swarm grades them ──────────────────
+
+#: The seed's score on each grader as Swarm gives it (refactory-swarm's ``FileProblem``,
+#: ``src/swarm/problems/custom.py`` at a007e3e: ``evaluate``, ``validate`` and ``test`` of
+#: the problem file's SEED), by part.
+SWARM_SEED_SCORES = {
+    "job_shop": {"train": 0.6344646072702066, "val": 0.5936082971115144,
+                 "test": 0.630162296275756},
+    "vm_sort": {"train": 1.0, "val": 1.0, "test": 1.0},
+}
+
+
+@pytest.mark.parametrize("benchmark", sorted(SWARM_SEED_SCORES))
+def test_a_benchmarks_seed_grades_through_the_walker_to_swarms_score(tmp_path, sealed,
+                                                                     benchmark):
+    project = tmp_path / "project"
+    packages = project / ".factory" / "packages"
+    packages.mkdir(parents=True)
+    name = f"pf_{benchmark}"
+    problem_files.generate_pack(BENCHMARKS / f"{benchmark}.py", packages, name=name)
+    scores = {}
+    for part in SWARM_SEED_SCORES[benchmark]:
+        result = _grade(project, name, part)
+        assert result.exit_ok, result.error
+        assert _record(result)["passed"] is True, _record(result)["prediction"]
+        scores[part] = result.score
+    assert scores == SWARM_SEED_SCORES[benchmark]
+    again = _grade(project, name, "train", root=tmp_path / "again")
+    assert again.score == scores["train"]
