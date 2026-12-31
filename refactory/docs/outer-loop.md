@@ -2227,7 +2227,9 @@ part, and `circle_packing/adaptive` has no text or code knob, so the strategy re
   to a model: a request, the board and the build folder show train evidence only
   ([V17](#grader-derived-data-stays-on-the-grader-side-v17)).
 - **No judge.** The strategy selects on val scores alone; it never calls the
-  [pairwise judge](#the-pairwise-judge).
+  [pairwise judge](#the-pairwise-judge). The judge ranks builds only in `team_design`'s
+  grader, which asks it to order builds whose test scores tie ([A team can build the first
+  attempt](architecture.md#the-exceptions-this-package-needs)).
 - **Crossover lineage.** A crossover child records both parents. On the board its
   `parents` are `[A, B]`. In `journal.jsonl` its `parent` is A, whose files the session
   started from, and its `parents` is `[B]` (`Proposal.parents`). Its `edits` are A's
