@@ -10,7 +10,9 @@ measured workers allow (:meth:`RunBudget.record_usage`).
 
 A cost limit (``max_cost_usd``) is checked at the same boundaries, on the dollars
 the workers' receipts come to at list prices (``prices``). A call whose price is
-unknown is refused before it starts; an unknown cost is never $0.
+unknown is refused before it starts; an unknown cost is never $0. Work about to
+start can hold part of the limit (``RunBudget.reserve_cost``), so concurrent
+starters cannot all begin when only one more fits.
 """
 
 from __future__ import annotations
@@ -24,6 +26,7 @@ import os
 from pathlib import Path
 import time
 from typing import Any, Iterator, Mapping
+import uuid
 
 from refactory_dsh import prices
 
@@ -57,6 +60,10 @@ PARTIAL_BASIS = "partial + one request"
 PEER_BASIS = "peer max"
 STARTUP_BASIS = "startup failed before any request"
 CANCELLED_UNBOUNDED = "cancelled, partial only"
+#: How a hold id taken without a cost limit begins: it held nothing, and settles to 0.
+UNCAPPED_HOLD = "uncapped-"
+#: Slack for float sums of dollars: ten holds of $0.10 fit a $1 limit.
+COST_TOLERANCE = 1e-9
 
 
 class BudgetExhausted(RuntimeError):
@@ -491,6 +498,66 @@ class RunBudget:
         peers = [peer["tokens"] for other, peer in measured.items() if other != worker_id]
         return (max(peers), PEER_BASIS) if peers else None
 
+    def reserve_cost(self, usd: float) -> str | None:
+        """Hold ``usd`` of the cost limit for work about to start; ``None`` when it does
+        not fit, so the caller does not start it.
+
+        A hold fits when what is spent, what other holds keep and ``usd`` together stay
+        within ``max_cost_usd``. The check and the hold are one locked step, so concurrent
+        callers (threads or processes) cannot all start when only one more fits. With no
+        cost limit every hold fits and nothing is recorded. An exhausted ledger, or spend
+        whose price is unknown, fits nothing. Hand the id to :meth:`settle_cost` when the
+        work ends."""
+        if isinstance(usd, bool) or not isinstance(usd, (int, float)) or not math.isfinite(usd) or usd < 0:
+            raise ValueError("a cost hold must be a finite nonnegative number of dollars")
+        with self._locked() as state:
+            limit = state["limits"].get("max_cost_usd")
+            if limit is None:
+                return f"{UNCAPPED_HOLD}{uuid.uuid4().hex}"
+            committed = self._committed_cost(state)
+            if state.get("exhausted") or committed is None or committed + usd > limit + COST_TOLERANCE:
+                return None
+            hold = uuid.uuid4().hex
+            state.setdefault("cost_holds", {})[hold] = float(usd)
+            return hold
+
+    def settle_cost(self, hold: str) -> float:
+        """Release a hold when its work ends, and return the dollars released.
+
+        What the work spent is already in the ledger, from its receipts
+        (``workers.account_usage``), so releasing the whole hold gives back exactly the
+        part the work did not use. While the work runs its spend counts both there and
+        in its hold, which errs toward stopping early, never toward overspending. A hold
+        settles once; an unknown one is refused."""
+        if isinstance(hold, str) and hold.startswith(UNCAPPED_HOLD):
+            return 0.0
+        with self._locked() as state:
+            holds = state.get("cost_holds") or {}
+            if hold not in holds:
+                raise ValueError(f"no such cost hold: {hold!r} (already settled, or cleared on resume)")
+            released = holds.pop(hold)
+            if not holds:
+                state.pop("cost_holds", None)
+            return released
+
+    def remaining_cost_usd(self) -> float | None:
+        """Dollars a new hold may still take; ``None`` with no cost limit, 0 when the
+        spend so far cannot be priced."""
+        with self._locked() as state:
+            limit = state["limits"].get("max_cost_usd")
+            if limit is None:
+                return None
+            committed = self._committed_cost(state)
+            return 0.0 if committed is None else max(0.0, limit - committed)
+
+    @classmethod
+    def _committed_cost(cls, state: dict[str, Any]) -> float | None:
+        """Spent plus held; ``None`` when a worker's spend has no price."""
+        summary = cls._summary(state)
+        if state.get("workers") and summary["cost_status"] == "unavailable":
+            return None
+        return (summary["estimated_cost_usd"] or 0.0) + sum((state.get("cost_holds") or {}).values())
+
     def node_tokens(self, node_id: str) -> int:
         """Sum tokens for all workers belonging to the given node_id."""
         with self._locked() as state:
@@ -577,6 +644,8 @@ class RunBudget:
             # Clear stop record for this session.
             state.pop("stop_kind", None)
             state.pop("stop_at", None)
+            # A hold belongs to work of the session that took it; none of it runs now.
+            state.pop("cost_holds", None)
             if state.get("started_at") is None:
                 state["started_at"] = time.time()
             state["exhausted"] = False
