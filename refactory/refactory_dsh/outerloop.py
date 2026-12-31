@@ -658,7 +658,19 @@ class Run:
 
         A kept candidate is journaled, as the default loop's are, so a resumed run
         holds it again (``candidate`` finds it by id), evaluated or not.
+
+        Its further parents (``Candidate.parents``, a crossover's) are refused, before
+        anything is kept, when the search does not hold one or one repeats a parent:
+        the journal names only candidates a resumed run holds again.
         """
+        named = [candidate.parent, *candidate.parents]
+        for parent_id in candidate.parents:
+            if self.candidate(parent_id) is None:
+                raise OuterLoopError(f"keep: candidate {candidate.id} names parent {parent_id}, "
+                                     "which the search does not hold")
+            if named.count(parent_id) > 1:
+                raise OuterLoopError(f"keep: candidate {candidate.id} names parent {parent_id} "
+                                     "twice: its parents holds only those besides its parent")
         added = self._loop.step([candidate], run=self)  # noqa: SLF001
         if added:
             self._loop._journal_candidate(candidate)  # noqa: SLF001

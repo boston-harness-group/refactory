@@ -1027,6 +1027,7 @@ class Loop(_ResumeMixin, _PartsMixin, _ForwardMixin, _EvaluateMixin, _IncidentsM
                 {
                     "id": candidate.id,
                     "parent": candidate.parent,
+                    **({"parents": list(candidate.parents)} if candidate.parents else {}),
                     "edits": candidate.edits,
                     "edit_reports": candidate.edit_reports,
                     "step_edits": candidate.step_edits,
@@ -1049,6 +1050,7 @@ class Loop(_ResumeMixin, _PartsMixin, _ForwardMixin, _EvaluateMixin, _IncidentsM
                 record["state"], parent=record.get("parent"), edits=record.get("edits") or (),
                 edit_reports=record.get("edit_reports") or (),
                 step_edits=int(record.get("step_edits", 1)),
+                parents=record.get("parents") or (),
             )
             candidate.repairs = list(record.get("repairs") or ())
             candidate.notes = list(record.get("notes") or ())
@@ -1082,6 +1084,7 @@ class Loop(_ResumeMixin, _PartsMixin, _ForwardMixin, _EvaluateMixin, _IncidentsM
             "candidate",
             id=candidate.id,
             parent=candidate.parent,
+            **({"parents": list(candidate.parents)} if candidate.parents else {}),
             edits=candidate.edits,
             edit_reports=candidate.edit_reports,
             step_edits=candidate.step_edits,
