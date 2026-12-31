@@ -512,12 +512,10 @@ def test_a_profile_routes_each_stage_by_its_node_and_seals_only_the_build(tmp_pa
 
 def test_a_build_session_has_its_tools_though_the_strategys_client_has_none(tmp_path,
                                                                            monkeypatch):
-    """Core may hand a strategy a client whose calls have no tools (tool policy ``none``,
-    ``OuterLoop.bind_model``); a build session still has the route's own tools back
-    (``with_tool_policy("")``), which the seal confines, and the stage calls stay without."""
-    bind = TeamLoop.bind_model
-    monkeypatch.setattr(TeamLoop, "bind_model",
-                        lambda self, model: bind(self, model.with_tool_policy("none")))
+    """Core hands a strategy a client whose calls have no tools (tool policy ``none``,
+    ``Loop.bind_budget`` through ``OuterLoop.bind_model``); a build session still has the
+    route's own tools back (``with_tool_policy("")``), which the seal confines, and the
+    stage calls stay without."""
     client = Team(ALPHA, BETA)
     code, _out, err = _cli(tmp_path, client, monkeypatch, routed=True)
     assert code == 0, err
