@@ -29,6 +29,10 @@ to aim at. The command runs on the seal's own ``PATH`` (``seal.PATH``), so a ``p
 cannot run sealed -- macOS's developer-tools shim in ``/usr/bin`` when no other is on that
 PATH -- fails the seed's grading and is refused here.
 
+The report is written by the test runner in the same process as the code under test, which
+could rewrite it; the judge and design's own check of the emitted attempt bound what that
+can do, but a grading is not proof against it.
+
 **The train side**, all a request or a board view shows (``train_score``, ``records``,
 ``output``): the test score; the records -- the command's own summary first (``test
 command``: the score, how it was counted), then each failing test ``check_digest`` reads

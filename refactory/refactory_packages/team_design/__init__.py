@@ -27,6 +27,9 @@ attempt from a brief and a grader the person approves at the strategy gate.
 - ``gate_ops.py``: the mode's two small ops: the team's files on the gate's card, and the
   route to the first attempt's builder.
 
+Its known limits are listed where design's architecture describes it
+(``docs/architecture.md``, "A team can build the first attempt").
+
 Boundary: ``product`` (``refactory_dsh/data/boundary.json``). It imports product modules
 (``worktree``, ``create_ops``, ``check_digest``, ``repo_change``) and the ``team`` pack, a
 core pack, which never imports it; nothing in core does.

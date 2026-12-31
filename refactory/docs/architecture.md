@@ -895,7 +895,14 @@ is a declaration rather than a special case in the library:
   `--target`, `--no-pr` and the rest as design takes them). A steering note given while
   the team builds (`refactory steer --run <run> --note "..." --kind constraint`) is a
   note on the team's boards and in every request made after it. Without `--mode`,
-  `refactory design` is unchanged.
+  `refactory design` is unchanged. Its known limits: the code under test runs in the
+  same process as its test runner and can rewrite the report a score is read from (the
+  judge and design's own check of the emitted attempt bound what that can do; a grading
+  is not proof against it); a seed that fails only because a dependency is missing passes
+  the seed check, and the team then spends `IDLE_BUILDS` builds that cannot do better; a
+  run resumed with a raised budget still ends on the budget stop it ended on; and a
+  build's clone is read back without the run's generated files or skip list
+  (`derive_emission` with no `generate_owned` or `skip`).
 - **A plain folder is a target too, and only read (C31).** A `target` that no git
   repository holds is copied into the run as `<run>/target-snapshot/<name>` (writable,
   without `.factory`, nested `.git` directories, or the run folder when the target holds

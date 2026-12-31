@@ -2,8 +2,11 @@
 
 The grader (``grader.py``) reads a candidate's test results from a report the command
 writes to a path the op chose for that one grading, never from what the command prints,
-which a candidate's own code can print too. This module has one job: asking a command for
-that report (``asked``) and reading it (``read``).
+which a candidate's own code can print too. The runner writes the report in the process
+that runs the code under test, so that code could still rewrite it: a report is the
+runner's count, not proof against the code it counts (``grader.py`` says what bounds that).
+This module has one job: asking a command for that report (``asked``) and reading it
+(``read``).
 
 - ``python -m unittest ...`` (``python``, ``python3`` or ``python3.N``, by name or path,
   with nothing between it and ``-m``) runs as the same interpreter's ``-c`` with the op's
