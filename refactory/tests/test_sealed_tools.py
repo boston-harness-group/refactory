@@ -294,6 +294,23 @@ def _other_homebrew_config() -> str:
     return ""
 
 
+def _openssl_private_file() -> str:
+    """A file this process can read in an OpenSSL ``private`` folder (`seal.MAC_DENIED`;
+    Homebrew leaves a ``.keepme`` there), else ""."""
+    for folder in seal.MAC_DENIED:
+        for name in sorted(os.listdir(folder)) if os.path.isdir(folder) else ():
+            path = os.path.join(folder, name)
+            if os.path.isfile(path) and os.access(path, os.R_OK):
+                return path
+    return ""
+
+
+#: What of Homebrew's ``etc`` stays unreadable to a sealed command, each found on this
+#: machine by its function.
+UNREADABLE_ETC = {"other_formula": _other_homebrew_config,
+                  "openssl_private": _openssl_private_file}
+
+
 @pytest.mark.skipif(sys.platform != "darwin", reason="Homebrew's OpenSSL under Seatbelt")
 def test_homebrew_node_runs_sealed_and_reads_its_openssl_configuration(tmp_path):
     """Homebrew's node links Homebrew's OpenSSL, which reads ``openssl.cnf`` from its folder
@@ -311,17 +328,20 @@ def test_homebrew_node_runs_sealed_and_reads_its_openssl_configuration(tmp_path)
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="Homebrew's etc under Seatbelt")
-def test_the_rest_of_homebrew_s_etc_stays_unreadable_to_a_sealed_command(tmp_path):
-    """Of Homebrew's ``etc`` a sealed command reads only OpenSSL's folders: another
-    formula's configuration there (a database's or a cache's, some of it secret) is not."""
+@pytest.mark.parametrize("what", list(UNREADABLE_ETC))
+def test_the_rest_of_homebrew_s_etc_stays_unreadable_to_a_sealed_command(tmp_path, what):
+    """Of Homebrew's ``etc`` a sealed command reads only OpenSSL's folders: not another
+    formula's configuration there (a database's or a cache's, some of it secret), and not
+    OpenSSL's own ``private`` folder, where a person may keep keys. Neither the file nor
+    a listing of its folder."""
     _sealable()
-    other = _other_homebrew_config()
-    if not other:
-        pytest.skip("no file of Homebrew's etc outside OpenSSL's folders here")
+    path = UNREADABLE_ETC[what]()
+    if not path:
+        pytest.skip(f"no such file of Homebrew's etc here ({what})")
     _run, place = _layout(tmp_path)
-    denied = _sealed(place, f"cat {shlex.quote(other)}")
-    assert denied.returncode != 0 and denied.stdout == "", (other, denied)
-    assert "Operation not permitted" in denied.stderr, (other, denied)
+    denied = _sealed(place, f"cat {shlex.quote(path)}; ls -A {shlex.quote(os.path.dirname(path))}")
+    assert denied.returncode != 0 and denied.stdout == "", (path, denied)
+    assert denied.stderr.count("Operation not permitted") == 2, (path, denied)
 
 
 def test_a_sealed_command_gets_no_descriptor_but_its_own(tmp_path, seal_path):

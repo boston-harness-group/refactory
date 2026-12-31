@@ -188,9 +188,10 @@ def linux_arguments(ws: str, reads: tuple[str, ...], limits: str,
 
 #: What a sealed macOS command may read besides its workspace: the system's programs and
 #: libraries, the command-line tools, Homebrew's programs and libraries, of its or
-#: ``/usr/local``'s ``etc`` only OpenSSL's folders (:data:`_OPENSSL_ETC`; never the rest of
-#: ``etc``, ``var`` or anything else a person or service keeps there), and the files the
-#: shell itself opens.
+#: ``/usr/local``'s ``etc`` only OpenSSL's folders (:data:`_OPENSSL_ETC`, less
+#: :data:`MAC_DENIED`; never the rest of ``etc``, ``var`` or anything else a person or
+#: service keeps there), and the files the shell itself opens.
+_HOMEBREW = ("/opt/homebrew", "/usr/local")
 _TOOLCHAIN = ("bin", "sbin", "lib", "libexec", "opt", "Cellar", "Frameworks", "include")
 #: The folders of Homebrew's ``etc`` its OpenSSL reads: its OPENSSLDIR (``openssl version
 #: -d``: ``openssl.cnf``, ``cert.pem``, ``certs``) and the CA bundle that ``cert.pem``
@@ -199,10 +200,14 @@ _TOOLCHAIN = ("bin", "sbin", "lib", "libexec", "opt", "Cellar", "Frameworks", "i
 _OPENSSL_ETC = ("openssl@3", "openssl@1.1", "ca-certificates")
 MAC_READS = ("/usr/bin", "/usr/sbin", "/usr/lib", "/usr/libexec", "/usr/share", "/bin", "/sbin",
              "/System", "/Library/Developer/CommandLineTools",
-             *(f"{root}/{part}" for root in ("/opt/homebrew", "/usr/local") for part in _TOOLCHAIN),
-             *(f"{root}/etc/{part}" for root in ("/opt/homebrew", "/usr/local")
-               for part in _OPENSSL_ETC),
+             *(f"{root}/{part}" for root in _HOMEBREW for part in _TOOLCHAIN),
+             *(f"{root}/etc/{part}" for root in _HOMEBREW for part in _OPENSSL_ETC),
              "/private/etc", "/private/var/select")
+#: What a sealed macOS command may neither read nor run inside :data:`MAC_READS`: each
+#: OpenSSL's ``private`` folder, where a person may keep keys (OpenSSL itself starts
+#: without it). Denied after the reads, since in Seatbelt the last rule that matches wins.
+MAC_DENIED = tuple(f"{root}/etc/{part}/private" for root in _HOMEBREW
+                   for part in ("openssl@3", "openssl@1.1"))
 #: The devices a sealed macOS command may open; ``/dev/fd`` is its own descriptors.
 MAC_DEVICES = ("/dev/null", "/dev/zero", "/dev/random", "/dev/urandom")
 #: The system settings a sealed macOS command may read (`sysctlbyname`): the machine's
@@ -243,6 +248,8 @@ def mac_profile(workspace: Path, extra: tuple[str, ...] = ()) -> str:
     ws = _check(workspace, tuple(reads))
     above = sorted({parent for path in (*reads, ws) for parent in snippet._ancestors(path)})
     readable = " ".join(f"(subpath {snippet._sbpl(path)})" for path in reads)
+    denied = " ".join(f"(subpath {snippet._sbpl(path)})" for path in MAC_DENIED
+                      if os.path.exists(path))
     devices = " ".join(f"(literal {snippet._sbpl(path)})" for path in MAC_DEVICES)
     metadata = " ".join(f"(literal {snippet._sbpl(path)})" for path in above)
     return ("(version 1)\n"
@@ -260,7 +267,8 @@ def mac_profile(workspace: Path, extra: tuple[str, ...] = ()) -> str:
             f'(regex #"^/dev/fd(/|$)") {readable} (subpath {snippet._sbpl(ws)}))\n'
             + (f"(allow file-read-metadata {metadata})\n" if metadata else "")
             + f'(allow file-write* (literal "/dev/null") (regex #"^/dev/fd/") '
-              f'(subpath {snippet._sbpl(ws)}))\n')
+              f'(subpath {snippet._sbpl(ws)}))\n'
+            + (f"(deny file-read* process-exec {denied})\n" if denied else ""))
 
 
 @dataclass(frozen=True)
