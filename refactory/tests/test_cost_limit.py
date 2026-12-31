@@ -126,6 +126,129 @@ def test_a_client_without_receipts_is_refused_before_the_walker_calls_it(tmp_pat
     assert model.calls == 0
 
 
+# What a cost-limited worker's receipt says its calls are priced by (``workers.price_facts``).
+
+DECLARED = {"anthropic": {"apiKeyEnv": "ANTHROPIC_API_KEY"}}
+VERTEX = {"worker_backend": "dsh", "provider": "google-vertex", "model": "claude-opus-5-5"}
+
+
+def test_a_declared_provider_is_composed_for_short_retention():
+    assert workers.price_facts(ROUTE, DECLARED, environment={}) == {
+        "cache_retention": "short", "location": None}
+
+
+@pytest.mark.parametrize("config, environment, retention", [
+    ({}, {}, None),
+    ({"google-vertex": {}}, {}, None),
+    ({"anthropic": {"cacheRetention": "long"}}, {}, "long"),
+    (DECLARED, {"PI_CACHE_RETENTION": "long"}, None),
+], ids=["no provider declared", "another provider declared", "declared long",
+        "the environment asks for long"])
+def test_retention_is_short_only_when_declared_and_not_overridden(config, environment, retention):
+    assert workers.price_facts(ROUTE, config, environment=environment)["cache_retention"] == retention
+
+
+def test_the_vertex_location_is_the_one_a_confined_run_grants():
+    """A confined worker gets the location refactory resolved (DSH's sign-in record first,
+    as pi-ai reads it); a worker that inherits this process's environment may be answered
+    at a sign-in record's location instead, so its location is unknown."""
+    granted = workers.price_facts(VERTEX, {}, environment={},
+                                  granted={"GOOGLE_CLOUD_LOCATION": "global"})
+    assert granted["location"] == "global"
+    inherited = workers.price_facts(VERTEX, {}, environment={"GOOGLE_CLOUD_LOCATION": "global"})
+    assert inherited["location"] is None
+
+
+def _answering(monkeypatch, usage, route=ROUTE):  # type: ignore[no-untyped-def]
+    """``DshModelClient._complete`` without DSH: the receipt measures ``usage`` on ``route``."""
+    def answer(self, prompt, *, system="", workdir=None, target_workdir=None):  # type: ignore[no-untyped-def]
+        receipt = json.loads(self._worker_receipt.read_text())
+        receipt.update(actual_route=dict(route), usage=usage, session_usage=usage)
+        self._worker_receipt.write_text(json.dumps(receipt))
+        return "answer"
+
+    monkeypatch.delenv("PI_CACHE_RETENTION", raising=False)
+    monkeypatch.setattr(DshModelClient, "_complete", answer)
+
+
+def _receipt_of(run: Path) -> dict:
+    return json.loads(next((run / ".refactory" / "workers").glob("*.json")).read_text())
+
+
+def test_a_cost_limited_call_records_its_price_facts_and_is_priced_by_them(tmp_path, monkeypatch):
+    usage = {"status": "measured", "tokens": 2_000_000, "calls": 1, "input_tokens": 1_000_000,
+             "output_tokens": 0, "cache_write_tokens": 1_000_000, "cache_read_tokens": 0}
+    _answering(monkeypatch, usage)
+    client = DshModelClient(provider="anthropic", model="claude-sonnet-5-5", provider_config=DECLARED)
+    budget = RunBudget.open(tmp_path / "ledger", ResourceLimits(max_cost_usd=50.0))
+    client.with_tool_policy("none").with_budget(budget).complete("hello", workdir=tmp_path / "run")
+    assert _receipt_of(tmp_path / "run")["price_facts"] == {"cache_retention": "short", "location": None}
+    # $2 input, and the cache writes at the 5-minute rate, $2.50, not the 1-hour $4.
+    assert budget.snapshot()["estimated_cost_usd"] == pytest.approx(4.50)
+
+    undeclared = DshModelClient(provider="anthropic", model="claude-sonnet-5-5")
+    again = RunBudget.open(tmp_path / "ledger-2", ResourceLimits(max_cost_usd=50.0))
+    undeclared.with_tool_policy("none").with_budget(again).complete("hello", workdir=tmp_path / "run-2")
+    assert _receipt_of(tmp_path / "run-2")["price_facts"]["cache_retention"] is None
+    assert again.snapshot()["estimated_cost_usd"] == pytest.approx(6.00)
+
+
+def test_a_confined_vertex_call_is_priced_at_the_location_its_run_grants(tmp_path, monkeypatch):
+    """The location a confined run grants its worker is recorded and prices the call: the
+    global endpoint without the premium. An unconfined call inherits this process's
+    environment, where a DSH sign-in record could name another location: the premium."""
+    from refactory_dsh import run_confine
+
+    usage = {"status": "measured", "tokens": 1_000_000, "calls": 1, "input_tokens": 1_000_000,
+             "output_tokens": 0, "cache_write_tokens": 0, "cache_read_tokens": 0}
+    _answering(monkeypatch, usage, VERTEX)
+    monkeypatch.setenv("GOOGLE_CLOUD_LOCATION", "global")
+    client = DshModelClient(provider="google-vertex", model="claude-opus-5-5").with_tool_policy("none")
+    unconfined = RunBudget.open(tmp_path / "unconfined", ResourceLimits(max_cost_usd=50.0))
+    client.with_budget(unconfined).complete("hello", workdir=tmp_path / "plain")
+    assert _receipt_of(tmp_path / "plain")["price_facts"]["location"] is None
+    assert unconfined.snapshot()["estimated_cost_usd"] == pytest.approx(4.40)
+
+    monkeypatch.setattr(run_confine, "find", lambda workdir: object())
+    monkeypatch.setattr(run_confine, "apply", lambda confinement, **how: run_confine.Call(
+        cwd=how["workdir"], confine=False, env={"GOOGLE_CLOUD_LOCATION": "global"}, fence=None,
+        in_run=True))
+    confined = RunBudget.open(tmp_path / "confined", ResourceLimits(max_cost_usd=50.0))
+    client.with_budget(confined).complete("hello", workdir=tmp_path / "built")
+    assert _receipt_of(tmp_path / "built")["price_facts"]["location"] == "global"
+    assert confined.snapshot()["estimated_cost_usd"] == pytest.approx(4.00)
+
+
+@pytest.mark.parametrize("limits", [None, ResourceLimits(max_tokens=10_000_000)],
+                         ids=["no budget", "a token limit"])
+def test_a_call_without_a_cost_limit_records_what_it_did_before(tmp_path, monkeypatch, limits):
+    """Only a cost limit adds the facts: every other receipt holds the fields it held."""
+    _answering(monkeypatch, {"status": "measured", "tokens": 10, "calls": 1, "input_tokens": 10,
+                             "output_tokens": 0, "cache_write_tokens": 0, "cache_read_tokens": 0})
+    client = DshModelClient(provider="anthropic", model="claude-sonnet-5-5",
+                            provider_config=DECLARED).with_tool_policy("none")
+    capped = client.with_budget(RunBudget.open(tmp_path / "capped", ResourceLimits(max_cost_usd=5.0)))
+    capped.complete("hello", workdir=tmp_path / "capped-run")
+    if limits is not None:
+        client = client.with_budget(RunBudget.open(tmp_path / "ledger", limits))
+    client.complete("hello", workdir=tmp_path / "run")
+    receipt = _receipt_of(tmp_path / "run")
+    assert "price_facts" not in receipt
+    assert set(_receipt_of(tmp_path / "capped-run")) - set(receipt) == {"price_facts"}
+
+
+def test_a_graph_coordinator_records_price_facts_only_under_a_cost_limit(tmp_path, monkeypatch):
+    monkeypatch.delenv("PI_CACHE_RETENTION", raising=False)
+    context = DshModelClient(provider="anthropic", model="claude-sonnet-5-5",
+                             provider_config=DECLARED).context()
+    capped = RunBudget.open(tmp_path / "capped", ResourceLimits(max_cost_usd=5.0))
+    tokens = RunBudget.open(tmp_path / "tokens", ResourceLimits(max_tokens=1000))
+    receipts = {name: json.loads(workers.GraphTelemetry(tmp_path / name, context, budget).path.read_text())
+                for name, budget in (("capped", capped), ("tokens", tokens), ("none", None))}
+    assert receipts["capped"]["price_facts"] == {"cache_retention": "short", "location": None}
+    assert "price_facts" not in receipts["tokens"] and "price_facts" not in receipts["none"]
+
+
 # Reservations: work about to start holds part of the cost limit, so concurrent
 # starters cannot all begin when only one more fits.
 

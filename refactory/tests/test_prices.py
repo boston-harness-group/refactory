@@ -38,23 +38,78 @@ def test_the_table_holds_the_list_prices(model, expected):
 
 
 def test_a_cache_write_costs_the_1_hour_rate_and_a_read_its_listed_share():
-    """Every write is charged the 1-hour rate, 2x the input price, since the receipt
-    does not say a write's TTL (the 5-minute rate, 1.25x, would under-count 1-hour
-    writes); a hit is 0.05x on the 5.5 and 5.6 Opus and Sonnet, 0.025x on Fable 5.1
-    and 5.2, 0.1x elsewhere."""
+    """The table holds the 1-hour write rate, 2x the input price, and the 5-minute one is
+    1.25x; a hit is 0.05x on the 5.5 and 5.6 Opus and Sonnet, 0.025x on Fable 5.1 and 5.2,
+    0.1x elsewhere."""
     for model, rate in prices.ANTHROPIC.items():
         assert rate.cache_write == pytest.approx(rate.input * 2), model
+        assert rate.short_cache_write == pytest.approx(rate.input * 1.25), model
         share = (0.025 if model in ("claude-fable-5-2", "claude-fable-5-1") else
                  0.05 if model in ("claude-opus-5-6", "claude-opus-5-5", "claude-sonnet-5-6",
                                    "claude-sonnet-5-5") else 0.1)
         assert rate.cache_read == pytest.approx(rate.input * share), model
 
 
-def test_vertex_is_charged_the_regional_premium_because_the_receipt_names_no_location():
+@pytest.mark.parametrize("model, short, long", [
+    ("claude-fable-5-2", 10.00, 16.00),
+    ("claude-opus-5-5", 5.00, 8.00),
+    ("claude-sonnet-5-5", 2.50, 4.00),
+    ("claude-opus-4-8", 6.25, 10.00),
+    ("claude-sonnet-4-6", 3.75, 6.00),
+    ("claude-haiku-4-5", 1.25, 2.00),
+])
+def test_the_5_minute_and_1_hour_write_rates_are_the_listed_ones(model, short, long):
+    rate = prices.rates("anthropic", model)
+    assert (rate.short_cache_write, rate.cache_write) == (pytest.approx(short), pytest.approx(long))
+
+
+@pytest.mark.parametrize("facts, write_rate", [
+    ({"cache_retention": "short", "location": None}, 2.50),  # declared short: 5 minutes
+    ({"cache_retention": "long", "location": None}, 4.00),   # declared long
+    ({"cache_retention": None, "location": None}, 4.00),     # undeclared or overridden
+    ({}, 4.00),                                              # facts without a retention
+    (None, 4.00),                                            # no facts: no cost limit
+], ids=["short", "long", "unknown", "empty", "absent"])
+def test_cache_writes_are_priced_at_5_minutes_only_when_short_retention_is_declared(facts, write_rate):
+    usage = _usage(1_000_000, 0, 1_000_000)
+    receipt = _receipt(usage) if facts is None else _receipt(usage, price_facts=facts)
+    assert prices.receipt_cost(receipt) == pytest.approx(2.00 + write_rate)
+
+
+def test_haiku_5_5_writes_at_5_minutes_on_either_side_of_the_line():
+    route = {**ROUTE, "model": "claude-haiku-5-5"}
+    short = {"cache_retention": "short"}
+    assert prices.receipt_cost(_receipt(_usage(0, 0, 100_000), route, price_facts=short)) \
+        == pytest.approx(100_000 * 0.125 / 1e6)
+    assert prices.receipt_cost(_receipt(_usage(0, 0, 200_000), route, price_facts=short)) \
+        == pytest.approx(200_000 * 0.625 / 1e6)
+
+
+def test_vertex_is_charged_the_regional_premium_when_the_receipt_names_no_location():
     route = {**ROUTE, "provider": "google-vertex"}
     usage = _usage(1_000_000, 100_000)
     first_party = prices.receipt_cost(_receipt(usage))
     assert prices.receipt_cost(_receipt(usage, route)) == pytest.approx(first_party * 1.10)
+
+
+@pytest.mark.parametrize("location, premium", [
+    ("global", 1.00), ("us-east5", 1.10), ("europe-west1", 1.10), ("us", 1.10), ("eu", 1.10),
+    (None, 1.10),
+])
+def test_only_the_global_vertex_endpoint_has_no_premium(location, premium):
+    route = {**ROUTE, "provider": "google-vertex"}
+    usage = _usage(1_000_000, 100_000, 1_000_000)
+    facts = {"cache_retention": "short", "location": location}
+    first_party = prices.receipt_cost(_receipt(usage, price_facts=facts))
+    assert prices.receipt_cost(_receipt(usage, route, price_facts=facts)) \
+        == pytest.approx(first_party * premium)
+
+
+def test_a_location_says_nothing_about_a_first_party_call():
+    usage = _usage(1_000_000, 100_000)
+    regional = {"cache_retention": None, "location": "us-east5"}
+    assert prices.receipt_cost(_receipt(usage, price_facts=regional)) \
+        == prices.receipt_cost(_receipt(usage))
 
 
 def test_a_vertex_model_google_was_not_checked_for_has_no_price():

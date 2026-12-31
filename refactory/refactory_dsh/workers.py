@@ -14,7 +14,7 @@ import sys
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Mapping
 
 from refactory_dsh.budgets import STARTUP_FAILED
 from refactory_dsh.tool_policy import no_effect
@@ -466,7 +466,10 @@ def event(workdir: Path, record: dict[str, Any], state: str, summary: str) -> No
 
 
 def begin(workdir: Path, route: dict[str, Any], *, node: str = '', role: str = 'worker',
-          tool_policy: str = '') -> Path:
+          tool_policy: str = '', price_facts: dict[str, Any] | None = None) -> Path:
+    """Start a worker's receipt. ``price_facts`` (`price_facts`) is recorded when given:
+    a cost-limited caller gives it, so a receipt without a cost limit holds what it held
+    before the facts existed."""
     identifier = 'worker-' + uuid.uuid4().hex
     path = workdir / '.refactory' / 'workers' / (identifier + '.json')
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -476,6 +479,8 @@ def begin(workdir: Path, route: dict[str, Any], *, node: str = '', role: str = '
               'capabilities': capabilities(route['worker_backend']),
               'usage': {'status': 'unavailable', 'tokens': None},
               'runtime': {'backend': route['worker_backend'], 'version': None}}
+    if price_facts is not None:
+        record['price_facts'] = price_facts
     # ── no-tools receipt fields ─────────────────────────────────────────
     if no_effect(tool_policy):
         record['requested_tool_policy'] = tool_policy
@@ -566,6 +571,36 @@ def provider_rows(route: dict[str, Any], provider_config: dict[str, Any] | None)
     if providers:
         return [{'id': 'llm-pi-ai', 'config': {'providers': providers}}]
     return []
+
+
+def price_facts(route: dict[str, Any], provider_config: dict[str, Any] | None, *,
+                environment: Mapping[str, str | None],
+                granted: Mapping[str, str | None] | None = None) -> dict[str, Any]:
+    """What a cost-limited run prices this worker's calls by (`prices.receipt_cost`),
+    read from what refactory composes for the worker, never from DSH's own configuration.
+    ``None`` is unknown, and is priced at the upper bound.
+
+    ``cache_retention``: the ``cacheRetention`` the worker's patch declares for the route's
+    provider (`provider_rows`), which has the last word: the patch composes after every
+    profile layer, and DSH passes the value to pi-ai as an explicit option, which pi-ai
+    takes before ``PI_CACHE_RETENTION``. ``None`` when the patch declares no row for the
+    provider (one ``provider_config`` does not declare), or when the worker's
+    ``environment`` sets ``PI_CACHE_RETENTION=long``: pi-ai ignores it beside the option,
+    but a runtime that read it first would write 1-hour entries.
+
+    ``location``: the ``GOOGLE_CLOUD_LOCATION`` refactory grants a confined worker
+    (``granted``, from `run_confine.provider_settings`, which reads DSH's sign-in record
+    first, as pi-ai does). A worker given no grant inherits this process's environment,
+    beside a sign-in record refactory does not read for it and pi-ai reads first, so its
+    location is unknown."""
+    rows = provider_rows(route, provider_config)
+    providers = ((rows[0].get('config') or {}).get('providers') or {}) if rows else {}
+    retention = (providers.get(str(route.get('provider') or '')) or {}).get('cacheRetention')
+    if retention not in ('short', 'long', 'none') or \
+            str(environment.get('PI_CACHE_RETENTION') or '').strip() == 'long':
+        retention = None
+    location = str((granted or {}).get('GOOGLE_CLOUD_LOCATION') or '').strip() or None
+    return {'cache_retention': retention, 'location': location}
 
 
 def model_selection_rows(route: dict[str, Any], *, dsh_home: str | Path | None = None) -> list[dict[str, Any]]:
@@ -1170,7 +1205,10 @@ class GraphTelemetry:
             route.update({key: str(context.get(key) or '') for key in ('provider', 'model', 'effort')})
             route['permission_mode'] = context.get('permission_mode') or 'default'
         self.route = route
-        self.path = begin(workdir, route, role='coordinator')
+        limits = getattr(budget, 'limits', None)
+        facts = (price_facts(route, context.get('provider_config'), environment=os.environ)
+                 if getattr(limits, 'max_cost_usd', None) is not None else None)
+        self.path = begin(workdir, route, role='coordinator', price_facts=facts)
         self.patch = self.path.with_suffix('.patch.yml')
         # The context alone decides: a client folds `SESSIONS_ENV` into the context when it
         # is created, and a context without the field means ``run``. (A node command's

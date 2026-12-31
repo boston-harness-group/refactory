@@ -1744,8 +1744,16 @@ class DshModelClient:
             priced = getattr(client._budget, "require_priced_route", None)
             if callable(priced):
                 priced(self.route())
+        facts = None
+        if getattr(getattr(client._budget, "limits", None), "max_cost_usd", None) is not None:
+            # What the cost limit prices this worker's calls by: its patch's provider row,
+            # the environment it gets, and the settings a confined run grants it.
+            facts = workers.price_facts(self.route(), self._provider_config,
+                                        environment={**os.environ, **client._env_overrides},
+                                        granted=env if confined is not None else None)
         client._worker_receipt = workers.begin(receipts, self.route(), node=self._node_id, role=self._role,
-                                               tool_policy=getattr(self, '_tool_policy', ''))
+                                               tool_policy=getattr(self, '_tool_policy', ''),
+                                               price_facts=facts)
         answered = False
         try:
             client._resume_session = _adopt_session(client) if original_workdir is not None else ""

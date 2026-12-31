@@ -9,23 +9,24 @@ Where the numbers come from, checked 2026-12-30 (``CHECKED``):
 
 - ``anthropic``: Anthropic's list prices, https://platform.claude.com/docs/en/about-claude/pricing
   (base input, 1-hour cache write, cache hit, output). Global routing, standard speed:
-  refactory sends no ``inference_geo`` and no ``speed``. Every cache write is priced at
-  the 1-hour rate (2x input), not the 5-minute one (1.25x): the receipt counts cache
-  writes without their TTL (DSH passes pi-ai's total on, not its 1-hour share), and
-  which TTL a call used is not refactory's alone to say (the worker patch defaults
-  pi-ai's ``cacheRetention`` to ``short``, ``workers.provider_rows``, but a provider or
-  profile set to ``long``, or ``PI_CACHE_RETENTION=long``, writes 1-hour entries). So a
-  cap never under-counts a write, and a run on 5-minute writes is over-counted by the
-  difference.
+  refactory sends no ``inference_geo`` and no ``speed``. A cache write costs 1.25x input
+  with the 5-minute TTL and 2x with the 1-hour one (the table holds the 1-hour rate; the
+  5-minute one is ``SHORT_WRITE`` times input). The receipt counts cache writes without
+  their TTL (DSH passes pi-ai's total on, not its 1-hour share), so a write is priced at
+  the 5-minute rate only when the receipt's ``price_facts`` say the worker was composed
+  for short retention (``workers.price_facts``), else at the 1-hour rate: a cap never
+  under-counts a write, and a run on 5-minute writes whose retention is not known is
+  over-counted by the difference.
 - ``google-vertex``: Google sets these. Google's page
   (https://cloud.google.com/vertex-ai/generative-ai/pricing) lists Claude Opus 5.5 at
   $4/$20 and Sonnet 5.5 at $2/$10 per million input/output tokens, Anthropic's list
   prices; the cache rates are Anthropic's multipliers, which that page does not list.
   Multi-region and regional endpoints cost 10% more than the global one (Anthropic's
-  pricing page, "Cloud platform pricing"). The receipt does not say which location
-  answered (``GOOGLE_CLOUD_LOCATION`` is machine config), so every Vertex call is
-  charged the 10% premium: a cap never under-counts, and a run on the global endpoint
-  is over-counted by 1/11. Only the two models checked there are priced.
+  pricing page, "Cloud platform pricing"). A call is charged without the premium only
+  when the receipt's ``price_facts`` name the ``global`` location; a regional or
+  multi-region location, or none known, is charged the premium, so a cap never
+  under-counts, and a run on the global endpoint whose location is not known is
+  over-counted by 1/11. Only the two models checked there are priced.
 
 Anything else (another provider, a model not listed, the codex or claude_code worker
 backends, which bill through their own products) has no price. An unpriced call's cost
@@ -43,6 +44,9 @@ CHECKED = "2026-12-30"
 #: The token kinds a receipt's usage counts, as ``worker_observer.mjs`` names them.
 KINDS = ("input_tokens", "output_tokens", "cache_write_tokens", "cache_read_tokens")
 
+#: A 5-minute cache write's price, as a multiple of the input price (the 1-hour one is 2x).
+SHORT_WRITE = 1.25
+
 
 @dataclass(frozen=True)
 class Rates:
@@ -53,9 +57,17 @@ class Rates:
     cache_write: float
     cache_read: float
 
-    def cost(self, tokens: Mapping[str, int]) -> float:
+    @property
+    def short_cache_write(self) -> float:
+        """The 5-minute cache write rate."""
+        return self.input * SHORT_WRITE
+
+    def cost(self, tokens: Mapping[str, int], *, short_writes: bool = False) -> float:
+        """What ``tokens`` cost; cache writes at the 5-minute rate when ``short_writes``,
+        else at the 1-hour rate."""
+        write = self.short_cache_write if short_writes else self.cache_write
         return (tokens["input_tokens"] * self.input + tokens["output_tokens"] * self.output
-                + tokens["cache_write_tokens"] * self.cache_write
+                + tokens["cache_write_tokens"] * write
                 + tokens["cache_read_tokens"] * self.cache_read) / 1_000_000
 
     def scaled(self, factor: float) -> Rates:
@@ -92,21 +104,25 @@ HAIKU_LONG_PROMPT = 100_000
 
 #: The multi-region and regional premium a Vertex call is charged (see above).
 VERTEX_PREMIUM = 1.10
-#: The Claude models Google's pricing page was checked for.
-VERTEX: dict[str, Rates] = {model: ANTHROPIC[model].scaled(VERTEX_PREMIUM)
-                            for model in ("claude-opus-5-5", "claude-sonnet-5-5")}
+#: The Vertex location of the global endpoint, the one without the premium.
+VERTEX_GLOBAL = "global"
+#: The Claude models Google's pricing page was checked for, at Anthropic's list prices.
+VERTEX_MODELS = ("claude-opus-5-5", "claude-sonnet-5-5")
 
 
-def rates(provider: str, model: str, prompt_tokens: int = 0) -> Rates | None:
+def rates(provider: str, model: str, prompt_tokens: int = 0, *,
+          location: str | None = None) -> Rates | None:
     """The rates a DSH call on ``provider``/``model`` is billed at, or ``None`` when
     unknown. ``prompt_tokens`` (the largest prompt a request could have had) only
-    matters for a model priced by prompt length."""
+    matters for a model priced by prompt length; ``location`` (the Vertex location the
+    call went to, ``None`` when unknown) only for Vertex, whose global endpoint alone
+    has no premium."""
     if provider == "anthropic":
         if model == "claude-haiku-5-5":
             return HAIKU_5_5[prompt_tokens > HAIKU_LONG_PROMPT]
         return ANTHROPIC.get(model)
-    if provider == "google-vertex":
-        return VERTEX.get(model)
+    if provider == "google-vertex" and model in VERTEX_MODELS:
+        return ANTHROPIC[model] if location == VERTEX_GLOBAL else ANTHROPIC[model].scaled(VERTEX_PREMIUM)
     return None
 
 
@@ -145,7 +161,12 @@ def receipt_cost(receipt: Mapping[str, Any]) -> float | None:
 
     A client retry runs a new session under the same receipt: the earlier sessions'
     usage is in ``earlier_sessions``, this one's in ``session_usage`` (``usage`` holds the
-    total across sessions, with only this session's breakdown)."""
+    total across sessions, with only this session's breakdown).
+
+    The rates come from the receipt's ``price_facts`` (``workers.price_facts``, written
+    only under a cost limit): cache writes at the 5-minute rate when its
+    ``cache_retention`` is ``short``, Vertex without the premium when its ``location`` is
+    ``global``. A receipt without them, or with either unknown, gets the upper bound."""
     usage = receipt.get("usage") or {}
     total = usage.get("tokens")
     if usage.get("status") != "measured" or usage.get("incomplete_nested_usage") \
@@ -173,5 +194,8 @@ def receipt_cost(receipt: Mapping[str, Any]) -> float | None:
     if sum(counts.values()) != total:
         return None
     prompt = counts["input_tokens"] + counts["cache_write_tokens"] + counts["cache_read_tokens"]
-    price = rates(str(key[0]), str(key[1]), prompt)
-    return price.cost(counts) if price is not None else None
+    facts = receipt.get("price_facts") or {}
+    price = rates(str(key[0]), str(key[1]), prompt, location=facts.get("location"))
+    if price is None:
+        return None
+    return price.cost(counts, short_writes=facts.get("cache_retention") == "short")
