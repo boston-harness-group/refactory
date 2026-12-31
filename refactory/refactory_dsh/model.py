@@ -1792,10 +1792,13 @@ class DshModelClient:
                 from refactory_dsh import budgets
                 # What ended a call that had not answered, when that is known: a limit's stop
                 # or our own cancel cut a request short, and a failed start made none
-                # (`budgets.RunBudget.record_usage`).
+                # (`budgets.RunBudget.record_usage`). Its own timeout or wall (the error's
+                # type, not its words) or the harness backstop cut one short too.
                 ended_by = None if answered else (
                     getattr(error, "limit", None) if state == "budget_exhausted"
                     else budgets.CANCELLED if state == "cancelled"
+                    else budgets.TIMED_OUT if isinstance(error, (CompletionTimeout, DeclaredTimeout))
+                    else budgets.BACKSTOP if state == "harness_backstop"
                     else budgets.STARTUP_FAILED if getattr(error, "at_startup", False) else None)
                 receipt = json.loads(client._worker_receipt.read_text())
                 workers.account_usage(client._budget, receipt, final=True, ended_by=ended_by)

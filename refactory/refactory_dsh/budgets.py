@@ -18,9 +18,10 @@ less the reserve, starts nothing new but cuts no call already running: such a ca
 finishes on the reserve, and what it spends past the line is recorded
 (``past_line_usd``); only the whole limit cuts a call mid-request. A search reads that
 line (``RunBudget.at_work_line``) to let its running work finish rather than cut it. A
-worker a limit's own stop, or refactory's own cancel, ends mid-request is charged an
-estimate from its node's measured workers (``RunBudget.record_usage``), never the partial
-cost its receipt measured, so the stop does not leave final validation an unknown cost.
+worker a limit's own stop, refactory's own cancel, or its own timeout or the harness
+backstop ends mid-request is charged an estimate from its node's measured workers
+(``RunBudget.record_usage``), never the partial cost its receipt measured, so the stop
+does not leave final validation an unknown cost.
 """
 
 from __future__ import annotations
@@ -80,10 +81,15 @@ RESERVE_SPENT = " (the reserve went to work running at the line: ${spent:.2f})"
 RESERVE_PART_SPENT = " (${spent:.2f} of the ${reserve:.2f} reserve went to work running at the line)"
 #: What ends a worker while it runs, its receipt missing the request in flight, as a
 #: cost-limited ledger counts it (``workers.account_usage``'s ``ended_by``): a limit's stop
-#: (one of ``LIMITS``) or refactory's own cancel (``CANCELLED``). Under a cost limit such a
-#: worker is charged an estimate, never what it measured (``RunBudget.record_usage``); one
-#: ended any other way, by another refusal included, keeps what it measured.
-MID_REQUEST = (*LIMITS, CANCELLED)
+#: (one of ``LIMITS``), refactory's own cancel (``CANCELLED``), or the call's own time
+#: running out, at its timeout or its wall (``TIMED_OUT``) or at the harness backstop
+#: (``BACKSTOP``). Under a cost limit such a worker is charged an estimate, never what it
+#: measured (``RunBudget.record_usage``); one ended any other way, by another refusal or a
+#: failure included, keeps what it measured. A token limit estimates only a limit's stop
+#: and a cancel.
+TIMED_OUT = "timed_out"
+BACKSTOP = "harness_backstop"
+MID_REQUEST = (*LIMITS, CANCELLED, TIMED_OUT, BACKSTOP)
 
 
 class BudgetExhausted(RuntimeError):
@@ -517,13 +523,13 @@ class RunBudget:
 
         Under a cost limit the entry also keeps the most one of the worker's requests is
         known to have cost (``largest_request_usd``, :meth:`_largest_request`), and a worker
-        ended while it ran (``ended_by`` one of ``MID_REQUEST``: a limit's stop or
-        refactory's own cancel) misses the request in flight in its receipt, so its cost is
-        estimated from its node's measured workers (:meth:`_stop_estimate`), read in the
-        same locked step, and is unknown when nothing bounds it; never the partial cost it
-        measured. The entry says so (``cost_basis``). What the worker spent beyond the dollar
-        work line is kept too (``past_line_usd``, :meth:`_past_line`): the part of the
-        reserve work running at the line took."""
+        ended while it ran (``ended_by`` one of ``MID_REQUEST``: a limit's stop, refactory's
+        own cancel, or its own timeout or the harness backstop) misses the request in flight
+        in its receipt, so its cost is estimated from its node's measured workers
+        (:meth:`_stop_estimate`), read in the same locked step, and is unknown when nothing
+        bounds it; never the partial cost it measured. The entry says so (``cost_basis``).
+        What the worker spent beyond the dollar work line is kept too (``past_line_usd``,
+        :meth:`_past_line`): the part of the reserve work running at the line took."""
         if not worker_id or status not in ("measured", "estimated", "unavailable"):
             raise ValueError("usage needs a worker identity and measured/estimated/unavailable status")
         if tokens is not None and (isinstance(tokens, bool) or int(tokens) != tokens or tokens < 0):
@@ -647,8 +653,8 @@ class RunBudget:
     @staticmethod
     def _stop_estimate(state: dict[str, Any], worker_id: str, node_id: str,
                        receipt: Mapping[str, Any]) -> tuple[float, str] | None:
-        """What a worker a limit's stop or a cancel ended mid-request is charged, and on
-        what basis; ``None`` (its cost is unknown) when nothing measured bounds it.
+        """What a worker ended mid-request (``MID_REQUEST``) is charged, and on what
+        basis; ``None`` (its cost is unknown) when nothing measured bounds it.
 
         Only workers of its own node bound it, never another node's (a build session and a
         solve rollout differ by orders of magnitude); a worker with no node has only its

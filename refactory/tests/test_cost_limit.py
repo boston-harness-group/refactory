@@ -16,7 +16,9 @@ from refactory_dsh.budgets import (
     PARTIAL_BASIS, PEER_BASIS, RESERVE_PART_SPENT, RESERVE_RETAINED, RESERVE_SPENT, BudgetExhausted,
     ResourceLimits, RunBudget, cost_estimates, reserve_spent_at_line,
 )
-from refactory_dsh.model import DshModelClient
+from refactory_dsh.model import (
+    DECLARED_TIMEOUT_TEXT, CompletionTimeout, DeclaredTimeout, DshModelClient, HarnessBackstop,
+)
 
 ROUTE = {"worker_backend": "dsh", "provider": "anthropic", "model": "claude-sonnet-5-5"}
 
@@ -1147,7 +1149,7 @@ def test_an_answer_at_the_work_line_is_kept_and_the_next_call_refused(tmp_path, 
     del rollouts
 
 
-# A call refactory cancels mid-request is estimated, never "measured".
+# A call refactory cancels, or its own time cuts, mid-request is estimated, never "measured".
 
 
 def _ending(monkeypatch, ending: BaseException) -> None:  # type: ignore[no-untyped-def]
@@ -1155,7 +1157,8 @@ def _ending(monkeypatch, ending: BaseException) -> None:  # type: ignore[no-unty
     "answer:<input>:<output>" measures those tokens and answers; "end:<input>:<output>:
     <input>:<output>" measures the first pair, polls as a running call does, measures the
     second, its total, polls again, and is then ended by ``ending`` with a request in flight:
-    refactory's own cancel (``with_cancellation``), a person's Ctrl-C, or a failure."""
+    refactory's own cancel (``with_cancellation``), a person's Ctrl-C, its own timeout or
+    wall, the harness backstop, or a failure."""
     def complete(self, prompt, *, system="", workdir=None, target_workdir=None):  # type: ignore[no-untyped-def]
         how, *tokens = prompt.split(":")
         _measure(self, int(tokens[0]), int(tokens[1]))
@@ -1178,19 +1181,33 @@ def _ended(budget: RunBudget, workdir: Path, prompt: str) -> str:
         return type(error).__name__
 
 
-@pytest.mark.parametrize("ending, state, partial, nothing", [
-    (CancelledError("model completion cancelled; not retried"), "cancelled", (0.70, PARTIAL_BASIS),
-     (0.40, PEER_BASIS)),
-    (KeyboardInterrupt(), "cancelled", (0.70, PARTIAL_BASIS), (0.40, PEER_BASIS)),
-    (RuntimeError("the provider failed"), "failed", (0.30, None), (None, None)),
-], ids=["refactory's cancel", "Ctrl-C", "a failure"])
-def test_a_call_cancelled_mid_request_is_estimated_never_measured(tmp_path, monkeypatch, ending, state,
-                                                                  partial, nothing):
-    """cap6's build 9: a call refactory cancels in flight has a receipt that misses the
-    request it cancelled. It is charged what it measured ($0.30, its costliest request $0.20)
-    plus one request as costly as its node's costliest ($0.40), or, having measured nothing,
-    its node's costliest worker, each with its basis -- never the partial cost as measured.
-    A call that failed on its own keeps what it measured."""
+ESTIMATED = ((0.70, PARTIAL_BASIS), (0.40, PEER_BASIS))
+MEASURED = ((0.30, None), (None, None))
+
+
+@pytest.mark.parametrize("ending, state, charged_as", [
+    (CancelledError("model completion cancelled; not retried"), "cancelled", ESTIMATED),
+    (KeyboardInterrupt(), "cancelled", ESTIMATED),
+    (CompletionTimeout("model completion timed out after 600s; requested runtime shutdown"),
+     "timed_out", ESTIMATED),
+    (DeclaredTimeout(f"{DECLARED_TIMEOUT_TEXT} (1800s) after 1800s; requested runtime shutdown"),
+     "timed_out", ESTIMATED),
+    (HarnessBackstop("model session reached the harness backstop after 3600s"), "harness_backstop",
+     ESTIMATED),
+    (RuntimeError("the provider failed"), "failed", MEASURED),
+    (RuntimeError("the provider's gateway timed out"), "timed_out", MEASURED),
+], ids=["refactory's cancel", "Ctrl-C", "its timeout", "its node's wall", "the harness backstop",
+        "a failure", "a failure that says timed out"])
+def test_a_call_cut_short_mid_request_is_estimated_never_measured(tmp_path, monkeypatch, ending, state,
+                                                                  charged_as):
+    """cap6's build 9: a call refactory cancels in flight, or its own timeout, its node's wall
+    (a team build's) or the harness backstop ends, has a receipt that misses the request in
+    flight. It is charged what it measured ($0.30, its costliest request $0.20) plus one
+    request as costly as its node's costliest ($0.40), or, having measured nothing, its
+    node's costliest worker, each with its basis -- never the partial cost as measured. A
+    call that failed on its own keeps what it measured, also when its words say it timed
+    out: the error's type says what ended it, not its message."""
+    partial, nothing = charged_as
     _ending(monkeypatch, ending)
     budget = RunBudget.open(tmp_path / "ledger", ResourceLimits(max_cost_usd=5.0))
     run = tmp_path / "run"
@@ -1212,7 +1229,7 @@ def test_a_call_cancelled_mid_request_is_estimated_never_measured(tmp_path, monk
     assert listed == sorted(basis for _, basis in (partial, nothing) if basis)
 
 
-def test_a_call_cancelled_with_nothing_of_its_node_to_bound_it_leaves_its_cost_unknown(tmp_path, monkeypatch):
+def test_a_call_cut_short_with_nothing_of_its_node_to_bound_it_leaves_its_cost_unknown(tmp_path, monkeypatch):
     """Cancelled before it measured anything, with no measured worker of its node (another
     node's never counts), or having measured $0 with no request of its node priced: its cost
     is unknown, never $0, and the end-of-run scoring is refused as "cost unavailable"."""
