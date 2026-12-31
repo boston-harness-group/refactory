@@ -300,6 +300,12 @@ def test_the_op_refuses_before_anything_is_spent(run, tmp_path):
         ops.run(_ctx(bare), model)
     with pytest.raises(ValueError, match="the team_agents knob is a whole number from 1 to 16"):
         ops.run(_ctx(run, team_agents=0), model)
+    (run / "team").mkdir()
+    (run / ops.GRADER).write_text(json.dumps({"command": "no-such-command-here"}))
+    with pytest.raises(ValueError, match=r"cannot grade the team's builds: on the seed, the "
+                                         r"shell could not find it \(it exited 127\)"):
+        ops.run(_ctx(run), model)
+    (run / ops.GRADER).unlink()
     (run / "brief.json").write_text(json.dumps({"name": "calc", "brief": "Do it."}))
     with pytest.raises(ValueError, match=r"runs a test command \(team/grader.json, or the "
                                          r"run's --check\)"):

@@ -10,6 +10,7 @@ command real, the judge scripted.
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import pytest
@@ -25,13 +26,14 @@ from refactory_packages.team_design.requests import Problem
 from refactory_packages.team_design.store import Store
 
 
-def _setup(run: Path, *, rubric: str = "", command: str = COMMAND, model=None):
+def _setup(run: Path, *, rubric: str = "", command: str = COMMAND, model=None,
+           timeout_s: float = 60):
     found = worktree.recorded(run)
     store = Store.opened(run / "team_build" / "store.git", Path(found.target))
     seed = store.resolve(found.head)
     workspace: GitWorkspace
     grader = CommandGrader(store, command, folder=run / "checks", outside=run,
-                           timeout_s=lambda: 60, change_of=lambda c: workspace.change(c),
+                           timeout_s=lambda: timeout_s, change_of=lambda c: workspace.change(c),
                            rubric=rubric, model=model, context="the brief",
                            trace=TraceRecorder(run / "trace.jsonl"))
     workspace = GitWorkspace(store, Problem("the brief", command, store.files(seed)),
@@ -150,6 +152,37 @@ def test_a_seed_s_test_a_candidate_s_run_does_not_count_counts_as_failed(run, se
     assert verdict.train == 0.5
     assert grader.graded["c1"]["how"] == ("unittest: 1 passed, 0 failed, and 1 of the seed's "
                                           "tests not counted")
+
+
+@pytest.mark.parametrize(("command", "why"), [
+    ("no-such-command-here --run", "the shell could not find it (it exited 127)"),
+    ("./test_calc.py", "the shell could not execute it (it exited 126)"),
+    ("python3 -m unittest discover -p 'nothing_*.py'", "it ran no test (it exited 5)"),
+    ("python3 -m unittest -x", "it wrote no test report, so it ran no test (it exited 2)"),
+    ("python3 -c 'import no_such_module_here'",
+     "it failed on an import before any test summary (it exited 1)"),
+    ("echo 'Ran 0 tests in 0.000s'; echo; echo OK", "its summary counts no test (it exited 0)"),
+    ("sleep 30", "it ran over its 1 s"),
+])
+def test_a_seed_the_command_cannot_grade_is_refused_before_any_model_call(run, sealed,
+                                                                         command, why):
+    model = Scripted(lambda task, clone: None)
+    _, grader, seed = _setup(run, command=command, model=model, timeout_s=1)
+    with pytest.raises(ValueError, match="team_build: the test command cannot grade the "
+                                         "team's builds: on the seed, " + re.escape(why)):
+        grader.start(seed)
+    assert model.calls == []
+
+
+@pytest.mark.parametrize(("command", "train"), [("true", 1.0), ("false", 0.0),
+                                                (COMMAND, 0.0),
+                                                ("python3 -m unittest no_such_module", 0.0)])
+def test_a_seed_the_command_grades_is_not_refused(run, sealed, command, train):
+    """A command with no summary is graded by its exit status; a seed whose tests fail
+    is what the team is for -- a test that fails on an import too, which the runner counts
+    (a test written before the code it imports)."""
+    _, grader, seed = _setup(run, command=command)
+    assert grader.start(seed).train == train
 
 
 def test_a_command_the_seal_cannot_run_is_refused(run, sealed, monkeypatch):

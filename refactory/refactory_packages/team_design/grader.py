@@ -16,6 +16,14 @@ writes none, its output's final summary -- never over fewer tests than the seed'
 counted (``pass_fraction.score``). A command the seal or git cannot run is a refused
 grading (``seams.Refused``: the search ends on it; the seed's is the op's error).
 
+**The seed's grading** must show the command can grade anything (``unrunnable``), or the op
+fails before any model is asked: a command that ran over its time, that the shell could not
+find or execute (exit 127 or 126), that ran no test (a report that counts none or was
+never written, a final summary that counts none), or that wrote no summary and failed on an
+import. The command runs on the seal's own ``PATH`` (``seal.PATH``), so a ``python3`` that
+cannot run sealed -- macOS's developer-tools shim in ``/usr/bin`` when no other is on that
+PATH -- fails the seed's grading and is refused here.
+
 **The train side**, all a request or a board view shows (``train_score``, ``records``,
 ``output``): the test score; the records -- the command's own summary first (``test
 command``: the score, how it was counted), then each failing test ``check_digest`` reads
@@ -48,6 +56,7 @@ too.
 
 from __future__ import annotations
 
+import re
 import secrets
 from pathlib import Path
 from typing import Any, Callable, Mapping
@@ -76,6 +85,8 @@ CONTEXT_CHARS = 4000
 NO_CHANGE = "(no change: the repository as it was)"
 #: Test scores this close are equal.
 EQUAL = 1e-12
+#: An import that failed, as Python says it.
+_IMPORT_FAILED = re.compile(r"\b(?:ModuleNotFoundError|ImportError)\b|No module named ")
 
 
 class CommandGrader:
@@ -118,6 +129,11 @@ class CommandGrader:
         except (OSError, seal.SealError) as exc:
             raise ValueError(f"team_build: the test command could not run on the seed: "
                              f"{exc}") from exc
+        why = unrunnable(grading, self.output(seed.id))
+        if why:
+            tail = clip(self.output(seed.id).strip()[-RECORD_CHARS // 2:], RECORD_CHARS)
+            raise ValueError(f"team_build: the test command cannot grade the team's builds: on "
+                             f"the seed, {why}" + (f"; its output ends: {tail}" if tail else ""))
         self._current = seed.id
         return Graded(train=grading["test"], score=self.scores[seed.id])
 
@@ -148,17 +164,19 @@ class CommandGrader:
             (folder / SIDE).mkdir(exist_ok=True)
             asked = reports.asked(self.command,
                                   folder / SIDE / f"report-{secrets.token_hex(8)}")
-            run = sealed_check.run(folder, asked.command, timeout_s=self.timeout_s())
+            timeout = float(self.timeout_s())
+            run = sealed_check.run(folder, asked.command, timeout_s=timeout)
             found = reports.read(asked) if asked.kind else pass_fraction.counted(run.output)
         seed = self.graded.get(self.seed or "") or {}
         test, how = pass_fraction.score(found, run.exit, timed_out=run.timed_out,
-                                        floor=int(seed.get("counted", 0)),
+                                        floor=int(seed.get("counted") or 0),
                                         reported=bool(asked.kind))
         self.folder.mkdir(parents=True, exist_ok=True)
         (self.folder / f"{candidate.id}.txt").write_text(run.output)
         grading = {"test": test, "how": how, "exit": run.exit,
-                   "counted": found.passed + found.failed if found is not None else 0,
+                   "counted": found.passed + found.failed if found is not None else None,
                    "report": asked.kind, "seconds": round(run.seconds, 3),
+                   "timeout_s": round(timeout, 3),
                    "records": _records(test, how, run)}
         self.graded[candidate.id] = grading
         return grading
@@ -282,6 +300,26 @@ class CommandGrader:
         self.shares = {str(cid): float(v) for cid, v in (data.get("shares") or {}).items()}
         self._current = current
         self.rounds = int(data.get("rounds", 0))
+
+
+def unrunnable(grading: Mapping[str, Any], output: str) -> str:
+    """Why a seed's ``grading`` (with the command's ``output``) shows the test command
+    cannot grade a build, in a phrase; empty when it can (see the module docstring)."""
+    code, counted = grading.get("exit"), grading.get("counted")
+    if code is None:
+        return f"it ran over its {grading.get('timeout_s', 0):g} s"
+    if code in (126, 127):
+        return (f"the shell could not {'execute' if code == 126 else 'find'} it "
+                f"(it exited {code})")
+    if grading.get("report"):
+        if counted is None:
+            return f"it wrote no test report, so it ran no test (it exited {code})"
+        return f"it ran no test (it exited {code})" if counted == 0 else ""
+    if counted == 0:
+        return f"its summary counts no test (it exited {code})"
+    if counted is None and code != 0 and _IMPORT_FAILED.search(output):
+        return f"it failed on an import before any test summary (it exited {code})"
+    return ""
 
 
 def _records(test: float, how: str, run: sealed_check.CheckRun) -> list[dict[str, Any]]:
