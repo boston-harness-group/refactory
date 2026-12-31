@@ -32,6 +32,7 @@ INTERNAL_PACKAGES = (
     "lean_pack",
     "livemath",
     "loop_mode",
+    "problem_files",
     "review_pack",
     "_sealed_build",
     "skillopt",
