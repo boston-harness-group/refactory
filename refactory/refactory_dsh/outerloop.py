@@ -276,8 +276,9 @@ class Run:
     @contextmanager
     def final_scoring(self) -> Iterator[None]:
         """Score inside it in the budget's ``final_validation`` phase: the end-of-run
-        val and test scoring (``FinalEvaluation``) may spend ``validation_reserve_s``
-        and ``validation_reserve_tokens``, which the search's own work leaves alone."""
+        val and test scoring (``FinalEvaluation``) may spend ``validation_reserve_s``,
+        ``validation_reserve_tokens`` and ``validation_reserve_usd``, which the search's
+        own work leaves alone."""
         loop = self._loop
         before = getattr(loop, "_final_scoring", False)
         loop._final_scoring = True  # noqa: SLF001 - the harness owns the budget phase

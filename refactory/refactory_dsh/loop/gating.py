@@ -880,9 +880,9 @@ class _GatingMixin:
         ``FinalEvaluation`` runs: the final candidate's val check, then the seed,
         the best and the final candidate on test with the run seed. Each phase is
         saved, so a resumed run continues where it stopped; a search resumed with
-        more epochs evaluates again. A search stopped by a time or token budget that
-        held a validation reserve back (``validation_reserve_s``/``_tokens``) leaves
-        its last proposals unscored and runs the final evaluation on the reserve.
+        more epochs evaluates again. A search stopped by a time, token or cost budget
+        that held a validation reserve back (``validation_reserve_s``/``_tokens``/``_usd``)
+        leaves its last proposals unscored and runs the final evaluation on the reserve.
         A person's stop (``control.PERSON_STOP``) ends the search and runs the
         final evaluation; a person's abort (``control.PERSON_ABORT``) skips it.
         A search that ended any other way is not scored further, and the evaluation

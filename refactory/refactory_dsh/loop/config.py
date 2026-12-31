@@ -376,7 +376,7 @@ def _tiebreak_reason(winner: Candidate, loser: Candidate,
 
 #: ``LoopConfig`` fields recorded only while set: a run that leaves one unset writes
 #: the config, journal and profile snapshot it wrote before the field existed.
-RECORDED_WHEN_SET = frozenset({"max_cost_usd"})
+RECORDED_WHEN_SET = frozenset({"max_cost_usd", "validation_reserve_usd"})
 
 
 @dataclass
@@ -473,6 +473,9 @@ class LoopConfig:
     max_cost_usd: float | None = None
     validation_reserve_s: float = 0
     validation_reserve_tokens: int = 0
+    #: The part of ``max_cost_usd`` the search leaves to the end-of-run scoring, as
+    #: ``validation_reserve_tokens`` is of ``max_tokens`` (``RECORDED_WHEN_SET``).
+    validation_reserve_usd: float | None = None
     max_rollouts: int | None = None
     #: How many evaluations run at once: in evaluate_many, and in the default loop's
     #: rounds (a round's train evaluations, then its val-gate rollouts; under

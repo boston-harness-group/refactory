@@ -399,6 +399,7 @@ def test_a_search_without_a_cost_limit_records_none(tmp_path):
                                              "journal.jsonl", ".refactory/resource-usage.json")]
     for path in written:
         assert "max_cost_usd" not in path.read_text(), path
+        assert "validation_reserve_usd" not in path.read_text(), path
     assert "cost" not in report["resources"]["enforcement"]
 
 
@@ -446,3 +447,139 @@ def test_a_resumed_search_keeps_its_cost_limit():
     assert LoopConfig.from_dict(recorded).max_cost_usd == 4.0
     assert "max_cost_usd" in profiles.known_settings()
     assert "max_cost_usd" not in LoopConfig().to_dict()
+
+
+# The dollar validation reserve: part of the cost limit kept for the end-of-run scoring,
+# as ``validation_reserve_tokens`` is of ``max_tokens``.
+
+def test_work_stops_at_the_limit_less_the_reserve_and_final_scoring_may_spend_the_rest(tmp_path):
+    import re
+
+    from refactory_dsh.budgets import RESERVE_RETAINED
+
+    budget = RunBudget.open(tmp_path, ResourceLimits(max_cost_usd=5.0, validation_reserve_usd=2.0))
+    budget.record_usage("work", 1000, estimated_cost_usd=2.9)
+    budget.checkpoint()
+    assert budget.remaining_cost_usd() == pytest.approx(0.1)
+    budget.record_usage("work", 1000, estimated_cost_usd=3.0)
+    with pytest.raises(BudgetExhausted, match="^" + re.escape("cost budget exhausted" + RESERVE_RETAINED) + "$"):
+        budget.checkpoint()
+    assert budget.reserve_cost(0.01) is None, "work cannot hold the reserve"
+    # The final scoring has the whole limit: $3 spent of $5.
+    budget.checkpoint("final_validation")
+    assert budget.remaining_cost_usd() == pytest.approx(2.0)
+    assert budget.reserve_cost(1.5) is not None
+    budget.record_usage("final", 1000, estimated_cost_usd=1.9)
+    budget.checkpoint("final_validation")
+    budget.record_usage("final", 1000, estimated_cost_usd=2.0)
+    with pytest.raises(BudgetExhausted, match="^cost budget exhausted$"):
+        budget.checkpoint("final_validation")
+
+
+def test_a_cost_limit_without_a_reserve_stops_work_at_the_whole_limit(tmp_path):
+    budget = RunBudget.open(tmp_path, ResourceLimits(max_cost_usd=5.0, validation_reserve_usd=0))
+    budget.record_usage("work", 1000, estimated_cost_usd=4.9)
+    budget.checkpoint()
+    budget.record_usage("work", 1000, estimated_cost_usd=5.0)
+    with pytest.raises(BudgetExhausted, match="^cost budget exhausted$"):
+        budget.checkpoint()
+
+
+@pytest.mark.parametrize("limits, message", [
+    ({"validation_reserve_usd": 0.5}, "part of a cost limit; set max_cost_usd with it"),
+    ({"validation_reserve_usd": 0}, "part of a cost limit; set max_cost_usd with it"),
+    ({"max_cost_usd": 1.0, "validation_reserve_usd": 1.0}, "less than max_cost_usd"),
+    ({"max_cost_usd": 1.0, "validation_reserve_usd": 2.0}, "less than max_cost_usd"),
+    ({"max_cost_usd": 1.0, "validation_reserve_usd": -0.1}, "finite nonnegative number of dollars"),
+    ({"max_cost_usd": 1.0, "validation_reserve_usd": float("nan")}, "finite nonnegative"),
+    ({"max_cost_usd": 1.0, "validation_reserve_usd": float("inf")}, "finite nonnegative"),
+    ({"max_cost_usd": 1.0, "validation_reserve_usd": True}, "finite nonnegative"),
+    ({"max_cost_usd": 1.0, "validation_reserve_usd": "0.5"}, "finite nonnegative"),
+])
+def test_the_dollar_reserve_is_a_part_of_the_cost_limit(limits, message):
+    with pytest.raises(ValueError, match=message):
+        ResourceLimits(**limits)
+
+
+def test_the_dollar_reserve_is_recorded_only_while_set():
+    assert "validation_reserve_usd" not in ResourceLimits(max_tokens=10).to_dict()
+    assert "validation_reserve_usd" not in ResourceLimits(max_cost_usd=1.0).to_dict()
+    assert ResourceLimits(max_cost_usd=1.0, validation_reserve_usd=0.25).to_dict()["validation_reserve_usd"] == 0.25
+
+
+def test_the_dollar_reserve_is_a_profile_setting(capsys):
+    import argparse
+
+    from refactory_dsh import profiles
+    from refactory_dsh.loop import LoopConfig
+
+    assert "validation_reserve_usd" not in profiles.defaults()
+    assert "validation_reserve_usd" in profiles.known_settings()
+    assert "validation_reserve_usd" not in profiles.normalize({"max_cost_usd": 2.0})
+    assert profiles.normalize({"max_cost_usd": 2.0, "validation_reserve_usd": 0.5})["validation_reserve_usd"] == 0.5
+    for settings, message in (({"validation_reserve_usd": 0.5}, "set max_cost_usd with it"),
+                              ({"max_cost_usd": 2.0, "validation_reserve_usd": 2.0}, "less than max_cost_usd"),
+                              ({"max_cost_usd": 2.0, "validation_reserve_usd": -1}, "finite nonnegative")):
+        with pytest.raises(profiles.ProfileError, match=message):
+            profiles.normalize(settings)
+    # A bound, as the token reserve is: changing it keeps the run's evidence.
+    assert (profiles._evaluation_fields({**profiles.defaults(), "max_cost_usd": 3.0,
+                                         "validation_reserve_usd": 1.0})
+            == profiles._evaluation_fields(profiles.defaults()))
+    console = argparse.ArgumentParser()
+    profiles.add_arguments(console)
+    assert profiles.cli_overrides(console.parse_args(["--max-cost-usd", "2", "--validation-reserve-usd", "0.5"])) \
+        == {"max_cost_usd": 2.0, "validation_reserve_usd": 0.5}
+    optimize = argparse.ArgumentParser(prog="refactory optimize")
+    profiles.add_cli_arguments(optimize)
+    with pytest.raises(SystemExit):
+        optimize.parse_args(["--validation-reserve-usd", "0.5"])
+    assert "it is the profile setting 'validation_reserve_usd'" in capsys.readouterr().err
+    recorded = LoopConfig(max_cost_usd=4.0, validation_reserve_usd=1.0).to_dict()
+    assert LoopConfig.from_dict(recorded).validation_reserve_usd == 1.0
+    assert "validation_reserve_usd" not in LoopConfig(max_cost_usd=4.0).to_dict()
+
+
+def _spend_after_training(monkeypatch, level: int, usd: float) -> None:  # type: ignore[no-untyped-def]
+    """The train run of the candidate at ``level`` spends ``usd`` (a probe's receipt)."""
+    from refactory_dsh.loop import Loop
+    from test_val_gate import _level
+
+    original = Loop._measure
+
+    def measure(self, candidate, workdir, part, **kwargs):  # type: ignore[no-untyped-def]
+        result = original(self, candidate, workdir, part, **kwargs)
+        if part == "train" and _level(candidate) == level:
+            self.budget.record_usage("probe", 1000, estimated_cost_usd=usd)
+        return result
+
+    monkeypatch.setattr(Loop, "_measure", measure)
+
+
+@pytest.mark.parametrize("reserve", [False, True], ids=["no reserve", "a reserve"])
+def test_a_search_the_cost_limit_stops_keeps_its_test_score_only_with_a_reserve(
+        tmp_path, monkeypatch, no_smoke, reserve):
+    """A gated search whose spend crosses the work line ($0.60) when its first child is
+    scored. With a $0.40 reserve under a $1 limit it stops there with the reserve retained,
+    and the end-of-run scoring runs on the rest: the winner has its test score. Without
+    one, under a $0.60 limit, the scoring is refused at the limit, and there is none."""
+    from refactory_dsh.budgets import LEDGER, RESERVE_RETAINED
+    from refactory_dsh.loop import Loop
+    from test_val_gate import _gated
+
+    monkeypatch.setattr(Loop, "_seed_population", lambda self, seed: None)
+    _spend_after_training(monkeypatch, 7, 0.7)
+    limits = ({"max_cost_usd": 1.0, "validation_reserve_usd": 0.4} if reserve
+              else {"max_cost_usd": 0.6})
+    loop, _, report = _gated(tmp_path, monkeypatch, [[(5, 7)], [(7, 8)]], epochs=2, **limits)
+    final = report["strategy_report"]
+    if reserve:
+        assert report["bound"] == "cost budget exhausted" + RESERVE_RETAINED
+        assert final["test_eval"] == "done", final
+        assert report["holdout"].get("test") is not None, report["holdout"]
+    else:
+        assert report["bound"] == "cost budget exhausted"
+        assert final["test_eval"] == "skipped", final
+        assert "cost budget exhausted" in final["test_eval_reason"]
+    ledger = RunBudget.from_path(loop.root / LEDGER).snapshot()
+    assert ledger["estimated_cost_usd"] == pytest.approx(0.7)

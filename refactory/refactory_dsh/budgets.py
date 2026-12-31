@@ -12,7 +12,8 @@ A cost limit (``max_cost_usd``) is checked at the same boundaries, on the dollar
 the workers' receipts come to at list prices (``prices``). A call whose price is
 unknown is refused before it starts; an unknown cost is never $0. Work about to
 start can hold part of the limit (``RunBudget.reserve_cost``), so concurrent
-starters cannot all begin when only one more fits.
+starters cannot all begin when only one more fits. ``validation_reserve_usd`` keeps
+part of it for final validation, as ``validation_reserve_tokens`` does for tokens.
 """
 
 from __future__ import annotations
@@ -149,6 +150,8 @@ class ResourceLimits:
     warn_tokens: int | None = None
     #: US dollars the run may spend at list prices (``prices``); unset, nothing is priced.
     max_cost_usd: float | None = None
+    #: The part of ``max_cost_usd`` work leaves to final validation; set only with it.
+    validation_reserve_usd: float | None = None
 
     def __post_init__(self) -> None:
         for name in ("max_elapsed_s", "max_tokens"):
@@ -174,6 +177,17 @@ class ResourceLimits:
             raise ValueError("validation_reserve_s must be less than max_elapsed_s")
         if self.max_tokens is not None and self.validation_reserve_tokens >= self.max_tokens:
             raise ValueError("validation_reserve_tokens must be less than max_tokens")
+        reserve = self.validation_reserve_usd
+        if reserve is not None:
+            if (isinstance(reserve, bool) or not isinstance(reserve, (int, float))
+                    or not math.isfinite(reserve) or reserve < 0):
+                raise ValueError("validation_reserve_usd must be a finite nonnegative number of "
+                                 "dollars or unset")
+            if cost is None:
+                raise ValueError("validation_reserve_usd is part of a cost limit; set max_cost_usd "
+                                 "with it")
+            if reserve >= cost:
+                raise ValueError("validation_reserve_usd must be less than max_cost_usd")
 
     @classmethod
     def from_dict(cls, values: dict[str, Any]) -> ResourceLimits:
@@ -185,12 +199,14 @@ class ResourceLimits:
                 or self.warn_tokens is not None or self.max_cost_usd is not None)
 
     def to_dict(self) -> dict[str, Any]:
-        """The limits as a ledger, a run file or a report records them. ``max_cost_usd`` is
-        left out while unset, so a run without a cost limit records what it did before
-        the limit existed, and an older ledger's limits still compare equal."""
+        """The limits as a ledger, a run file or a report records them. ``max_cost_usd`` and
+        ``validation_reserve_usd`` are left out while unset, so a run without a cost limit
+        records what it did before the limit existed, and an older ledger's limits still
+        compare equal."""
         values = asdict(self)
-        if values["max_cost_usd"] is None:
-            del values["max_cost_usd"]
+        for name in ("max_cost_usd", "validation_reserve_usd"):
+            if values[name] is None:
+                del values[name]
         return values
 
 
@@ -363,8 +379,9 @@ class RunBudget:
                 # has no price, and must not turn the reason into "cost unavailable".
                 priced = sum(entry.get("estimated_cost_usd") or 0
                              for entry in state.get("workers", {}).values())
-                if priced >= cost_limit:
-                    reason = "cost budget exhausted"
+                reserve = (limits.get("validation_reserve_usd") or 0) if work else 0
+                if priced >= cost_limit - reserve:
+                    reason = "cost budget exhausted" + (RESERVE_RETAINED if reserve else "")
                     limit = "cost"
                 elif state.get("workers") and summary["cost_status"] == "unavailable":
                     reason = "cost unavailable; cost-limited work cannot continue"
@@ -508,7 +525,8 @@ class RunBudget:
         not fit, so the caller does not start it.
 
         A hold fits when what is spent, what other holds keep and ``usd`` together stay
-        within ``max_cost_usd``. The check and the hold are one locked step, so concurrent
+        within ``max_cost_usd``, less ``validation_reserve_usd`` outside final validation
+        (``_cost_ceiling``). The check and the hold are one locked step, so concurrent
         callers (threads or processes) cannot all start when only one more fits. With no
         cost limit every hold fits and nothing is recorded. An exhausted ledger, or spend
         whose price is unknown, fits nothing. Hand the id to :meth:`settle_cost` when the
@@ -516,7 +534,7 @@ class RunBudget:
         if isinstance(usd, bool) or not isinstance(usd, (int, float)) or not math.isfinite(usd) or usd < 0:
             raise ValueError("a cost hold must be a finite nonnegative number of dollars")
         with self._locked() as state:
-            limit = state["limits"].get("max_cost_usd")
+            limit = self._cost_ceiling(state)
             if limit is None:
                 return f"{UNCAPPED_HOLD}{uuid.uuid4().hex}"
             committed = self._committed_cost(state)
@@ -549,11 +567,24 @@ class RunBudget:
         """Dollars a new hold may still take; ``None`` with no cost limit, 0 when the
         spend so far cannot be priced."""
         with self._locked() as state:
-            limit = state["limits"].get("max_cost_usd")
+            limit = self._cost_ceiling(state)
             if limit is None:
                 return None
             committed = self._committed_cost(state)
             return 0.0 if committed is None else max(0.0, limit - committed)
+
+    @staticmethod
+    def _cost_ceiling(state: dict[str, Any]) -> float | None:
+        """The dollars spend and holds may come to now: ``max_cost_usd``, less
+        ``validation_reserve_usd`` outside final validation (as ``remaining_s`` keeps
+        ``validation_reserve_s``); ``None`` with no cost limit."""
+        limits = state["limits"]
+        limit = limits.get("max_cost_usd")
+        if limit is None:
+            return None
+        if state.get("phase") == "final_validation":
+            return limit
+        return limit - (limits.get("validation_reserve_usd") or 0)
 
     @classmethod
     def _committed_cost(cls, state: dict[str, Any]) -> float | None:

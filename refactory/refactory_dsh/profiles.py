@@ -459,7 +459,8 @@ def _evaluation_fields(settings: dict[str, Any]) -> dict[str, Any]:
     # another scoring/input/model contract. They still live in the exact snapshot.
     fields = {k: v for k, v in settings.items() if k not in (
         "epochs", "batch_size", "elite", "max_evaluations", "max_elapsed_s", "max_tokens",
-        "max_cost_usd", "validation_reserve_s", "validation_reserve_tokens", "attempts", "history_limit", "prior_runs",
+        "max_cost_usd", "validation_reserve_s", "validation_reserve_tokens", "validation_reserve_usd",
+        "attempts", "history_limit", "prior_runs",
         "max_concurrent_evaluations", "max_items_in_flight",
         "early_stop_patience", "early_stop_at_full_val", "train_minibatch",
         "selection", "pool_size",
@@ -717,6 +718,11 @@ SETTING_HELP = {
     "max_cost_usd": "US dollars the run may spend at list prices (refactory_dsh/prices.py), "
                     "checked where max_tokens is; under it a route with no price is "
                     "refused before it spends (default: unset, nothing is priced)",
+    "validation_reserve_usd": "US dollars of max_cost_usd the search leaves to the end-of-run "
+                              "val/test scoring, as validation_reserve_tokens does tokens: the "
+                              "search stops at max_cost_usd less this, the scoring may spend "
+                              "the rest; less than max_cost_usd, and only with it (default: "
+                              "unset, no reserve)",
     "proposal_ranker": "which ranker chooses among K drafts when --proposal-drafts > 1: "
                        "self (the proposer's own choice), or one a package contributes "
                        "(default: self)",
@@ -737,7 +743,7 @@ def add_arguments(parser: Any) -> None:
         if key in ("knobs", "frozen", "allowed_ops", "role_routes", "node_routes", "provider_config", "strategy_options"):
             continue
         # A path given as ~/... is stored expanded: a route's executable is absolute.
-        kind = os.path.expanduser if key == "claude_executable" else float if key in ("holdout", "max_elapsed_s", "max_cost_usd", "validation_reserve_s") else int if isinstance(value, int) or key in ("max_tokens", "max_rollouts", "max_items_in_flight") else str
+        kind = os.path.expanduser if key == "claude_executable" else float if key in ("holdout", "max_elapsed_s", "max_cost_usd", "validation_reserve_s", "validation_reserve_usd") else int if isinstance(value, int) or key in ("max_tokens", "max_rollouts", "max_items_in_flight") else str
         parser.add_argument(flag, dest=key, type=kind, default=None, help=SETTING_HELP.get(key))
     parser.add_argument("--knob", action="append", default=None, metavar="NAME=VALUE")
     parser.add_argument("--frozen", action="append", default=None, metavar="KNOB")
