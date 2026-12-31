@@ -113,7 +113,9 @@ The judge runs on the run's own model (the route, route maps and budget ledger t
 runtime gives the item's grading), as role `judge` and node `judge` on train items and
 node `judge_val` on val and test items: `node_routes: {"judge_val": {"model": ...}}`
 scores held-out items with another model than the one the search was shaped by. Every
-call is charged to the run's budget and traced in
+call is charged to the run's budget, the ledger of the walk that grades the item when
+nothing else gives one (`budgets.charging`), and checked before it is made: past
+`max_cost_usd`'s work line the judge's first call is refused. Every call is traced in
 `<item's pass>/.refactory/judge_trace.jsonl`, written as the pass is graded. Give
 `client=` (a model client, or a function returning one), `trace=`, `repeats=` or
 `hidden=True` (the rubric never written to the trace) to change these.
