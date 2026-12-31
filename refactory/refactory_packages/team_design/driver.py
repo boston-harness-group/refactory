@@ -1,0 +1,245 @@
+"""The team engine as a design-run op drives it: its room, its time, a person's steering
+and its journal.
+
+``TeamDriver`` is an ``Engine`` (``team/engine.py``, akashgit/refactory#13) over the git
+workspace and the test-command grader, driven by the ``team_build`` op (``ops.py``,
+akashgit/refactory#14) with no ``OuterLoop`` and no ``Run``. It implements the hooks that
+are a driver's:
+
+- **Room** (``_room``, ``_spent``). A task starts only while the team's build cap
+  (``cap``: children graded, beside every build in flight) and its time have room for one
+  more build: the time left (``Envelope.left``: the op's own envelope, under the op's
+  timeout, within the run's shared time budget) must hold a grading for that build and for
+  each in flight -- the longest grading so far plus ``GRADE_SLACK_S`` each -- a build session
+  of ``MIN_BUILD_S`` at least, and ``FINISH_S`` for the op's end. A build session is bounded
+  by what is left of it (``_build_wall``); a grading by the check's own timeout or what is
+  left (``grade_timeout``). The model calls themselves are charged to the run's shared
+  ledger by the model client the op binds to it, and a spent budget's stop ends the search
+  at once, as the engine says.
+- **Steering** (``_control``). At each task boundary -- before choosing, and after each
+  task applied -- what was added to the run's intent ledger since the team started (or since
+  the last boundary) goes on every board as a ``steering`` note, the person's (author
+  ``person``) or the CEO's (``ceo``), which every stage's board view shows first; every
+  request carries the whole ledger anyway (``GitWorkspace``). It never stops the search: a
+  person stops a run through the runtime.
+- **The journal** (``_save``). The engine's state (``engine_state.state_dict``), the
+  workspace's and the grader's, the ledger entries seen, and the ``key`` the state is for
+  -- the seed, the brief, the test command and the rubric -- in the op's own state file,
+  written whole after the seed and every task applied. ``run`` resumes from it.
+- **The stop and the log** (``_halt``, ``_log``): kept, and said on the op's output.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+import time
+from pathlib import Path
+from typing import Any, Callable, Mapping
+
+from refactory_dsh.budgets import BudgetExhausted
+from refactory_dsh.outerloop import BudgetStopped
+from refactory_dsh.steering import BOOKKEEPING_KINDS, Ledger
+from refactory_dsh.workspace import sealed_steps
+
+from refactory_packages.team import engine_state
+from refactory_packages.team.engine import Engine, Shape
+
+#: The least a build session is given (seconds): with less left, no task starts.
+MIN_BUILD_S = 120
+#: Kept for the op's own end (seconds): the winner's clone and its emission.
+FINISH_S = 120
+#: Kept for each grading beyond the longest so far (seconds).
+GRADE_SLACK_S = 30
+#: The least a grading is given (seconds).
+MIN_GRADE_S = 10
+#: The version of the state file this code writes and reads.
+STATE_VERSION = 1
+
+
+class Envelope:
+    """The op's time: ``seconds`` from now (``clock``), and never more than the run's shared
+    ``budget`` has left (``RunBudget.remaining_s``)."""
+
+    def __init__(self, seconds: float, budget: Any = None,
+                 clock: Callable[[], float] = time.monotonic) -> None:
+        self.seconds = float(seconds)
+        self.budget = budget
+        self.clock = clock
+        self.deadline = clock() + self.seconds
+
+    def left(self) -> float:
+        left = self.deadline - self.clock()
+        remaining = self.budget.remaining_s() if self.budget is not None else None
+        return left if remaining is None else min(left, float(remaining))
+
+
+class TeamDriver(Engine):
+    """The team at work for a design-run op (see the module docstring): ``model`` the
+    team's client, at most ``cap`` children graded, within ``envelope``, each grading under
+    ``check_timeout_s``, steered by ``ledger``, journaled into ``state`` for ``key``."""
+
+    def __init__(self, *, model: Any, state: Path, envelope: Envelope, cap: int,
+                 check_timeout_s: float, ledger: Ledger | None, key: Mapping[str, Any],
+                 log: Callable[[str], None] | None = None) -> None:
+        self.model = model
+        self.state = Path(state)
+        self.envelope = envelope
+        self.cap = int(cap)
+        self.check_timeout_s = float(check_timeout_s)
+        self.ledger = ledger
+        self.key = dict(key)
+        self._say = log or (lambda message: print(message, file=sys.stderr, flush=True))
+        self.steering_seen = 0
+        self.halted = ""
+        self._grade_s = float(GRADE_SLACK_S)
+
+    def begin(self, seed: int, shape: Shape) -> None:
+        """A fresh team: the engine's state, and the ledger's entries now taken as seen
+        (every request carries them already)."""
+        self._fresh(seed, shape)
+        self.steering_seen = len(self._steering())
+        self.halted = ""
+
+    # ── the run ───────────────────────────────────────────────────────────
+
+    def run(self, seed: Any) -> BaseException | None:
+        """The seed graded, the calls before the first task and the search, each once
+        across resumes; the spent budget's stop that ended it, if one did (``None``
+        otherwise, and on a run resumed after its search)."""
+        stop: BaseException | None = None
+        if self.searched:
+            return None
+        try:
+            if not self.started:
+                self._decide("start", agents=self.shape.agents, cap=self.cap,
+                             envelope_s=round(self.envelope.seconds), key=self.key)
+                self.take_seed(seed)
+                self.started = True
+                self._save()
+            if not self.opened:
+                self.open()
+            self.search()
+        except (BudgetStopped, BudgetExhausted) as exc:
+            stop = exc
+            self.halted = self.halted or str(getattr(exc, "reason", "") or exc)
+        self.searched = True
+        self.ending = ""
+        self.stopped_by = self.halted
+        self._decide("stop", reason=self.stopped_by, tasks=self.task)
+        self._save()
+        return stop
+
+    def can_seal(self) -> tuple[bool, str]:
+        """Whether this machine and the build stage's route can seal a build session
+        (``workspace.sealed_steps``), and why not: refused before anything is spent."""
+        return sealed_steps(self._routed("build"))
+
+    @property
+    def failure(self) -> str:
+        """Why the search failed, when the model failed every task of a run of them."""
+        return self._run_error
+
+    def decide(self, step: str, **fields: Any) -> None:
+        """A decision of the op's, in the team's trace."""
+        self._decide(step, **fields)
+
+    # ── the driver's hooks ────────────────────────────────────────────────
+
+    def _children(self) -> int:
+        return max(0, len(self.grader.graded) - 1)
+
+    def _room(self, builds: int) -> bool:
+        # Read here, on the coordinator: a build's wall reads it on an agent.
+        self._grade_s = self.grader.longest + GRADE_SLACK_S
+        if self._children() + builds >= self.cap:
+            return False
+        need = (builds + 1) * self._grade_s + MIN_BUILD_S + FINISH_S
+        return self.envelope.left() >= need
+
+    def _spent(self) -> str:
+        if self._children() >= self.cap:
+            return f"the team's build cap: {self.cap} builds graded (team_builds)"
+        return (f"the team's time: {max(0, round(self.envelope.left()))} s left of its "
+                f"{round(self.envelope.seconds)} s envelope, too little for another build "
+                "and its grading")
+
+    def _build_wall(self) -> float:
+        return self.envelope.left() - self.shape.agents * self._grade_s - FINISH_S
+
+    def grade_timeout(self) -> float:
+        """How long the next grading may run: the check's timeout, or what is left."""
+        return max(MIN_GRADE_S, min(self.check_timeout_s, self.envelope.left() - FINISH_S))
+
+    def _steering(self) -> list[dict[str, Any]]:
+        if self.ledger is None:
+            return []
+        return [e for e in self.ledger.entries() if e.get("kind") not in BOOKKEEPING_KINDS]
+
+    def _control(self) -> str | None:
+        """What the ledger gained since the last boundary, as a steering note on every
+        board; never a stop."""
+        entries = self._steering()
+        for entry in entries[self.steering_seen:]:
+            text = str(entry.get("text") or "").strip()
+            if not text:
+                continue
+            ceo = entry.get("source") == "ceo"
+            who = "The CEO" if ceo else "The person"
+            landed = [each.board.add_note(kind="steering", author="ceo" if ceo else "person",
+                                          title=f"{who} said ({entry.get('kind')})",
+                                          body=text).id
+                      for each in self.islands]
+            self._decide("steering", kind=entry.get("kind"), source=entry.get("source"),
+                         at=entry.get("at"), landed=landed)
+        self.steering_seen = max(self.steering_seen, len(entries))
+        return None
+
+    def _halt(self, reason: str) -> str:
+        self.halted = reason or "stopped"
+        self._log(f"team_build: the search stops: {self.halted}")
+        return self.halted
+
+    def _log(self, message: str) -> None:
+        self._say(message)
+
+    def _save(self) -> None:
+        """The state file, written whole (see the module docstring)."""
+        payload = {"version": STATE_VERSION, "key": self.key,
+                   "engine": engine_state.state_dict(self),
+                   "workspace": self.workspace.state_dict(),
+                   "grader": self.grader.state_dict(),
+                   "steering_seen": self.steering_seen, "halted": self.halted}
+        self.state.parent.mkdir(parents=True, exist_ok=True)
+        partial = self.state.with_name(self.state.name + ".partial")
+        partial.write_text(json.dumps(payload, indent=1, default=str))
+        os.replace(partial, self.state)
+
+    # ── a resume ──────────────────────────────────────────────────────────
+
+    def saved(self) -> dict[str, Any] | None:
+        """The state file, when it is this code's and for this ``key`` (the same seed,
+        brief, test command and rubric); ``None`` when there is none or it is another
+        team's (a later visit, on a new attempt), which a fresh team then overwrites."""
+        if not self.state.is_file():
+            return None
+        try:
+            data = json.loads(self.state.read_text())
+        except ValueError:
+            return None
+        if not isinstance(data, dict) or data.get("key") != self.key:
+            return None
+        if data.get("version") != STATE_VERSION:
+            raise ValueError(f"team_build: cannot resume the team's state version "
+                             f"{data.get('version')!r}; this code reads {STATE_VERSION}")
+        return data
+
+    def load(self, data: Mapping[str, Any]) -> None:
+        """``saved``'s state read back: the engine's, then the workspace's and the
+        grader's, each checked and refused rather than repaired."""
+        engine_state.load_state_dict(self, data.get("engine") or {})
+        self.workspace.load_state_dict(data.get("workspace") or {})
+        self.grader.load_state_dict(data.get("grader") or {})
+        self.steering_seen = int(data.get("steering_seen", 0))
+        self.halted = str(data.get("halted") or "")

@@ -863,6 +863,21 @@ is a declaration rather than a special case in the library:
   and how its change lands and is checked, is `repo_change`'s, which any mode that
   changes a repository attaches (`fix_pack` is one); design is one
   such mode, not a special case of the engine.
+- **A team can build the first attempt (an op, not yet wired).** The product pack
+  `team_design` ships one op, `team_build`, which stands where the build loop's first
+  `emit` is: the team engine of the `team` pack works on the run's worktree with no
+  `Run` -- each candidate a commit in a store in the run (`team_build/store.git`), each
+  build an agent session sealed to a clone of its own outside the run, each candidate
+  graded by the run's test command run sealed in a clone (its pass fraction; a hidden
+  rubric and the pairwise judge break ties) -- and writes the winner's change into
+  `emit.txt` exactly as the single builder's is written, for materialise to apply. It
+  reads `team/brief.md` and `team/grader.json` (`{"command", "rubric"}`), or else the
+  run's brief and `--check`; its knobs are `team_agents`, `team_builds`, `team_time_s`
+  (a time envelope under the op's timeout) and `check_timeout_s`; every model call is
+  charged to the run's budget, and a spent budget ends it with the best candidate so
+  far. Steering the run reaches its requests and its board. A mode that wires it in
+  declares its node from `ops.READS`, `WRITES`, `PRODUCES` and `KNOBS`; until one does,
+  `refactory design` is unchanged.
 - **A plain folder is a target too, and only read (C31).** A `target` that no git
   repository holds is copied into the run as `<run>/target-snapshot/<name>` (writable,
   without `.factory`, nested `.git` directories, or the run folder when the target holds

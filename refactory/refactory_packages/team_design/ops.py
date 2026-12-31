@@ -1,0 +1,226 @@
+"""The ``team_build`` op: a team of agents builds a design run's first attempt, where a
+single builder's ``emit`` would.
+
+A design run's build loop starts with its builder, the ``emit`` agent node, which changes a
+clone of the run's last attempt and whose diff the runtime writes into ``emit.txt``
+(``build_loop.wire_build_loop``; ``materialise`` then applies and commits it). The
+``team_build`` op (akashgit/refactory#14) stands in for that first ``emit``: it runs the
+team engine (``team/engine.py``) over a git workspace (``git_workspace.py``) and a
+test-command grader (``grader.py``), driven by ``driver.TeamDriver``, with no ``OuterLoop``
+and no ``Run``, and writes the winner's change into ``emit.txt`` in exactly the format the
+single builder's is written in. The design-run mode that wires it in is akashgit/refactory#15;
+this module declares what such a node needs (``READS``, ``WRITES``, ``PRODUCES``,
+``KNOBS``).
+
+**Inputs.** The brief is ``team/brief.md`` and the grader ``team/grader.json``
+(``{"command": ..., "rubric": ...}``, the rubric optional), which the design-run's strategy
+stage writes (#15). Without them the op falls back to the run's own: the brief from
+``brief.json`` (with ``design.md``, the approved design, when there is one) and the
+grader's command from the run's check (``--check``: the ``check`` fact, or ``brief.json``'s).
+The run must work in a worktree (``worktree.recorded``): the seed is its recorded attempt.
+
+**Knobs.** ``team_agents`` (default 2) agents work at once on one board; ``team_builds``
+(default 6) children are graded at most; ``team_time_s`` (default 3000) is the op's time
+envelope, never more than the op's own timeout less ``OP_MARGIN_S`` (an unclassified op's,
+``lowering.DEFAULT_COMMAND_TIMEOUT_S``) nor than the run's time budget has left;
+``check_timeout_s`` (default 180, design's own) bounds each grading; ``team_seed`` seeds
+the team's draws.
+
+**Before anything is spent** the op refuses a run with no worktree, no brief or no test
+command, a team its knobs cannot ask for, or a machine or route that cannot seal a build
+session (``workspace.sealed_steps``); a seed the test command cannot run on fails it before
+any model is asked.
+
+**Limits.** Every model call -- each stage's, each build session, each judge call -- goes
+through the client the op is given: the run's own (``DshModelClient``, which takes the
+run's route, route maps and budget ledger from the op's environment) bound to the run's
+shared ``RunBudget`` (``ctx.budget``), so each is charged where every other call of the run
+is. A spent budget's stop ends the search at once: the op then writes the best candidate
+so far, if one beat the seed, and returns (the runtime stops the run on its next check of
+the budget); with none, the stop goes on as it is.
+
+**The output.** The winner is the grader's best -- the highest selection score, which only
+a candidate whose tests did strictly better than the seed's, or tied them and won the
+judge, can hold. Its change from the seed is written to ``emit.txt``
+(``GitWorkspace.emission``); a search that found none fails, saying so. The facts: ``emit``,
+a line saying what was built, and ``team_build``, the winner and its scores. Everything
+else is the op's folder, ``team_build/``: the store of commits, each grading's output
+(``checks/``), the trace of every model call and decision (``trace.jsonl``) and the state
+file (``state.json``).
+
+**Resume.** The op's node is dispatched again on a resumed run (or retried): it reads its
+state file back when it is for the same seed, brief, test command and rubric, and the
+team goes on as the engine resumes -- each task in flight made again first, as the same
+task. A search that had ended only writes its emission again. A state file for anything
+else (a later visit to the node, on a new attempt) is set aside and the team starts
+afresh.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from pathlib import Path
+from typing import Any
+
+from refactory_dsh import worktree
+from refactory_dsh.lowering import DEFAULT_COMMAND_TIMEOUT_S
+from refactory_dsh.optim.evidence import clip
+from refactory_dsh.repo_change import EMIT_FILE
+from refactory_dsh.steering import Ledger
+from refactory_dsh.strategy_trace import TraceRecorder
+
+from refactory_packages.team.engine_state import team_shape, whole
+from refactory_packages.team.scheduler import MAX_AGENTS
+from refactory_packages.team_design.driver import Envelope, TeamDriver
+from refactory_packages.team_design.git_workspace import SEED, GitWorkspace
+from refactory_packages.team_design.grader import CommandGrader
+from refactory_packages.team_design.requests import Problem
+from refactory_packages.team_design.store import Store
+
+#: The op's folder in the run, and what it holds.
+FOLDER = "team_build"
+STATE = "state.json"
+TRACE = "trace.jsonl"
+STORE = "store.git"
+CHECKS = "checks"
+#: The inputs the design-run's strategy stage writes (#15).
+BRIEF = "team/brief.md"
+GRADER = "team/grader.json"
+#: What the op's node declares: what it may read (each optional but the run's brief),
+#: write and produce, and its knobs with their defaults.
+READS = ("brief.json", "design.md", BRIEF, GRADER)
+WRITES = (EMIT_FILE, f"{FOLDER}/")
+PRODUCES = ("emit", "team_build")
+KNOBS = {"team_agents": 2, "team_builds": 6, "team_time_s": 3000, "check_timeout_s": 180,
+         "team_seed": 0}
+#: Kept below the op's own timeout (seconds): the end of a grading or a call in flight.
+OP_MARGIN_S = 300
+#: The characters of the approved design a fallback brief carries.
+DESIGN_CHARS = 8000
+
+
+def team_build(ctx: Any) -> dict[str, Any]:
+    """The op (see the module docstring), on the run's own model client bound to its
+    shared budget."""
+    from refactory_dsh.model import DshModelClient
+
+    model = DshModelClient()
+    if ctx.budget is not None:
+        model = model.with_budget(ctx.budget)
+    return run(ctx, model)
+
+
+def run(ctx: Any, model: Any) -> dict[str, Any]:
+    """The team over ``ctx``'s run on ``model`` (the op, with its client given)."""
+    found = worktree.recorded(ctx.workdir)
+    if found is None:
+        raise ValueError("team_build: the team builds on a run's worktree (a design run on a "
+                         "target repository), and this run has none")
+    brief, command, rubric = inputs(ctx)
+    try:
+        knob = {name: whole(ctx.knob(name, default), name, 0 if name == "team_seed" else 1,
+                            MAX_AGENTS if name == "team_agents" else None, kind="knob")
+                for name, default in KNOBS.items()}
+    except ValueError as exc:
+        raise ValueError(f"team_build: {exc}") from exc
+    shape = team_shape({"agents": knob["team_agents"]})
+    folder = ctx.path(FOLDER)
+    ctx._note_write(f"{FOLDER}/")  # noqa: SLF001 - a declared write, its folder made in place
+    folder.mkdir(parents=True, exist_ok=True)
+    store = Store.opened(folder / STORE, Path(found.target))
+    seed = store.resolve(found.head)
+    key = {"seed": seed, "brief_sha256": _digest(brief), "command": command,
+           "rubric_sha256": _digest(rubric) if rubric else ""}
+    ledger = Ledger(ctx.workdir)
+    envelope = Envelope(min(knob["team_time_s"], DEFAULT_COMMAND_TIMEOUT_S - OP_MARGIN_S),
+                        ctx.budget)
+    driver = TeamDriver(model=model, state=folder / STATE, envelope=envelope,
+                        cap=knob["team_builds"], check_timeout_s=knob["check_timeout_s"],
+                        ledger=ledger, key=key)
+    ok, why = driver.can_seal()
+    if not ok:
+        raise ValueError("team_build: a build is an agent session whose shell is sealed to its "
+                         "own clone (it reads and writes that clone only, with no network), so "
+                         f"it never reads the run's records; this run cannot seal one: {why}")
+    trace = TraceRecorder(folder / TRACE)
+    workspace: GitWorkspace
+    grader = CommandGrader(store, command, folder=folder / CHECKS, outside=ctx.workdir,
+                           timeout_s=driver.grade_timeout,
+                           change_of=lambda candidate: workspace.change(candidate),
+                           rubric=rubric, model=model, context=brief, trace=trace)
+    workspace = GitWorkspace(store, Problem(brief, command, store.files(seed)),
+                             outside=ctx.workdir, output_of=grader.output, ledger=ledger)
+    driver.attach(workspace, grader, trace)
+    saved = driver.saved()
+    if saved is not None:
+        driver.load(saved)
+    else:
+        driver.begin(knob["team_seed"], shape)
+    stop = driver.run(workspace.start(seed) if not driver.started else None)
+    return deliver(ctx, driver, stop)
+
+
+def inputs(ctx: Any) -> tuple[str, str, str]:
+    """The brief, the test command and the judge's rubric (empty without one): the
+    strategy stage's (``BRIEF``, ``GRADER``), or the run's own (see the module docstring).
+    A ``ValueError`` when either of the first two is missing."""
+    run_brief = ctx.read_json("brief.json", {}) if ctx.exists("brief.json") else {}
+    run_brief = run_brief if isinstance(run_brief, dict) else {}
+    if ctx.exists(BRIEF):
+        brief = ctx.read_text(BRIEF).strip()
+    else:
+        brief = str(run_brief.get("brief") or "").strip()
+        if brief and ctx.exists("design.md"):
+            design = ctx.read_text("design.md").strip()
+            brief += f"\n\nThe approved design:\n\n{clip(design, DESIGN_CHARS)}" if design else ""
+    grader: Any = {}
+    if ctx.exists(GRADER):
+        try:
+            grader = json.loads(ctx.read_text(GRADER))
+        except ValueError as exc:
+            raise ValueError(f"team_build: {GRADER} is not JSON: {exc}") from exc
+        if not isinstance(grader, dict) or not isinstance(grader.get("command", ""), str) or \
+                not isinstance(grader.get("rubric", ""), str):
+            raise ValueError(f"team_build: {GRADER} is an object with a \"command\" and, "
+                             f"optionally, a \"rubric\", both texts; not {grader!r}"[:500])
+    command = str(grader.get("command") or ctx.facts.get("check") or run_brief.get("check")
+                  or "").strip()
+    rubric = str(grader.get("rubric") or "").strip()
+    if not brief:
+        raise ValueError(f"team_build: the team needs a brief ({BRIEF}, or the run's "
+                         "brief.json), and the run has none")
+    if not command:
+        raise ValueError(f"team_build: the team's grader runs a test command ({GRADER}, or the "
+                         "run's --check), and the run has none")
+    return brief, command, rubric
+
+
+def deliver(ctx: Any, driver: TeamDriver, stop: BaseException | None) -> dict[str, Any]:
+    """The winner's change into ``emit.txt``, and the facts; the search's failure, or the
+    budget's stop, when no candidate beat the seed."""
+    grader, workspace = driver.grader, driver.workspace
+    winner = grader.best
+    seed = grader.graded.get(SEED) or {}
+    if winner in (None, SEED):
+        if stop is not None:
+            raise stop
+        why = driver.failure or driver.halted
+        raise ValueError(f"team_build: no build scored above the seed (test score "
+                         f"{seed.get('test')}: {seed.get('how')}), so there is nothing to emit; "
+                         f"the search stopped on {why}")
+    ctx.write_text(EMIT_FILE, workspace.emission(winner))
+    won = grader.graded[winner]
+    result = {"winner": winner, "commit": workspace.commits[winner], "test": won["test"],
+              "how": won["how"], "seed_test": seed.get("test"),
+              "graded": len(grader.graded) - 1, "judged": grader.rounds,
+              "stopped_by": driver.halted, "tasks": driver.task}
+    driver.decide("emitted", **result)
+    said = (f"team: candidate {winner} (test score {won['test']:.3g} against the seed's "
+            f"{float(seed.get('test') or 0):.3g}) after {result['graded']} builds graded; "
+            f"stopped by {driver.halted or 'nothing'}")
+    return {"emit": said, "team_build": result}
+
+
+def _digest(text: str) -> str:
+    return hashlib.sha256(text.encode()).hexdigest()

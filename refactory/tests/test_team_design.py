@@ -1,0 +1,285 @@
+"""The team builds a design run's first attempt (``refactory_packages/team_design``,
+akashgit/refactory#14).
+
+The ``team_build`` op runs the team engine over a git workspace -- each candidate a commit
+in a store inside the run, each build a clone of its own outside it -- and a grader that
+runs the run's test command sealed in a clone of each candidate, and writes the winner's
+change into ``emit.txt`` in the single builder's own format. Here the repository is a
+fixture (``_team_design_support``: a calculator whose tests fail), the test command is
+real (``python3 -m unittest``, run sealed), and the model is scripted: a build session
+edits its clone as a builder's shell would, and the judge prefers what the rubric asks of
+it. No model is called. Each test fails when the behaviour it names is reverted.
+"""
+
+from __future__ import annotations
+
+import json
+import subprocess
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from _team_design_support import *  # noqa: F403  (the helpers and fixtures these tests share)
+from refactory_dsh import repo_change, seal, worktree
+from refactory_dsh.budgets import BudgetExhausted
+from refactory_dsh.nn.executor.context import RunContext
+from refactory_dsh.steering import Ledger
+
+from refactory_packages.team_design import ops
+from refactory_packages.team_design.store import SIDE, Store
+
+
+def _ctx(run: Path, **knobs: Any) -> RunContext:
+    ctx = RunContext(run, knobs={"team_agents": 1, "team_builds": 2, **knobs})
+    ctx.node_id = "team_build"
+    ctx._declared = ops.WRITES
+    return ctx
+
+
+def _decisions(run: Path) -> list[dict[str, Any]]:
+    lines = (run / ops.FOLDER / ops.TRACE).read_text().splitlines()
+    return [entry for entry in map(json.loads, lines) if entry["type"] == "decision"]
+
+
+
+
+def test_a_team_of_two_builds_and_writes_the_winner_s_change_in_the_single_builder_s_format(
+        run, sealed):
+    """Two agents, two builds graded by the real test command run sealed: the seed scores
+    0 (both tests fail), the first build 1 and is the winner, and ``emit.txt`` is byte for
+    byte what a single builder's emit writes for the same change -- which materialise reads
+    back as the winner's files."""
+    model = Scripted(fix_all)
+    facts = ops.run(_ctx(run, team_agents=2), model)
+
+    result = facts["team_build"]
+    assert (result["seed_test"], result["test"], result["graded"]) == (0.0, 1.0, 2)
+    winner = result["winner"]
+    store = Store(run / ops.FOLDER / ops.STORE)
+    text = worktree.git(store.path, "show", f"{result['commit']}:calc.py")
+    emitted = (run / repo_change.EMIT_FILE).read_text()
+    assert emitted == single_agent_emission(run, {"calc.py": text})
+    found = worktree.recorded(run)
+    files, deletes, _, _ = repo_change.apply_emission(emitted, found, run)
+    assert files == {Path("calc.py"): text} and tuple(deletes) == ()
+    assert text.startswith(FIXED) and winner in {"c1", "c2"}
+    assert facts["emit"].startswith(f"team: candidate {winner} (test score 1 ")
+    seed = next(d for d in _decisions(run) if d["step_type"] == "seed")
+    assert (seed["candidate"], seed["train"]) == ("c0", 0.0)
+    judged = [d for d in _decisions(run) if d["step_type"] == "judged"]
+    assert sorted(d["child"] for d in judged) == ["c1", "c2"]
+    assert {call["key"][0] for call in model.calls} >= {"research", "strategize", "build"}
+    # Two agents worked: a decision names each.
+    assert {d["agent"] for d in _decisions(run) if "task" in d} == {1, 2}
+
+
+def test_every_build_runs_sealed_in_a_clone_outside_the_run_with_no_path_into_it(run, sealed):
+    """A build session's keywords seal it to its clone (the runner for the clone, the
+    shell its one tool, confined, a clone's working tree its answer); the clone is in the
+    system's temporary folder, not the run's nor the target's; nothing in it names the run;
+    and a command under its runner reads the clone but not the run's state file."""
+    seen: list[dict[str, Any]] = []
+    state = run / ops.FOLDER / ops.STATE
+
+    def write(task: int, clone: Path) -> None:
+        session = next(c["session"] for c in model.calls if c["key"] == ("build", task, 0, 0))
+        runner = session["seal"]["runner"]
+        inside = subprocess.run([*runner, "--", "/bin/sh", "-c", "cat calc.py"], cwd=clone,
+                                capture_output=True, text=True, timeout=60)
+        outside = subprocess.run([*runner, "--", "/bin/sh", "-c", f"cat '{state}'"], cwd=clone,
+                                 capture_output=True, text=True, timeout=60)
+        held = [p for p in clone.rglob("*") if p.is_file()
+                and str(run) in p.read_bytes().decode("utf-8", "replace")]
+        seen.append({"session": session, "clone": clone, "inside": inside, "outside": outside,
+                     "runner": seal.runner_command(clone),
+                     "held": held, "state_exists": state.is_file(),
+                     "side": sorted(p.name for p in (clone / SIDE).iterdir())})
+        fix_all(task, clone)
+
+    model = Scripted(write)
+    ops.run(_ctx(run, team_builds=1), model)
+
+    assert len(seen) == 1
+    only = seen[0]
+    session, clone = only["session"], only["clone"]
+    assert session["confine"] is True and session["clone"] is True
+    assert session["seal"]["tools"] == list(seal.SEALED_TOOLS)
+    assert session["seal"]["runner"] == only["runner"]
+    assert session["cwd"] == clone and not clone.exists(), "the clone is removed after"
+    assert not clone.is_relative_to(run.resolve())
+    assert not clone.is_relative_to(Path(worktree.recorded(run).target).resolve())
+    assert only["held"] == [], "no file of the clone names the run"
+    assert only["side"] == ["TASK.md", "test-output.txt"]
+    assert only["inside"].returncode == 0 and only["inside"].stdout == SEED_CALC
+    assert only["state_exists"] and only["outside"].returncode != 0
+    assert "c0" not in only["outside"].stdout
+
+
+def test_a_judge_with_a_hidden_rubric_breaks_a_tie_and_its_rubric_and_verdicts_reach_no_build(
+        run, sealed):
+    """Two builds both pass every test; the second also says ``TIDY``, which the scripted
+    judge prefers by the rubric. The tie at the top is the judge's to break, on the
+    held-out judge route, so the second wins. The rubric is in no build or stage prompt
+    and nowhere in the trace (its digest is), and no request shows a judge's verdict."""
+
+    def write(task: int, clone: Path) -> None:
+        tidy = f"\n{TIDY}\n" if task == 6 else ""
+        (clone / "calc.py").write_text(f"{FIXED}{tidy}\n# built by task {task}\n")
+
+    (run / "team").mkdir()
+    (run / ops.GRADER).write_text(json.dumps({"command": COMMAND, "rubric": RUBRIC}))
+    model = Scripted(write)
+    facts = ops.run(_ctx(run), model)
+
+    judged = {d["child"]: d for d in _decisions(run) if d["step_type"] == "judged"}
+    assert (judged["c1"]["train"], judged["c2"]["train"]) == (1.0, 1.0)
+    assert judged["c1"]["accepted"] and judged["c2"]["accepted"], "the judge broke the tie"
+    assert facts["team_build"]["winner"] == "c2" and facts["team_build"]["judged"] == 1
+    assert TIDY in (run / repo_change.EMIT_FILE).read_text()
+    judge_calls = [c for c in model.calls if c["key"][0] == "judge_val"]
+    assert len(judge_calls) == 2 and all(RUBRIC in c["prompt"] for c in judge_calls)
+    for call in model.calls:
+        if call["key"][0] != "judge_val":
+            assert RUBRIC not in call["prompt"] and REASON not in call["prompt"]
+            assert "judge" not in call["prompt"].lower()
+    trace = (run / ops.FOLDER / ops.TRACE).read_text()
+    assert RUBRIC not in trace and "hidden rubric, sha256" in trace
+    ranking = next(d for d in _decisions(run) if d["step_type"] == "judge_val_ranking")
+    assert ranking["order"] == ["c2", "c1"] and ranking["hidden"] is True
+
+
+def test_without_a_rubric_a_tie_is_not_broken_and_the_first_to_pass_wins(run, sealed):
+    model = Scripted(lambda task, clone: (clone / "calc.py").write_text(
+        f"{FIXED}{TIDY if task == 6 else ''}\n# task {task}\n"))
+    facts = ops.run(_ctx(run), model)
+    judged = {d["child"]: d["accepted"] for d in _decisions(run) if d["step_type"] == "judged"}
+    assert judged == {"c1": True, "c2": False}
+    assert facts["team_build"]["winner"] == "c1" and facts["team_build"]["judged"] == 0
+    assert not [c for c in model.calls if c["key"][0] == "judge_val"]
+
+
+def test_a_person_s_steering_reaches_the_board_as_a_note_a_later_request_shows(run, sealed):
+    """A constraint the person adds to the run's intent ledger while the team works goes
+    on the board as a steering note at the next task boundary, and the next request's
+    board view shows it; every request carries the ledger itself too."""
+    Ledger.seed(run, "Make add and mul work.")
+
+    def before(key: tuple, count: int) -> None:
+        if key[0] == "research":
+            Ledger(run).note("constraint", "Keep calc.py free of imports.")
+
+    model = Scripted(fix_all, before=before)
+    ops.run(_ctx(run, team_builds=1), model)
+
+    research = model.prompts("research")
+    assert "[steering]" not in research[0]
+    later = model.prompts("strategize")[0]
+    assert "[steering] The person said (constraint): Keep calc.py free of imports." in later
+    assert "What the user has said" in later and "Keep calc.py free of imports." in later
+    steering = [d for d in _decisions(run) if d["step_type"] == "steering"]
+    assert [(d["kind"], d["source"], d["landed"]) for d in steering] == [
+        ("constraint", "user-relayed", ["n2"])]
+
+
+def test_requests_show_train_evidence_the_test_command_s_own_output(run, sealed):
+    """What a stage and a build are shown of a candidate's grading is the test command's
+    own output and the failing tests it names -- the train side -- with the command and
+    the brief."""
+    model = Scripted(fix_all)
+    ops.run(_ctx(run, team_builds=1), model)
+    research = model.prompts("research")[0]
+    assert "Brief: Make add and mul in calc.py add and multiply." in research
+    assert COMMAND in research and "FAILED (failures=2)" in research
+    assert "test_add (test_calc.Calc.test_add)" in research or "test_add" in research
+    build = model.prompts("build")[0]
+    assert "train score 0" in build and "AssertionError: 0 != 5" in build
+    build_call = next(c for c in model.calls if c["key"][0] == "build")
+    assert build_call["system"].startswith("You are one agent in a team of agents changing")
+
+
+def test_a_budget_stop_ends_the_op_with_the_best_so_far(run, sealed):
+    """The shared budget runs out on a call after the first build was graded: the search
+    ends at once, and the op writes the best candidate so far."""
+    def before(key: tuple, count: int) -> None:
+        graded = run / ops.FOLDER / ops.CHECKS / "c1.txt"
+        if graded.is_file():
+            raise BudgetExhausted("token budget exhausted")
+
+    model = Scripted(fix_all, before=before)
+    facts = ops.run(_ctx(run, team_builds=4), model)
+    assert facts["team_build"]["winner"] == "c1"
+    assert facts["team_build"]["stopped_by"] == "token budget exhausted"
+    assert (run / repo_change.EMIT_FILE).read_text().startswith("===FILE: calc.py===\n")
+    stop = next(d for d in _decisions(run) if d["step_type"] == "stop")
+    assert stop["reason"] == "token budget exhausted"
+
+
+def test_a_budget_stop_before_any_build_beat_the_seed_goes_on_as_it_is(run, sealed):
+    def before(key: tuple, count: int) -> None:
+        raise BudgetExhausted("elapsed-time budget exhausted")
+
+    with pytest.raises(BudgetExhausted, match="elapsed-time budget exhausted"):
+        ops.run(_ctx(run), Scripted(fix_all, before=before))
+    assert not (run / repo_change.EMIT_FILE).exists()
+
+
+def test_a_search_that_beats_no_seed_fails_saying_so(run, sealed):
+    model = Scripted(lambda task, clone: (clone / "notes.txt").write_text(f"task {task}\n"))
+    with pytest.raises(ValueError, match=r"no build scored above the seed \(test score 0.0: "
+                                         r"unittest: 0 passed, 2 failed\)"):
+        ops.run(_ctx(run), model)
+    assert not (run / repo_change.EMIT_FILE).exists()
+
+
+def test_a_run_resumed_after_its_search_only_writes_its_emission_again(run, sealed):
+    first = Scripted(fix_all)
+    ops.run(_ctx(run), first)
+    emitted = (run / repo_change.EMIT_FILE).read_text()
+    (run / repo_change.EMIT_FILE).unlink()
+
+    again = Scripted(fix_all)
+    facts = ops.run(_ctx(run), again)
+    assert again.calls == [] and (run / repo_change.EMIT_FILE).read_text() == emitted
+    assert facts["team_build"]["winner"] == "c1"
+    assert [d["step_type"] for d in _decisions(run)].count("start") == 1
+
+
+def test_a_run_killed_mid_search_resumes_from_its_state_file_naming_candidates_as_before(
+        run, sealed):
+    """Killed during its second build (after the first was graded and journaled), the op
+    resumes from its state file: the build is chosen again as the same task, its candidate
+    gets the next id, and nothing is graded twice."""
+    class Killed(BaseException):
+        pass
+
+    def before(key: tuple, count: int) -> None:
+        if key[:2] == ("build", 6):
+            raise Killed()
+
+    with pytest.raises(Killed):
+        ops.run(_ctx(run), Scripted(fix_all, before=before))
+    saved = json.loads((run / ops.FOLDER / ops.STATE).read_text())
+    assert sorted(saved["grader"]["graded"]) == ["c0", "c1"]
+    assert (saved["engine"]["task"], saved["workspace"]["made"]) == (5, 1)
+
+    again = Scripted(fix_all)
+    facts = ops.run(_ctx(run), again)
+    assert [c["key"][:2] for c in again.calls][0] == ("build", 6)
+    judged = [d["child"] for d in _decisions(run) if d["step_type"] == "judged"]
+    assert judged == ["c1", "c2"] and facts["team_build"]["graded"] == 2
+
+
+def test_the_op_refuses_before_anything_is_spent(run, tmp_path):
+    model = Scripted(fix_all)
+    bare = tmp_path / "bare"
+    bare.mkdir()
+    with pytest.raises(ValueError, match="this run has none"):
+        ops.run(_ctx(bare), model)
+    with pytest.raises(ValueError, match="the team_agents knob is a whole number from 1 to 16"):
+        ops.run(_ctx(run, team_agents=0), model)
+    (run / "brief.json").write_text(json.dumps({"name": "calc", "brief": "Do it."}))
+    with pytest.raises(ValueError, match=r"runs a test command \(team/grader.json, or the "
+                                         r"run's --check\)"):
+        ops.run(_ctx(run), model)
+    assert model.calls == []
