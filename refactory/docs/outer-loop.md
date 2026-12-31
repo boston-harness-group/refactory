@@ -179,8 +179,8 @@ run.
 
 The built-in strategies are `default`, `best_of_n`, `reflective`,
 `reflective_sampler`, `tree_search`, `staged_curriculum`, `adaptive_meta`,
-`autoscientists` and `research_then_optimize`. Packages may contribute more: SkillOpt
-and GEPA each register their own strategy.
+`autoscientists` and `research_then_optimize`. Packages may contribute more: SkillOpt,
+GEPA and [the team](#the-team---strategy-team) each register their own strategy.
 
 A Swarm Refactory problem file becomes a pack any strategy searches, the team's included:
 `python -m refactory_packages.problem_files <file> <project>/.factory/packages` writes it
@@ -2096,6 +2096,160 @@ through `FinalEvaluation` as SkillOpt is (`eval_test`, on by default). The repor
 - **Trace.** `gepa_trace.jsonl` in the run directory holds every reflection call and
   decision. The strategy state is saved at the top of each iteration, so a resumed run
   continues GEPA's random draws where they stopped.
+
+## The team (`--strategy team`)
+
+`refactory_packages/team` is a port of the team method of
+[Swarm Refactory](https://github.com/akashgit/refactory-swarm): a team of agents on a
+shared board. The package declares no modes, only the strategy `TeamLoop`, which searches
+the open text and code knobs of any mode. It writes new values with `set_knob` (allowed
+under any preset) and never changes the graph. The module docstrings
+(`refactory_packages/team/loop.py`, `engine.py`) give every rule below in full.
+
+```bash
+refactory optimize <package>/<mode> --strategy team --profile <profile> \
+  --strategy-option agents=4
+```
+
+- **When to use it.** In Swarm Refactory's own study (Sonnet 5.5, 5 problems, 140 runs), a
+  team of 4 showed no quality difference from one agent at equal dollars, and finished
+  about 3.6× sooner. No quality gain has been shown. Refactory's own runs of the team so
+  far check that the process works, not its quality. It fits a mode with a fast,
+  automatic, higher-is-better score that has room to improve, when wall time matters. The
+  public results are in
+  [RESULTS.md](https://github.com/akashgit/refactory-swarm/blob/main/RESULTS.md).
+- **What a run needs.** Each of these is checked before anything is spent:
+  - a model: every stage asks one;
+  - a val part in the parts manifest (`parts_manifest`), since the validation gate
+    selects on val;
+  - an open text or code knob for the builds to write;
+  - a machine and route that can seal a build session (`workspace.sealed_steps`).
+- **Tasks.** After the seed is rolled out on train and val, the team works in tasks, each
+  of one stage:
+  - **research** writes notes for the builders;
+  - **strategize** writes one approach a build can carry out, different from those on
+    the board;
+  - **review** diagnoses one elite: what limits it, what to keep, what to try next;
+  - **build** is an agent session that rewrites knob files (below).
+
+  Research, strategize and review are one text-only model call each (asked once more
+  when the reply cannot be read), and spend no evaluation.
+- **Stage policy** (the `stages` option):
+  - `rules` (the default): research once, first; strategize while fewer than two
+    strategies are open (a strategy closes once two fresh builds have followed it, whatever
+    came of them); review about one elite per three builds; otherwise build.
+  - `fixed`: each free agent takes the feasible stage furthest below its share. The
+    default shares are research 0.05, strategize 0.10, build 0.70 and review 0.15.
+    `shares` sets others as `stage:share` pairs, comma-separated
+    (`shares=build:0.7,review:0.3`), normalized to sum to 1; build's share must be above 0.
+    `shares` is refused under any other policy.
+  - `adaptive`: the starting shares come from one `assess` call, which rates each stage's
+    need from 0 to 3. While builds stop raising the best, research and strategize get more
+    of the tasks; while builds keep making invalid candidates, review does.
+
+  Under every policy the other stages take at most four tasks in a row
+  (`policy.MOST_BETWEEN_BUILDS`), so the team always builds again.
+- **Builds.** The build-mode bandit chooses a **fresh** line (from the seed, following the
+  open strategy), a **refinement** of an elite, or a **crossover** of two elites of
+  different lineages. It is epsilon-greedy over each mode's recent rewards: 1 when the
+  child beats the board's best, 0.5 when a refinement or crossover beats its first parent.
+  The session works in a fresh folder in the system's temporary directory, never in the
+  run. The folder holds one file per knob (`<knob>.txt`, or `<knob>.py` for a code knob)
+  with the first parent's value, `TASK.md` and `train_items.md`; a crossover's second
+  parent's files are under `parent_b/`. The session is sealed to that folder, with no
+  network, and is ended after 30 minutes (`BUILD_WALL_S`). Each changed file is read back
+  byte-exact as one `set_knob`, and several make one compound proposal, refused beyond the
+  core's limit ([compound proposals](#compound-proposals-up-to-4-changes)). A refused
+  proposal goes on the board as a refusal note that later builds see. The folder is
+  deleted after the build.
+- **Selection.** `Run.evaluate_many` rolls each child out on train and val with the run's
+  seed. `ValidationGate` accepts it only on a strictly higher val score than the current
+  candidate's. Every judged child is kept and goes on its board, accepted or not. The
+  elites, review targets and bandit rewards come from val means, and none of them is shown
+  to a model: a request, the board and the build folder show train evidence only
+  ([V17](#grader-derived-data-stays-on-the-grader-side-v17)).
+- **No judge.** The strategy selects on val scores alone; it never calls the
+  [pairwise judge](#the-pairwise-judge).
+- **Crossover lineage.** A crossover child records both parents. On the board its
+  `parents` are `[A, B]`. In `journal.jsonl` its `parent` is A, whose files the session
+  started from, and its `parents` is `[B]` (`Proposal.parents`). Its `edits` are A's
+  lineage's edits followed by its own `set_knob`.
+- **The team.**
+  - `agents`: how many agents work at once, from 1 (the default) to 16. The strategy's own
+    thread applies the tasks in task order, whatever order their calls end in, so a run
+    is a function of its seed and the model's replies. The bandit's draws come from
+    `--seed` and the task's number.
+  - `layout`: `flat` (the default), one board for every agent; or `islands`, isolated
+    boards, each with its own bandit, policy counts and angle of attack. The angles come
+    from one `frame` call before the first task. Agent `a` works on island
+    `(a - 1) % islands`.
+  - `islands`: the number of islands, from 2 (the default) to 16 and at most `agents`;
+    refused on the flat layout.
+  - `knobs`: the knobs the builds may write, comma-separated (default: every open text or
+    code knob).
+
+  Each option is checked before anything is spent. An option the strategy does not read
+  is refused. All are recorded in `config.json`, the trace's `start` and the report's
+  `options`.
+- **Model routes.** Each stage's calls use the run's optimizer route, routed by node:
+  `team_research`, `team_strategize`, `team_review`, `team_build`, `team_frame` and
+  `team_assess`. So a profile's `node_routes` can give each stage its own model and
+  effort. Only the build gets a tool, DSH's shell, and only sealed.
+- **Budget.**
+  - A task starts only while the run's budget has room for one more build beside every
+    build in flight: an evaluation each under `--max-evaluations`, and under
+    `max_rollouts` the rollouts the seed's train and val evaluation took, each. The
+    time, token and cost limits (`max_elapsed_s`, `max_tokens`, `max_cost_usd`) are
+    checked there too.
+  - When nothing has room and nothing is in flight, the search ends. The report's
+    `stopped_by` names the budget: `evaluations`, `rollouts`, or `time or token budget`.
+  - A spent time, token or cost limit ends the search at once. The tasks in flight are
+    cut: their calls are ended and written to the trace, and no decision is recorded for
+    them.
+  - **The dollar work line.** With `max_cost_usd` and `validation_reserve_usd` in the
+    profile, the line is the limit less the reserve (`Run.at_work_line`). At the line no
+    call or grading starts, but nothing running is cut. The task that meets the line is
+    not counted, and its decision is `stopped_at_line`. The tasks in flight finish on the
+    reserve and are applied in task order. The search ends with `cost budget exhausted
+    (final validation reserve retained)`, and the final evaluation runs on what is left of
+    the reserve. The report's `reserve_spent_at_line` lists what the work running at the
+    line took. If that work reaches the whole limit, it is cut, and the final evaluation is
+    refused, saying the reserve went to work running at the line. Size the reserve as
+    [the CLI reference](cli.md#profile-settings) says: the final scoring plus the work
+    running at the line, up to one task per agent.
+- **The end.** Besides the budget, the search ends when a person stops it (`refactory
+  steer --run <run> --stop`; `--abort` also skips the test evaluation), when three builds
+  in a row make no candidate (`IDLE_BUILDS`), or when five tasks in a row fail
+  (`FAILED_TASKS`). The tasks in flight are finished and applied first. Five failed tasks
+  in a row, or three idle builds that all failed, fail the run: it is not scored on test.
+  Otherwise `FinalEvaluation` scores the seed, the best and the final candidate on test,
+  with the run's seed. It is skipped, with the reason, when the parts manifest has no test
+  part or a person aborted.
+- **Resume.** `--resume` continues from the journal. The strategy state is journaled after
+  the seed and after every task applied, with each task in flight. A resumed run makes each
+  task that was in flight again first, as the same task: the same stage, agent, mode and
+  parents, and the same request rebuilt from the board it was chosen on. So no task is
+  lost, made twice or counted twice. The calls those tasks made before the stop are not in
+  the trace; the model client's receipts hold them, and the budget has charged them. A run
+  resumed after its search ended only finishes the final evaluation. A strategy state of
+  another version is refused: start a new run.
+- **What a run leaves** in its run directory:
+  - `config.json`: the `strategy`, its `strategy_options`, and the package and version
+    that provided it (`package_sources`).
+  - `journal.jsonl`: every kept candidate, and the strategy state (`strategy_state`): the
+    gate, each island's board, its bandit and counts, and the tasks in flight. A board
+    holds the seed, every judged child with its build mode, parents, strategy and
+    rationale, the refusal notes, and the notes, strategies and reviews; never a score.
+  - `team_trace.jsonl`: every model call and every decision. Each task's decision names
+    its `stage`, its `task` number and the board entries it `landed` (with several agents,
+    its `agent`; on islands, its `island`). A build's decision also names its mode,
+    parents, strategy, the knobs it `changed` (each new value's sha256 and size), the
+    files it wrote that were ignored, and its reply, clipped.
+  - `report.json`: `strategy_report` holds `tasks`, `stage_tasks`, a `count_<outcome>`
+    for each outcome, `board`, `build_modes` (flat layout), `stage_shares` (flat, fixed or
+    adaptive policy) or `islands`, `stopped_by`, `best_val`, `current_val`, and the test
+    evaluation: `test_eval`, `test_eval_reason`, `baseline_test`, `best_test`,
+    `final_test` and their deltas.
 
 ## Structure edits: what an accepted edit guarantees
 
