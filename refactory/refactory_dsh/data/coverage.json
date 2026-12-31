@@ -607,7 +607,7 @@
       ],
       "interfaces": {
         "chat": "wf_open mode=team_design/design; use refactory help topic=team_design/design first",
-        "cli": "refactory run team_design/design",
+        "cli": "refactory design \"<what you want>\" --check \"<command>\" --mode team_design/design",
         "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
       },
       "purpose": "Design, with a team of agents building the first attempt (team_build) instead of design's single builder: the design step also writes team/brief.md and team/grader.json (a test command and an optional judge rubric), the strategy gate shows them and binds its verdict to their hash, the team's builds run sealed in clones and are graded by the command's pass fraction with the pairwise judge breaking ties, and the winner is the first attempt; every later attempt, the check, the reviews and delivery are design's. Unscored.",
@@ -779,6 +779,14 @@
             "check": "pytest -q"
           },
           "explanation": "Design a checked artifact \u2014 equivalent to refactory run --mode design."
+        },
+        {
+          "arguments": {
+            "what": "add a history panel to the calculator page",
+            "check": "python3 -m unittest discover -s tests -t . -q",
+            "variant": "team_design/design"
+          },
+          "explanation": "Design with a team of agents building the first attempt: the design step also writes team/brief.md and team/grader.json (a test command and an optional judge rubric), which the person approves at the strategy gate."
         }
       ],
       "interfaces": {
@@ -786,8 +794,8 @@
         "cli": "refactory design \"<what you want>\" --check \"<command>\" [--mode <package>/<mode>]",
         "panel": "Equivalent to ceo --mode design; use the ceo operation."
       },
-      "purpose": "Design a checked artifact. This is the default authoring mode. Equivalent to refactory run --mode design. --mode <package>/<mode> runs a design variant (a shipped mode built on design) in design's place, with design's flags; any other name is refused.",
-      "reviewed_schema": "bc8f4ca94863e0dd46cf1b0636abb93c68e1b7ee0dc8e4127ab87e73321b89fd"
+      "purpose": "Design a checked artifact. This is the default authoring mode. Equivalent to refactory run --mode design. --mode <package>/<mode> runs a design variant (a shipped mode built on design, such as team_design/design) in design's place, with design's flags; any other name is refused.",
+      "reviewed_schema": "b19869c0a64bd53f6d430c635b58e5bd8fdfac9de6bb3ec91cfd104d50978729"
     },
     "cli:doctor": {
       "doc": "refactory/docs/cli.md",

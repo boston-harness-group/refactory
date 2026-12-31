@@ -898,7 +898,8 @@ def build_parser() -> argparse.ArgumentParser:
         if _verb == "design":
             _p.add_argument(
                 "--mode", default="", metavar="PKG/MODE", dest="variant",
-                help="a design variant to run instead of design, with design's flags",
+                help="a design variant to run instead of design, with design's flags "
+                     "(e.g. team_design/design)",
             )
         run_flags.add_arguments(_p)
 

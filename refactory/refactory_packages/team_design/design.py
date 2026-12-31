@@ -20,6 +20,9 @@ its delivery are design's:
 - **The team's knobs**, which only the op reads (``build()`` is the same graph whatever
   their values): ``team_agents``, ``team_builds``, ``team_time_s`` and ``team_seed``; the
   grader's timeout is design's own ``check_timeout_s``.
+
+A person runs it as design with the mode named: ``refactory design "<brief>" --check
+"<command>" --mode team_design/design`` (``cli.py``), with design's flags.
 """
 
 from __future__ import annotations

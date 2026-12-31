@@ -879,9 +879,12 @@ is a declaration rather than a special case in the library:
   changes to its graph: the design step also writes the two team files, which are among
   the strategy gate's reads (so the verdict is bound to their hash, and the card shows
   them, `show_team`); the first arrival at the builder goes to `team_build` instead
-  (`route_build`), every later one to design's builder; and the team's knobs. A steering
-  note given while the team builds (`refactory steer --run <run> --note "..." --kind
-  constraint`) is a note on the team's boards and in every request made after it.
+  (`route_build`), every later one to design's builder; and the team's knobs. A person
+  starts it as design, with design's flags and the mode named:
+  `refactory design "<brief>" --check "<command>" --mode team_design/design` (with
+  `--target`, `--no-pr` and the rest as design takes them). A steering note given while
+  the team builds (`refactory steer --run <run> --note "..." --kind constraint`) is a
+  note on the team's boards and in every request made after it. Without `--mode`,
   `refactory design` is unchanged.
 - **A plain folder is a target too, and only read (C31).** A `target` that no git
   repository holds is copied into the run as `<run>/target-snapshot/<name>` (writable,

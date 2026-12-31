@@ -248,3 +248,35 @@ def test_a_steering_note_given_while_the_team_builds_reaches_every_later_build(
     assert any(f"[steering] The person said (constraint): {NOTE}" in call["prompt"]
                for call in _calls(log))
     assert NOTE in (run / ops.FOLDER / ops.TRACE).read_text()
+
+
+# ── how a person starts it ───────────────────────────────────────────────
+
+
+def test_refactory_design_with_a_variant_starts_it_as_design_with_design_s_flags(
+        target, tmp_path, monkeypatch, capsys):
+    """``refactory design "<brief>" --mode team_design/design`` forwards exactly what
+    ``refactory design "<brief>"`` forwards, with the variant as the mode the run starts;
+    without ``--mode`` nothing changes; a name that is not a design variant is refused
+    before anything runs."""
+    from refactory_dsh import cli, run_flags
+
+    seen: list[list[str]] = []
+    monkeypatch.setattr(cli, "_forward", lambda module, argv: seen.append([module, *argv]) or 0)
+    flags = ["--check", COMMAND, "--target", str(target), "--workdir", str(tmp_path / "run"),
+             "--headless", "--no-pr", "--max-tokens", "40000000", "--max-elapsed-s", "7200"]
+    assert cli.main(["design", "Make the calculator add.", *flags]) == 0
+    assert cli.main(["design", "Make the calculator add.", *flags,
+                     "--mode", "team_design/design"]) == 0
+    plain, variant = seen
+    assert plain[:2] == ["refactory_dsh.interactive", "default_pack/design"]
+    assert variant == [plain[0], "team_design/design", *plain[2:]]
+    said = capsys.readouterr().err
+    assert "refactory: design (team_design/design) — Make the calculator add." in said
+
+    for name in ("default_pack/create", "fix_pack/make_pass", "no_such/mode", "design"):
+        assert cli.main(["design", "Make the calculator add.", *flags, "--mode", name]) == 2
+        assert "is not a design variant" in capsys.readouterr().err
+    assert len(seen) == 2
+    assert run_flags.is_design("default_pack/design") and run_flags.is_design("team_design/design")
+    assert not run_flags.is_design("default_pack/create")
