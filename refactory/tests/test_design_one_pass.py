@@ -377,8 +377,11 @@ def test_only_design_modes_builder_checks_each_correction_fails_without_its_chan
     or a fix whose test still passed with the fix reverted (approved 2026-10-26). Design
     mode's builder is told each correction and ask needs a test that fails without it, and
     to run it once; it no longer reverts and reruns to prove it (owner, 2026-11-30): test
-    guardedness and the correction audit's site reverts do. No other mode is told this."""
+    guardedness and the correction audit's site reverts do. No other mode is told this:
+    team_design/design is design with a team building the first attempt, and every later
+    attempt is design's own builder, the very node, so it is told the same as design."""
     from refactory_dsh.design import EMIT_CHECKLIST, WORKSPACE_BRIEFING
+    from refactory_packages.team_design.design import TeamDesignMode
     from test_lowering_smoke import _mode_classes
 
     emit = DesignMode().build().nodes["emit"].prompt_template
@@ -394,7 +397,9 @@ def test_only_design_modes_builder_checks_each_correction_fails_without_its_chan
     assert "restore the change" not in emit
     others = {key: cls().build().nodes.get("emit") for key, cls in _mode_classes() if cls is not DesignMode}
     assert [key for key, node in others.items()
-            if node is not None and "## Before you stop" in node.prompt_template] == []
+            if node is not None and "## Before you stop" in node.prompt_template] == [
+        "team_design-design"]
+    assert TeamDesignMode().build().nodes["emit"] == DesignMode().build().nodes["emit"]
 
 
 def test_both_design_modes_builders_and_reviewers_get_the_test_writing_rules():
@@ -415,7 +420,9 @@ def test_the_workspace_builder_runs_only_the_tests_of_the_code_it_touched():
     some 20 files with `refactory-targeted-tests` and reverting to prove its tests. Design's,
     create's builders are told to run only the test files of the modules
     they changed and their new tests: no sweeps, no revert-and-rerun proofs (owner,
-    2026-11-30). A silent command is stopped instead of bounded by a wall."""
+    2026-11-30). A silent command is stopped instead of bounded by a wall. Edit's builder
+    is create's, and team_design/design's is design's, the very node, so each is told
+    what the builder it reuses is told."""
     from refactory_dsh.build_loop import TEST_SCOPE
     from refactory_dsh.design import WORKSPACE_BRIEFING
     from refactory_dsh.model import DEFAULT_INACTIVITY_S
@@ -425,9 +432,11 @@ def test_the_workspace_builder_runs_only_the_tests_of_the_code_it_touched():
     told = {key: cls().build().nodes.get("emit") for key, cls in modes.items()}
     briefed = {key for key, node in told.items()
                if node is not None and WORKSPACE_BRIEFING in node.prompt_template}
-    assert briefed == {"default_pack-design"}
+    assert briefed == {"default_pack-design", "team_design-design"}
+    assert told["team_design-design"] == told["default_pack-design"]
     scoped = {key for key, node in told.items() if node is not None and TEST_SCOPE in node.prompt_template}
-    assert scoped == {"default_pack-design", "default_pack-create", "default_pack-edit"}
+    assert scoped == {"default_pack-design", "default_pack-create", "default_pack-edit",
+                      "team_design-design"}
     for line in ("Run only the tests of the code you touched (its modules' test files) and your "
                  "new tests", "no wider sweeps, no revert-and-rerun proofs"):
         assert line in TEST_SCOPE, line
