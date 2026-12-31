@@ -182,7 +182,7 @@ The built-in strategies are `default`, `best_of_n`, `reflective`,
 `autoscientists` and `research_then_optimize`. Packages may contribute more: SkillOpt
 and GEPA each register their own strategy.
 
-A Swarm Refactory problem file becomes a pack any strategy searches:
+A Swarm Refactory problem file becomes a pack any strategy searches, the team's included:
 `python -m refactory_packages.problem_files <file> <project>/.factory/packages` writes it
 (`refactory_packages/problem_files`, `generate_pack`), and its README says how to run it.
 
