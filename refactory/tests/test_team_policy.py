@@ -6,7 +6,8 @@ otherwise build, following the open strategy built fewest times. With tasks in f
 (``Busy``) a stage in flight is not taken again, a fresh build in flight counts as a build
 of its strategy, and reviews count the builds done. Fixed and adaptive: research and a
 strategy first, then the feasible stage furthest below its share; adaptive shares move
-with stalls and invalid builds, the swarm's to the last bit. Every policy is bounded by
+with stalls and invalid builds, the swarm's to the last bit; on seeded, scripted
+histories both choose the swarm's stages, pinned from its code. Every policy is bounded by
 the tasks taken, never by what landed on the board, so even when every other stage fails
 the team builds again within ``MOST_BETWEEN_BUILDS`` tasks. Each test fails when the
 behaviour it names is reverted.
@@ -16,6 +17,7 @@ from __future__ import annotations
 
 import random
 from collections import Counter
+from dataclasses import dataclass
 from typing import Callable
 
 import pytest
@@ -23,8 +25,8 @@ import pytest
 from refactory_packages.team.board import Board
 from refactory_packages.team.policy import (
     DEFAULT_SHARES, ELITE_K, INVALID_WINDOW, MIN_BUILD_SHARE, MIN_OPEN_STRATEGIES,
-    MOST_BETWEEN_BUILDS, REVIEW_RATIO, STRATEGY_BUILDS, Busy, Shares, Task, by_shares,
-    normalize, parse_shares, rules, shares_from_ratings,
+    MOST_BETWEEN_BUILDS, REVIEW_RATIO, STALL_BUILDS, STRATEGY_BUILDS, Busy, Shares, Task,
+    by_shares, normalize, parse_shares, rules, shares_from_ratings,
 )
 
 SEED = "c0"
@@ -319,3 +321,323 @@ def test_shares_state_round_trips_exactly_and_refuses_anything_else():
                 {**shares.state_dict(), "extra": 1}]:
         with pytest.raises(ValueError, match="shares: "):
             Shares.from_state_dict(bad)
+
+
+# ── the swarm's fixed and adaptive choices ─────────────────────────────────
+
+
+@dataclass
+class _Flight:
+    """A task taken in a scripted history, and what will come of it (drawn when taken)."""
+
+    step: int
+    stage: str
+    target: str | None  # a review's candidate; a build's offered strategy
+    fresh: bool
+    parent: str
+    made: int
+    valid: int
+    improved: bool
+    lands: float
+    score: float
+
+
+class _History:
+    """A seeded, scripted history on one board, its stages chosen by ``by_shares`` with
+    what the loop keeps (``Island.count``, ``TeamLoop._next_task``, ``_record_build``); see
+    ``test_fixed_and_adaptive_choose_the_swarms_stages``. Each step finishes the oldest
+    tasks in flight until 0-3 are left, then takes one; the draws are made in an order the
+    choices alone fix, so a policy that chooses the same stages sees the same history.
+    The swarm's choices were made by driving its code from ``choose``, ``start`` and
+    ``finish`` alongside ours."""
+
+    #: The steps whose builds never raise the best, and whose builds make invalid candidates.
+    STALL = range(16, 36)
+    INVALID = range(31, 49)
+
+    def __init__(self, seed: int, shares: Shares) -> None:
+        self.rng = random.Random(seed)
+        self.shares = shares
+        self.board = _board()
+        self.val = {SEED: 0.5}
+        self.stage_tasks: Counter[str] = Counter()
+        self.since_build: Counter[str] = Counter()
+        self.inflight: list[_Flight] = []
+        #: The steps chosen with ``MOST_BETWEEN_BUILDS`` tasks taken since the last build.
+        self.bound: list[int] = []
+
+    def run(self, tasks: int) -> list[str]:
+        """The ``tasks`` choices, each a token: ``R`` research, ``S`` strategize,
+        ``V:<candidate>`` a review, ``B`` or ``B:<strategy>`` a build and the strategy a
+        fresh one would follow."""
+        tokens = []
+        for step in range(1, tasks + 1):
+            keep = self.rng.randint(0, 3)
+            while len(self.inflight) > keep:
+                self.finish(self.inflight.pop(0))
+            elites = [entry.id for entry in self.board.elites(self.val, ELITE_K)]
+            fresh, lands, made, valid, score = (self.rng.random() for _ in range(5))
+            if sum(self.since_build.values()) >= MOST_BETWEEN_BUILDS:
+                self.bound.append(step)
+            stage, target = self.choose(elites, fresh < 0.5)
+            tokens.append(stage[0].upper() if stage in ("research", "strategize") else
+                          ("V" if stage == "review" else "B") + (f":{target}" if target else ""))
+            non_seed = [e for e in elites if e != SEED]
+            # A build follows its offered strategy when the draw says, or when it cannot
+            # refine (``Island._build_task``'s modes, its draws scripted so).
+            is_fresh = stage == "build" and target is not None and (fresh < 0.5 or not non_seed)
+            if step in self.INVALID:
+                n = 1 + int(made * 3)
+                ok = int(valid * n)
+            else:
+                n = int(made < 0.9)
+                ok = n if valid < 0.85 else 0
+            if is_fresh:  # every fresh build lands (see the test's docstring)
+                n, ok = max(n, 1), max(ok, 1)
+            self.start(_Flight(step, stage, target, is_fresh, non_seed[0] if non_seed else SEED,
+                               n, ok, bool(ok) and step not in self.STALL and score < 0.4,
+                               lands, score))
+        return tokens
+
+    def choose(self, elites: list[str], fresh: bool) -> tuple[str, str | None]:
+        """Ours: the stage, and a review's target or the strategy a build offers."""
+        busy = Busy(stages=Counter(f.stage for f in self.inflight),
+                    building=Counter(f.target for f in self.inflight if f.fresh),
+                    reviewing=frozenset(f.target for f in self.inflight if f.stage == "review"))
+        task = by_shares(self.board, self.shares.shares(), stage_tasks=self.stage_tasks,
+                         since_build=self.since_build, elites=elites, busy=busy)
+        return task.stage, task.target or task.strategy
+
+    def start(self, flight: _Flight) -> None:
+        self.stage_tasks[flight.stage] += 1
+        self.since_build = (Counter() if flight.stage == "build"
+                            else self.since_build + Counter([flight.stage]))
+        self.inflight.append(flight)
+
+    def finish(self, flight: _Flight) -> bool:
+        """``flight`` applied to the board (and a build to the shares); whether it landed.
+        The first research note, and a strategy while none is open, always land (see the
+        test's docstring)."""
+        board, lands = self.board, flight.lands < 0.7
+        if flight.stage == "research":
+            lands = lands or not any(note.kind == "research" for note in board.notes)
+            if lands:
+                board.add_note(kind="research", title="T", body="B.", author="r")
+        elif flight.stage == "strategize":
+            building = Counter(f.target for f in self.inflight if f.fresh)
+            lands = lands or not [s for s in board.open_strategies() if
+                                  len(board.builds_of(s.id)) + building[s.id] < STRATEGY_BUILDS]
+            if lands:
+                board.add_strategy(title="T", approach="A.", author="s")
+        elif flight.stage == "review":
+            if lands:
+                board.add_review(candidate=flight.target or "", author="v", diagnosis="D.")
+        else:
+            lands = bool(flight.valid)
+            if lands:
+                best = max(self.val.values())
+                cid = f"c{flight.step}"
+                board.add_candidate(cid, author="b", mode="fresh" if flight.fresh else "refine",
+                                    parents=[SEED if flight.fresh else flight.parent],
+                                    strategy=flight.target if flight.fresh else None)
+                self.val[cid] = (best + 0.01 + flight.score / 10 if flight.improved
+                                 else best * (0.5 + 0.49 * flight.lands))
+            self.shares.record_build(flight.improved, flight.made, flight.valid)
+        return lands
+
+
+#: The shares of each case, as ``TeamLoop`` makes them (``_shares``, ``_open``): fixed
+#: by default and by a run's ``shares`` option; adaptive from the default ratings (the
+#: rating call failed) and from others.
+RATED = {"research": 3, "strategize": 1, "build": 2, "review": 3}
+CASES: dict[str, Callable[[], Shares]] = {
+    "fixed": lambda: Shares("fixed"),
+    "fixed_custom": lambda: Shares("fixed", base=parse_shares(
+        "research:0.1,strategize:0.15,build:0.5,review:0.25")),
+    "adaptive": lambda: Shares("adaptive", base=shares_from_ratings({})),
+    "adaptive_rated": lambda: Shares("adaptive", base=shares_from_ratings(RATED)),
+}
+TASKS = 60
+
+
+@pytest.mark.parametrize("case", list(CASES))
+def test_fixed_and_adaptive_choose_the_swarms_stages(case):
+    """On 5 seeded histories of 60 tasks for each of the four cases, ``by_shares`` chooses
+    the stage the swarm chooses, the same review target and the same strategy for a build:
+    1,200 choices in all, none different. Each history keeps 0-3 tasks in flight, lands research,
+    strategies, reviews and builds by its draws, and has a stretch of builds that never
+    raise the best (``_History.STALL``) and one of builds that make invalid candidates
+    (``INVALID``), so the adaptive shares move both ways.
+
+    ``EXPECTED_CHOICES`` was made once by driving refactory-swarm's own ``Island.next_task``
+    (``_share_task``, ``_review_target``, ``StageState``) through the same histories: its
+    ``inflight`` and ``stage.started`` kept as its engine keeps them (``_worker``,
+    ``_execute``, ``_build``, ``Island.record_build``), its shares made as its run makes
+    them (``EngineConfig`` and ``Island.__init__`` normalizing a run's shares, ``_assess``
+    the rated ones), its ``board.elites`` answering the history's elites and its
+    ``_build_task``'s draws answering the history's build mode.
+
+    The port differs from the swarm on purpose where a failed task would let the other
+    stages go on without a build; the histories keep clear of it:
+
+    - At most ``MOST_BETWEEN_BUILDS`` tasks between builds ("a fixed or adaptive policy is
+      held to the same bound", policy.py): reached only where ``BOUND_REACHED`` says, and
+      the swarm builds there too.
+      ``test_the_bound_builds_where_the_swarms_shares_would_not`` shows it acting.
+    - Research once, as the first task (policy.py; the swarm researches again while no
+      research note has landed and none is in flight): a research lands while none has.
+    - One strategize before a build while none is open (policy.py; the swarm strategizes
+      again while none is open and none is in flight): a strategize lands while none is.
+
+    Two differences policy.py does not name:
+
+    - A strategy's builds are the fresh builds that landed a candidate, with those in
+      flight (``_open``, ``Board.builds_of``); the swarm's are the fresh builds taken
+      (``Strategy.builds``, counted in ``_build_task``). After a fresh build that fails or
+      is refused, the swarm's strategy is closed and ours is still open, so ours builds on
+      it where the swarm strategizes or builds on another. Every fresh build here lands.
+    - The swarm normalizes a run's shares once more (``Island.__init__``), so its base
+      differs from ours in the last bit for some shares: 47 of the 256 rating sets, the
+      rated case's among them. No choice here differs by it.
+
+    Not the policy's: the loop applies tasks in task order where the swarm's land as they
+    finish (the histories finish the oldest first, an order both have), and a build of
+    ours makes at most one candidate where the swarm's make several (the histories' make
+    up to three; the shares take any number).
+    """
+    base = CASES[case]().base
+    assert (normalize(base) != base) == (case == "adaptive_rated"), (
+        "the swarm's base differs from ours in the last bit in the rated case alone")
+    reached = []
+    for seed, expected in enumerate(EXPECTED_CHOICES[case]):
+        history = _History(seed, CASES[case]())
+        assert history.run(TASKS) == expected.split(), f"{case}, seed {seed}"
+        reached += [(seed, step) for step in history.bound]
+    assert reached == BOUND_REACHED[case]
+    assert all(EXPECTED_CHOICES[case][seed].split()[step - 1].startswith("B")
+               for seed, step in reached), "where the bound is reached, the swarm builds"
+
+
+def test_the_bound_builds_where_the_swarms_shares_would_not():
+    """The intended difference: on a stalled adaptive board, research and strategize are
+    far below their raised shares, and the swarm (``SWARM_STALLED``, from its
+    ``Island.next_task`` on the same board, shares and tasks taken) gives them 17 tasks in
+    a row before it builds. Ours takes the swarm's first ``MOST_BETWEEN_BUILDS`` and then
+    builds: builds are what spend the budget (policy.py)."""
+    board = _board(strategies=1)
+    board.add_note(kind="research", title="T", body="B.", author="r")
+    shares = Shares("adaptive")
+    for _ in range(3 * STALL_BUILDS):
+        shares.record_build(False, 1, 1)
+    stage_tasks = Counter({"research": 1, "strategize": 2, "build": 21})
+    since_build: Counter[str] = Counter()
+    ours = []
+    for _ in range(MOST_BETWEEN_BUILDS + 1):
+        task = by_shares(board, shares.shares(), stage_tasks=stage_tasks,
+                         since_build=since_build, elites=[SEED])
+        ours.append(task.stage)
+        stage_tasks[task.stage] += 1
+        since_build[task.stage] += 1
+    swarm = [{"R": "research", "S": "strategize", "B": "build"}[t] for t in SWARM_STALLED.split()]
+    assert swarm.index("build") == 17
+    assert ours[:MOST_BETWEEN_BUILDS] == swarm[:MOST_BETWEEN_BUILDS]
+    assert ours[MOST_BETWEEN_BUILDS] == "build" != swarm[MOST_BETWEEN_BUILDS]
+
+
+#: The swarm's choices on each case's histories, seeds 0 to 4, as ``_History.run``'s
+#: tokens; made by refactory-swarm's ``Island.next_task`` on the same histories (see
+#: ``test_fixed_and_adaptive_choose_the_swarms_stages``), and the (seed, step) choices
+#: made with ``MOST_BETWEEN_BUILDS`` tasks since a build.
+EXPECTED_CHOICES: dict[str, list[str]] = {
+    "fixed": [
+        ("R S B B:s1 B:s1 S B B V:c7 B:s2 B:s2 B:s2 S B:s3 B:s3 V:c12 B:s3 B:s3 S B:s4 "
+         "B:s4 B:s4 S B:s5 B:s5 B:s5 B:s5 B:s5 R B:s5 S V:c27 B B:s6 B:s6 B:s6 S V:c36 "
+         "B:s7 B:s7 B:s7 B:s7 V:c40 B:s7 V:c40 B:s7 B:s7 S B B B:s8 V:c50 B:s8 B:s8 S B "
+         "B:s9 V:c54 B:s9 B:s9"),
+        ("R S B B:s1 B:s1 S B:s2 B:s2 S B B V:c5 B:s3 B:s3 B:s3 S B V:c14 B:s4 B:s4 B:s4 "
+         "S B B:s5 V:c7 B:s5 B:s5 B:s5 S B B:s6 B:s6 B:s6 S V:c33 B B:s7 B:s7 B:s7 R "
+         "V:c39 B:s7 S B B B:s8 V:c42 B:s8 B:s8 B:s8 B:s8 V:c49 B:s8 B:s8 S B B V:c56 "
+         "B:s9 B:s9"),
+        ("R S B B B B:s1 B:s1 S V:c5 B B B:s2 B:s2 V:c11 B:s2 S B:s3 B:s3 S B:s4 B:s4 "
+         "B:s4 V:c18 B:s4 B:s4 S B B V:c17 B:s5 B:s5 S B:s6 B:s6 B:s6 V:c35 B:s6 S B:s7 "
+         "B:s7 B:s7 B:s7 S B V:c40 B:s8 B:s8 B:s8 S B B:s9 V:c40 B:s9 S B:s10 B:s10 S B "
+         "B:s11 R"),
+        ("R S B B B:s1 B:s1 S B V:c5 B:s2 B:s2 B:s2 B:s2 V:c10 B:s2 S B B:s3 B:s3 V:c12 "
+         "B:s3 B:s3 B:s3 B:s3 S B V:c10 B:s4 B:s4 B:s4 S B B V:c10 B:s5 B:s5 B:s5 R B:s5 "
+         "V:c36 B:s5 B:s5 B:s5 B:s5 S B:s6 V:c44 B:s6 B:s6 B:s6 B:s6 S B V:c39 B:s7 B:s7 "
+         "B:s7 R B:s7 V:c57"),
+        ("R S B B B:s1 B:s1 S B V:c8 B:s2 B:s2 S B B:s3 B:s3 V:c13 B:s3 S B:s4 B:s4 B:s4 "
+         "B:s4 S B V:c6 B:s5 B:s5 S B:s6 B:s6 B:s6 V:c27 B:s6 B:s6 B:s6 V:c27 B:s6 B:s6 "
+         "B:s6 R B:s6 S B B:s7 V:c38 B:s7 B:s7 S B B:s8 B:s8 V:c46 B:s8 B:s8 B:s8 V:c44 "
+         "B:s8 B:s8 B:s8 R"),
+    ],
+    "fixed_custom": [
+        ("R S B B:s1 V:c4 B:s1 B:s1 S V:c6 B:s1 B:s2 R V:c10 B:s2 B:s2 S B:s2 B:s3 R "
+         "V:c17 B:s2 S B:s2 B:s2 S B:s2 R B:s4 B:s4 S B:s4 R B:s4 S V:c33 B:s5 V:c36 B:s6 "
+         "B:s6 S B:s6 R B:s7 B:s7 S B:s7 R B:s7 B:s8 S B:s2 R B:s9 S B:s2 B:s3 R B:s4 S "
+         "B:s4"),
+        ("R S B B:s1 B:s1 S V:c5 B:s2 V:c4 B:s2 V:c5 B:s2 S B V:c10 B:s3 R B:s3 V:c14 "
+         "B:s3 B:s3 S V:c16 B:s4 B:s4 R B:s4 S B:s4 B R B:s5 S B:s5 B:s5 S R B:s6 B:s6 S "
+         "V:c39 V:c39 B:s7 B:s6 B:s7 V:c43 R V:c45 B:s7 V:c49 B:s7 B:s7 S V:c52 V:c51 "
+         "B:s8 B:s8 V:c56 V:c51 B:s8"),
+        ("R S B B B B:s1 S V:c5 B:s1 V:c6 B:s1 S V:c5 B:s2 V:c11 B:s2 R B:s2 B:s2 S V:c18 "
+         "B:s3 V:c19 B:s3 B:s3 R B:s3 S B:s3 B R B:s4 S B:s5 B:s5 V:c35 R B:s4 S B:s6 "
+         "B:s5 S B:s5 V:c40 B:s5 R B:s5 S B:s6 R B:s7 B:s7 S B:s7 B:s8 V:c55 V:c55 B:s7 R "
+         "S"),
+        ("R S B B B:s1 B:s1 S V:c5 B V:c6 V:c5 B:s2 B:s2 V:c5 R B:s2 S B:s3 V:c12 B:s3 "
+         "B:s3 S B:s3 R B:s3 S B B R B:s4 S B:s4 B:s4 R B:s5 S B:s5 B:s5 R S B:s5 B:s5 "
+         "B:s5 S B:s6 R B:s7 S B:s7 R B:s8 B:s9 S B:s4 B:s5 R S V:c54 B:s5 B:s5"),
+        ("R S B B B:s1 B:s1 S V:c5 V:c6 B:s2 B:s2 S B V:c13 R B:s3 V:c13 B:s3 B:s3 S B R "
+         "B:s4 B:s4 S B:s5 R B:s5 B:s5 S B:s5 R B:s6 S B:s6 B:s6 R B:s7 S B:s5 V:c38 B:s5 "
+         "B:s5 S B:s5 R B:s5 S B:s8 R B:s6 B:s6 S B:s6 B:s7 R S B:s9 B:s9 V:c59"),
+    ],
+    "adaptive": [
+        ("R S B B:s1 V:c4 B:s1 B:s1 B:s1 S B V:c6 B:s2 B:s2 S B B B:s3 V:c12 B:s3 R S "
+         "B:s4 S R B:s5 B:s5 S B:s5 S R S B:s5 R S B:s5 S R B:s5 S B:s5 S R V:c40 B:s5 "
+         "B:s5 V:c40 B:s6 V:c45 V:c47 B:s7 V:c45 B:s8 B:s8 B:s9 B:s10 B:s3 B:s4 B:s4 B:s4 "
+         "B:s4"),
+        ("R S B B:s1 B:s1 S B:s2 V:c5 B:s2 B:s2 B:s2 S B B V:c10 B:s3 B:s3 B:s3 B:s3 S R "
+         "V:c14 B:s4 S B:s4 R S B:s4 B:s5 V:c16 S R B:s6 S S B:s7 V:c33 R S B:s7 B:s7 "
+         "B:s7 B:s8 V:c42 B:s9 V:c43 B:s9 V:c45 B:s9 V:c49 B:s9 V:c40 B:s9 B:s10 B:s4 "
+         "B:s5 B:s5 B:s6 B:s7 B:s7"),
+        ("R S B B B B:s1 B:s1 S V:c5 B V:c7 B:s2 B:s2 S B:s3 R V:c15 B:s2 S B:s3 S B:s4 R "
+         "S B:s4 B:s3 S R S B:s3 B:s5 S V:c18 R B:s4 V:c35 S B:s5 S B:s6 R B:s7 S B:s6 "
+         "B:s7 B:s7 V:c40 V:c42 B:s7 S B B B B:s8 R S B:s8 R S B:s8"),
+        ("R S B B B:s1 B:s1 S V:c5 B B:s2 V:c6 B:s2 S B:s2 B:s3 B:s2 B:s3 S V:c14 B B:s4 "
+         "R B:s4 S R B:s4 S B:s5 V:c12 S R B:s4 V:c17 S V:c17 B:s6 S B:s6 B:s6 B:s6 V:c40 "
+         "V:c40 B:s7 B:s8 V:c39 B:s4 B:s4 V:c44 B:s4 B:s5 B:s5 B:s6 R S S B:s7 R B:s8 "
+         "B:s9 S"),
+        ("R S B B B:s1 B:s1 S B V:c8 B:s2 B:s2 S B B:s3 B:s3 V:c13 V:c6 B:s3 B:s3 S R B "
+         "B:s4 S R B:s5 S B:s4 S R B:s6 S R B:s6 S S B:s6 R S B:s6 R S S B:s6 R B:s6 S "
+         "V:c44 V:c46 V:c44 B:s7 V:c44 B:s7 B:s7 B:s8 B:s8 B:s9 B:s9 B:s9 B:s9"),
+    ],
+    "adaptive_rated": [
+        ("R S B B:s1 V:c4 B:s1 B:s1 B:s1 S V:c6 B:s2 V:c8 B:s2 R B:s2 B:s2 B:s2 S R V:c17 "
+         "B:s3 R B:s3 R S B:s3 B:s3 R B:s4 S V:c27 R S B:s4 R B:s5 V:c36 B:s3 R B:s3 S "
+         "B:s3 V:c40 B:s3 V:c40 B:s6 B:s6 V:c47 B:s3 B:s4 V:c47 V:c50 B:s5 B:s6 S V:c54 "
+         "B:s7 B:s7 B:s7 B:s7"),
+        ("R S B B:s1 B:s1 S V:c5 B:s2 B:s2 V:c4 B:s2 S B R B:s3 R V:c5 B:s3 B:s3 S R B:s4 "
+         "V:c15 R B:s4 R B:s4 S B:s4 R B:s5 S B:s5 R V:c33 B:s6 S B:s6 R B:s6 S V:c40 "
+         "B:s6 B:s7 B:s4 V:c43 B:s4 V:c45 B:s4 V:c49 B:s4 B:s4 V:c51 V:c52 B:s5 B:s6 B:s6 "
+         "V:c56 V:c55 B:s7"),
+        ("R S B B B B:s1 B:s1 S V:c5 V:c7 B V:c6 B:s2 B:s2 V:c11 B:s2 R B:s2 S B:s3 R "
+         "B:s3 B:s3 R V:c18 B:s3 R B:s3 S B R V:c23 S R B:s4 V:c35 S B:s5 R R B:s6 S B:s6 "
+         "R S B:s6 R B:s6 S B:s4 R B:s7 S B:s7 R B:s7 B:s8 S B:s4 R"),
+        ("R S B B B:s1 B:s1 S V:c5 B V:c6 V:c5 B:s2 B:s2 R B:s2 S B V:c12 B:s3 B:s3 V:c12 "
+         "R B:s3 B:s3 R B:s3 R S B:s3 R S B:s3 R S B:s4 R S B:s4 R B:s4 V:c40 V:c40 B:s5 "
+         "B:s6 B:s3 V:c44 B:s4 B:s4 B:s4 B:s5 B:s5 S B:s6 R V:c53 B:s7 B:s6 B:s6 B:s7 "
+         "V:c57"),
+        ("R S B B B:s1 B:s1 S V:c5 B:s2 B:s2 S V:c6 B:s3 B:s3 B:s3 S V:c13 B R B:s4 B:s4 "
+         "R B:s4 R B:s4 R B:s4 S R B:s5 B:s5 R S R S B:s5 R B:s6 S B:s5 V:c38 R R S B:s5 "
+         "B:s5 R S V:c46 B:s7 B:s7 B:s7 B:s7 B:s7 B:s6 B:s6 B:s7 B:s7 B:s7 V:c59"),
+    ],
+}
+BOUND_REACHED: dict[str, list[tuple[int, int]]] = {
+    "fixed": [],
+    "fixed_custom": [],
+    "adaptive": [(4, 51)],
+    "adaptive_rated": [(0, 34), (2, 35), (4, 36), (4, 45)],
+}
+#: The swarm's choices on the stalled board of
+#: ``test_the_bound_builds_where_the_swarms_shares_would_not``, up to its first build.
+SWARM_STALLED = "S S S R S S R S R S R S S R S R S B"
