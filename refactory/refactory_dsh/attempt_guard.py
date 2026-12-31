@@ -32,7 +32,7 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
-from refactory_dsh import git_exe
+from refactory_dsh import clone_git
 
 #: The DSH plugin that refuses the commands, and the id its patch row inserts it under.
 PLUGIN = Path(__file__).with_name("attempt_guard_plugin.mjs")
@@ -51,13 +51,14 @@ def stash_entries(repo: Path) -> list[str]:
     """``repo``'s stash entries as ``git stash list`` prints them, newest first; [] for none.
 
     Raises ValueError when git cannot list them: a clone whose stash cannot be read is not
-    known to hold its attempt in its working tree."""
-    args = ("stash", "list")
+    known to hold its attempt in its working tree. Git runs as on every clone after its
+    agent's session (`clone_git`): the agent could write the clone's git directory."""
     try:
-        result = subprocess.run([git_exe.program(*args), "-C", str(repo), *args], capture_output=True,
-                                timeout=60)
+        result = clone_git.run(repo, "stash", "list", timeout=60)
     except (OSError, subprocess.SubprocessError) as error:
         raise ValueError(f"git stash list could not run in {repo}: {error}") from error
+    except ValueError as error:
+        raise ValueError(f"git stash list failed in {repo}: {error}") from error
     if result.returncode != 0:
         raise ValueError(f"git stash list failed in {repo}: "
                          f"{result.stderr.decode(errors='replace').strip()}")

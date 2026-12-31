@@ -30,11 +30,10 @@ import json
 import os
 import shutil
 import subprocess
-import tempfile
 from pathlib import Path
 from typing import Any
 
-from refactory_dsh import worktree
+from refactory_dsh import clone_git, worktree
 from refactory_dsh.git_hooks import NO_HOOKS
 from refactory_dsh.invocations import HOOK_SUPPRESS
 from refactory_dsh.workspace import (EXCLUDED_DIRS, OWN, WorkspaceError, _excluded, cache_environment,
@@ -94,22 +93,24 @@ def tree_of(repo: Path) -> str:
 
     Through a copy of the index, so the clone's own index and HEAD are untouched, and its
     stat cache spares re-hashing unchanged files. Refactory's own directory and the
-    environments are left out, as `workspace.collect` leaves them out.
+    environments are left out, as `workspace.collect` leaves them out. Git runs as on every
+    clone after its agent's session (`clone_git`); the copy and the ignore patterns are
+    kept in refactory's git directory for it, beside the clone.
     """
     repo = Path(repo)
-    with tempfile.TemporaryDirectory() as scratch:
-        index = Path(scratch) / "index"
-        real = Path(worktree.git(repo, "rev-parse", "--git-path", "index").strip())
-        real = real if real.is_absolute() else repo / real
+    with clone_git.held(repo) as held:
+        assert held.git_dir is not None
+        index = held.git_dir / "tree-index"
+        real = held.git_dir / "index"
         if real.is_file():
             shutil.copyfile(real, index)
         env = {**os.environ, "GIT_INDEX_FILE": str(index)}
         if not real.is_file():
-            worktree.git(repo, "read-tree", "HEAD", env=env)
-        ignores = Path(scratch) / "ignore"
+            held.git("read-tree", "HEAD", env=env)
+        ignores = held.git_dir / "tree-ignore"
         ignores.write_text("".join(f"{pattern}\n" for pattern in _TREE_IGNORES))
-        worktree.git(repo, "-c", f"core.excludesFile={ignores}", "add", "-A", "--", ".", env=env)
-        return worktree.git(repo, "write-tree", env=env).strip()
+        held.add(".", options=("-c", f"core.excludesFile={ignores}"), env=env)
+        return held.git("write-tree", env=env).strip()
 
 
 def _json(path: Path) -> dict[str, Any]:
@@ -130,7 +131,7 @@ def dependency_fingerprint(repo: Path) -> str:
     Found by name (`MANIFEST_NAMES`, and ``requirements*.txt``) among the files git tracks
     or would add, outside the environments, so it holds for any project's layout.
     """
-    listing = worktree.git(Path(repo), "ls-files", "-z", "--cached", "--others", "--exclude-standard")
+    listing = clone_git.git(Path(repo), "ls-files", "-z", "--cached", "--others", "--exclude-standard")
     found: dict[str, str] = {}
     for name in sorted(set(listing.split("\0"))):
         relative = Path(name)
@@ -146,7 +147,7 @@ def dependency_fingerprint(repo: Path) -> str:
 
 def _reset(repo: Path, rev: str) -> None:
     """Put ``repo`` at ``rev`` exactly: a merge in progress or committed in it is dropped too."""
-    worktree.git(repo, *NO_HOOKS, "reset", "-q", "--hard", rev)
+    clone_git.git(repo, *NO_HOOKS, "reset", "-q", "--hard", rev)
     _clean(repo)
 
 
@@ -156,8 +157,8 @@ def _clean(repo: Path) -> None:
     Ignored files stay (build caches), and so do the environments and refactory's own
     directory, which an install or the agent's HOME made.
     """
-    worktree.git(repo, *NO_HOOKS, "reset", "-q", "--hard", "HEAD")
-    worktree.git(repo, "clean", "-fdq", *(f"--exclude={name}" for name in (*EXCLUDED_DIRS, f"/{OWN}")))
+    clone_git.git(repo, *NO_HOOKS, "reset", "-q", "--hard", "HEAD")
+    clone_git.git(repo, "clean", "-fdq", *(f"--exclude={name}" for name in (*EXCLUDED_DIRS, f"/{OWN}")))
 
 
 def prepare(workdir: Path, root: Path, of: str, *, facts: dict[str, Any], command_timeout_s: int,
@@ -227,7 +228,7 @@ def _prepare(workdir: Path, root: Path, of: str, *, facts: dict[str, Any], comma
         synced = "kept"
     elif _holds(repo, want, state.get("prepared") or {}):
         # Materialise committed exactly the clone's change: only the base moves.
-        worktree.git(repo, *NO_HOOKS, "reset", "-q", want)
+        clone_git.git(repo, *NO_HOOKS, "reset", "-q", want)
         synced = "verified"
     else:
         _reset(repo, want)
@@ -365,27 +366,27 @@ def _pending_merge(workdir: Path, repo: Path, state: dict[str, Any], synced: str
     merge = state.get("merge") or {}
     in_progress = True
     try:
-        worktree.git(repo, "rev-parse", "--verify", "-q", "MERGE_HEAD")
+        clone_git.git(repo, "rev-parse", "--verify", "-q", "MERGE_HEAD")
     except ValueError:
         in_progress = False
     holds_merge = in_progress or _contains(repo, tip)
     if not (merge.get("tip") == tip and holds_merge and synced == "kept"):
         if in_progress:
-            worktree.git(repo, *NO_HOOKS, "merge", "--abort")
+            clone_git.git(repo, *NO_HOOKS, "merge", "--abort")
         try:
-            worktree.git(repo, *NO_HOOKS, "-c", "commit.gpgsign=false", "merge", "--no-commit", "--no-ff",
-                         "--no-verify", tip, env={**os.environ, **worktree.COMMITTER})
+            clone_git.git(repo, *NO_HOOKS, "-c", "commit.gpgsign=false", "merge", "--no-commit", "--no-ff",
+                          "--no-verify", tip, env={**os.environ, **worktree.COMMITTER})
         except ValueError:
             pass  # conflicts: the agent resolves them
         authored = set(pending.get("conflict_files") or ())
-        for name in worktree.git(repo, "diff", "--name-only", "--diff-filter=U").split():
+        for name in clone_git.git(repo, "diff", "--name-only", "--diff-filter=U").split():
             if name not in authored:
                 try:
-                    worktree.git(repo, *NO_HOOKS, "checkout", "--theirs", "--", name)
-                    worktree.git(repo, *NO_HOOKS, "add", "--", name)
+                    clone_git.git(repo, *NO_HOOKS, "checkout", "--theirs", "--", name)
+                    clone_git.add(repo, name)
                 except ValueError:
                     pass  # as materialise leaves it
-        unmerged = worktree.git(repo, "diff", "--name-only", "--diff-filter=U").split()
+        unmerged = clone_git.git(repo, "diff", "--name-only", "--diff-filter=U").split()
         merge = {"tip": tip, "tree": tree_of(repo), "conflicts": sorted(unmerged)}
         state["merge"] = merge
     return str(merge["tree"]), tuple(merge.get("conflicts") or ())
@@ -394,7 +395,7 @@ def _pending_merge(workdir: Path, repo: Path, state: dict[str, Any], synced: str
 def _contains(repo: Path, rev: str) -> bool:
     """Whether the clone's HEAD has ``rev`` in its history: a merge the agent committed."""
     try:
-        worktree.git(repo, "merge-base", "--is-ancestor", rev, "HEAD")
+        clone_git.git(repo, "merge-base", "--is-ancestor", rev, "HEAD")
     except ValueError:
         return False
     return True

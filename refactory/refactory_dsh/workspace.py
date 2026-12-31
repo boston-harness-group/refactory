@@ -55,7 +55,7 @@ from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any, Iterator, Mapping
 
-from refactory_dsh import git_exe
+from refactory_dsh import clone_git
 from refactory_dsh.attempt_guard import stash_refusal
 from refactory_dsh.emitted_paths import unprintable_refusal
 from refactory_dsh.nn.graph import workspace_declaration
@@ -1176,9 +1176,15 @@ def sync_back(source: Path, workspace: Path) -> list[str]:
 
 # ── collect ───────────────────────────────────────────────────────────────────
 
-def _git(repo: Path, *args: str) -> str:
-    result = subprocess.run([git_exe.program(*args), "-C", str(repo), *args], capture_output=True, timeout=300,
-                            env={**os.environ, "GIT_LITERAL_PATHSPECS": "0"})
+def _git(repo: Path, *args: str, held: clone_git.Held | None = None) -> str:
+    """What git prints in the clone at ``repo``, run as on every clone after its agent's
+    session (`clone_git`), through ``held`` when the caller holds one already."""
+    env = {**os.environ, "GIT_LITERAL_PATHSPECS": "0"}
+    try:
+        result = (held.run(*args, env=env) if held is not None
+                  else clone_git.run(repo, *args, env=env))
+    except ValueError as error:
+        raise WorkspaceError(str(error)) from error
     if result.returncode != 0:
         raise WorkspaceError(f"git {' '.join(args[:3])} failed in {repo}: "
                              f"{result.stderr.decode(errors='replace').strip()}")
@@ -1217,7 +1223,8 @@ def _content_digest(target: Path) -> str:
 def derive_emission(path: Path, base: str, *, conflicts: tuple[str, ...] = (), deletes: bool = True,
                     skip: dict[str, str] | None = None,
                     generate_owned: dict[str, str] | None = None,
-                    prepared_edits: list[str] | None = None) -> tuple[str, list[str], list[str]]:
+                    prepared_edits: list[str] | None = None,
+                    in_session: bool = False) -> tuple[str, list[str], list[str]]:
     """The workspace's change from ``base`` as ``===FILE:`` and ``===DELETE:`` blocks.
 
     ``git diff --raw --no-renames <base>`` gives what tracked files did (committed or
@@ -1233,29 +1240,35 @@ def derive_emission(path: Path, base: str, *, conflicts: tuple[str, ...] = (), d
     caller passes one and the agent's content differs from the digest the command left: the
     run rebuilds it, so carrying it would credit the agent with the generator's work.
     Setup's output is not in that set: a lockfile setup refreshed is the agent's to change.
+
+    Git runs as on every clone after its agent's session (`clone_git.held`), since the agent
+    could write the clone's git directory and tree; ``in_session`` only for a caller inside
+    the agent's own sandbox (`targeted_tests`), where git runs in the clone's own git
+    directory (`clone_git.in_place`).
     """
     skip = skip or {}
-    # Stat information the agent's tools left stale must not read as a change.
-    subprocess.run(["git", "-C", str(path), "update-index", "-q", "--refresh"], capture_output=True, timeout=300)
-    raw = _git(path, "diff", "--raw", "-z", "--no-renames", "--no-abbrev", base, "--", *_PATHSPECS)
-    entries: dict[str, tuple[str, str, str]] = {}
-    fields = raw.split("\0")
-    index = 0
-    while index < len(fields) - 1:
-        meta = fields[index]
-        if not meta.startswith(":"):
-            index += 1
-            continue
-        old_mode, new_mode, _old, _new, status = meta[1:].split(" ")[:5]
-        entries[fields[index + 1]] = (status[:1], old_mode, new_mode)
-        index += 2
-    untracked = [name for name in _git(path, "ls-files", "--others", "--exclude-standard", "-z", "--",
-                                        *_PATHSPECS).split("\0") if name]
-    # In ``base`` but not in the clone's index, and on disk: a file the agent added that a
-    # later commit took (materialise's), so the index never held it. It is a change only
-    # when its content or mode differs from the base's.
-    readded = [name for name in untracked if entries.get(name, ("",))[0] == "D"]
-    unchanged = _same_as(path, base, readded)
+    with (clone_git.in_place(path) if in_session else clone_git.held(path)) as held:
+        # Stat information the agent's tools left stale must not read as a change.
+        held.run("update-index", "-q", "--refresh")
+        raw = _git(path, "diff", "--raw", "-z", "--no-renames", "--no-abbrev", base, "--", *_PATHSPECS, held=held)
+        entries: dict[str, tuple[str, str, str]] = {}
+        fields = raw.split("\0")
+        index = 0
+        while index < len(fields) - 1:
+            meta = fields[index]
+            if not meta.startswith(":"):
+                index += 1
+                continue
+            old_mode, new_mode, _old, _new, status = meta[1:].split(" ")[:5]
+            entries[fields[index + 1]] = (status[:1], old_mode, new_mode)
+            index += 2
+        untracked = [name for name in _git(path, "ls-files", "--others", "--exclude-standard", "-z", "--",
+                                            *_PATHSPECS, held=held).split("\0") if name]
+        # In ``base`` but not in the clone's index, and on disk: a file the agent added that a
+        # later commit took (materialise's), so the index never held it. It is a change only
+        # when its content or mode differs from the base's.
+        readded = [name for name in untracked if entries.get(name, ("",))[0] == "D"]
+        unchanged = _same_as(path, base, readded, held=held)
     for name in untracked:
         if name in unchanged:
             entries.pop(name, None)
@@ -1345,11 +1358,11 @@ def derive_emission(path: Path, base: str, *, conflicts: tuple[str, ...] = (), d
     return "".join(blocks), refused, approximate
 
 
-def _same_as(path: Path, base: str, names: list[str]) -> set[str]:
+def _same_as(path: Path, base: str, names: list[str], *, held: clone_git.Held | None = None) -> set[str]:
     """Which of ``names`` hold, on disk, exactly the content and mode they have in ``base``."""
     if not names:
         return set()
-    listing = _git(path, "ls-tree", "-z", base, "--", *names)
+    listing = _git(path, "ls-tree", "-z", base, "--", *names, held=held)
     same: set[str] = set()
     for entry in listing.split("\0"):
         if not entry or "\t" not in entry:
