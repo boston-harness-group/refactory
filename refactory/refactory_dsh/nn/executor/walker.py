@@ -1885,7 +1885,12 @@ def execute(
                             record=record, item_gate=item_gate, on_item=on_item)
         if gate_iterations:
             executor._gate_iterations.update(gate_iterations)
-        result = executor.run(start=start)
+        # A model client the run's own code builds in this process is the run's to check
+        # and charge (`budgets.charging`): a Task scorer that asks a judge, say.
+        from refactory_dsh.budgets import charging
+
+        with charging(budget):
+            result = executor.run(start=start)
         if budget is not None:
             result.facts["resources"] = budget.snapshot()
         return result

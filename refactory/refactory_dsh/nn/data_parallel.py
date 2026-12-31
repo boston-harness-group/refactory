@@ -28,6 +28,7 @@ The contract is the sequential loop's, item for item:
 """
 from __future__ import annotations
 
+import contextvars
 import copy
 import json
 import sys
@@ -170,7 +171,10 @@ def _within_deadline(fn: Callable[[], Any], deadline_s: float | None, node_id: s
         except BaseException as exc:  # noqa: BLE001 - re-raised on the item's thread
             box["error"] = exc
 
-    worker = threading.Thread(target=target, daemon=True, name=f"{node_id}:{item_id}")
+    # In the walk's context: a model client the verify builds is charged as the walk's
+    # (`budgets.charging`).
+    worker = threading.Thread(target=contextvars.copy_context().run, args=(target,), daemon=True,
+                              name=f"{node_id}:{item_id}")
     worker.start()
     worker.join(int(max(1, deadline_s)))
     if worker.is_alive():
@@ -443,7 +447,9 @@ def run_data_concurrent(
         )
 
     with ThreadPoolExecutor(max_workers=parallelism) as pool:
-        futures = {pool.submit(run_item, i): i for i in _submission_order()}
+        # Each item in a copy of the walk's context (`budgets.charging`).
+        futures = {pool.submit(contextvars.copy_context().run, run_item, i): i
+                   for i in _submission_order()}
         try:
             for future in as_completed(futures):
                 try:

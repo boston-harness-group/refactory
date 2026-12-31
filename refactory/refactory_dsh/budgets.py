@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import argparse
 from contextlib import contextmanager
+import contextvars
 from dataclasses import asdict, dataclass
 import json
 import math
@@ -45,6 +46,36 @@ from refactory_dsh import prices
 
 LEDGER = Path(".refactory/resource-usage.json")
 ENV_LEDGER = "REFACTORY_BUDGET_LEDGER"
+
+
+#: The ledger of the run whose graph this thread walks (`charging`).
+_CHARGING: contextvars.ContextVar[str | None] = contextvars.ContextVar(
+    "refactory_charging_ledger", default=None)
+
+
+@contextmanager
+def charging(budget: Any) -> Iterator[None]:
+    """Inside it, a model client built with no ledger of its own is bound to ``budget``'s
+    (`charged_ledger`, read by `model.DshModelClient`), so its calls are checked against
+    the run's limits before each starts and charged to the run. The walker walks a graph
+    inside it, so code of the run that builds its own client in the walker's process (a
+    Task scorer that asks a judge, `pairwise_judge.judge_scorer`) is checked as the run's
+    agents are; an op's own process has the ledger in its environment (``ENV_LEDGER``).
+    A thread the walk starts runs in a copy of the walk's context. Nothing changes without
+    a budget."""
+    if budget is None or getattr(budget, "path", None) is None:
+        yield
+        return
+    token = _CHARGING.set(str(budget.path))
+    try:
+        yield
+    finally:
+        _CHARGING.reset(token)
+
+
+def charged_ledger() -> str | None:
+    """The ledger `charging` binds new model clients to here; ``None`` outside it."""
+    return _CHARGING.get()
 
 
 #: What a work-phase stop adds to its reason when a validation reserve is held back:

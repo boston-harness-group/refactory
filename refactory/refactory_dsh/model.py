@@ -1165,7 +1165,11 @@ class DshModelClient:
         self._run_fence: Path | None = None
         self._in_run = False
         self._run_shield: tuple[str, ...] | None = None
-        ledger = budget_ledger or os.environ.get("REFACTORY_BUDGET_LEDGER")
+        # The run's ledger: given, inherited from the worker context or the environment, or
+        # the one the walk this client is built in charges (`budgets.charging`).
+        from refactory_dsh.budgets import charged_ledger
+
+        ledger = budget_ledger or os.environ.get("REFACTORY_BUDGET_LEDGER") or charged_ledger()
         self._budget = None
         if ledger:
             from refactory_dsh.budgets import RunBudget
