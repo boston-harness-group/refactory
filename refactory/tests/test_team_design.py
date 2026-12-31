@@ -31,6 +31,7 @@ from refactory_dsh.front_end import APPROVAL
 from refactory_dsh.nn.executor.context import RunContext
 from refactory_dsh.steering import Ledger
 
+from refactory_packages.team import sealed_shell
 from refactory_packages.team.engine import IDLE_BUILDS
 from refactory_packages.team_design import gate_ops, ops
 from refactory_packages.team_design.store import SIDE, Store
@@ -98,7 +99,7 @@ def test_every_build_runs_sealed_in_a_clone_outside_the_run_with_no_path_into_it
         held = [p for p in clone.rglob("*") if p.is_file()
                 and str(run) in p.read_bytes().decode("utf-8", "replace")]
         seen.append({"session": session, "clone": clone, "inside": inside, "outside": outside,
-                     "runner": seal.runner_command(clone),
+                     "runner": sealed_shell.runner(clone),
                      "held": held, "state_exists": state.is_file(),
                      "side": sorted(p.name for p in (clone / SIDE).iterdir())})
         fix_all(task, clone)

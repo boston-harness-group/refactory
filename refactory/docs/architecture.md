@@ -867,7 +867,8 @@ is a declaration rather than a special case in the library:
   `team_design` ships one op, `team_build`, which stands where the build loop's first
   `emit` is: the team engine of the `team` pack works on the run's worktree with no
   `Run` -- each candidate a commit in a store in the run (`team_build/store.git`), each
-  build an agent session sealed to a clone of its own outside the run (read back through a
+  build an agent session sealed to a clone of its own outside the run, its HOME and
+  TMPDIR in the clone's `.refactory/`, which no read-back carries (read back through a
   git dir the op copied before the session, so what a build leaves only in git -- a
   stash, a file git ignores -- is not carried, and is named on the board and counted in
   the op's summary), each candidate

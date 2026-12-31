@@ -23,8 +23,11 @@ seed's files), the grader's train-side output and the run's intent ledger.
   with the approved new tests laid over it (``ApprovedTests.overlay``), so the builder can
   run what the grader runs; ``session`` seals the session to it (``seal.runner_command``
   for the clone, its one tool the shell, ``clone`` so its shell cannot set the working
-  tree aside); ``read_back`` takes what it left as the clone's change from its parent,
-  exactly as a single-agent emit collects a clone (``workspace.derive_emission``): each
+  tree aside), with its HOME and TMPDIR in the clone's ``.refactory/``, so the temporary
+  folders, caches and dotfiles its tools leave there are never read back
+  (``team/sealed_shell.py``); ``read_back`` takes what it left as the clone's change from
+  its parent, exactly as a single-agent emit collects a clone
+  (``workspace.derive_emission``): each
   changed text file's whole new text (with the emission's normal ends of lines), each
   deleted file, and every refusal it names (a binary file, a symbolic link, a mode change,
   a line an emission would read as a header) -- refused, never repaired, and a clone git
@@ -73,12 +76,13 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Iterator, Mapping, Sequence
 
-from refactory_dsh import clone_git, seal, worktree
+from refactory_dsh import clone_git, worktree
 from refactory_dsh.create_ops import parse_emission
 from refactory_dsh.seal import SEALED_TOOLS
 from refactory_dsh.steering import Ledger, prompt_with_ledger
 from refactory_dsh.workspace import derive_emission
 
+from refactory_packages.team import sealed_shell
 from refactory_packages.team.seams import Build, Left, Parent
 from refactory_packages.team_design import requests
 from refactory_packages.team_design.approved_tests import Unplaced
@@ -282,9 +286,10 @@ class GitWorkspace:
 
     def session(self, place: Place) -> Mapping[str, Any]:
         """The session's keywords: the clone its working directory, confined to it, its one
-        tool the shell, each command under ``seal.runner_command`` for the clone, and the
-        clone's working tree its answer (``clone``)."""
-        runner = seal.runner_command(place.path)
+        tool the shell, each command under ``seal.runner_command`` for the clone with its
+        HOME and TMPDIR in the clone's ``.refactory/``, which no read-back carries
+        (``sealed_shell.runner``), and the clone's working tree its answer (``clone``)."""
+        runner = sealed_shell.runner(place.path)
         return {"cwd": place.path, "confine": True, "clone": True,
                 "seal": {"tools": list(SEALED_TOOLS), "runner": list(runner)}}
 

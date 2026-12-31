@@ -11,6 +11,8 @@ for the same change. The repository is ``_team_design_support``'s fixture.
 
 from __future__ import annotations
 
+import os
+import shlex
 import shutil
 import subprocess
 from pathlib import Path
@@ -353,6 +355,39 @@ def test_a_clone_whose_git_dir_the_session_replaced_is_read_back_through_the_op_
         left = workspace.read_back(place)
     assert (left.changed, list(left.refusals)) == ({"calc.py": HALF}, [])
     assert {path: path.read_bytes() for path in elsewhere.rglob("*") if path.is_file()} == before
+
+
+def _under_session(workspace: GitWorkspace, place: Any, script: str) -> list[str]:
+    """``bash -c script`` as DSH runs a build's command in ``place``: under the session's
+    runner (``GitWorkspace.session``), after its sandbox profile's arguments and ``--``."""
+    runner = workspace.session(place)["seal"]["runner"]
+    return [*runner, "--ro-bind", "/", "/", "--", "bash", "-c", script]
+
+
+def test_what_a_build_s_shell_leaves_where_its_home_and_tmpdir_say_is_never_read_back(
+        run, sealed):
+    """A build's shell runs each command sealed to its clone, with its HOME and TMPDIR in
+    the clone's own ``.refactory/`` (`workspace.OWN`), each a folder before the command
+    runs, which no read-back carries: the temporary folder a project's tests make there, a
+    tool's cache and its dotfile are not the build's change, and its real change is. (With
+    the seal's own HOME and TMPDIR, the clone itself, all three were read back as files the
+    build added, and a run's emission carried a test suite's temporary sites.)"""
+    from test_team_workdir import LITTER
+
+    workspace, _, _ = _workspace(run)
+    plan = workspace.build("fresh", [_parent("c0")], "", best=0.0, strategy=None,
+                           framing="").plan
+    with workspace.opened(plan) as place:
+        ran = subprocess.run(
+            _under_session(workspace, place, LITTER + f"printf '%s' {shlex.quote(HALF)} > calc.py"),
+            cwd=place.path, capture_output=True, text=True, timeout=120)
+        clone = Path(os.path.realpath(place.path))
+        left = workspace.read_back(place)
+    assert ran.returncode == 0, ran
+    assert left.refusals == [] and left.changed == {"calc.py": HALF}
+    assert (list(left.ignored), list(left.dropped)) == ([], [])
+    assert ran.stdout.split() == [f"HOME={clone}/.refactory/home",
+                                  f"TMPDIR={clone}/.refactory/tmp"], ran
 
 
 def test_a_crossover_s_clone_holds_its_second_parent_beside_the_first(run):
