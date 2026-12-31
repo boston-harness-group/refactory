@@ -328,6 +328,20 @@ def test_adopting_an_overfit_winner_is_refused_unless_the_override_is_given(tmp_
     )["winner"]
 
 
+def test_refusing_a_train_vs_holdout_overfit_gives_its_scores(tmp_path):
+    """The train-vs-holdout audit has no added gap: the refusal gives the scores and the
+    gap it has, as the report's line does, not None."""
+    from refactory_dsh.adopt import AdoptionError, _check_holdout
+
+    root = _overfit_run(tmp_path)
+    audit = json.loads((root / "holdout.json").read_text())
+    with pytest.raises(AdoptionError, match="allow-overfit") as refused:
+        _check_holdout(root, audit["winner"], allow_overfit=False)
+    message = str(refused.value)
+    assert "None" not in message
+    assert f"train {audit['train']:.4f}, holdout {audit['holdout']:.4f}" in message
+
+
 def _overfit_run(tmp_path: Path) -> Path:
     """A real run of a real Task-bound mode whose optimized winner is overfit.
 
