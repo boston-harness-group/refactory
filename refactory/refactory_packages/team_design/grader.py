@@ -101,7 +101,7 @@ from refactory_dsh.pairwise_judge import VAL_JUDGE_NODE, PairwiseJudge, judge_cl
 
 from refactory_packages.team.seams import Graded, Refused, Unfit
 from refactory_packages.team_design import declared_tests, pass_fraction, reports, sealed_check
-from refactory_packages.team_design.approved_tests import ApprovedTests
+from refactory_packages.team_design.approved_tests import ApprovedTests, Unplaced
 from refactory_packages.team_design.store import SIDE, Store, clone
 
 #: The weight of a judge's win share in a selection score: below any difference two test
@@ -204,10 +204,14 @@ class CommandGrader:
     def judge(self, child: Any) -> Graded:
         """Grade ``child``, break a tie at the top with the judge (with a rubric), and
         decide: accepted only above the current candidate's selection score. A child whose
-        run named a test outside the seed's and the approved ones is refused (``Unfit``:
-        that build, not the search), never graded."""
+        run named a test outside the seed's and the approved ones, or that the approved
+        tests cannot be laid over, is refused (``Unfit``: that build, not the search), never
+        graded."""
         try:
             ran = self._run(child)
+        except Unplaced as exc:
+            raise Unfit(f"the approved new tests cannot be laid over candidate {child.id}: "
+                        f"{exc}") from exc
         except (OSError, seal.SealError) as exc:
             raise Refused(f"the test command could not run on candidate {child.id}: "
                           f"{exc}") from exc

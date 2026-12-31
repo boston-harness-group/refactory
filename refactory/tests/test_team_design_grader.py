@@ -257,6 +257,20 @@ def test_a_build_that_breaks_a_test_module_s_import_fails_its_tests_and_is_not_r
                                                  "2 not run")
 
 
+def test_a_candidate_no_approved_test_can_be_laid_over_is_unfit_not_the_search_s_end(
+        run, sealed):
+    """A candidate holding a file where an approved test's folder goes cannot be graded
+    with the approved tests: that build is refused (``Unfit``), and a later one is graded."""
+    tests = ApprovedTests(added={"tests/__init__.py": "", "tests/test_sub.py": SUB_TEST})
+    workspace, grader, seed = _setup(run, tests=tests)
+    grader.start(seed)
+    blocked = workspace.make(Left(changed={"tests": "a file\n"}), ["c0"], "why")
+    with pytest.raises(Unfit, match=r"the approved new tests cannot be laid over candidate "
+                                    r"c1: .*tests is a file"):
+        grader.judge(blocked)
+    assert grader.judge(_child(workspace, FIXED + SUB)).train == 1.0
+
+
 def test_a_build_s_own_json_py_cannot_write_its_report(run, sealed):
     """A ``json.py`` a build adds at the repository's root is not what the op's runner writes
     its report with, so the seed's failing tests still fail."""

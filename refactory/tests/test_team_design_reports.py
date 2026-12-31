@@ -17,7 +17,7 @@ import sys
 import pytest
 
 from refactory_packages.team_design import reports
-from refactory_packages.team_design.approved_tests import ApprovedTests
+from refactory_packages.team_design.approved_tests import ApprovedTests, Unplaced
 from refactory_packages.team_design.pass_fraction import Counted
 
 TESTS = ("import unittest\n\n\nclass T(unittest.TestCase):\n"
@@ -346,6 +346,46 @@ def test_an_approved_new_test_is_a_test_file_laid_over_a_tree(tmp_path):
     (tmp_path / "out").mkdir()
     (tmp_path / "tree").mkdir()
     (tmp_path / "tree" / "tests").symlink_to(tmp_path / "out")
-    with pytest.raises(OSError, match="outside the clone"):
+    with pytest.raises(Unplaced, match="tests is a symbolic link"):
         ApprovedTests(added={"tests/test_x.py": "X"}).overlay(tmp_path / "tree")
     assert not (tmp_path / "out" / "test_x.py").exists()
+
+
+@pytest.mark.parametrize(("left", "approved", "why"), [
+    ({"tests": "a file"}, "tests/test_new.py", "tests is a file"),
+    ({"test_feature.py/notes.txt": "a folder"}, "test_feature.py",
+     "test_feature.py is a symbolic link or a folder"),
+    ({"pkg/tests": "a file"}, "pkg/tests/deep/test_new.py", "pkg/tests is a file"),
+])
+def test_a_tree_where_an_approved_test_cannot_go_is_unplaced_and_left_as_it_was(
+        tmp_path, left, approved, why):
+    """A file where an approved test's folder goes, or a folder where it goes, is no place
+    for it: ``Unplaced``, and nothing is made in the tree first."""
+    for name, text in left.items():
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text(text)
+    before = sorted(str(path.relative_to(tmp_path)) for path in tmp_path.rglob("*"))
+    with pytest.raises(Unplaced, match=why):
+        ApprovedTests(added={approved: "NEW"}).overlay(tmp_path)
+    assert sorted(str(path.relative_to(tmp_path)) for path in tmp_path.rglob("*")) == before
+
+
+def test_a_link_on_an_approved_test_s_path_is_refused_before_any_folder_is_made(tmp_path):
+    """A symbolic link part way along an approved test's path is refused before a folder
+    is made through it, so nothing is made outside the tree."""
+    (tmp_path / "out").mkdir()
+    (tmp_path / "tree").mkdir()
+    (tmp_path / "tree" / "pkg").symlink_to(tmp_path / "out")
+    with pytest.raises(Unplaced, match="pkg is a symbolic link"):
+        ApprovedTests(added={"pkg/tests/deep/test_x.py": "X"}).overlay(tmp_path / "tree")
+    assert list((tmp_path / "out").iterdir()) == []
+
+
+def test_paths_a_build_leaves_where_an_approved_test_goes_are_named():
+    """A file a build leaves at an approved test's folder, or under an approved test's
+    path, whatever the case of its name, is where that test goes."""
+    approved = ApprovedTests(added={"tests/test_new.py": "NEW", "test_feature.py": "F"})
+    assert approved.in_the_way(["tests", "Test_Feature.py/x.txt", "calc.py", "tests2",
+                                "tests/test_new.py"]) == [
+        "tests is where the approved new test tests/test_new.py goes",
+        "Test_Feature.py/x.txt is where the approved new test test_feature.py goes"]

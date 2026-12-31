@@ -67,6 +67,7 @@ from refactory_dsh.workspace import derive_emission
 
 from refactory_packages.team.seams import Build, Left, Parent
 from refactory_packages.team_design import requests
+from refactory_packages.team_design.approved_tests import Unplaced
 from refactory_packages.team_design.requests import Problem, Shown
 from refactory_packages.team_design.store import SEED_REF, Store, clone
 
@@ -153,7 +154,11 @@ class GitWorkspace:
             held = {name for name, text in added.items()
                     if (path / name).is_file() and not (path / name).is_symlink()
                     and _same((path / name).read_text(errors="replace"), text)}
-            self.problem.tests.overlay(path)
+            try:
+                self.problem.tests.overlay(path)
+            except Unplaced as exc:
+                raise ValueError(f"team_build: the approved new tests cannot be laid over the "
+                                 f"seed, so the team does not start: {exc}") from exc
             emission, refused, _ = derive_emission(path, self.seed)
         files, _ = parse_emission(emission)
         problems = [*refused, *(
@@ -269,6 +274,10 @@ class GitWorkspace:
         except ValueError as exc:
             return Left(changed={}, refusals=[f"the clone could not be read back: {exc}"])
         changed: dict[str, str | None] = {**files, **dict.fromkeys(deletes)}
+        refused = [*refused, *(
+            f"{why}: the grader lays the approved new tests over every candidate, and could "
+            "not over this one" for why in self.problem.tests.in_the_way(
+                sorted(name for name, text in changed.items() if text is not None)))]
         aside = sorted(name for name in changed if name in self.problem.tests)
         placed = self.problem.tests.added
         named = [name for name in aside if not _same(changed[name], placed.get(name))]

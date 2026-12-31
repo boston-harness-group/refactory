@@ -14,6 +14,7 @@ it. No model is called. Each test fails when the behaviour it names is reverted.
 from __future__ import annotations
 
 import json
+import shutil
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -255,6 +256,29 @@ def test_a_build_whose_run_names_other_tests_is_refused_on_the_board_and_the_tea
     later = [prompt for prompt in model.prompts("build")[1:] + model.prompts("review")
              if "tests outside the seed's and the approved ones" in prompt]
     assert later, "the refusal is on the board later requests show"
+
+
+def test_a_build_that_leaves_a_file_where_an_approved_test_goes_is_refused_and_the_team_goes_on(
+        run, sealed):
+    """The first build turns the approved tests' folder into a file: that build is refused,
+    and the search goes on to a build that writes ``sub``, which wins."""
+    (run / ops.NEW_TESTS / "tests").mkdir(parents=True)
+    (run / ops.NEW_TESTS / "tests" / "__init__.py").write_text("")
+    (run / ops.NEW_TESTS / "tests" / "test_sub.py").write_text(SUB_TEST)
+    builds: list[int] = []
+
+    def write(task: int, clone: Path) -> None:
+        builds.append(task)
+        if len(builds) == 1:
+            shutil.rmtree(clone / "tests")
+            (clone / "tests").write_text("not a folder\n")
+        else:
+            (clone / "calc.py").write_text(FIXED + SUB)
+
+    facts = ops.run(_ctx(run, team_builds=1), Scripted(write))
+    [refused] = [d for d in _decisions(run) if d["step_type"] == "refused"]
+    assert "tests is where the approved new test tests/__init__.py goes" in refused["reasons"][0]
+    assert facts["team_build"]["test"] == 1.0
 
 
 def test_a_person_s_steering_reaches_the_board_as_a_note_a_later_request_shows(run, sealed):

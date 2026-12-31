@@ -30,7 +30,10 @@ as it binds the brief and the grader. Each one's path under that folder is its p
 repository, and it must be a test file by the rule above, so no build changes it and it
 replaces no code a build changes. ``overlay`` writes them into a tree: the grader's clone
 of every candidate (the seed's too), a build's clone (so a builder can run them) and the
-winner's clone the emission is taken from (so design's check sees a tested change).
+winner's clone the emission is taken from (so design's check sees a tested change). A tree
+with no place for one -- a file where its folder goes, a folder where it goes, a symbolic
+link on its path -- is ``Unplaced``, found before anything is made in the tree; a build
+that leaves such a file is refused when it is read back (``in_the_way``).
 """
 
 from __future__ import annotations
@@ -58,6 +61,10 @@ DEFAULT = ("files named test*.py, *_test.py, *_test.go, *.test.*, *.spec.*, *_sp
            "(pytest.ini, .pytest.ini, pytest.toml, .pytest.toml, tox.ini, setup.cfg, "
            ".coveragerc, noxfile.py, Makefile, pyproject.toml, package.json, jest.config.*, "
            "vitest.config.*, .mocharc*, karma.conf.*), whatever their case")
+
+
+class Unplaced(OSError):
+    """A tree with no place for an approved new test (see the module docstring)."""
 
 
 class ApprovedTests:
@@ -98,19 +105,38 @@ class ApprovedTests:
 
     def overlay(self, tree: Path) -> None:
         """The approved new tests written into ``tree`` (a clone's folder), each at its
-        path, over whatever is there; an ``OSError`` when a folder on its path leads out of
-        ``tree`` (a symbolic link)."""
+        path, over whatever file is there; ``Unplaced``, before anything is made, when one
+        has no place there (see the module docstring)."""
         root = Path(tree).resolve()
-        for path, text in self.added.items():
+        for path in self.added:
+            folder = root
+            for part in PurePosixPath(path).parts[:-1]:
+                folder = folder / part
+                if folder.is_symlink() or (folder.exists() and not folder.is_dir()):
+                    raise Unplaced(f"the approved new test {path} has no place here: "
+                                   f"{folder.relative_to(root)} is "
+                                   f"{'a symbolic link' if folder.is_symlink() else 'a file'}")
             target = root / path
-            target.parent.mkdir(parents=True, exist_ok=True)
-            if not target.parent.resolve().is_relative_to(root):
-                raise OSError(f"the approved new test {path} would be written outside the "
-                              "clone: a folder on its path is a symbolic link")
             if target.is_symlink() or target.is_dir():
-                raise OSError(f"the approved new test {path} is a symbolic link or a folder "
-                              "in the clone")
-            target.write_text(text)
+                raise Unplaced(f"the approved new test {path} has no place here: {path} is a "
+                               "symbolic link or a folder")
+        for path, text in self.added.items():
+            (root / path).parent.mkdir(parents=True, exist_ok=True)
+            (root / path).write_text(text)
+
+    def in_the_way(self, paths: Sequence[str]) -> list[str]:
+        """Each of ``paths`` -- files a build left -- where an approved new test goes: at
+        the folder it goes in, or under it as a folder, whatever the case of the names; as
+        ``<path> is where the approved new test <test> goes``."""
+        found = []
+        for name in paths:
+            low = name.lower()
+            test = next((test for test in self.added
+                         if test.lower().startswith(low + "/")
+                         or low.startswith(test.lower() + "/")), None)
+            if test is not None:
+                found.append(f"{name} is where the approved new test {test} goes")
+        return found
 
 
 def clean(path: str) -> str:

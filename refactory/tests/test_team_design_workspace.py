@@ -11,6 +11,7 @@ for the same change. The repository is ``_team_design_support``'s fixture.
 
 from __future__ import annotations
 
+import shutil
 from pathlib import Path
 from typing import Any
 
@@ -169,6 +170,29 @@ def test_an_approved_test_the_seed_already_holds_needs_no_carrying(run):
     it, and the team starts."""
     workspace, _, _ = _workspace(run, ApprovedTests(added={"test_calc.py": TESTS}))
     assert workspace.seed
+
+
+def test_a_build_that_leaves_a_file_where_an_approved_test_goes_is_refused(run):
+    """A build that leaves a file ``tests`` where the approved ``tests/test_new.py``'s
+    folder is, or a folder where the approved ``test_feature.py`` is, is refused at
+    read-back: the grader lays the approved tests over every candidate, and could not over
+    this one."""
+    tests = ApprovedTests(added={"tests/test_new.py": SUB_TEST, "test_feature.py": SUB_TEST})
+    workspace, _, _ = _workspace(run, tests)
+    plan = workspace.build("fresh", [_parent("c0")], "", best=0.0, strategy=None,
+                           framing="").plan
+    with workspace.opened(plan) as place:
+        shutil.rmtree(place.path / "tests")
+        (place.path / "tests").write_text("a file\n")
+        (place.path / "test_feature.py").unlink()
+        (place.path / "test_feature.py").mkdir()
+        (place.path / "test_feature.py" / "notes.txt").write_text("a folder\n")
+        left = workspace.read_back(place)
+    assert left.refusals == [
+        f"{name} is where the approved new test {test} goes: the grader lays the approved new "
+        "tests over every candidate, and could not over this one"
+        for name, test in (("test_feature.py/notes.txt", "test_feature.py"),
+                           ("tests", "tests/test_new.py"))]
 
 
 def test_a_commit_is_the_same_on_a_resumed_run(run):
