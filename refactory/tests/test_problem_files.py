@@ -150,9 +150,28 @@ def test_the_generated_pack_has_a_program_knob_a_valid_graph_and_its_parts(tmp_p
     graph = mode.build()
     assert sorted(graph.nodes) == ["data", "finish", "place", "run"]
     assert graph.nodes["run"].reads == ("current_item.json", "program.py", "data.txt")
+    assert graph.nodes["data"].task_ref == "refactory_packages.pf_shape.tasks:Problem"
     task = task_module.load_task(graph.nodes["data"].task_ref, project)
     assert task.parts_manifest() == {"train": ["train"], "val": ["val"]}
     assert type(task).item_files == {"data_txt": "data.txt"}
+    # Each item shows the brief the knob describes, under the problem's own name.
+    assert {i.metadata["problem"] for i in task.instances()} == {knob["spec"]["description"]}
+
+
+def test_the_generated_mode_holds_the_starting_program_as_code_and_loads_alone(tmp_path):
+    """The knob's default and the brief are literals in mode.py, which reads no file: a copy
+    of it elsewhere (as ``refactory adopt`` writes one) builds the same state."""
+    from refactory_dsh.code_edits import load_mode_from_source
+
+    project, folder = _generate(tmp_path, SCORE_PROBLEM, "pf_literal")
+    source = (folder / "mode.py").read_text()
+    problem = problem_file.ProblemFile(tmp_path / "toy.py")
+    namespace: dict = {}
+    exec(compile(source.split("\nclass Program", 1)[0], "mode.py", "exec"), namespace)
+    assert (namespace["STARTING_PROGRAM"], namespace["BRIEF"]) == (problem.seed, problem.brief)
+    assert "problem.py\")" not in source and "__file__" not in source
+    _, state = load_mode_from_source(source, "Program")
+    assert state == _mode(project, "pf_literal").state_dict()
 
 
 def test_a_score_problem_runs_main_sealed_with_its_files_and_grades_what_it_returned(

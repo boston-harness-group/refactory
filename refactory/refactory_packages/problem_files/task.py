@@ -108,8 +108,10 @@ class ProblemTask(Task):
     naming its problem file (``problem_file``) and laying its FILES (``item_files``,
     ``file_roles`` of their names)."""
 
-    #: The problem file, beside the generated pack's ``tasks.py``.
+    #: The problem file, beside the generated pack's ``tasks.py``, and the name it goes by
+    #: where it gives no NAME (`problem_file.ProblemFile`).
     problem_file: ClassVar[Path]
+    default_name: ClassVar[str | None] = None
     graded_files = (PROGRAM, RUN_RESULT)
     grader_fields: tuple[str, ...] = ()
     item_fields = ("problem", "runs_main", "timeout_s")
@@ -118,7 +120,7 @@ class ProblemTask(Task):
     tool_environment = _tool_environment()
 
     def __init__(self) -> None:
-        self.problem = problem_file.load(self.problem_file)
+        self.problem = problem_file.load(self.problem_file, default_name=self.default_name)
         self.roles = item_roles(self.problem)
         super().__init__(_Items(self.problem, type(self).item_files))
 

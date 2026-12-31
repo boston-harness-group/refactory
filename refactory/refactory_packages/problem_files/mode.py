@@ -8,13 +8,15 @@ the problem's items, one per part (`task.ProblemTask`), and on each:
   (`ops.run`); an ``evaluate`` problem's grader runs the program itself, so its graph
   has no ``run`` step;
 
-and the Task grades what the pass left. The knob's default is the problem file's SEED
-(or the stub, `problem_file.STUB`), and its description is the brief every Swarm agent
-reads (the problem's BRIEF and its artifact contract). The run's score is the mean of its
-items' scores: on one part, that part's one score.
+and the Task grades what the pass left. The run's score is the mean of its items'
+scores: on one part, that part's one score.
 
-A generated mode subclasses ``ProblemMode`` with the problem's values as class
-attributes (`generate`); ``build`` reads only those, so it is pure.
+A generated mode subclasses ``ProblemMode`` (`generate`), with the problem's values as
+literal class attributes and its own ``declare()``: the ``program`` knob, whose default is
+the problem file's SEED (or the stub, `problem_file.STUB`) and whose description is the
+brief every Swarm agent reads (the problem's BRIEF and its artifact contract), written as
+code so an adopted winner is written back into it. ``build`` reads only the class
+attributes, so it is pure.
 """
 
 from __future__ import annotations
@@ -56,20 +58,13 @@ def program_graph(task_ref: str, *, runs_main: bool, files: tuple[str, ...] = ()
 
 class ProblemMode(nn.Mode):
     """A problem file's candidate program (see the module docstring); a generated pack's
-    mode sets the class attributes."""
+    mode sets the class attributes and declares the ``program`` knob."""
 
-    #: The Task (``module:Class``), the problem's grader (``score`` or ``evaluate``), its
-    #: FILES' names, the brief and the starting program.
+    #: The Task (``module:Class``), the problem's grader (``score`` or ``evaluate``) and
+    #: its FILES' names.
     task_ref: ClassVar[str] = ""
     grader: ClassVar[str] = "evaluate"
     files: ClassVar[tuple[str, ...]] = ()
-    brief: ClassVar[str] = ""
-    starting_program: ClassVar[str] = ""
-
-    @classmethod
-    def declare(cls) -> dict[str, nn.Knob]:
-        return {"program": nn.Knob(cls.starting_program, "code", required=True,
-                                   description=cls.brief)}
 
     def build(self) -> nn.Graph:
         return program_graph(self.task_ref, runs_main=self.grader == "score", files=self.files)

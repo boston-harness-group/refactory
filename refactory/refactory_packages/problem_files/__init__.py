@@ -9,7 +9,8 @@ A Swarm problem file is a Python module with a ``BRIEF``, a ``SEED``, one grader
     refactory optimize job_shop/job_shop --strategy team --project <project>
 
 or, from Python, ``generate_pack(problem_file, out_dir, name=None)``. The generated pack's
-mode has a ``program`` code knob (SEED, or a stub that scores 0 where there is none) and
+mode has a ``program`` code knob (SEED, or a stub that scores 0 where there is none),
+written into its mode.py as code so ``refactory adopt`` writes a winner back into it, and
 runs it as discovery-math runs its programs (`mode`): a ``score`` problem's ``main()``
 runs sealed and the Task's ``score`` grades what it returned; an ``evaluate`` problem's
 grader gets the program's source and runs it itself. Its Task has one item per part

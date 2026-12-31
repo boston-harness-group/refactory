@@ -1,15 +1,20 @@
 """Turn a problem file into a pack: ``generate_pack(problem_file, out_dir, name=None)``.
 
 The pack, ``<out_dir>/<name>/``, holds a copy of the problem file (``problem.py``) and
-three small modules that read it when they are imported, so the copy is the one source:
+three small modules:
 
 - ``__init__.py``: ``PACKAGE``, one mode;
-- ``mode.py``: the mode (`mode.ProblemMode`), named for the problem, its ``program``
-  knob starting from SEED (or the stub);
-- ``tasks.py``: the Task (`task.ProblemTask`), its train, val and test items graded by
-  ``score|evaluate``, ``validate`` and ``test``;
+- ``mode.py``: the mode (`mode.ProblemMode`), named for the problem, written from the
+  problem file as code: its ``program`` knob's default is SEED (or the stub), a literal,
+  and its description the brief, so a winner adopted from a search is written back into
+  it (``refactory adopt``, `refactory_dsh.writeback`) and the adopted copy needs no
+  problem.py beside it; its Task is named by its full module path;
+- ``tasks.py``: the Task (`task.ProblemTask`), which reads problem.py when it is
+  imported: its train, val and test items graded by ``score|evaluate``, ``validate`` and
+  ``test``;
 
-and a README saying how to run it and what its parts are. Nothing is written when the
+and a README saying how to run it and what its parts are. mode.py is written once from
+the problem file: after editing problem.py, generate the pack again. Nothing is written when the
 problem file does not follow the spec, the name is not a package name, or the folder or
 an installed package already has it.
 """
@@ -40,16 +45,20 @@ PACKAGE = Package(
 '''
 
 _MODE = '''\
-"""The problem's candidate program (``refactory_packages.problem_files.mode``), read from
-problem.py beside this file."""
+"""The problem's candidate program (``refactory_packages.problem_files.mode``), written
+from problem.py (a copy of {problem}) by ``refactory_packages.problem_files``: the
+``program`` knob starts from the problem's SEED (or a stub) and is described by its
+brief. Regenerate the pack after editing problem.py."""
 
-from pathlib import Path
+from refactory_dsh.nn.knob import Knob
 
-from refactory_packages.problem_files import problem_file
 from refactory_packages.problem_files.mode import ProblemMode
 
-PROBLEM = problem_file.load(Path(__file__).with_name("problem.py"),
-                            default_name={stem!r})
+#: The program the search starts from.
+STARTING_PROGRAM = {starting_program}
+
+#: The brief every Swarm agent reads: the problem and the artifact contract.
+BRIEF = {brief}
 
 
 class Program(ProblemMode):
@@ -57,11 +66,15 @@ class Program(ProblemMode):
 
     name = {mode!r}
     description = {description!r}
-    task_ref = f"{{__package__}}.tasks:Problem"
-    grader = PROBLEM.grader
-    files = tuple(sorted(PROBLEM.files))
-    brief = PROBLEM.brief
-    starting_program = PROBLEM.starting_program
+    task_ref = {task_ref!r}
+    grader = {grader!r}
+    files = {files!r}
+
+    @classmethod
+    def declare(cls) -> dict[str, Knob]:
+        return {{
+            "program": Knob(STARTING_PROGRAM, "code", required=True, description=BRIEF),
+        }}
 '''
 
 _TASKS = '''\
@@ -70,17 +83,21 @@ file, its train, val and test items graded by its own graders."""
 
 from pathlib import Path
 
+from refactory_packages.problem_files.problem_file import load
 from refactory_packages.problem_files.task import ProblemTask, file_roles
 
-from .mode import PROBLEM
+#: The problem file, and the name it goes by where it gives no NAME (its original stem).
+PROBLEM_FILE = Path(__file__).with_name("problem.py")
+DEFAULT_NAME = {stem!r}
 
 
 class Problem(ProblemTask):
     """problem.py's graders on a candidate program.py."""
 
     name = {mode!r}
-    problem_file = PROBLEM.path
-    item_files = file_roles(PROBLEM.files)
+    problem_file = PROBLEM_FILE
+    default_name = DEFAULT_NAME
+    item_files = file_roles(load(PROBLEM_FILE, default_name=DEFAULT_NAME).files)
 '''
 
 _README = '''\
@@ -97,7 +114,11 @@ It runs from a project's `.factory/packages/` folder (generate it there):
     refactory optimize {name}/{mode} --strategy team --project <project>
 
 The parts manifest comes from the Task; the team strategy needs its val part, which every
-generated pack has.
+generated pack has. `refactory adopt --run <run> --as <name> --project <project>` writes the
+winner's program into a copy of `mode.py` as the knob's default.
+
+`mode.py` is written from `problem.py` (the starting program and the brief are in it as
+code); after editing `problem.py`, generate the pack again.
 
 ## Parts
 
@@ -140,14 +161,26 @@ def generate_pack(problem_file: str | Path, out_dir: str | Path, name: str | Non
         shutil.copyfile(source, target / "problem.py")
         (target / "__init__.py").write_text(
             _INIT.format(name=name, problem=source.name, description=description))
-        (target / "mode.py").write_text(_MODE.format(mode=mode, description=description,
-                                                     stem=source.stem))
-        (target / "tasks.py").write_text(_TASKS.format(mode=mode))
+        (target / "mode.py").write_text(_MODE.format(
+            mode=mode, description=description, problem=source.name,
+            task_ref=f"refactory_packages.{name}.tasks:Problem", grader=problem.grader,
+            files=tuple(sorted(problem.files)),
+            starting_program=_literal(problem.starting_program), brief=_literal(problem.brief)))
+        (target / "tasks.py").write_text(_TASKS.format(mode=mode, stem=source.stem))
         (target / "README.md").write_text(_readme(problem, name, mode, source.name))
     except BaseException:
         shutil.rmtree(target, ignore_errors=True)
         raise
     return target
+
+
+def _literal(text: str) -> str:
+    """``text`` as Python source a reader can follow: one string literal per line, in
+    parentheses (``""`` when empty)."""
+    lines = text.splitlines(keepends=True)
+    if not lines:
+        return '""'
+    return "(\n" + "".join(f"    {line!r}\n" for line in lines) + ")"
 
 
 def _readme(problem: ProblemFile, name: str, mode: str, source: str) -> str:
