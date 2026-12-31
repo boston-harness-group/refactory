@@ -14,8 +14,10 @@ it. No model is called. Each test fails when the behaviour it names is reverted.
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -494,6 +496,33 @@ def _killed_after_a_note(run: Path) -> None:
     with pytest.raises(Killed):
         ops.run(_ctx(run), Scripted(fix_all, before=before))
     assert any(d["step_type"] == "steering" for d in _decisions(run))
+
+
+def test_an_earlier_team_still_running_on_the_journal_is_refused_by_its_process(run, sealed):
+    """A dispatch of the op that a stop did not end still holds the journal's lock: the op
+    dispatched again refuses before any model call, naming that process, and writes nothing
+    beside it; once that process is gone, the lock is free."""
+    _killed_after_a_note(run)
+    folder = run / ops.FOLDER
+    before = (folder / ops.STATE).read_text()
+    holder = subprocess.Popen(
+        [sys.executable, "-c",
+         "import sys, time; from pathlib import Path; "
+         "from refactory_packages.team_design import ops\n"
+         "with ops.sole(Path(sys.argv[1])):\n    print('held', flush=True); time.sleep(600)",
+         str(folder)], stdout=subprocess.PIPE, text=True)
+    try:
+        assert holder.stdout.readline().strip() == "held"
+        model = Scripted(fix_all)
+        with pytest.raises(ValueError, match=rf"process {holder.pid}, is still running and holds "
+                                             rf"the team's journal \(team_build/\).*kill {holder.pid}"):
+            ops.run(_ctx(run), model)
+        assert model.calls == [] and (folder / ops.STATE).read_text() == before
+    finally:
+        holder.kill()
+        holder.wait()
+    with ops.sole(folder):
+        assert (folder / ops.LOCK).read_text() == str(os.getpid())
 
 
 @pytest.mark.parametrize("damage", ["unreadable", "another version", "does not load"])

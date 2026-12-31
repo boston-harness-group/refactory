@@ -2334,6 +2334,21 @@ def test_team_design_stopped_in_the_middle_of_team_build_resumes_its_team_after_
             os.killpg(first.pid, signal.SIGKILL)
             first.communicate()
     folder = world.run / "team_build"
+    # The stop ended the owner. The op it dispatched, and the build session the op
+    # started, each run in a process group of their own, which this owner, as DSH, does
+    # not end when it is interrupted, so they may still be running. Until the op is gone a
+    # resumed op refuses to write the journal beside it, naming its process (the
+    # journal's lock), and a person ends it as that says; the test ends both.
+    held = (folder / ".lock").read_text().strip()
+    left = subprocess.run(["pgrep", "-f", str(world.dsh)], capture_output=True,
+                          text=True).stdout.split()
+    for pid in {*(int(pid) for pid in left), *([int(held)] if held.isdigit() else [])}:
+        if is_alive(pid):
+            os.killpg(os.getpgid(pid), signal.SIGKILL)
+    deadline = time.monotonic() + 60
+    while held.isdigit() and is_alive(int(held)):
+        assert time.monotonic() < deadline, f"the stopped op {held} did not end"
+        time.sleep(0.2)
     before = json.loads((folder / "state.json").read_text())
     assert sorted(before["grader"]["graded"]) == ["c0", "c1"]
     decided = [json.loads(line) for line in (folder / "trace.jsonl").read_text().splitlines()]

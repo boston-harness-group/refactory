@@ -75,7 +75,8 @@ its scores; both say how many files the builds left that were not carried
 on the board and in its decision), as does a search's failure. Everything else is the
 op's folder, ``team_build/``: what the visit runs with
 (``inputs.json``), the store of commits, each grading's output (``checks/``), the trace of
-every model call and decision (``trace.jsonl``) and the state file (``state.json``).
+every model call and decision (``trace.jsonl``), the state file (``state.json``) and the
+lock the op holds while it runs (``.lock``, naming its process; ``sole``).
 
 **Resume.** The op's folder is its journal: the package declares it in its code
 (``Package.journals``), so when a run stopped in the middle of the op is acknowledged
@@ -94,7 +95,9 @@ with its trace and gradings (``earlier/<n>/``) and a fresh team starts, saying w
 earlier work is and what the run had spent (on its output, its ``start`` decision and its
 facts). A fresh team puts on its boards every steering note the run's ledger recorded
 since the approval it builds under (``TeamDriver.begin``), so what a person said to the
-earlier team reaches the new one's builds.
+earlier team reaches the new one's builds. An earlier dispatch of the op that is still
+running -- a stop that did not end its process -- holds the folder's lock, and the op
+refuses, naming that process, rather than write the journal beside it.
 """
 
 from __future__ import annotations
@@ -102,6 +105,8 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, NamedTuple
 
@@ -130,6 +135,7 @@ STORE = "store.git"
 CHECKS = "checks"
 INPUTS = "inputs.json"
 EARLIER = "earlier"
+LOCK = ".lock"
 #: The inputs the design-run's design step writes (#15): the brief, the grader, and the
 #: folder of approved new tests, each at its repository path beneath it.
 BRIEF = "team/brief.md"
@@ -167,7 +173,45 @@ def team_build(ctx: Any) -> dict[str, Any]:
 
 
 def run(ctx: Any, model: Any) -> dict[str, Any]:
-    """The team over ``ctx``'s run on ``model`` (the op, with its client given)."""
+    """The team over ``ctx``'s run on ``model`` (the op, with its client given), its
+    folder held by this op alone while it runs (``sole``)."""
+    with sole(ctx.path(FOLDER)):
+        return _team(ctx, model)
+
+
+@contextmanager
+def sole(folder: Path) -> Iterator[None]:
+    """``folder``, the op's journal, held by this op alone for as long as it runs: an
+    exclusive lock on its ``LOCK`` file, which names the op's process. Another op on the
+    folder -- an earlier dispatch a stop did not end, still running -- is refused by its
+    process, so two teams never write one journal; the lock goes with the process that
+    held it, however it ends."""
+    try:
+        import fcntl
+    except ImportError:  # not POSIX: no other process to keep out
+        yield
+        return
+    folder.mkdir(parents=True, exist_ok=True)
+    fd = os.open(folder / LOCK, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            held = os.pread(fd, 32, 0).decode(errors="replace").strip()
+            holder = f"process {held}" if held.isdigit() else "another process"
+            raise ValueError(f"team_build: an earlier team_build of this run, {holder}, is still "
+                             f"running and holds the team's journal ({FOLDER}/): the stop did not "
+                             f"end it. End it{f' (kill {held})' if held.isdigit() else ''} and "
+                             "resume again; two teams never write one journal") from None
+        os.ftruncate(fd, 0)
+        os.pwrite(fd, str(os.getpid()).encode(), 0)
+        yield
+    finally:
+        os.close(fd)
+
+
+def _team(ctx: Any, model: Any) -> dict[str, Any]:
+    """``run``'s team, its folder held."""
     found = worktree.recorded(ctx.workdir)
     if found is None:
         raise ValueError("team_build: the team builds on a run's worktree (a design run on a "

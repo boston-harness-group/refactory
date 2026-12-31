@@ -931,7 +931,10 @@ is a declaration rather than a special case in the library:
   state file it cannot validate, or one for another key, is set aside under
   `team_build/earlier/<n>/` and a fresh team starts, saying where the earlier work is and
   what the run had spent, with every steering note given since the strategy gate's
-  approval on its boards. Its known limits:
+  approval on its boards. An earlier dispatch of the op that is still running (a stop
+  that did not end its process) holds the journal's lock (`team_build/.lock`), and the
+  resumed op refuses, naming that process, rather than write the journal beside it. Its
+  known limits:
   - The op's test runner imports and binds what writes the report before any of the
     repository's code, so a module of the candidate's cannot stand in for it; what is
     left is the code under test changing the runner's objects as it runs (monkeypatching
