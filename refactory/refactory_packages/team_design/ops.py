@@ -65,7 +65,10 @@ than the seed's, or passed when the seed's passed too (the first to pass, or wit
 the one the judge prefers). Its change from the seed, with the approved new tests, is
 written to ``emit.txt`` (``GitWorkspace.emission``); a search that found none fails, saying
 so. The facts: ``emit``, a line saying what was built, and ``team_build``, the winner and
-its scores. Everything else is the op's folder, ``team_build/``: what the visit runs with
+its scores; both say how many files the builds left that were not carried
+(``not_carried``: in a git stash, or added though git ignores them -- each build's named
+on the board and in its decision), as does a search's failure. Everything else is the
+op's folder, ``team_build/``: what the visit runs with
 (``inputs.json``), the store of commits, each grading's output (``checks/``), the trace of
 every model call and decision (``trace.jsonl``) and the state file (``state.json``).
 
@@ -291,24 +294,41 @@ def deliver(ctx: Any, driver: TeamDriver, stop: BaseException | None) -> dict[st
     grader, workspace = driver.grader, driver.workspace
     winner = grader.winner
     seed = grader.graded.get(SEED) or {}
+    dropped = not_carried(ctx.path(FOLDER) / TRACE)
+    lost = (f"; {dropped} file{'' if dropped == 1 else 's'} the builds left not carried "
+            "(stashed, or ignored by git: see the board)" if dropped else "")
     if winner is None:
         if stop is not None:
             raise stop
         why = driver.failure or driver.halted
         raise ValueError(f"team_build: no build beat the seed's tests (test score "
                          f"{seed.get('test')}: {seed.get('how')}), nor passed as they did, so "
-                         f"there is nothing to emit; the search stopped on {why}")
+                         f"there is nothing to emit; the search stopped on {why}{lost}")
     ctx.write_text(EMIT_FILE, workspace.emission(winner))
     won = grader.graded[winner]
     result = {"winner": winner, "commit": workspace.commits[winner], "test": won["test"],
               "how": won["how"], "seed_test": seed.get("test"),
               "graded": len(grader.graded) - 1, "judged": grader.rounds,
-              "stopped_by": driver.halted, "tasks": driver.task}
+              "stopped_by": driver.halted, "tasks": driver.task, "not_carried": dropped}
     driver.decide("emitted", **result)
     said = (f"team: candidate {winner} (test score {won['test']:.3g} against the seed's "
             f"{float(seed.get('test') or 0):.3g}) after {result['graded']} builds graded; "
-            f"stopped by {driver.halted or 'nothing'}")
+            f"stopped by {driver.halted or 'nothing'}{lost}")
     return {"emit": said, "team_build": result}
+
+
+def not_carried(trace: Path) -> int:
+    """How many files the builds of this visit left that their read-backs did not carry:
+    the ``dropped`` its build decisions in ``trace`` name."""
+    count = 0
+    for line in trace.read_text().splitlines() if trace.is_file() else ():
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            continue  # a line a killed run left half written
+        if isinstance(entry, dict) and entry.get("type") == "decision":
+            count += len(entry.get("dropped") or ())
+    return count
 
 
 def _set_aside(folder: Path) -> None:

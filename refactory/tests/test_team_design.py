@@ -306,6 +306,32 @@ def test_team_files_changed_since_the_gate_showed_them_are_refused_before_any_mo
     assert model.calls == []
 
 
+def test_work_a_build_left_in_a_git_stash_is_on_the_board_and_in_the_op_s_summary(run, sealed):
+    """A build that stashes its work leaves nothing in its folder, so it builds nothing; the
+    stashed file is named in its decision and in a board note later requests show, and the
+    op's summary counts it."""
+    builds: list[int] = []
+
+    def write(task: int, clone: Path) -> None:
+        builds.append(task)
+        fix_all(task, clone)
+        if len(builds) == 1:
+            subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com",
+                            "stash", "-q"], cwd=clone, check=True)
+
+    model = Scripted(write)
+    facts = ops.run(_ctx(run, team_builds=1), model)
+    named = "calc.py (in a git stash the session left, not in the folder)"
+    [failed] = [d for d in _decisions(run) if d.get("dropped")]
+    assert failed["step_type"] == "build_unchanged" and failed["dropped"] == [named]
+    assert facts["team_build"]["not_carried"] == 1
+    assert facts["emit"].endswith("; 1 file the builds left not carried (stashed, or ignored "
+                                  "by git: see the board)")
+    later = [prompt for prompt in model.prompts("build")[1:] + model.prompts("review")
+             if "work not carried" in prompt]
+    assert later and f"1 file not carried: {named}" in later[0]
+
+
 def test_a_person_s_steering_reaches_the_board_as_a_note_a_later_request_shows(run, sealed):
     """A constraint the person adds to the run's intent ledger while the team works goes
     on the board as a steering note at the next task boundary, and the next request's

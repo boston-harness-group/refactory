@@ -12,6 +12,7 @@ for the same change. The repository is ``_team_design_support``'s fixture.
 from __future__ import annotations
 
 import shutil
+import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -220,7 +221,7 @@ def test_a_commit_is_the_same_on_a_resumed_run(run):
     assert again.make(left, ["c0"], "why") == first
 
 
-def test_a_build_that_leaves_a_binary_file_a_link_or_a_stash_is_refused(run):
+def test_a_build_that_leaves_a_binary_file_or_a_link_is_refused_and_a_stash_is_not_read(run):
     workspace, _, _ = _workspace(run)
     plan = workspace.build("fresh", [_parent("c0")], "", best=0.0, strategy=None,
                            framing="").plan
@@ -233,7 +234,72 @@ def test_a_build_that_leaves_a_binary_file_a_link_or_a_stash_is_refused(run):
         (place.path / "calc.py").write_text(FIXED)
         git(place.path, "stash", "-q")
         stashed = workspace.read_back(place)
-    assert stashed.changed == {} and "1 stash entry" in stashed.refusals[0]
+    # The clone's git dir is the session's: read back uses the op's copy, so a stash's work,
+    # which is not in the folder, is not read back -- and is named, for the board.
+    assert (stashed.changed, list(stashed.refusals)) == ({}, [])
+    assert list(stashed.dropped) == [
+        "calc.py (in a git stash the session left, not in the folder)"]
+
+
+def test_work_a_session_left_in_git_that_is_not_carried_is_named(run):
+    """What the session put only in its own git dir is named as not carried: each file of
+    every stash entry, untracked ones too, and a file it added to git though the
+    repository's ignore rules leave it out; a build that left nothing so names nothing."""
+    workspace, _, _ = _workspace(run)
+    plan = workspace.build("fresh", [_parent("c0")], "", best=0.0, strategy=None,
+                           framing="").plan
+    with workspace.opened(plan) as place:
+        (place.path / "calc.py").write_text(HALF)
+        assert workspace.read_back(place).dropped == []
+    with workspace.opened(plan) as place:
+        # Each stash as a session's shell runs it (``git`` here sets literal pathspecs,
+        # which keep ``stash --include-untracked`` from clearing the untracked file).
+        def stash(*options: str) -> None:
+            subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com",
+                            "stash", "-q", *options], cwd=place.path, check=True)
+
+        def held(entry: str) -> list[str]:
+            return subprocess.run(["git", "stash", "show", "--name-only", "--include-untracked",
+                                   entry], cwd=place.path, check=True, capture_output=True,
+                                  text=True).stdout.split()
+
+        (place.path / "notes.txt").write_text("first\n")
+        stash()
+        (place.path / "calc.py").write_text(HALF)
+        (place.path / "draft.py").write_text("X = 1\n")
+        stash("--include-untracked")
+        assert [held("stash@{1}"), held("stash@{0}")] == [["notes.txt"],
+                                                          ["calc.py", "draft.py"]]
+        (place.path / ".gitignore").write_text("*.log\n")
+        (place.path / "keep.log").write_text("kept\n")
+        git(place.path, "add", "-f", "keep.log")
+        left = workspace.read_back(place)
+    assert left.changed == {".gitignore": "*.log\n"}
+    assert list(left.dropped) == [
+        "calc.py (in a git stash the session left, not in the folder)",
+        "draft.py (in a git stash the session left, not in the folder)",
+        "keep.log (added to git, though the repository's ignore rules leave it out of a "
+        "change)",
+        "notes.txt (in a git stash the session left, not in the folder)"]
+
+
+def test_read_back_runs_nothing_the_session_set_in_its_clone_s_git_config(run, tmp_path):
+    """The session can write its clone's git dir: a ``core.fsmonitor`` it plants there
+    never runs when the op reads the clone back, which reads the clone's files with a git
+    dir the op copied before the session."""
+    workspace, _, _ = _workspace(run)
+    plan = workspace.build("fresh", [_parent("c0")], "", best=0.0, strategy=None,
+                           framing="").plan
+    marker = tmp_path / "planted-ran"
+    script = tmp_path / "planted.sh"
+    script.write_text(f"#!/bin/sh\ntouch '{marker}'\nexit 1\n")
+    script.chmod(0o755)
+    with workspace.opened(plan) as place:
+        (place.path / "calc.py").write_text(HALF)
+        git(place.path, "config", "core.fsmonitor", str(script))
+        left = workspace.read_back(place)
+    assert not marker.exists(), "read-back ran a program the session named"
+    assert left.changed == {"calc.py": HALF} and left.refusals == []
 
 
 def test_a_crossover_s_clone_holds_its_second_parent_beside_the_first(run):

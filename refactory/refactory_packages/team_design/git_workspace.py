@@ -23,16 +23,24 @@ seed's files), the grader's train-side output and the run's intent ledger.
   with the approved new tests laid over it (``ApprovedTests.overlay``), so the builder can
   run what the grader runs; ``session`` seals the session to it (``seal.runner_command``
   for the clone, its one tool the shell, ``clone`` so its shell cannot set the working
-  tree aside); ``read_back``
-  takes what it left as the clone's change from its parent, exactly as a single-agent emit
-  collects a clone (``workspace.derive_emission``): each changed text file's whole new text
-  (with the emission's normal ends of lines), each deleted file, and every refusal it names
-  (a binary file, a symbolic link, a mode change, a line an emission would read as a
-  header) or a git stash holding work (``attempt_guard.stash_refusal``) -- refused, never
-  repaired, and a clone git cannot read is refused too. What it changed of the grader's
-  test files and the test runner's configuration (``Problem.tests``, ``approved_tests.py``)
-  is set aside, named as ignored but for the approved new tests ``opened`` laid there and
-  the session left as they were: every candidate holds the seed's tests.
+  tree aside); ``read_back`` takes what it left as the clone's change from its parent,
+  exactly as a single-agent emit collects a clone (``workspace.derive_emission``): each
+  changed text file's whole new text (with the emission's normal ends of lines), each
+  deleted file, and every refusal it names (a binary file, a symbolic link, a mode change,
+  a line an emission would read as a header) -- refused, never repaired, and a clone git cannot read is refused too. Git runs
+  there only on a git dir the op owns: ``opened`` copies the clone's git dir, before the
+  session, to a folder of the op's outside it (``Place.git``), and ``read_back`` points the
+  clone at that copy before it reads the files, so nothing the session wrote in its own git
+  dir is read (its commits, or a stash, whose work is then not in the folder and not read
+  back). The work it leaves only in git, which is not carried, is named (``Left.dropped``,
+  which the engine puts on the board and the op counts in its summary): each file in a
+  stash it left (``_stashed``), and each file it added to git though the repository's
+  ignore rules leave it out (``_ignored_added``) -- read from its git dir, moved aside
+  first, as data only, through the op's git dir. What it changed of the grader's test
+  files and the test runner's configuration
+  (``Problem.tests``, ``approved_tests.py``) is set aside, named as ignored but for the
+  approved new tests ``opened`` laid there and the session left as they were: every
+  candidate holds the seed's tests.
 - **A new candidate** (``make``, on the coordinator) is a commit on its first parent's
   (a crossover's second is the commit's second parent, so the store's history holds both) with
   exactly those files (``Store.commit``), so what is graded is what the emission would
@@ -53,13 +61,16 @@ seed's files), the grader's train-side output and the run's intent ledger.
 from __future__ import annotations
 
 import hashlib
+import os
+import re
+import shutil
+import tempfile
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Iterator, Mapping, Sequence
 
-from refactory_dsh import seal
-from refactory_dsh.attempt_guard import stash_refusal
+from refactory_dsh import seal, worktree
 from refactory_dsh.create_ops import parse_emission
 from refactory_dsh.seal import SEALED_TOOLS
 from refactory_dsh.steering import Ledger, prompt_with_ledger
@@ -69,10 +80,14 @@ from refactory_packages.team.seams import Build, Left, Parent
 from refactory_packages.team_design import requests
 from refactory_packages.team_design.approved_tests import Unplaced
 from refactory_packages.team_design.requests import Problem, Shown
-from refactory_packages.team_design.store import SEED_REF, Store, clone
+from refactory_packages.team_design.store import PREFIX, SEED_REF, Store, clone
 
 #: The seed's id.
 SEED = "c0"
+#: Where, in the op's folder beside its copy of a clone's git dir, the session's own git
+#: dir is moved to be read; and the most of one of its files read.
+LEFT = "left"
+STASH_BYTES = 1 << 20
 
 
 @dataclass(frozen=True)
@@ -97,10 +112,12 @@ class Plan:
 
 @dataclass(frozen=True)
 class Place:
-    """A build's clone: its ``path`` and the commit it was made at (``base``)."""
+    """A build's clone: its ``path``, the commit it was made at (``base``) and the op's
+    copy of its git dir, made before the session (``git``)."""
 
     path: Path
     base: str
+    git: Path
 
 
 class GitWorkspace:
@@ -248,11 +265,17 @@ class GitWorkspace:
     @contextmanager
     def opened(self, plan: Plan) -> Iterator[Place]:
         """On an agent: the build's clone outside the run, from ``plan`` only, with the
-        approved new tests laid over it; removed when the block ends."""
+        approved new tests laid over it, and the op's copy of its git dir in a folder of its
+        own beside it; both removed when the block ends."""
         with clone(self.store, plan.base, outside=self.outside, other=plan.other,
                    refs={SEED_REF: plan.seed}, notes=plan.notes) as path:
             self.problem.tests.overlay(path)
-            yield Place(path, plan.base)
+            own = Path(tempfile.mkdtemp(prefix=f"{PREFIX}git-")).resolve()
+            try:
+                shutil.copytree(path / ".git", own / "git", symlinks=True)
+                yield Place(path, plan.base, own / "git")
+            finally:
+                shutil.rmtree(own, ignore_errors=True)
 
     def session(self, place: Place) -> Mapping[str, Any]:
         """The session's keywords: the clone its working directory, confined to it, its one
@@ -265,13 +288,13 @@ class GitWorkspace:
     def read_back(self, place: Place) -> Left:
         """On an agent: the clone's change from its parent, as a single-agent emit collects
         it (see the module docstring)."""
+        left = place.git.parent / LEFT
         try:
-            stashed = stash_refusal(place.path)
-            if stashed:
-                return Left(changed={}, refusals=[stashed])
+            _point_at(place.path, place.git, left)
+            dropped = _dropped(place.path, left)
             emission, refused, approximate = derive_emission(place.path, place.base)
             files, deletes = parse_emission(emission)
-        except ValueError as exc:
+        except (OSError, ValueError) as exc:
             return Left(changed={}, refusals=[f"the clone could not be read back: {exc}"])
         changed: dict[str, str | None] = {**files, **dict.fromkeys(deletes)}
         aside = sorted(name for name in changed if name in self.problem.tests)
@@ -292,7 +315,7 @@ class GitWorkspace:
         return Left(changed=changed, refusals=list(refused), receipt=receipt,
                     ignored=[f"{name} (a test file or the test runner's configuration: the "
                              "grader runs the seed's and the approved new tests)"
-                             for name in named])
+                             for name in named], dropped=dropped)
 
     def make(self, left: Left, parents: Sequence[str], rationale: str
              ) -> Candidate | list[str]:
@@ -357,6 +380,123 @@ class GitWorkspace:
         self.made = int(data.get("made", 0))
         self._pending = {}
         self._shown = {}
+
+
+def _point_at(clone: Path, git: Path, left: Path) -> None:
+    """``clone``'s git dir, whatever the session left there, replaced by a pointer to
+    ``git`` (the op's copy), so git in the clone reads that copy alone; the session's own
+    git dir, when it is a folder, moved to ``left`` (the op's), to be read as data."""
+    own = clone / ".git"
+    if own.is_dir() and not own.is_symlink():
+        shutil.rmtree(left, ignore_errors=True)
+        shutil.move(str(own), str(left))
+    elif own.exists() or own.is_symlink():
+        own.unlink()
+    own.write_text(f"gitdir: {git}\n")
+
+
+def _dropped(clone: Path, left: Path) -> list[str]:
+    """What the session left in its git dir (moved to ``left``) that the read-back does not
+    carry, each file named with why: in a stash, or added though git ignores it."""
+    found = {name: "in a git stash the session left, not in the folder"
+             for name in _stashed(clone, left)}
+    for name in _ignored_added(clone, left):
+        found.setdefault(name, "added to git, though the repository's ignore rules leave it "
+                               "out of a change")
+    return [f"{name} ({why})" for name, why in sorted(found.items())]
+
+
+def _stashed(clone: Path, left: Path) -> list[str]:
+    """The files of each stash entry in ``left`` (the session's git dir), read through the
+    op's git dir in ``clone`` with ``left``'s objects borrowed; a stash whose files cannot
+    be listed is named by its entries."""
+    entries = _stash_entries(left)
+    if not entries:
+        return []
+    objects = _plain(left, "objects")
+    env = {**os.environ,
+           **({"GIT_ALTERNATE_OBJECT_DIRECTORIES": str(objects)} if objects else {})}
+    names: set[str] = set()
+    try:
+        for sha in entries:
+            names.update(_lines(worktree.git(clone, "diff-tree", "-r", "-z", "--name-only",
+                                             "--no-commit-id", f"{sha}^1", sha, env=env)))
+            if _has(clone, f"{sha}^3", env):
+                names.update(_lines(worktree.git(clone, "ls-tree", "-r", "-z", "--name-only",
+                                                 f"{sha}^3", env=env)))
+    except ValueError:
+        count = len(entries)
+        return [f"{count} stash entr{'y' if count == 1 else 'ies'} (whose files could not be "
+                "listed)"]
+    return sorted(names)
+
+
+def _stash_entries(left: Path) -> list[str]:
+    """The commits of the stash entries the session's git dir ``left`` names: its stash
+    log's, or its stash ref's alone; none for a part of it that is a link."""
+    sha = re.compile(r"^[0-9a-f]{40}(?:[0-9a-f]{24})?$")
+    log = _plain(left, "logs", "refs", "stash")
+    if log is not None:
+        found = [fields[1] for fields in (line.split() for line in _read(log).splitlines())
+                 if len(fields) > 1 and sha.match(fields[1])]
+        if found:
+            return list(dict.fromkeys(found))
+    ref = _plain(left, "refs", "stash")
+    if ref is not None and sha.match(_read(ref).strip()):
+        return [_read(ref).strip()]
+    packed = _plain(left, "packed-refs")
+    for line in _read(packed).splitlines() if packed is not None else ():
+        fields = line.split()
+        if len(fields) == 2 and fields[1] == "refs/stash" and sha.match(fields[0]):
+            return [fields[0]]
+    return []
+
+
+def _ignored_added(clone: Path, left: Path) -> list[str]:
+    """The files the session's index (in ``left``) holds that the repository's ignore rules
+    leave out, and the op's index does not hold so -- each still in the folder: read with
+    the op's git dir in ``clone``, the session's index as data only."""
+    index = _plain(left, "index")
+    if index is None:
+        return []
+    command = ("ls-files", "-z", "--cached", "--ignored", "--exclude-standard")
+    try:
+        theirs = set(_lines(worktree.git(clone, *command,
+                                         env={**os.environ, "GIT_INDEX_FILE": str(index)})))
+        ours = set(_lines(worktree.git(clone, *command)))
+    except ValueError:
+        return []
+    return sorted(name for name in theirs - ours
+                  if (clone / name).is_file() and not (clone / name).is_symlink())
+
+
+def _plain(root: Path, *parts: str) -> Path | None:
+    """``root``/``parts`` when it and every folder on its way are what they seem, none a
+    link; ``None`` otherwise, or when it is not there."""
+    path = root
+    for part in parts:
+        path = path / part
+        if path.is_symlink() or not path.exists():
+            return None
+    return path
+
+
+def _read(path: Path) -> str:
+    """``path``'s text, its first ``STASH_BYTES``."""
+    with path.open("rb") as stream:
+        return stream.read(STASH_BYTES).decode("utf-8", "replace")
+
+
+def _has(clone: Path, rev: str, env: Mapping[str, str]) -> bool:
+    try:
+        worktree.git(clone, "rev-parse", "--verify", "--quiet", rev, env=dict(env))
+    except ValueError:
+        return False
+    return True
+
+
+def _lines(output: str) -> list[str]:
+    return [name for name in output.split("\0") if name]
 
 
 def _same(left: str | None, placed: str | None) -> bool:

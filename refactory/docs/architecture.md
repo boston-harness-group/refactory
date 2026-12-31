@@ -867,7 +867,10 @@ is a declaration rather than a special case in the library:
   `team_design` ships one op, `team_build`, which stands where the build loop's first
   `emit` is: the team engine of the `team` pack works on the run's worktree with no
   `Run` -- each candidate a commit in a store in the run (`team_build/store.git`), each
-  build an agent session sealed to a clone of its own outside the run, each candidate
+  build an agent session sealed to a clone of its own outside the run (read back through a
+  git dir the op copied before the session, so what a build leaves only in git -- a
+  stash, a file git ignores -- is not carried, and is named on the board and counted in
+  the op's summary), each candidate
   graded by the run's test command run sealed in a clone on the seed's own test files and
   test runner configuration, with the approved new tests laid over them (a build's
   changes to the tests -- `test*.py`, `*_test.py`, `*_spec.rb`, `conftest.py`, files under
@@ -939,6 +942,11 @@ is a declaration rather than a special case in the library:
     new tests' digest, so the earlier state matches no key.
   - A build's clone is read back without the run's generated files or skip list
     (`derive_emission` with no `generate_owned` or `skip`).
+  - A build's clone is read back by git, through the op's own copy of its git dir, so
+    what git itself does as it reads a clone still happens: a filter the machine's own
+    git setup defines (git-lfs, say) runs when a `.gitattributes` the session left names
+    it; the clone borrows the store's objects, and the read-back follows its alternates
+    to them; and a very large stash log the session leaves can stall the read-back.
 - **A plain folder is a target too, and only read (C31).** A `target` that no git
   repository holds is copied into the run as `<run>/target-snapshot/<name>` (writable,
   without `.factory`, nested `.git` directories, or the run folder when the target holds
