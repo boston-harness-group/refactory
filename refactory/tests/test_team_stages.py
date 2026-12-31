@@ -89,7 +89,8 @@ def test_the_research_request_shows_a_bounded_number_of_train_items():
 
 
 def test_the_strategize_request_shows_the_settings_and_the_strategies_with_their_outcomes():
-    request = stages.strategize_request(STATE, KNOBS, _board().strategize_view(TRAIN))
+    request = stages.strategize_request(STATE, KNOBS, _board().strategize_view(
+        TRAIN, taken={"s1": 1}, tried=()))
     assert request.startswith("TASK: STRATEGIZE\n")
     _shows_the_settings(request)
     assert "Notes:\n- n1 [research] Labels" in request
@@ -170,8 +171,8 @@ def test_each_request_shows_the_islands_angle_and_a_flat_teams_none():
     requests = {
         "research": lambda f: stages.research_request(STATE, KNOBS, RECORDS,
                                                       board.research_view(), framing=f),
-        "strategize": lambda f: stages.strategize_request(STATE, KNOBS,
-                                                          board.strategize_view(TRAIN), framing=f),
+        "strategize": lambda f: stages.strategize_request(
+            STATE, KNOBS, board.strategize_view(TRAIN, taken={"s1": 1}, tried=()), framing=f),
         "review": lambda f: stages.review_request(STATE, KNOBS, board.review_view(CHILD, TRAIN),
                                                   framing=f),
         "build": lambda f: build.request("refine", STATE, {"instruction": "instruction.txt"},

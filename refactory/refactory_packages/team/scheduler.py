@@ -10,10 +10,11 @@ so a run does not depend on which call ends first.
 
 - **A task in flight** is a ``Ticket``: its number, its stage, the agent it runs on, its
   island, the board's mark when it was chosen (``Board.snapshot``) and what its stage
-  needs (the candidate it shows or reviews; a build's mode, parents, strategy and the best
-  val score before it). The coordinator journals every ticket with the strategy's state,
-  so a resumed run makes each again, as the same task, from the board it was chosen on
-  (``Board.until``).
+  needs (the candidate it shows or reviews; a strategize task's fresh builds taken per
+  strategy; a build's mode, parents, strategy and the best val score before it). The
+  coordinator journals every ticket with the strategy's state, so a resumed run makes each
+  again, as the same task, from the board it was chosen on (``Board.until``) and the
+  counts it was chosen with, whatever was taken since.
 - **An agent** (``Agents``, one thread each) runs one task's work: its model calls and,
   for a build, its folder. The work is given everything it reads -- the request, the
   folder's texts, the parents' values -- when the task is chosen; it reads no run, board
@@ -51,7 +52,7 @@ from typing import Any, Callable, Iterable
 MAX_AGENTS = 16
 #: A ticket's fields, as ``Ticket.state_dict`` writes them.
 TICKET_FIELDS = ("task", "stage", "agent", "island", "mark", "current", "target", "mode",
-                 "parents", "strategy", "best")
+                 "parents", "strategy", "best", "strategy_builds")
 
 
 @dataclass(frozen=True)
@@ -61,7 +62,9 @@ class Ticket:
     board's ``snapshot`` when it was chosen; ``current`` the candidate research or
     strategize shows, ``target`` the candidate a review takes; a build's ``mode``,
     ``parents`` and ``strategy`` (the bandit's ``Pick``) and ``best``, the best val score
-    on its board before it (its reward's bar)."""
+    on its board before it (its reward's bar); ``strategy_builds``, a strategize task's
+    fresh builds taken per strategy on its board when it was chosen (what its request
+    shows; ``Island.strategy_builds`` goes on counting while it is in flight)."""
 
     task: int
     stage: str
@@ -74,12 +77,14 @@ class Ticket:
     parents: tuple[str, ...] = ()
     strategy: str | None = None
     best: float | None = None
+    strategy_builds: dict[str, int] = field(default_factory=dict)
 
     def state_dict(self) -> dict[str, Any]:
         return {"task": self.task, "stage": self.stage, "agent": self.agent,
                 "island": self.island, "mark": dict(self.mark), "current": self.current,
                 "target": self.target, "mode": self.mode, "parents": list(self.parents),
-                "strategy": self.strategy, "best": self.best}
+                "strategy": self.strategy, "best": self.best,
+                "strategy_builds": dict(self.strategy_builds)}
 
     @classmethod
     def from_state_dict(cls, data: Any) -> "Ticket":
@@ -96,6 +101,9 @@ class Ticket:
                 or not whole(data["agent"], 1) or not whole(data["island"], 0)
                 or not isinstance(data["mark"], dict)
                 or not all(isinstance(k, str) and whole(v, 0) for k, v in data["mark"].items())
+                or not isinstance(data["strategy_builds"], dict)
+                or not all(isinstance(k, str) and whole(v, 0)
+                           for k, v in data["strategy_builds"].items())
                 or not all(text(data[k]) for k in ("current", "target", "mode", "strategy"))
                 or not isinstance(data["parents"], list)
                 or not all(isinstance(p, str) for p in data["parents"])
@@ -107,7 +115,8 @@ class Ticket:
                    island=data["island"], mark=dict(data["mark"]), current=data["current"],
                    target=data["target"], mode=data["mode"], parents=tuple(data["parents"]),
                    strategy=data["strategy"],
-                   best=None if data["best"] is None else float(data["best"]))
+                   best=None if data["best"] is None else float(data["best"]),
+                   strategy_builds=dict(data["strategy_builds"]))
 
 
 def free_agent(agents: int, tickets: Iterable[Ticket]) -> int:

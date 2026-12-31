@@ -45,7 +45,9 @@ def _ticket(**changes: Any) -> Ticket:
 def test_a_ticket_saved_and_loaded_is_the_same_ticket():
     for ticket in (_ticket(), _ticket(stage="review", target="c2", mode=None, parents=(),
                                       best=None),
-                   _ticket(stage="research", current="c1", mode=None, parents=(), best=None)):
+                   _ticket(stage="research", current="c1", mode=None, parents=(), best=None),
+                   _ticket(stage="strategize", current="c1", mode=None, parents=(), best=None,
+                           strategy_builds={"s1": 2, "s2": 0})):
         saved = json.loads(json.dumps(ticket.state_dict()))
         assert list(saved) == list(TICKET_FIELDS)
         assert Ticket.from_state_dict(saved) == ticket
@@ -55,6 +57,8 @@ def test_a_ticket_saved_and_loaded_is_the_same_ticket():
     {"task": 0}, {"task": True}, {"agent": 0}, {"island": -1}, {"stage": 3},
     {"mark": {"notes": -1}}, {"mark": [1, 2]}, {"parents": "c1"}, {"parents": [1]},
     {"mode": 5}, {"best": "high"}, {"best": False}, {"extra": 1}, {"best": None, "task": None},
+    {"strategy_builds": None}, {"strategy_builds": [["s1", 1]]}, {"strategy_builds": {"s1": -1}},
+    {"strategy_builds": {"s1": True}}, {"strategy_builds": {"s1": 1.5}},
 ])
 def test_a_malformed_ticket_is_refused_not_repaired(change):
     saved = {**_ticket().state_dict(), **change}

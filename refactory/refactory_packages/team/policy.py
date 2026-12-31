@@ -40,10 +40,11 @@ is bounded by tasks *taken*, never by what landed:
   share.
 - **strategize** (rules) while fewer than ``MIN_OPEN_STRATEGIES`` strategies are open
   (not superseded, and followed by fewer than ``STRATEGY_BUILDS`` fresh builds taken --
-  in flight, failed, refused or making no candidate, each counts, as in the swarm) with
-  the ones in flight, at most ``MIN_OPEN_STRATEGIES`` tasks in a row before a build. A
-  fixed or adaptive policy strategizes first while none is open, once before a build,
-  then by its share.
+  in flight, failed, refused or making no candidate, each counts, as in the swarm; a
+  strategy so closed is ``tried``, as the strategize view shows it) with the ones in
+  flight, at most ``MIN_OPEN_STRATEGIES`` tasks in a row before a build. A fixed or
+  adaptive policy strategizes first while none is open, once before a build, then by its
+  share.
 - **review** (rules) the best elite that is not the seed, has no review and is not being
   reviewed, while reviews (with the ones in flight) are fewer than ``REVIEW_RATIO`` per
   build done plus one, at most one before a build. A fixed or adaptive policy reviews such
@@ -177,12 +178,20 @@ def by_shares(board: Board, shares: Mapping[str, float], *, stage_tasks: Mapping
     return _build(open_now, strategy_builds)
 
 
+def tried(strategy_builds: Mapping[str, int]) -> frozenset[str]:
+    """The strategies closed by their builds: followed by ``STRATEGY_BUILDS`` or more fresh
+    builds taken (``strategy_builds``: in flight and failed ones too), which the swarm
+    marks ``tried`` (``Island._build_task``). The strategize view shows them so
+    (``Board.render_strategies``), as no build follows them again."""
+    return frozenset(s for s, count in strategy_builds.items() if count >= STRATEGY_BUILDS)
+
+
 def _open(board: Board, strategy_builds: Mapping[str, int]) -> list:
-    """The strategies open for a build: not superseded, and followed by fewer than
-    ``STRATEGY_BUILDS`` fresh builds taken (``strategy_builds``: in flight and failed ones
-    too, never only those that landed a candidate)."""
-    return [s for s in board.open_strategies()
-            if strategy_builds.get(s.id, 0) < STRATEGY_BUILDS]
+    """The strategies open for a build: not superseded, and not ``tried`` (followed by
+    fewer than ``STRATEGY_BUILDS`` fresh builds taken, never only those that landed a
+    candidate)."""
+    closed = tried(strategy_builds)
+    return [s for s in board.open_strategies() if s.id not in closed]
 
 
 def _review_target(board: Board, elites: Sequence[str], busy: Busy) -> str | None:

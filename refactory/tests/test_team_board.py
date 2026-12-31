@@ -3,8 +3,9 @@
 Add-only, with deterministic ids; a save/load round trip through its versioned state, and
 a load that refuses malformed data rather than repairing it; no score or feedback stored
 (the run holds those); renderings that show only the train scores and feedback they are
-given, each within its character bound; and the board as it was at a mark, which renders
-as it did then. Each test fails when the behaviour it names is reverted.
+given, each within its character bound, and each strategy's builds taken and status as
+the policy counts them; and the board as it was at a mark, which renders as it did then.
+Each test fails when the behaviour it names is reverted.
 """
 
 from __future__ import annotations
@@ -22,6 +23,7 @@ from refactory_packages.team.board import (
     REFUSAL_ROWS, REFUSALS_CHARS, RESEARCH_VIEW_CHARS, REVIEW_CHARS, REVIEW_VIEW_CHARS,
     STRATEGIES_CHARS, STRATEGIZE_VIEW_CHARS, STRATEGY_CHARS, Board, CandidateEntry,
 )
+from refactory_packages.team.policy import tried
 
 SEED, A, B, C, D = "seed00000000", "aaaa00000001", "bbbb00000002", "cccc00000003", "dddd00000004"
 
@@ -52,12 +54,14 @@ def _board() -> Board:
 
 
 TRAIN = {SEED: 0.0, A: 0.5, B: 0.25, C: 0.75}
+#: The fresh builds taken per strategy, as the policy counts them: B's on s2.
+TAKEN = {"s2": 1}
 
 
 def _views(board: Board, train: dict[str, Any], feedback: dict[str, str] | None = None
            ) -> dict[str, str]:
     return {"research": board.research_view(),
-            "strategize": board.strategize_view(train),
+            "strategize": board.strategize_view(train, taken=TAKEN, tried=()),
             "build": board.build_view(train, parent=A, strategy="s2", feedback=feedback),
             "review": board.review_view(A, train, feedback=feedback)}
 
@@ -280,11 +284,41 @@ def test_the_renderings_show_the_board_and_the_train_scores_they_are_given():
     assert "train 0.125" in other["build"] and "train 0.5," not in other["build"]
 
 
+def test_a_strategy_shows_its_builds_taken_and_is_tried_once_the_policy_closed_it():
+    """As the swarm's: a strategy is superseded, else ``tried`` when the policy closed it,
+    else open; its outcome is the fresh builds taken following it (the policy's counts),
+    with the best train score of the candidates they landed, or no valid candidate. s1's
+    two fresh builds failed, landing nothing: it is tried, not open and not built yet."""
+    board = Board()
+    board.add_candidate(SEED, author="seed", mode="seed")
+    for title in ("Spell it out", "Briefly", "Rules"):
+        board.add_strategy(title=title, approach="A.", author="strategist-1")
+    board.add_strategy(title="Rules, again", approach="A.", author="strategist-1",
+                       supersedes="s3")
+    board.add_candidate(A, author="builder-1", mode="fresh", parents=[SEED], strategy="s2")
+    board.add_candidate(B, author="builder-2", mode="fresh", parents=[SEED], strategy="s3")
+    taken = {"s1": 2, "s2": 1, "s3": 2}
+    train = {SEED: 0.0, A: 0.25, B: None}
+    lines = board.render_strategies(train, taken=taken, tried=tried(taken)).splitlines()
+    assert [line.split(": ")[0] for line in lines] == [
+        "- s1 [tried; 2 build(s), no valid candidate] Spell it out",
+        "- s2 [open; 1 build(s), best train score 0.25] Briefly",
+        "- s3 [superseded by s4; 2 build(s), no valid candidate] Rules",
+        "- s4 [open; not built yet] Rules, again"]
+    view = board.strategize_view(train, taken=taken, tried=tried(taken))
+    assert "\n".join(lines) in view and "[open; not built yet] Spell it out" not in view
+    assert "- s1 [open; 2 build(s)" in board.render_strategies(train, taken=taken, tried=()), (
+        "tried is the policy's to say, not the board's")
+
+
 def test_no_rendering_takes_anything_but_train_scores_and_train_feedback():
     """What a stage is shown can carry only the scores and feedback its caller passes as
     train ones (V17): no rendering takes another score, and the board holds none."""
     allowed = {"self", "train_scores", "feedback", "parent", "strategy", "candidate_id",
-               "strategy_id", "kinds", "rows", "limit"}
+               "strategy_id", "kinds", "rows", "limit",
+               # The policy's counts of the builds taken and the strategies it closed: no
+               # score.
+               "taken", "tried"}
     renderings = [name for name in dir(Board) if name.startswith("render_")
                   or name.endswith("_view")]
     assert len(renderings) == 12
@@ -315,7 +349,7 @@ def test_a_refused_build_is_a_note_only_the_build_view_shows_the_latest_last():
 
 def test_an_empty_board_renders_as_empty():
     board = Board()
-    assert board.render_notes() == board.render_strategies({}) == NONE_YET
+    assert board.render_notes() == board.render_strategies({}, taken={}, tried=()) == NONE_YET
     assert board.render_leaderboard({}) == board.render_recent({}) == NONE_YET
     assert board.build_view({}) == ("The best candidates so far, by train score:\n"
                                     f"{NONE_YET}\n\nThe latest builds, oldest first:\n{NONE_YET}")
@@ -339,7 +373,8 @@ def test_every_rendering_stays_within_its_bound_and_says_what_it_left_out():
     feedback = {cid: long for cid in ids}
     bounded = {
         "notes": (board.render_notes(), NOTES_CHARS),
-        "strategies": (board.render_strategies(train), STRATEGIES_CHARS),
+        "strategies": (board.render_strategies(train, taken={"s1": 199}, tried={"s1"}),
+                       STRATEGIES_CHARS),
         "strategy": (board.render_strategy("s1"), STRATEGY_CHARS),
         "leaderboard": (board.render_leaderboard(train, feedback=feedback, rows=200),
                         LEADERBOARD_CHARS),
@@ -348,7 +383,8 @@ def test_every_rendering_stays_within_its_bound_and_says_what_it_left_out():
         "refusals": (board.render_refusals(rows=200), REFUSALS_CHARS),
         "candidate": (board.render_candidate(ids[0], train, feedback=feedback), CANDIDATE_CHARS),
         "research view": (board.research_view(), RESEARCH_VIEW_CHARS),
-        "strategize view": (board.strategize_view(train), STRATEGIZE_VIEW_CHARS),
+        "strategize view": (board.strategize_view(train, taken={"s1": 199}, tried={"s1"}),
+                            STRATEGIZE_VIEW_CHARS),
         "build view": (board.build_view(train, parent=ids[0], strategy="s1", feedback=feedback),
                        BUILD_VIEW_CHARS),
         "review view": (board.review_view(ids[0], train, feedback=feedback), REVIEW_VIEW_CHARS),

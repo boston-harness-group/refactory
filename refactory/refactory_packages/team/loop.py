@@ -10,7 +10,9 @@ builds, otherwise build -- or ``fixed`` or ``adaptive`` shares):
 - **Research** (``stages.py``) writes notes for the builders from the open knobs, the
   current candidate's train results and the notes already on the board.
 - **Strategize** writes one strategy: an approach a builder can carry out in one build,
-  meaningfully different from the strategies on the board.
+  meaningfully different from the strategies on the board, each shown, as the swarm's,
+  open, tried (closed by its fresh builds taken, ``policy.tried``) or superseded, with
+  those builds and the best train score they landed.
 - **Review** diagnoses one elite -- the best board candidates by val mean, one per
   lineage, chosen here and never shown to a model -- from its knobs and its train
   evidence: what limits it, what to keep, what to try next.
@@ -56,8 +58,9 @@ task's model calls and its build folder:
   it, so a strategy closes after the fresh builds taken, as the swarm's does), and makes
   everything it needs from the run and the board as they are then: its request, its
   folder's texts and its parents' values. Its ``Ticket`` (stage, agent, island, the
-  board's mark, the candidate it shows or reviews, a build's mode, parents, strategy and
-  the best val score on its board before it) goes into the strategy state.
+  board's mark, the candidate it shows or reviews, a strategize task's fresh builds taken
+  per strategy, a build's mode, parents, strategy and the best val score on its board
+  before it) goes into the strategy state.
 - **Applying, in task order.** The coordinator takes the tasks back by number, lowest
   first, however they finished (``Agents.take``): it writes the task's held model calls
   to the trace (each with the time it ended) and then applies it -- the board, and for a
@@ -78,13 +81,14 @@ task's model calls and its build folder:
 - **Resume.** The strategy state holds every task in flight. A run killed with tasks in
   flight resumes by making each again first, in task order, as the same task -- the same
   stage, agent, mode and parents, the same request rebuilt from the board it was chosen
-  on (``Board.until``), the same call keys -- then goes on as the run would have. So no
-  task is lost or made twice: a task's decision is recorded once, when it is applied,
-  and a task applied before the kill is never made again. Nor is one counted twice: a
-  task in flight was counted on its island when it was chosen, and journaled counted, so
-  making it again counts nothing. Its calls before the kill are not in the trace (the
-  model calls of a task are written when it is applied); they are in the run's worker
-  receipts and charged to its budget.
+  on (``Board.until``) and the counts its ticket holds from then (a strategize task's
+  builds taken, though builds were taken since), the same call keys -- then goes on as the
+  run would have. So no task is lost or made twice: a task's decision is recorded once,
+  when it is applied, and a task applied before the kill is never made again. Nor is one
+  counted twice: a task in flight was counted on its island when it was chosen, and
+  journaled counted, so making it again counts nothing. Its calls before the kill are not
+  in the trace (the model calls of a task are written when it is applied); they are in
+  the run's worker receipts and charged to its budget.
 
 **Calls.** Every model call goes through ``strategy_trace.ask``, which makes up to three
 attempts, with the call key ``(stage, task, read, 0)``: ``read`` is 0, or 1 when a reply
@@ -556,8 +560,13 @@ class TeamLoop(OuterLoop):
         on a resume need."""
         common = {"task": self.task, "stage": task.stage, "agent": agent,
                   "island": island.index, "mark": island.board.snapshot()}
-        if task.stage in ("research", "strategize"):
+        if task.stage == "research":
             return Ticket(**common, current=self._current(island))
+        if task.stage == "strategize":
+            # The builds taken now: the request shows them, and a resume makes it again
+            # with them, however many are taken while it is in flight.
+            return Ticket(**common, current=self._current(island),
+                          strategy_builds=dict(island.strategy_builds))
         if task.stage == "review":
             return Ticket(**common, target=task.target)
         pick = self._pick(island, task)
@@ -609,9 +618,9 @@ class TeamLoop(OuterLoop):
 
     def _work(self, run: Run, island: Island, seen: Board, ticket: Ticket, cancel: Any
               ) -> Callable[[Held], Any]:
-        """``ticket``'s work: its request (and a build's folder), made now from the run and
-        ``seen`` -- the board when the task was chosen -- and its calls, to make on an
-        agent, every client bound to ``cancel``."""
+        """``ticket``'s work: its request (and a build's folder), made now from the run,
+        ``seen`` -- the board when the task was chosen -- and the counts its ticket holds
+        from then, and its calls, to make on an agent, every client bound to ``cancel``."""
         framing = island.framing
         if ticket.stage in ("research", "strategize"):
             parent = self._held(run, ticket.current or "")
@@ -620,9 +629,10 @@ class TeamLoop(OuterLoop):
                                                   run.item_records(parent),
                                                   seen.research_view(), framing=framing)
                 return partial(self._ask_work, ticket, request, stages.read_research, cancel)
-            request = stages.strategize_request(
-                parent.state, self.knobs, seen.strategize_view(self._train_scores(run, seen)),
-                framing=framing)
+            taken = ticket.strategy_builds
+            view = seen.strategize_view(self._train_scores(run, seen), taken=taken,
+                                        tried=policy.tried(taken))
+            request = stages.strategize_request(parent.state, self.knobs, view, framing=framing)
             return partial(self._ask_work, ticket, request, stages.read_strategy, cancel)
         if ticket.stage == "review":
             target = run.candidate(ticket.target or "")
@@ -1194,7 +1204,8 @@ def _saved_shape(data: Any) -> Shape:
 
 def _saved_tickets(data: Any, shape: Shape, boards: list[Island]) -> list[Ticket]:
     """The tasks in flight a strategy state holds, each on an island and an agent of the
-    team and marking its board as it was; anything else is refused."""
+    team, marking its board as it was and counting builds of strategies on that board;
+    anything else is refused."""
     if not isinstance(data, list):
         raise ValueError(f"the strategy state's tasks in flight are a list, not {data!r}")
     tickets = []
@@ -1205,7 +1216,11 @@ def _saved_tickets(data: Any, shape: Shape, boards: list[Island]) -> list[Ticket
                 or islands_.island_of(ticket.agent, len(boards)) != ticket.island):
             raise ValueError(f"task {ticket.task} in flight is not a stage's task on an agent "
                              f"and island of this team: {row!r}")
-        boards[ticket.island].board.until(ticket.mark)
+        seen = boards[ticket.island].board.until(ticket.mark)
+        try:
+            islands_.strategy_counts(ticket.strategy_builds, seen)
+        except ValueError as exc:
+            raise ValueError(f"task {ticket.task} in flight: {exc}") from exc
         tickets.append(ticket)
     if len({t.agent for t in tickets}) != len(tickets) or len(
             {t.task for t in tickets}) != len(tickets):

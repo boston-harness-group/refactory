@@ -28,7 +28,7 @@ from refactory_packages.team.island import Island
 from refactory_packages.team.policy import (
     DEFAULT_SHARES, ELITE_K, INVALID_WINDOW, MIN_BUILD_SHARE, MIN_OPEN_STRATEGIES,
     MOST_BETWEEN_BUILDS, REVIEW_RATIO, STALL_BUILDS, STRATEGY_BUILDS, Busy, Shares, Task,
-    by_shares, normalize, parse_shares, rules, shares_from_ratings,
+    by_shares, normalize, parse_shares, rules, shares_from_ratings, tried,
 )
 
 SEED = "c0"
@@ -80,6 +80,8 @@ def test_a_strategy_followed_twice_or_superseded_is_no_longer_open():
     assert _next(board, build=2, taken={"s1": 1, "s2": 1}) == Task("build", strategy="s1"), (
         "the earliest on a tie")
     assert _next(board, build=3, taken={"s1": STRATEGY_BUILDS, "s2": 1}).stage == "strategize"
+    assert tried({"s1": STRATEGY_BUILDS, "s2": 1, "s3": STRATEGY_BUILDS + 1}) == {"s1", "s3"}, (
+        "closed by the builds taken, as the strategize view shows them")
     board.add_strategy(title="S3", approach="A.", author="strategist-1", supersedes="s2")
     assert _next(board, build=3, since_strategize=MIN_OPEN_STRATEGIES,
                  taken={"s1": STRATEGY_BUILDS, "s2": 1}) == Task("build", strategy="s3"), (

@@ -8,7 +8,8 @@ order, a run with four agents -- under each stage policy (``rules``, ``fixed``,
 its times: each task's model calls, then its decision, in task order. Only the strategy's
 own thread grades, keeps and writes the trace; the agents only call the model. A run killed
 with builds in flight resumes them first, as the same builds, counted once, and ends as
-the run that was never killed; the budget holds room for every build in flight, and a
+the run that was never killed; a strategize task made again shows the builds taken when it
+was chosen, whatever was taken since; the budget holds room for every build in flight, and a
 spent token budget cuts the tasks in flight, ending their calls and counting none of them.
 Each test fails when the behaviour it names is reverted.
 """
@@ -432,6 +433,47 @@ def test_a_run_killed_with_builds_in_flight_resumes_them_first_as_the_same_build
     assert _island(cut_root) == _island(whole_root)
     assert report["strategy_report"] == whole_report["strategy_report"]
     assert report["evaluations"] == whole_report["evaluations"]
+
+
+def test_a_strategize_task_made_again_on_a_resume_shows_the_builds_taken_when_chosen(
+        tmp_path):
+    """Four agents; the process dies in strategize 9's call. Task 9 was chosen with s1's
+    two fresh builds and s2's one taken; build 11, chosen after it, took s2's second and
+    was journaled counted, so the island now holds s2 tried. Resumed, task 9 is made again
+    with exactly the request it was first made with -- s2 open with its one build, from
+    the counts its ticket holds from when it was chosen -- and the run ends as the run
+    that was never killed."""
+    whole = Keyed(_late_first)
+    whole_report = _run(tmp_path / "whole", whole, options=TEAMS["rules"], max_evaluations=7)
+
+    def dies(key: tuple) -> None:
+        if tuple(key[:2]) == ("strategize", 9):
+            raise _Crash
+
+    with pytest.raises(_Crash):
+        _run(tmp_path / "cut", Keyed(_late_first, fault=dies), options=TEAMS["rules"],
+             max_evaluations=7)
+    cut_root = tmp_path / "cut" / "run"
+    state = _strategy_state(cut_root)
+    assert [(t["task"], t["stage"], t["strategy"], t["strategy_builds"])
+            for t in state["inflight"]] == [(9, "strategize", None, {"s1": 2, "s2": 1}),
+                                            (10, "review", None, {}), (11, "build", "s2", {})]
+    assert state["islands"][0]["strategy_builds"] == {"s1": 2, "s2": 2}, "build 11 is counted"
+
+    resumed = Keyed(_early_first)
+    report = _run(tmp_path / "cut", resumed, options=TEAMS["rules"], resume=True,
+                  max_evaluations=7)
+
+    def strategize_9(client: Keyed) -> str:
+        return next(c["prompt"] for c in client.calls
+                    if tuple(c["call_key"]) == ("strategize", 9, 0, 0))
+
+    again = strategize_9(resumed)
+    assert again == strategize_9(whole)
+    assert "- s1 [tried; 2 build(s), no valid candidate] Strategy of task 2" in again
+    assert "- s2 [open; 1 build(s), no valid candidate] Strategy of task 3" in again
+    assert _island(cut_root) == _island(tmp_path / "whole" / "run")
+    assert report["strategy_report"] == whole_report["strategy_report"]
 
 
 # ── the budget ─────────────────────────────────────────────────────────────

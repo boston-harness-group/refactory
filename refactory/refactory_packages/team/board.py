@@ -29,6 +29,13 @@ characters (the ``*_CHARS`` constants), its texts cut with the core helpers
 shows as many whole lines as fit and says how many it left out. ``research_view``,
 ``strategize_view``, ``build_view`` and ``review_view`` put together what each stage reads.
 
+**A strategy's builds** are the policy's, not the board's: the fresh builds taken
+following it (``Island.strategy_builds``; one that failed, was refused or made no
+candidate landed nothing here) and whether the policy closed it (``policy.tried``). The
+strategize view shows both, as the swarm's does, so the caller passes them in, as it does
+the scores; the board holds only the candidates the builds landed (``builds_of``) and
+never imports the policy.
+
 **Refused builds.** A build the validator refused made no candidate, so it is a note of
 its own kind, ``refusal``: what the build changed and the reasons it was refused, which
 the build view shows apart from the other notes (the latest ``REFUSAL_ROWS``, under
@@ -49,7 +56,7 @@ Lessons, migrations and superseding strategies have no producer yet.
 from __future__ import annotations
 
 from dataclasses import dataclass, fields
-from typing import Any, Mapping, Sequence
+from typing import Any, Collection, Mapping, Sequence
 
 from refactory_dsh.optim.base import fmt_score
 from refactory_dsh.optim.evidence import clip, quoted
@@ -99,6 +106,7 @@ NONE_YET = "(none yet)"
 
 Scores = Mapping[str, Any]
 Feedback = Mapping[str, str]
+Counts = Mapping[str, int]
 
 
 @dataclass(frozen=True)
@@ -309,7 +317,7 @@ class Board:
 
     def open_strategies(self) -> list[Strategy]:
         """The strategies no later one supersedes. How many builds a strategy takes before
-        it closes is the policy's to count, by the builds taken (``policy._open``), not by
+        it closes is the policy's to count, by the builds taken (``policy.tried``), not by
         the candidates here (``builds_of``), which a failed build never lands."""
         return [s for s in self._strategies if self.superseded_by(s.id) is None]
 
@@ -412,18 +420,25 @@ class Board:
         return _fit([f"- {n.id} [{n.kind}] {_inline(n.title, TITLE_CHARS)}: "
                      f"{_inline(n.body, TEXT_CHARS)}" for n in notes], limit)
 
-    def render_strategies(self, train_scores: Scores, *, limit: int = STRATEGIES_CHARS) -> str:
-        """Each strategy with its status (open, or superseded) and how its builds scored on
-        train, in the order added."""
+    def render_strategies(self, train_scores: Scores, *, taken: Counts,
+                          tried: Collection[str], limit: int = STRATEGIES_CHARS) -> str:
+        """Each strategy, in the order added, with its status and its builds, as the
+        swarm's (``render_strategies``): superseded by a later one, else ``tried`` when
+        it is in ``tried`` (the strategies the policy closed, ``policy.tried``), else
+        ``open``; and the fresh builds ``taken`` following it (the policy's counts, failed
+        and refused ones too) with the best train score of the candidates they landed
+        here, or ``no valid candidate`` when none has one."""
         lines = []
         for strategy in self._strategies:
             later = self.superseded_by(strategy.id)
-            builds = self.builds_of(strategy.id)
-            scored = [float(train_scores[c.id]) for c in builds if _number(train_scores.get(c.id))]
+            builds = taken.get(strategy.id, 0)
+            scored = [float(train_scores[c.id]) for c in self.builds_of(strategy.id)
+                      if _number(train_scores.get(c.id))]
             outcome = ("not built yet" if not builds
-                       else f"{len(builds)} build(s), best train score {fmt_score(max(scored))}"
-                       if scored else f"{len(builds)} build(s), none scored")
-            status = f"superseded by {later.id}" if later else "open"
+                       else f"{builds} build(s), best train score {fmt_score(max(scored))}"
+                       if scored else f"{builds} build(s), no valid candidate")
+            status = (f"superseded by {later.id}" if later
+                      else "tried" if strategy.id in tried else "open")
             lines.append(f"- {strategy.id} [{status}; {outcome}] "
                          f"{_inline(strategy.title, TITLE_CHARS)}: "
                          f"{_inline(strategy.approach, TEXT_CHARS)}")
@@ -497,12 +512,14 @@ class Board:
         """What the research stage reads: the notes already on the board (the findings)."""
         return _view(("Notes already on the board:", self.render_notes(FINDINGS)))
 
-    def strategize_view(self, train_scores: Scores) -> str:
-        """What the strategize stage reads: the notes, the strategies with how their builds
-        scored on train, and the best candidates by train score."""
+    def strategize_view(self, train_scores: Scores, *, taken: Counts,
+                        tried: Collection[str]) -> str:
+        """What the strategize stage reads: the notes, the strategies with their status
+        and builds (``render_strategies``: ``taken`` and ``tried`` are the policy's), and
+        the best candidates by train score."""
         return _view(("Notes:", self.render_notes(FINDINGS)),
                      ("Strategies so far, with how their builds scored on train:",
-                      self.render_strategies(train_scores)),
+                      self.render_strategies(train_scores, taken=taken, tried=tried)),
                      ("The best candidates so far, by train score:",
                       self.render_leaderboard(train_scores)))
 

@@ -95,9 +95,9 @@ def research_request(state: Mapping[str, Any], knobs: Sequence[str],
 def strategize_request(state: Mapping[str, Any], knobs: Sequence[str], board: str, *,
                        framing: str = "") -> str:
     """The strategize request: the ``knobs`` of the candidate whose state this is,
-    ``board`` (``Board.strategize_view``: the notes, the strategies with how their builds
-    scored on train, the best candidates by train score) and the island's ``framing``, if
-    any."""
+    ``board`` (``Board.strategize_view``: the notes, the strategies with their status and
+    their builds taken, the best candidates by train score) and the island's ``framing``,
+    if any."""
     lines = ["TASK: STRATEGIZE", "", *framing_lines(framing), _SETTINGS, "",
              *settings(state, knobs), "", board, "",
              "Propose ONE new strategy that a builder can carry out in a single build, which "

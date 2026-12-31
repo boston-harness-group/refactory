@@ -930,11 +930,12 @@ def test_a_strategy_closes_after_the_fresh_builds_taken_though_they_failed(tmp_p
     of it, as the swarm counts them (``Strategy.builds``, in ``Island._build_task``). Builds
     4 and 5 follow s1 and s2 and fail; build 6 follows s1 again and lands. s1 has had its
     two builds, though one landed: only s2 is open, so the rules strategize next to keep
-    two open."""
+    two open, shown s1 tried and s2 open with the builds each has taken, as the swarm's."""
     def down(_prompt: str, _key: tuple, _folder: Path | None) -> str:
         raise RuntimeError("build route down")
 
-    _run(tmp_path, _also(Team(ALPHA, BETA), t4=down, t5=down), max_evaluations=4)
+    client = _also(Team(ALPHA, BETA), t4=down, t5=down)
+    _run(tmp_path, client, max_evaluations=4)
     root = tmp_path / "run"
     builds = [(d["task"], d["step_type"], d["mode"], d["strategy"]) for d in _decisions(root)
               if d.get("stage") == "build"]
@@ -945,6 +946,9 @@ def test_a_strategy_closes_after_the_fresh_builds_taken_though_they_failed(tmp_p
     assert [c["id"] for c in board["candidates"] if c["strategy"] == "s1"] == [
         _task(root, 6)["child"]], "one build of s1 landed"
     assert _island(root)["strategy_builds"]["s1"] == 2
+    strategize = _prompt(client, "strategize", 7)
+    assert "- s1 [tried; 2 build(s), best train score 0.5] Strategy of task 2" in strategize
+    assert "- s2 [open; 1 build(s), no valid candidate] Strategy of task 3" in strategize
 
 
 REFUSED = "Answer {{secret}} now."
@@ -1111,8 +1115,16 @@ def test_a_strategy_state_of_another_version_or_malformed_is_refused(tmp_path):
         load(malformed)
     ticket = {"task": 7, "stage": "build", "agent": 1, "island": 0,
               "mark": only.board.snapshot(), "current": None, "target": None,
-              "mode": "fresh", "parents": ["c0"], "strategy": "s1", "best": 0.5}
+              "mode": "fresh", "parents": ["c0"], "strategy": "s1", "best": 0.5,
+              "strategy_builds": {}}
     assert load({**state, "inflight": [ticket]}).inflight[0].parents == ("c0",)
+    strategize = {**ticket, "stage": "strategize", "current": "c0", "mode": None, "parents": [],
+                  "strategy": None, "best": None, "strategy_builds": {"s1": 2}}
+    assert load({**state, "inflight": [strategize]}).inflight[0].strategy_builds == {"s1": 2}
+    with pytest.raises(ValueError, match="team: task 7 in flight: cannot resume the strategy "
+                                         "state's strategy_builds"):
+        load({**state, "inflight": [{**strategize, "mark": {**ticket["mark"], "strategies": 1},
+                                     "strategy_builds": {"s2": 1}}]})
     with pytest.raises(ValueError, match="team: task 7 in flight is not a stage's task on an "
                                          "agent and island of this team"):
         load({**state, "inflight": [{**ticket, "agent": 2}]})
