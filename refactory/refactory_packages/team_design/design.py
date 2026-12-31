@@ -82,7 +82,11 @@ TEAM_FILES = (
     "Write them when the repository's tests already pass, or do not test what the brief "
     "asks for: a build is scored only by what the tests show, so tests that fail now and "
     "pass once the brief is met give the team its aim. Without them or a rubric, the team "
-    "refuses to start on a repository whose tests already pass.\n"
+    "refuses to start on a repository whose tests already pass. Write each new test as a "
+    "`def test_...` function or a `test...` method of a test class at the top level of its "
+    "file, never parametrized or generated (no `@pytest.mark.parametrize`, fixture `params`, "
+    "`pytest_generate_tests`, `load_tests`, or `subTest` under pytest): the team names every "
+    "test from the file before any build runs, and refuses tests it cannot name.\n"
 )
 
 

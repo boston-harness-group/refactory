@@ -119,6 +119,17 @@ def _mode(**knobs: int) -> TeamDesignMode:
 # ── the graph ─────────────────────────────────────────────────────────────
 
 
+def test_the_design_step_writes_new_tests_whose_ids_their_file_shows():
+    """The team names every approved test from its file before any build
+    (``declared_tests``), so the design step is told to write tests that way, never
+    parametrized or generated."""
+    tail = TEAM_FILES.split(f"`{ops.NEW_TESTS}`, optional", 1)[1]
+    assert "the team names every test from the file before any build runs" in tail
+    assert all(construct in tail for construct in (
+        "@pytest.mark.parametrize", "params", "pytest_generate_tests", "load_tests",
+        "subTest"))
+
+
 def test_the_mode_is_design_s_graph_with_the_team_s_files_gate_reads_and_first_build():
     """The variant's graph is valid and design's but for: the design step's prompt and
     writes, the gate's reads and card, the card's node before the gate, the route before
