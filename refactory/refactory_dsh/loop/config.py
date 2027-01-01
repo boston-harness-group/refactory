@@ -235,6 +235,53 @@ NO_VALIDATION = "no validation items: selecting on train scores"
 #: What a run whose mode has no data node at all says instead of ``NO_VALIDATION``.
 NO_DATA_ITEMS = "scoring each candidate on the mode itself (it has no data items)"
 
+#: What a run with a cost limit and no dollar validation reserve says when it starts, and
+#: in its report (``cost_reserve_warning``).
+NO_COST_RESERVE = ("max_cost_usd is set without validation_reserve_usd: if the cost limit "
+                   "stops this search, it ends without a test score and adopt refuses its "
+                   "winner; set validation_reserve_usd to keep part of the limit for the "
+                   "end-of-run scoring. Size it to cover that scoring and the work still running "
+                   "when the search stops, which finishes on the reserve: up to one task per agent "
+                   "(a build session or a rollout each)")
+
+
+def cost_reserve_warning(config: Any) -> str:
+    """``NO_COST_RESERVE`` for a run with a cost limit and no dollar validation reserve;
+    empty otherwise, so a run without a cost limit says nothing new."""
+    if getattr(config, "max_cost_usd", None) is None or getattr(config, "validation_reserve_usd", None):
+        return ""
+    return NO_COST_RESERVE
+
+
+def unpriced_route(config: Any, model: Any) -> str:
+    """Why a run with a cost limit could not price a call its ``model`` client makes: the
+    first of the run's route, each role's and each node's route (``role_routes``,
+    ``node_routes``) that ``prices.unpriced`` refuses, with what to do; empty without a
+    cost limit, for a client that names no route, or when every route is priced. Asked as
+    the search starts, before its ledger is opened or its seed scored: the limit would
+    refuse the first model call anyway (``RunBudget.require_priced_route``), after the
+    seed's scoring had spent its time."""
+    route = getattr(model, "route", None)
+    if getattr(config, "max_cost_usd", None) is None or not callable(route):
+        return ""
+    from refactory_dsh import prices
+
+    routes = [("the run's route", route)]
+    for_node = getattr(model, "for_node", None)
+    if callable(for_node):
+        routes += [(f"role {role}'s route", lambda role=role: for_node("", role=role).route())
+                   for role in sorted(getattr(config, "role_routes", None) or {})]
+        routes += [(f"node {node}'s route", lambda node=node: for_node(node).route())
+                   for node in sorted(getattr(config, "node_routes", None) or {})]
+    for where, resolved in routes:
+        why = prices.unpriced(resolved())
+        if why:
+            return (f"max_cost_usd is set, but {where} cannot be priced: {why}. Use a priced "
+                    "Claude route (the Anthropic API, or Opus or Sonnet 5.5 on Vertex), or drop "
+                    "max_cost_usd from the profile")
+    return ""
+
+
 #: ``LoopConfig.portfolio`` values: off, or one candidate per edit level.
 PORTFOLIOS = ("", "prompt+pipeline")
 
@@ -374,6 +421,11 @@ def _tiebreak_reason(winner: Candidate, loser: Candidate,
                 f"{wc:.2f} vs {lc:.2f} per item")
     return ""
 
+#: ``LoopConfig`` fields recorded only while set: a run that leaves one unset writes
+#: the config, journal and profile snapshot it wrote before the field existed.
+RECORDED_WHEN_SET = frozenset({"max_cost_usd", "validation_reserve_usd"})
+
+
 @dataclass
 class LoopConfig:
     """How a run is shaped."""
@@ -463,8 +515,14 @@ class LoopConfig:
     provider_config: dict[str, Any] = dataclasses.field(default_factory=dict)
     max_elapsed_s: float | None = None
     max_tokens: int | None = None
+    #: US dollars the run may spend at list prices (``prices``), checked where
+    #: ``max_tokens`` is; unset, nothing is priced (``RECORDED_WHEN_SET``).
+    max_cost_usd: float | None = None
     validation_reserve_s: float = 0
     validation_reserve_tokens: int = 0
+    #: The part of ``max_cost_usd`` the search leaves to the end-of-run scoring, as
+    #: ``validation_reserve_tokens`` is of ``max_tokens`` (``RECORDED_WHEN_SET``).
+    validation_reserve_usd: float | None = None
     max_rollouts: int | None = None
     #: How many evaluations run at once: in evaluate_many, and in the default loop's
     #: rounds (a round's train evaluations, then its val-gate rollouts; under
@@ -677,6 +735,9 @@ class LoopConfig:
     def to_dict(self) -> dict[str, Any]:
         data = asdict(self)
         data["runs_root"] = str(self.runs_root)
+        for key in RECORDED_WHEN_SET:
+            if data[key] is None:
+                del data[key]
         return data
 
     @classmethod

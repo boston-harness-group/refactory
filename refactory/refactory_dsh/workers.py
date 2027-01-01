@@ -12,9 +12,11 @@ import re
 import subprocess
 import sys
 import uuid
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator, Mapping
 
 from refactory_dsh.budgets import STARTUP_FAILED
 from refactory_dsh.tool_policy import no_effect
@@ -465,9 +467,33 @@ def event(workdir: Path, record: dict[str, Any], state: str, summary: str) -> No
         stream.write(json.dumps(payload, separators=(',', ':')) + '\n')
 
 
+#: The worker ids the receipts begun in this context are noted in (`noting_workers`), or
+#: ``None``: nowhere.
+_NOTED: ContextVar[list[str] | None] = ContextVar('refactory_noted_workers', default=None)
+
+
+@contextmanager
+def noting_workers(sink: list[str]) -> Iterator[list[str]]:
+    """Note in ``sink`` the id of every worker receipt begun in this context (this thread,
+    while the block runs): a caller that must know which workers its calls made -- a team's
+    task, priced from the ledger by its workers -- reads them there. Nothing is written
+    anywhere else."""
+    token = _NOTED.set(sink)
+    try:
+        yield sink
+    finally:
+        _NOTED.reset(token)
+
+
 def begin(workdir: Path, route: dict[str, Any], *, node: str = '', role: str = 'worker',
-          tool_policy: str = '') -> Path:
+          tool_policy: str = '', price_facts: dict[str, Any] | None = None) -> Path:
+    """Start a worker's receipt. ``price_facts`` (`price_facts`) is recorded when given:
+    a cost-limited caller gives it, so a receipt without a cost limit holds what it held
+    before the facts existed. Its id is noted where the context asks (`noting_workers`)."""
     identifier = 'worker-' + uuid.uuid4().hex
+    noted = _NOTED.get()
+    if noted is not None:
+        noted.append(identifier)
     path = workdir / '.refactory' / 'workers' / (identifier + '.json')
     path.parent.mkdir(parents=True, exist_ok=True)
     record = {'schema_version': 1, 'worker_id': identifier, 'run_id': str(workdir.resolve()),
@@ -476,6 +502,8 @@ def begin(workdir: Path, route: dict[str, Any], *, node: str = '', role: str = '
               'capabilities': capabilities(route['worker_backend']),
               'usage': {'status': 'unavailable', 'tokens': None},
               'runtime': {'backend': route['worker_backend'], 'version': None}}
+    if price_facts is not None:
+        record['price_facts'] = price_facts
     # ── no-tools receipt fields ─────────────────────────────────────────
     if no_effect(tool_policy):
         record['requested_tool_policy'] = tool_policy
@@ -566,6 +594,36 @@ def provider_rows(route: dict[str, Any], provider_config: dict[str, Any] | None)
     if providers:
         return [{'id': 'llm-pi-ai', 'config': {'providers': providers}}]
     return []
+
+
+def price_facts(route: dict[str, Any], provider_config: dict[str, Any] | None, *,
+                environment: Mapping[str, str | None],
+                granted: Mapping[str, str | None] | None = None) -> dict[str, Any]:
+    """What a cost-limited run prices this worker's calls by (`prices.receipt_cost`),
+    read from what refactory composes for the worker, never from DSH's own configuration.
+    ``None`` is unknown, and is priced at the upper bound.
+
+    ``cache_retention``: the ``cacheRetention`` the worker's patch declares for the route's
+    provider (`provider_rows`), which has the last word: the patch composes after every
+    profile layer, and DSH passes the value to pi-ai as an explicit option, which pi-ai
+    takes before ``PI_CACHE_RETENTION``. ``None`` when the patch declares no row for the
+    provider (one ``provider_config`` does not declare), or when the worker's
+    ``environment`` sets ``PI_CACHE_RETENTION=long``: pi-ai ignores it beside the option,
+    but a runtime that read it first would write 1-hour entries.
+
+    ``location``: the ``GOOGLE_CLOUD_LOCATION`` refactory grants a confined worker
+    (``granted``, from `run_confine.provider_settings`, which reads DSH's sign-in record
+    first, as pi-ai does). A worker given no grant inherits this process's environment,
+    beside a sign-in record refactory does not read for it and pi-ai reads first, so its
+    location is unknown."""
+    rows = provider_rows(route, provider_config)
+    providers = ((rows[0].get('config') or {}).get('providers') or {}) if rows else {}
+    retention = (providers.get(str(route.get('provider') or '')) or {}).get('cacheRetention')
+    if retention not in ('short', 'long', 'none') or \
+            str(environment.get('PI_CACHE_RETENTION') or '').strip() == 'long':
+        retention = None
+    location = str((granted or {}).get('GOOGLE_CLOUD_LOCATION') or '').strip() or None
+    return {'cache_retention': retention, 'location': location}
 
 
 def model_selection_rows(route: dict[str, Any], *, dsh_home: str | Path | None = None) -> list[dict[str, Any]]:
@@ -1134,6 +1192,14 @@ def account_usage(budget: Any, receipt: dict[str, Any], *, final: bool = False,
                   ended_by: str | None = None) -> None:
     """Keep measured DSH calls while exposing incomplete delegated coverage.
 
+    The receipt goes with the usage, so a cost-limited ledger prices it
+    (``RunBudget.record_usage``), and estimates the cost of a worker ended while it ran
+    (``ended_by``, one of ``budgets.MID_REQUEST``: a limit's stop, refactory's own cancel,
+    or its own timeout or the harness backstop, ``budgets.TIMED_OUT`` and
+    ``budgets.BACKSTOP``) rather than keep the partial cost it measured, but for a cancel
+    with nothing to estimate from, which keeps it, marked. A worker whose DSH failed to
+    start costs $0 there, as it counts no tokens under a token limit.
+
     ``ended_by`` is what ended the worker before it answered (``budgets.CANCELLED``,
     ``STARTUP_FAILED`` or one of ``budgets.LIMITS``), when the model client knows; under a
     token limit the ledger then estimates the request in flight where it can, or counts a
@@ -1151,7 +1217,7 @@ def account_usage(budget: Any, receipt: dict[str, Any], *, final: bool = False,
         budget.record_usage(identifier + ':unmetered-descendants', None, status='unavailable', node_id=node_id)
     elif final or usage.get('status') == 'measured':
         budget.record_usage(identifier, usage.get('tokens'), status=usage.get('status', 'unavailable'), node_id=node_id,
-                            ended_by=ended_by)
+                            receipt=receipt, ended_by=ended_by)
     # Check per-step warning threshold after recording.
     if node_id:
         node_total = budget.node_tokens(node_id)
@@ -1166,7 +1232,11 @@ class GraphTelemetry:
         if context.get('worker_backend', 'dsh') == 'dsh':
             route.update({key: str(context.get(key) or '') for key in ('provider', 'model', 'effort')})
             route['permission_mode'] = context.get('permission_mode') or 'default'
-        self.path = begin(workdir, route, role='coordinator')
+        self.route = route
+        limits = getattr(budget, 'limits', None)
+        facts = (price_facts(route, context.get('provider_config'), environment=os.environ)
+                 if getattr(limits, 'max_cost_usd', None) is not None else None)
+        self.path = begin(workdir, route, role='coordinator', price_facts=facts)
         self.patch = self.path.with_suffix('.patch.yml')
         # The context alone decides: a client folds `SESSIONS_ENV` into the context when it
         # is created, and a context without the field means ``run``. (A node command's
@@ -1229,6 +1299,10 @@ def run_graph_command(argv: list[str], *, workdir: Path, context: dict[str, Any]
     telemetry = GraphTelemetry(workdir, context, budget)
     environment_values.update(telemetry.environment())
     try:
+        if budget is not None:
+            # A cost-limited coordinator on a route with no price never starts.
+            budget.require_priced_route({**telemetry.route,
+                                         'worker_backend': context.get('worker_backend') or 'dsh'})
         telemetry.checkpoint()
     except BaseException as error:
         telemetry.finish('budget_exhausted', str(error))

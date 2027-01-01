@@ -80,8 +80,8 @@ SCORED_FIELDS = (
 SEARCH_ONLY_FIELDS = {
     **dict.fromkeys(
         ("epochs", "batch_size", "elite", "attempts", "history_limit", "prior_runs",
-         "max_evaluations", "max_elapsed_s", "max_tokens", "validation_reserve_s",
-         "validation_reserve_tokens", "max_rollouts"),
+         "max_evaluations", "max_elapsed_s", "max_tokens", "max_cost_usd", "validation_reserve_s",
+         "validation_reserve_tokens", "validation_reserve_usd", "max_rollouts"),
         "a search budget or batch shape: how much is searched, not what an item scores"),
     **dict.fromkeys(
         ("optimizer", "strategy", "strategy_options", "parent_picker", "portfolio",

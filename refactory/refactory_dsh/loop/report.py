@@ -22,7 +22,7 @@ if TYPE_CHECKING:
     from refactory_dsh.nn.mode import RunResult
 
 from refactory_dsh import history as run_history
-from refactory_dsh.budgets import cancelled_unbounded
+from refactory_dsh.budgets import cancelled_partial
 from refactory_dsh import events
 from refactory_dsh import observe as progress_file
 from refactory_dsh import task as task_module
@@ -52,10 +52,11 @@ from refactory_dsh.optim.memory import report_lines as memory_report_lines
 from refactory_dsh.outerloop import (
     BudgetStopped, EvalRequest, FinalEvaluation, OuterLoop, OuterLoopError, Run, ValidationGate, train_batch_seed,
 )
+from refactory_dsh.budgets import cost_estimates, reserve_spent_at_line
 from refactory_dsh.paths import project_for_nodes, project_root
 from refactory_dsh.workers import StepRoutes
 
-from refactory_dsh.loop.config import HOLDOUT_FILE, LoopConfig, NOT_APPLIED, OVERFIT_THRESHOLD, SEED_WINNER_NOTE, _candidate_rank_key, _cost_per_item, _speed_per_item, _tiebreak_reason, gap_standard_error, item_time_spread
+from refactory_dsh.loop.config import HOLDOUT_FILE, LoopConfig, NOT_APPLIED, OVERFIT_THRESHOLD, SEED_WINNER_NOTE, _candidate_rank_key, _cost_per_item, _speed_per_item, _tiebreak_reason, cost_reserve_warning, gap_standard_error, item_time_spread
 
 import hashlib
 import subprocess
@@ -161,6 +162,29 @@ def _uncapped_lines(uncapped: Mapping[str, Any] | None) -> list[str]:
         return []
     return ["", f"Sealed steps ran without a whole-step memory cap "
                 f"({uncapped.get('dispatches')} step(s)): {uncapped.get('why')}."]
+
+def _estimate_lines(estimates: Sequence[dict[str, Any]] | None) -> list[str]:
+    """The report's say on the workers whose cost is an estimate (`budgets.cost_estimates`):
+    a line saying why, then one per worker."""
+    if not estimates:
+        return []
+    return ["", f"The cost of {len(estimates)} worker(s) is an estimate: a budget stop ended "
+                "them mid-request, so their node's measured workers priced what they spent.",
+            *(f"- `{e['worker_id']}` ({e['node_id'] or 'no node'}): ${e['usd']:.4f}, {e['basis']}"
+              for e in estimates)]
+
+def _spent_at_line_lines(spent: Mapping[str, Any] | None) -> list[str]:
+    """The report's say on what work running at the dollar work line took of the reserve
+    (`budgets.reserve_spent_at_line`): the total, then one line per worker."""
+    if not spent:
+        return []
+    reserve = spent.get("reserve_usd")
+    of = f" of the ${reserve:.2f} reserve" if isinstance(reserve, (int, float)) else ""
+    return ["", f"Work running when the cost passed the work line finished on the reserve: "
+                f"${spent['usd']:.4f}{of}. Size validation_reserve_usd to cover this and the "
+                "end-of-run scoring.",
+            *(f"- `{w['worker_id']}` ({w['node_id'] or 'no node'}): ${w['usd']:.4f}"
+              for w in spent.get("workers") or ())]
 
 def _incident_lines(incidents: Sequence[dict[str, Any]]) -> list[str]:
     """The report's say on harness incidents (`Loop._settle_incidents`): one line per
@@ -390,12 +414,24 @@ def _selection_section(selection: dict[str, Any]) -> list[str]:
 
 def _undercount_lines(resources: dict[str, Any] | None) -> list[str]:
     """The report's one line on workers our own cancel ended mid-request with nothing to
-    estimate their tokens from (`budgets.cancelled_unbounded`); nothing when there are none."""
-    count = cancelled_unbounded(resources)
-    if not count:
+    estimate from (`budgets.cancelled_partial`): their tokens may be undercounted, and under
+    a cost limit the dollar total may be low by up to one in-flight request per worker. One
+    line says both; nothing when there are none."""
+    tokens, cost = cancelled_partial(resources)
+    if not (tokens or cost):
         return []
-    return [f"{count} worker(s) were cancelled mid-request with nothing to estimate from; "
-            "their tokens may be undercounted.", ""]
+    dollars = "the dollar total may be low by up to one in-flight request per worker"
+    if not cost:
+        said = "their tokens may be undercounted"
+    elif not tokens:
+        said = dollars
+    elif tokens == cost:
+        said = f"their tokens may be undercounted, and {dollars}"
+    else:
+        said = (f"the tokens of {len(tokens)} may be undercounted, and the dollar total may be "
+                f"low by up to one in-flight request for each of {len(cost)}")
+    return [f"{len(tokens | cost)} worker(s) were cancelled mid-request with nothing to "
+            f"estimate from; {said}.", ""]
 
 def _strategy_report_section(report: dict[str, Any]) -> list[str]:
     """A custom strategy's own figures as a report section, or nothing when it has none."""
@@ -745,6 +781,7 @@ class _ReportMixin:
         # G33: when a custom strategy is set, report its name and epoch count.
         optimizer_name = self.search_name()
         epochs_completed = getattr(strategy, '_epoch', self.epoch) if strategy is not None else self.epoch
+        resources = self.budget.snapshot() if self.budget else None
 
         payload = {
             "exit_ok": exit_ok,
@@ -774,7 +811,7 @@ class _ReportMixin:
                               "parts_reused": sorted(self._seed_cache_used),
                               "parts_measured": sorted(self._seed_cache_missed - self._seed_cache_used)}
                              if self.config.seed_results else None),
-            "resources": self.budget.snapshot() if self.budget else None,
+            "resources": resources,
             "population": len(self.population),
             "unevaluated": self._unevaluated(),
             "best": self._row(best, detail=True) if best else None,
@@ -830,6 +867,16 @@ class _ReportMixin:
             # (`seal.step_cap`, each step's dispatch record).
             **({"sealed_without_cap": uncapped}
                if (uncapped := uncapped_sealed_steps(self.root / "runs")) else {}),
+            # The warning the run started with (``cost_reserve_warning``): a cost limit
+            # with no dollar reserve for the end-of-run scoring.
+            **({"cost_limit_without_reserve": warning}
+               if (warning := cost_reserve_warning(self.config)) else {}),
+            # The workers a limit's stop ended mid-request, charged an estimate from their
+            # node's measured workers (`budgets.cost_estimates`); only under a cost limit.
+            **({"cost_estimates": estimates} if (estimates := cost_estimates(resources)) else {}),
+            # What work running at the dollar work line took of the reserve, worker by worker
+            # (`budgets.reserve_spent_at_line`), to size the reserve by; only when some did.
+            **({"reserve_spent_at_line": spent} if (spent := reserve_spent_at_line(resources)) else {}),
         }
         if gated and best is not None:
             payload.update(self.best_score_fields(best))
@@ -1150,6 +1197,10 @@ class _ReportMixin:
             *_headline(payload),
             *_incident_lines(payload.get("harness_incidents") or []),
             *_uncapped_lines(payload.get("sealed_without_cap")),
+            *(["", f"**Warning: {payload['cost_limit_without_reserve']}.**"]
+              if payload.get("cost_limit_without_reserve") else []),
+            *_estimate_lines(payload.get("cost_estimates")),
+            *_spent_at_line_lines(payload.get("reserve_spent_at_line")),
             *(["", f"The seed's first measurement on {', '.join(payload['seed_results']['parts_reused'])} "
                f"was reused from {payload['seed_results']['source']} (--seed-results), not run again."]
               if (payload.get("seed_results") or {}).get("parts_reused") else []),

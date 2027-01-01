@@ -642,7 +642,8 @@ class _ContextMixin:
         if self.budget:
             from refactory_dsh.budgets import BudgetExhausted
             try:
-                self.budget.checkpoint("work" if self._owns_resource_budget else None)
+                self.budget.checkpoint("work" if self._owns_resource_budget else None,
+                                       spends=self._spends(candidate))
             except BudgetExhausted as exc:
                 self.bound = str(exc)
                 return 0

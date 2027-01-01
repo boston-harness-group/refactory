@@ -130,7 +130,8 @@ class _IncidentsMixin:
                 if self.budget:
                     final = part == task_module.HOLDOUT or getattr(self, "_final_scoring", False)
                     self.budget.checkpoint(("final_validation" if final else "work")
-                                           if self._owns_resource_budget else None)
+                                           if self._owns_resource_budget else None,
+                                           spends=self._spends(candidate))
                 with self.budget.retain_validation_reserve() if self.budget else nullcontext():
                     again = self.evaluator.evaluate(
                         self.mode_class(state=candidate.state), candidate.state, rerun_dir,

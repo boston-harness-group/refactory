@@ -276,8 +276,9 @@ class Run:
     @contextmanager
     def final_scoring(self) -> Iterator[None]:
         """Score inside it in the budget's ``final_validation`` phase: the end-of-run
-        val and test scoring (``FinalEvaluation``) may spend ``validation_reserve_s``
-        and ``validation_reserve_tokens``, which the search's own work leaves alone."""
+        val and test scoring (``FinalEvaluation``) may spend ``validation_reserve_s``,
+        ``validation_reserve_tokens`` and ``validation_reserve_usd``, which the search's
+        own work leaves alone."""
         loop = self._loop
         before = getattr(loop, "_final_scoring", False)
         loop._final_scoring = True  # noqa: SLF001 - the harness owns the budget phase
@@ -724,6 +725,63 @@ class Run:
             rollout_left = max(0, self._loop.config.max_rollouts - self._loop.rollouts)
             left = min(left, rollout_left)
         return left
+
+    def at_work_line(self) -> bool:
+        """Whether the run's spend stands at the dollar work line alone: past
+        ``max_cost_usd`` less ``validation_reserve_usd``, short of the whole limit, and no
+        other limit reached (``RunBudget.at_work_line``). Then no evaluation or model call
+        may start, and the calls running finish on the validation reserve: a strategy with
+        work in flight that meets a budget stop (``BudgetStopped``, ``BudgetExhausted``)
+        while this holds waits for that work rather than cutting it. False without a cost
+        limit or a dollar reserve."""
+        budget = getattr(self._loop, "budget", None)
+        return budget is not None and budget.at_work_line()
+
+    # The dollars work about to start may count on (``RunBudget.reserve_cost``): a strategy
+    # that starts work in parallel holds an estimate of each part before it starts it, and
+    # starts only what fits under the work line, so work the limit would cut is not begun.
+    def remaining_cost_usd(self) -> float | None:
+        """Dollars a new hold may still take under the work line (``max_cost_usd`` less
+        ``validation_reserve_usd``): less what is spent and held, 0 when a spend has no
+        price; ``None`` without a cost limit."""
+        budget = getattr(self._loop, "budget", None)
+        return None if budget is None else budget.remaining_cost_usd()
+
+    def reserve_cost(self, usd: float) -> str | None:
+        """Hold ``usd`` for work about to start (``RunBudget.reserve_cost``): the hold's id,
+        or ``None`` when it does not fit under the work line, and the work must not start.
+        Hand the id to ``settle_cost`` when the work ends."""
+        budget = getattr(self._loop, "budget", None)
+        return "" if budget is None else budget.reserve_cost(usd)
+
+    def settle_cost(self, hold: str) -> float:
+        """Release a hold its work no longer needs, once; the dollars released."""
+        budget = getattr(self._loop, "budget", None)
+        return 0.0 if budget is None or not hold else budget.settle_cost(hold)
+
+    def workers_cost(self, worker_ids: Iterable[str]) -> float | None:
+        """What the run's ledger charges these workers together (``workers.noting_workers``
+        says which workers some calls made); ``None`` when one has no price."""
+        budget = getattr(self._loop, "budget", None)
+        return None if budget is None else budget.workers_cost(worker_ids)
+
+    def cost_limit(self) -> tuple[float, float] | None:
+        """The run's dollar limit and the part of it kept for the end-of-run scoring:
+        ``(max_cost_usd, validation_reserve_usd)``, the reserve 0 when none is set; ``None``
+        without a cost limit. For a strategy that tells, at launch, whether the reserve looks
+        large enough for its work (``validation_reserve_usd``)."""
+        budget = getattr(self._loop, "budget", None)
+        limits = None if budget is None else budget.limits
+        if limits is None or limits.max_cost_usd is None:
+            return None
+        return float(limits.max_cost_usd), float(limits.validation_reserve_usd or 0.0)
+
+    def work_line_reason(self) -> str | None:
+        """The reason the cost limit stops work with at its work line
+        (``RunBudget.work_line_reason``), for a strategy that ends because the work it would
+        start does not fit under the line; ``None`` without a cost limit."""
+        budget = getattr(self._loop, "budget", None)
+        return None if budget is None else budget.work_line_reason()
 
     def rollouts_spent(self) -> int:
         """Item rollouts the run has spent so far (every part), the count

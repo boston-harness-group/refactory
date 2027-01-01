@@ -242,8 +242,8 @@ class _PartsMixin:
 
     def _missing_part_note(self, missing: Sequence[tuple[str, dict[str, Any]]]) -> str:
         """Why the winner's val or test score is missing: the part and its cause, and,
-        when a time or token budget ran out during it, which budget and the reserve
-        that keeps the end-of-run scoring its time."""
+        when a time, token or cost budget ran out during it, which budget and the reserve
+        that keeps the end-of-run scoring its share."""
         causes = []
         for part, occasion in missing:
             error = str(occasion.get("error") or "")
@@ -258,6 +258,15 @@ class _PartsMixin:
                 cause = f"the token budget ran out during the winner's {part} scoring"
                 if not self.config.validation_reserve_tokens:
                     cause += "; validation_reserve_tokens keeps tokens for the end-of-run scoring"
+            elif "cost budget exhausted" in error:
+                cause = f"the cost budget ran out during the winner's {part} scoring"
+                # What the stop added, such as where the reserve went (`budgets.RESERVE_SPENT`).
+                from refactory_dsh.budgets import RESERVE_RETAINED
+                detail = error.split("cost budget exhausted", 1)[1].strip()
+                if detail.startswith("(") and detail != RESERVE_RETAINED.strip():
+                    cause += f" {detail}"
+                if not self.config.validation_reserve_usd:
+                    cause += "; validation_reserve_usd keeps dollars for the end-of-run scoring"
             else:
                 cause = f"the winner's {part} scoring failed" + (f": {error}" if error else "")
             causes.append(cause)

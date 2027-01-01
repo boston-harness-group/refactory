@@ -745,7 +745,9 @@ class Executor:
             from refactory_dsh.budgets import BudgetExhausted
 
             try:
-                self.ctx.budget.checkpoint()
+                # A walk whose graph calls no model spent no dollars: the cost limit does
+                # not fail it (``RunBudget.checkpoint``'s ``spends``).
+                self.ctx.budget.checkpoint(spends=self.graph.calls_model())
             except BudgetExhausted as exc:
                 error = str(exc)
 
@@ -1353,7 +1355,9 @@ class Executor:
 
         self._outcome = "pending"
         if self.ctx.budget is not None:
-            self.ctx.budget.checkpoint_node(node.resource_phase)
+            # A node that calls no model is refused by the time and token limits only;
+            # the cost limit refuses a node that can spend (``Node.calls_model``).
+            self.ctx.budget.checkpoint_node(node.resource_phase, spends=node.calls_model)
         # A user gate with no answer yet waits for a person, which is the run's status, not
         # a visit: the spine logs no visit for it either. So its answer is read before the
         # visit starts, and a `GateStop` leaves no started or failed node behind.
@@ -1387,7 +1391,7 @@ class Executor:
         emit(self.ctx.workdir, "node_completed", node_id=node.id, state="completed", summary=render(node.notes, self.ctx),
              **verdict_field)
         if self.ctx.budget is not None:
-            self.ctx.budget.checkpoint()
+            self.ctx.budget.checkpoint(spends=node.calls_model)
         return result
 
     def _dispatch(self, node: Node, answer: str | None = None) -> tuple[str | None, str | None]:
@@ -1575,6 +1579,9 @@ class Executor:
                 )
         if self.ctx.budget is not None and not callable(getattr(client, "with_budget", None)):
             self.ctx.budget.require_usage_capability(False)
+            priced = getattr(self.ctx.budget, "require_priced_route", None)
+            if callable(priced):
+                priced(None)  # a client with no receipts cannot be priced
 
         # A non-workspace agent with tools is confined to the run directory.
         _confine_to_run = (not tool_policies.no_effect(tool_policy)
@@ -1878,7 +1885,12 @@ def execute(
                             record=record, item_gate=item_gate, on_item=on_item)
         if gate_iterations:
             executor._gate_iterations.update(gate_iterations)
-        result = executor.run(start=start)
+        # A model client the run's own code builds in this process is the run's to check
+        # and charge (`budgets.charging`): a Task scorer that asks a judge, say.
+        from refactory_dsh.budgets import charging
+
+        with charging(budget):
+            result = executor.run(start=start)
         if budget is not None:
             result.facts["resources"] = budget.snapshot()
         return result

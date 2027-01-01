@@ -76,7 +76,7 @@ from refactory_dsh.outerloop import (
 from refactory_dsh.paths import project_for_nodes
 from refactory_dsh.workers import StepRoutes
 
-from refactory_dsh.loop.config import EXIT_INTERRUPTED, EpochSummary, EvaluationInterrupted, ChainRefused, HOLDOUT_FILE, INCIDENT_RERUNS, INCIDENT_RERUN_DIR, INTERRUPTED_RETRY_WAITS_S, INTERRUPTION_CAP, JOURNAL, LoopConfig, LoopError, NOT_APPLIED, NO_DATA_ITEMS, NO_VALIDATION, OPTIMIZER_TRACE, OVERFIT_THRESHOLD, PENDING, PORTFOLIOS, SEED_WINNER_NOTE, SELECTIONS, SMOKE_CODE, _UNSET, _candidate_rank_key, _cost_per_item, _item_sources, _new_steps, _speed_per_item, _tiebreak_key, _tiebreak_reason, _train_key, _values_before, default_selection, gap_standard_error, item_time_spread, opaque_item_key, single_parent
+from refactory_dsh.loop.config import EXIT_INTERRUPTED, EpochSummary, EvaluationInterrupted, ChainRefused, HOLDOUT_FILE, INCIDENT_RERUNS, INCIDENT_RERUN_DIR, INTERRUPTED_RETRY_WAITS_S, INTERRUPTION_CAP, JOURNAL, LoopConfig, LoopError, NOT_APPLIED, NO_DATA_ITEMS, NO_VALIDATION, OPTIMIZER_TRACE, OVERFIT_THRESHOLD, PENDING, PORTFOLIOS, SEED_WINNER_NOTE, SELECTIONS, SMOKE_CODE, _UNSET, _candidate_rank_key, _cost_per_item, _item_sources, _new_steps, _speed_per_item, _tiebreak_key, _tiebreak_reason, _train_key, _values_before, default_selection, gap_standard_error, item_time_spread, opaque_item_key, single_parent, unpriced_route
 from refactory_dsh.loop.context import _ContextMixin
 from refactory_dsh.loop.evaluate import _EvaluateMixin, _new_wiring_warnings, _other_value, _wiring_warnings
 from refactory_dsh.loop.forward import _ForwardMixin
@@ -211,7 +211,7 @@ def _main(argv: list[str] | None = None, *, _client_factory: Any = None,
             previous = json.loads(prior_path.read_text())
             if previous.get("mode") != args.mode:
                 raise profiles.ProfileError("the resume directory belongs to another mode")
-            previous_settings = {k: v for k, v in previous.items() if k in profiles.defaults()}
+            previous_settings = {k: v for k, v in previous.items() if k in profiles.known_settings()}
             # The recorded ``RESUME_KEEPS`` settings stay: no flag of this command sets one.
             return profiles.refresh(project, args.mode,
                                     profiles.normalize({**previous_settings, **overrides}, project),
@@ -399,6 +399,9 @@ class Loop(_ResumeMixin, _PartsMixin, _ForwardMixin, _EvaluateMixin, _IncidentsM
             raise LoopError(f"analysts read the train items for a model proposer; the "
                             f"{self.optimizer.name} optimizer asks no model, so they would "
                             "never run (use --optimizer autoresearch, or analysts off)")
+        if refusal := unpriced_route(self.config, self.model):
+            # Before the ledger is opened and the seed scored, for every strategy.
+            raise LoopError(refusal)
         ledger_path = self.root / LEDGER
         inherited_budget = self.budget or RunBudget.inherited(self.model)
         self._owns_resource_budget = inherited_budget is None

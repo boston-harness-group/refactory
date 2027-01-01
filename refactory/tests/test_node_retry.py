@@ -479,10 +479,10 @@ class _ClockBudget:
     def remaining_s(self, phase=None):
         return max(0.0, self._max - (self._clock() - self._start))
 
-    def checkpoint(self, phase=None):
+    def checkpoint(self, phase=None, *, spends=True):
         pass
 
-    def checkpoint_node(self, phase=None):
+    def checkpoint_node(self, phase=None, *, spends=True):
         pass
 
     def require_usage_capability(self, available):

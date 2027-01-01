@@ -1165,7 +1165,11 @@ class DshModelClient:
         self._run_fence: Path | None = None
         self._in_run = False
         self._run_shield: tuple[str, ...] | None = None
-        ledger = budget_ledger or os.environ.get("REFACTORY_BUDGET_LEDGER")
+        # The run's ledger: given, inherited from the worker context or the environment, or
+        # the one the walk this client is built in charges (`budgets.charging`).
+        from refactory_dsh.budgets import charged_ledger
+
+        ledger = budget_ledger or os.environ.get("REFACTORY_BUDGET_LEDGER") or charged_ledger()
         self._budget = None
         if ledger:
             from refactory_dsh.budgets import RunBudget
@@ -1421,14 +1425,20 @@ class DshModelClient:
         client._budget = budget
         return client
 
-    def _checkpoint(self, *, final: bool = False) -> None:
+    def _checkpoint(self, *, final: bool = False, running: bool = False) -> None:
+        """Account this call's receipt and check the budget. ``running``: the call is in
+        flight or has just answered, so the dollar work line lets it finish on the reserve
+        (`RunBudget.checkpoint`); a check before a start leaves it out."""
         if self._budget is None:
             return
         if self._worker_receipt is not None and self._worker_receipt.exists():
             receipt = json.loads(self._worker_receipt.read_text())
             from refactory_dsh.workers import account_usage
             account_usage(self._budget, receipt, final=final)
-        self._budget.checkpoint()
+        if running:
+            self._budget.checkpoint(running=True)
+        else:
+            self._budget.checkpoint()
 
     def with_cancellation(self, event: threading.Event) -> DshModelClient:
         """Bind an independent client copy to one caller-owned cancellation scope.
@@ -1741,8 +1751,19 @@ class DshModelClient:
         client._checkpoint()
         if client._budget is not None:
             client._budget.require_usage_capability(self._worker_backend == "dsh")
+            priced = getattr(client._budget, "require_priced_route", None)
+            if callable(priced):
+                priced(self.route())
+        facts = None
+        if getattr(getattr(client._budget, "limits", None), "max_cost_usd", None) is not None:
+            # What the cost limit prices this worker's calls by: its patch's provider row,
+            # the environment it gets, and the settings a confined run grants it.
+            facts = workers.price_facts(self.route(), self._provider_config,
+                                        environment={**os.environ, **client._env_overrides},
+                                        granted=env if confined is not None else None)
         client._worker_receipt = workers.begin(receipts, self.route(), node=self._node_id, role=self._role,
-                                               tool_policy=getattr(self, '_tool_policy', ''))
+                                               tool_policy=getattr(self, '_tool_policy', ''),
+                                               price_facts=facts)
         answered = False
         try:
             client._resume_session = _adopt_session(client) if original_workdir is not None else ""
@@ -1759,7 +1780,8 @@ class DshModelClient:
                 client._resume_session = ""
                 result = client._complete(prompt, system=system, workdir=run_dir, target_workdir=original_workdir)
             answered = True
-            client._checkpoint(final=True)
+            # An answer at the dollar work line is kept; only the whole limit refuses it.
+            client._checkpoint(final=True, running=True)
         except BaseException as error:
             state = "failed"
             if isinstance(error, (CancelledError, KeyboardInterrupt, SystemExit)):
@@ -1774,10 +1796,13 @@ class DshModelClient:
                 from refactory_dsh import budgets
                 # What ended a call that had not answered, when that is known: a limit's stop
                 # or our own cancel cut a request short, and a failed start made none
-                # (`budgets.RunBudget.record_usage`).
+                # (`budgets.RunBudget.record_usage`). Its own timeout or wall (the error's
+                # type, not its words) or the harness backstop cut one short too.
                 ended_by = None if answered else (
                     getattr(error, "limit", None) if state == "budget_exhausted"
                     else budgets.CANCELLED if state == "cancelled"
+                    else budgets.TIMED_OUT if isinstance(error, (CompletionTimeout, DeclaredTimeout))
+                    else budgets.BACKSTOP if state == "harness_backstop"
                     else budgets.STARTUP_FAILED if getattr(error, "at_startup", False) else None)
                 receipt = json.loads(client._worker_receipt.read_text())
                 workers.account_usage(client._budget, receipt, final=True, ended_by=ended_by)
@@ -2330,7 +2355,7 @@ class DshModelClient:
                     look_every = min(ACTIVITY_POLL_S, inactivity_s / 4) if inactivity_s else 0.0
                     while True:
                         self._raise_if_cancelled()
-                        self._checkpoint()
+                        self._checkpoint(running=True)
                         remaining = deadline - time.monotonic()
                         if remaining <= 0:
                             raise subprocess.TimeoutExpired(cmd, timeout_s)

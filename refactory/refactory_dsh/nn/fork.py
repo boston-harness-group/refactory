@@ -6,6 +6,7 @@ responsibility, as with the sequential executor.
 """
 from __future__ import annotations
 
+import contextvars
 import copy
 import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -244,7 +245,8 @@ def run_fork(executor: Executor, node: Node, *,
                 futures = {}
                 try:
                     for index in range(len(children)):
-                        futures[pool.submit(walk, index)] = index
+                        # In a copy of the walk's context (`budgets.charging`).
+                        futures[pool.submit(contextvars.copy_context().run, walk, index)] = index
                     for future in as_completed(futures):
                         index = futures[future]
                         errors[index] = future.result()

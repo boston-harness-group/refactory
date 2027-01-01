@@ -407,8 +407,6 @@ def model_options(args: argparse.Namespace) -> dict[str, Any]:
 
 def resource_limits(args: argparse.Namespace) -> dict[str, Any] | None:
     """The run's shared resource limits, or ``None`` when none is set."""
-    from dataclasses import asdict
-
     from refactory_dsh.budgets import ResourceLimits
 
     limits = ResourceLimits(
@@ -416,7 +414,7 @@ def resource_limits(args: argparse.Namespace) -> dict[str, Any] | None:
         validation_reserve_s=args.validation_reserve_s or 0,
         validation_reserve_tokens=args.validation_reserve_tokens or 0, warn_tokens=args.warn_tokens,
     )
-    return asdict(limits) if limits.configured else None
+    return limits.to_dict() if limits.configured else None
 
 
 def interactive_options(args: argparse.Namespace) -> list[str]:

@@ -464,6 +464,9 @@ class _EvaluateMixin:
             return cached
 
         wanted = self.config.repeats if repeats is None else max(1, int(repeats))
+        # Only a candidate whose graph calls a model can spend dollars: the cost limit
+        # refuses no other's trial, before or after it (``RunBudget.checkpoint``).
+        spends = self._spends(candidate)
         trials = []
         budget_cut = False  # a time or token budget refused or cut a trial
         all_item_records: list[dict[str, Any]] = []  # accumulate across repeats
@@ -489,7 +492,8 @@ class _EvaluateMixin:
                     if self.budget:
                         final = part == task_module.HOLDOUT or getattr(self, "_final_scoring", False)
                         self.budget.checkpoint(("final_validation" if final else "work")
-                                               if self._owns_resource_budget else None)
+                                               if self._owns_resource_budget else None,
+                                               spends=spends)
                     with self.budget.retain_validation_reserve() if self.budget else nullcontext():
                         eval_kwargs: dict[str, Any] = {}
                         if stop_event is not None and self.evaluator.out_of_process:
@@ -515,7 +519,7 @@ class _EvaluateMixin:
                 budget_exhausted_after_trial = False
                 if self.budget:
                     try:
-                        self.budget.checkpoint()
+                        self.budget.checkpoint(spends=spends)
                     except BudgetExhausted as exc:
                         self.bound = str(exc)
                         budget_exhausted_after_trial = True
@@ -599,6 +603,21 @@ class _EvaluateMixin:
         if traces:
             self._write_traces(candidate, workdir, part, seed, all_item_records)
         return last, summary
+
+    @staticmethod
+    def _spends(candidate: Candidate) -> bool:
+        """Whether evaluating ``candidate`` can spend dollars: its graph has a node that
+        calls a model (``Graph.calls_model``). A sealed program run, a scoring of a
+        problem-file mode, any graph of ops alone, never spends, so the cost limit never
+        refuses its evaluation, the end-of-run scoring and the holdout audit included; the
+        time and token limits do as before. A graph that cannot be read counts as one that
+        spends."""
+        from refactory_dsh.nn.graph import Graph, GraphError
+
+        try:
+            return Graph.from_state(candidate.state.get("graph") or {}).calls_model()
+        except (GraphError, TypeError, ValueError, AttributeError):
+            return True
 
     def _trial_started(self, trial_dir: Path) -> dict[str, Any]:
         """Note a trial as running, with every other trial running beside it, now or

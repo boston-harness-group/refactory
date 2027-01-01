@@ -8,6 +8,10 @@ Each release lists what changed, and the behaviour changes a user would notice. 
 - **Claude on Google Cloud Vertex AI.** DSH's `google-vertex` route now serves Claude (`claude-opus-5-5` and the other current Claude models), signed in with Google Application Default Credentials instead of a key: `uv run refactory model set --provider google-vertex --model claude-opus-5-5`. A compatibility patch backports the change from pi-ai, the model library DSH uses, until a release includes it. Confined and sandboxed model workers are given the route's Google project, location and credentials file the way they are given a key, and an agent's commands are not. See [Models](refactory/docs/models.md#claude-on-google-cloud-vertex-ai).
 
 - **An optimizer call can be an agent session.** `strategy_trace.ask` passes an agent session's own keywords to the model client (`session`: `cwd`, `confine`, `seal`) and takes how many attempts to make (`attempts`), and `TraceRecorder.record_model_call` takes the time a call ended, for a strategy that writes its calls after they end.
+- **A dollar limit for a search.** A profile's `max_cost_usd` caps what a search spends at list prices, and `validation_reserve_usd` keeps part of it for the end-of-run scoring. Only work that can call a model is refused by it, and a route it cannot price is refused. See [Dollar limits](refactory/docs/cli.md#dollar-limits).
+
+### Changed
+- **A dollar limit on a route it cannot price is refused as the search starts**, before the seed is scored, naming the route and the fix (a priced Claude route, or no `max_cost_usd`); it used to be refused at the first model call.
 
 ### Restored
 - **The `v1/` tree (remote-factory) is back on main**, byte for byte as it was before #856 removed it. Its release builds and pull requests work from main again. Refactory does not import it.

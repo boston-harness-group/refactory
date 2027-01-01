@@ -165,3 +165,159 @@ def test_nested_validation_holds_compose_and_restore(tmp_path):
     assert budget.snapshot()["validation_holds"] == 0
     budget.checkpoint_node("final_validation")
     assert budget.snapshot()["phase"] == "final_validation"
+
+
+# ── the cost limit (max_cost_usd) ──────────────────────────────────────────
+
+#: What a ledger recorded as its limits before the cost limit existed.
+LIMIT_KEYS = {"max_elapsed_s", "max_tokens", "validation_reserve_s", "validation_reserve_tokens",
+              "warn_tokens"}
+ENFORCEMENT = ("elapsed: node boundaries and owned process polling; tokens: usage boundaries, "
+               "one in-flight request per worker may overshoot")
+
+
+def test_without_a_cost_limit_the_ledger_records_what_it_did_before(tmp_path):
+    assert set(ResourceLimits().to_dict()) == LIMIT_KEYS
+    assert ResourceLimits(max_tokens=5).to_dict() == {
+        "max_elapsed_s": None, "max_tokens": 5, "validation_reserve_s": 0,
+        "validation_reserve_tokens": 0, "warn_tokens": None}
+    budget = RunBudget.open(tmp_path, ResourceLimits(max_tokens=100))
+    budget.record_usage("worker", 10)
+    on_disk = json.loads(budget.path.read_text())
+    assert set(on_disk["limits"]) == LIMIT_KEYS
+    assert on_disk["enforcement"] == ENFORCEMENT
+    assert on_disk["estimated_cost_usd"] is None and on_disk["cost_status"] == "unavailable"
+    assert on_disk["workers"] == {"worker": {"tokens": 10, "status": "measured",
+                                             "estimated_cost_usd": None,
+                                             "largest_request_tokens": 10}}
+
+
+def test_a_ledger_from_before_the_cost_limit_opens_with_the_same_limits(tmp_path):
+    ledger = tmp_path / ".refactory" / "resource-usage.json"
+    ledger.parent.mkdir()
+    ledger.write_text(json.dumps({"schema": 1, "limits": {key: None for key in LIMIT_KEYS} | {
+        "max_tokens": 100, "validation_reserve_s": 0, "validation_reserve_tokens": 0},
+        "started_at": None, "elapsed_before_s": 0.0, "workers": {}, "phase": "work",
+        "exhausted": False, "reason": None}))
+    budget = RunBudget.open(tmp_path, ResourceLimits(max_tokens=100))
+    assert budget.limits.max_cost_usd is None
+
+
+def test_a_cost_limit_stops_the_run_once_its_priced_spend_reaches_it(tmp_path):
+    budget = RunBudget.open(tmp_path, ResourceLimits(max_cost_usd=1.0))
+    budget.record_usage("first", 100, estimated_cost_usd=0.6)
+    budget.checkpoint()
+    budget.record_usage("second", 100, estimated_cost_usd=0.4)
+    with pytest.raises(BudgetExhausted, match="^cost budget exhausted$") as stopped:
+        budget.checkpoint()
+    assert stopped.value.limit == "cost"
+    summary = budget.snapshot()
+    assert summary["exhausted"] and summary["reason"] == "cost budget exhausted"
+    assert summary["estimated_cost_usd"] == pytest.approx(1.0)
+    assert summary["limits"]["max_cost_usd"] == 1.0
+    assert summary["enforcement"].endswith("; cost: the same boundaries, at list prices, "
+                                           "unpriced calls refused")
+    # Raised explicitly on resume, the run goes on.
+    budget.resume(ResourceLimits(max_cost_usd=5.0))
+    assert not budget.snapshot()["exhausted"]
+
+
+def test_unpriced_spend_stops_a_cost_limited_run_rather_than_counting_zero(tmp_path):
+    budget = RunBudget.open(tmp_path, ResourceLimits(max_cost_usd=100.0))
+    budget.record_usage("priced", 10, estimated_cost_usd=0.01)
+    budget.record_usage("unpriced", 10)
+    with pytest.raises(BudgetExhausted, match="cost unavailable; cost-limited work cannot continue") as refused:
+        budget.checkpoint()
+    assert refused.value.limit is None
+
+
+def test_a_cost_limited_run_refuses_an_unpriced_route_before_it_spends(tmp_path):
+    route = {"worker_backend": "dsh", "provider": "deepseek-official", "model": "deepseek-v4-pro"}
+    RunBudget.open(tmp_path / "free", ResourceLimits(max_tokens=100)).require_priced_route(route)
+    budget = RunBudget.open(tmp_path, ResourceLimits(max_cost_usd=1.0))
+    budget.require_priced_route({**route, "provider": "anthropic", "model": "claude-opus-5-5"})
+    with pytest.raises(BudgetExhausted, match="deepseek-official/deepseek-v4-pro has no price.*"
+                                              "cost-limited launch refused"):
+        budget.require_priced_route(route)
+    summary = budget.snapshot()
+    assert summary["exhausted"] and "cost-limited launch refused" in summary["reason"]
+    assert summary["workers"] == {}
+
+
+def test_a_client_without_receipts_cannot_spend_under_a_cost_limit(tmp_path):
+    class Custom:
+        def complete(self, prompt, **kwargs):  # pragma: no cover - must not be reached
+            raise AssertionError("an unpriceable call ran")
+
+    free = RunBudget.open(tmp_path / "free", ResourceLimits(max_elapsed_s=60))
+    assert isinstance(free.bind_model(Custom()), Custom)
+    budget = RunBudget.open(tmp_path, ResourceLimits(max_cost_usd=1.0))
+    with pytest.raises(BudgetExhausted, match="keeps no worker receipts"):
+        budget.bind_model(Custom()).complete("hello")
+
+
+@pytest.mark.parametrize("value", [0, -1, float("inf"), float("nan"), True, "5"])
+def test_an_invalid_cost_limit_is_refused(value):
+    with pytest.raises(ValueError, match="max_cost_usd"):
+        ResourceLimits(max_cost_usd=value)
+
+
+def spend_dollars(ctx):
+    ctx.append_text("first.txt", "completed once\n")
+    ctx.budget.record_usage("first", 10, estimated_cost_usd=2.0)
+
+
+class CostlyMode(nn.Mode):
+    """An op that spends $2, then a node that asks a model."""
+
+    name = "costly"
+
+    def build(self):
+        graph = nn.Graph()
+        graph.add(nn.Node("first", "op", call=f"{__name__}:spend_dollars", writes=("first.txt",)))
+        graph.add(nn.Node("second", "agent", prompt_template="Say done.", writes=("second.txt",),
+                          tool_policy="none"))
+        graph.connect("first", "second")
+        return graph
+
+
+class CostlyThenFreeMode(nn.Mode):
+    """An op that spends $2, then an op that calls no model."""
+
+    name = "costly_then_free"
+
+    def build(self):
+        graph = nn.Graph()
+        graph.add(nn.Node("first", "op", call=f"{__name__}:spend_dollars", writes=("first.txt",)))
+        graph.add(nn.Node("second", "op", call=f"{__name__}:finish", writes=("second.txt",)))
+        graph.connect("first", "second")
+        return graph
+
+
+class _Done:
+    def complete(self, prompt, *, system=""):
+        return "done\n"
+
+    def with_tool_policy(self, policy):
+        return self
+
+
+def test_a_cost_limit_stops_a_graph_run_at_the_next_node_that_calls_a_model(tmp_path):
+    result = CostlyMode().run(tmp_path, resource_limits=ResourceLimits(max_cost_usd=1.0))
+    assert not result.exit_ok and "cost budget exhausted" in str(result.error)
+    progress = json.loads((tmp_path / ".refactory/progress.json").read_text())
+    # Refused before it started: the op that spent is done, the agent never ran.
+    assert progress["node"] == "second" and progress["completed"] == ["first"]
+    assert not (tmp_path / "second.txt").exists()
+    resumed = CostlyMode.resume(tmp_path, model=_Done(),
+                                resource_limits=ResourceLimits(max_elapsed_s=600))
+    assert resumed.exit_ok, resumed.error
+    assert (tmp_path / "first.txt").read_text() == "completed once\n"
+
+
+def test_a_cost_limit_never_stops_a_node_that_calls_no_model(tmp_path):
+    # Spending is a model's: past the limit, an op that calls none still runs.
+    result = CostlyThenFreeMode().run(tmp_path, resource_limits=ResourceLimits(max_cost_usd=1.0))
+    assert result.exit_ok, result.error
+    assert (tmp_path / "second.txt").read_text() == "complete\n"
+    assert "cost budget exhausted" in RunBudget.open(tmp_path).snapshot()["reason"]

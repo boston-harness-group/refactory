@@ -127,7 +127,7 @@ export function apply(ctx) {
     nativeObservations.push({ parent_session_id: parentId, ...metadata })
     save({ native_observations: nativeObservations, ...totals(usage()) }, 'metadata', 'Delegated native usage is incomplete')
   })
-  // A token limit holds only for model calls made in this process. A provider with
+  // A token or cost limit holds only for model calls made in this process. A provider with
   // `prepareContinuable` (dsh-base's spawn and fork) runs its children here, where this
   // observer meters them; one that only has `start` (ACP, Claude Code, Codex) runs them
   // elsewhere, unmetered. DSH lists no providers, so they are learned from the registry's
@@ -152,11 +152,14 @@ export function apply(ctx) {
   ctx.on('agent/request', async ({ agent }, next) => {
     if (backend !== 'dsh') throw new Error(`External ${backend} worker cannot dispatch a DSH model request; check the worker-driver composition`)
     const ledger = process.env.REFACTORY_BUDGET_LEDGER
-    if (ledger && JSON.parse(readFileSync(ledger, 'utf8')).limits?.max_tokens != null) {
+    const limits = ledger ? JSON.parse(readFileSync(ledger, 'utf8')).limits : undefined
+    // An unmetered child's spend has neither a token count nor a price.
+    const limited = limits?.max_tokens != null ? 'Token' : limits?.max_cost_usd != null ? 'Cost' : ''
+    if (limited) {
       // There is no public pre-start interception hook for arbitrary providers;
       // refuse incompatible compositions before allowing a model/tool turn.
       const unsupported = unmeteredProviders()
-      if (unsupported.length) throw new Error(`Token-limited DSH requires in-process subagent providers; unmetered providers: ${unsupported.join(', ')}`)
+      if (unsupported.length) throw new Error(`${limited}-limited DSH requires in-process subagent providers; unmetered providers: ${unsupported.join(', ')}`)
     }
     let route = await next()
     rootSessionId ??= agent.session.id
