@@ -12,6 +12,7 @@ Each release lists what changed, and the behaviour changes a user would notice. 
 - **A candidate can name several parents.** `Proposal.parents` and `Candidate.parents` name the candidates a crossover or a merge was made from besides `parent`; the journal, a resume and the pending file keep them, and a single-parent run writes them nowhere.
 - **A pairwise judge.** `refactory_dsh.pairwise_judge` compares candidates two at a time against a rubric, on the run's model and budget. A Task scorer can score an item with it (`judge_scorer`), and `proposal_ranker: judge` picks among K drafts with it. See [Tasks](refactory/docs/tasks.md).
 - **Design variants.** `refactory design "<what you want>" --check "<command>" --mode <package>/<mode>` runs a shipped mode built on design in design's place, with design's flags. A variant can refuse flags it cannot take, and refuse to start, before its run directory exists. Without `--mode`, `refactory design` is unchanged.
+- **An op can call the run's model.** An op that declares it (`op_model.uses_run_model`) is handed the run's model context on the walker, as on the spine, and the dollar limit refuses it at its work line as it refuses an agent node. A model client the run's code builds during a walk calls on the run's route and DSH home. See [Models](refactory/docs/models.md).
 
 ### Changed
 - **A dollar limit on a route it cannot price is refused as the search starts**, before the seed is scored, naming the route and the fix (a priced Claude route, or no `max_cost_usd`); it used to be refused at the first model call.
