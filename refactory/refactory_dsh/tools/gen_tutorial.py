@@ -474,7 +474,8 @@ def render_ledger_kinds() -> str:
         ("seed", steering.SEED_KIND if hasattr(steering, "SEED_KIND") else "seed",
          "what the run is for, in the asker's words; written once, before the lowering"),
         ("note", "info | correction | constraint",
-         "something said while it runs; a constraint must be respected, not merely known"),
+         "something said while it runs; info is context, and a correction or a constraint "
+         "is also audited after the attempt"),
         ("verdict", "verdict",
          "the answer a gate was routed on, so a resumed run replays it instead of asking again"),
     ]

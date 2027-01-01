@@ -4999,7 +4999,7 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
     },
     "kind": {
       "default": null,
-      "description": "a constraint must be respected; the others are context (default info; a note given with --verdict proceed or reloop and no --kind is a correction)",
+      "description": "info (the default) is context; a correction or a constraint is also audited after the attempt (a note given with --verdict proceed or reloop and no --kind is a correction)",
       "enum": [
         "info",
         "correction",
@@ -5179,7 +5179,7 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
     }
   },
   "purpose": "Read or append to the run\u2019s intent ledger. CLI/panel also expose gate answers and boundary controls; chat only exposes notes, constraints and seed. A stop ends the search and still runs the final test evaluation; abort stops without it.",
-  "reviewed_schema": "63b0eee29b0605bc9a6c9f2d34a8ac70a2295f6404c348212f24603c5a1ef7cc"
+  "reviewed_schema": "bc563690aa6d5f2f75db8859ad327219639efa9db814c38009bf8363376d9425"
 }
 ```
 

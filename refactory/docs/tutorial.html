@@ -750,7 +750,7 @@ uv run refactory steer --run &lt;id&gt; --note "keep the step small" --kind cons
 uv run refactory steer --run &lt;id&gt; --verdict gate_strategy=proceed</code></pre>
         <button class="copy" type="button" data-copy>copy</button></div>
       </figure>
-      <table><thead><tr><th>entry</th><th>what it carries</th></tr></thead><tbody><tr><td><code>seed</code></td><td>seed — what the run is for, in the asker&#x27;s words; written once, before the lowering</td></tr><tr><td><code>note</code></td><td>info | correction | constraint — something said while it runs; a constraint must be respected, not merely known</td></tr><tr><td><code>verdict</code></td><td>verdict — the answer a gate was routed on, so a resumed run replays it instead of asking again</td></tr></tbody></table>
+      <table><thead><tr><th>entry</th><th>what it carries</th></tr></thead><tbody><tr><td><code>seed</code></td><td>seed — what the run is for, in the asker&#x27;s words; written once, before the lowering</td></tr><tr><td><code>note</code></td><td>info | correction | constraint — something said while it runs; info is context, and a correction or a constraint is also audited after the attempt</td></tr><tr><td><code>verdict</code></td><td>verdict — the answer a gate was routed on, so a resumed run replays it instead of asking again</td></tr></tbody></table>
       <ul>
         <li><strong>The seed is written before the lowering</strong>, because the lowering is
         what carries it into the prompts; seeding afterwards would produce a run nobody steered.</li>

@@ -427,6 +427,28 @@ def test_info_notes_are_not_requirements_but_corrections_are(tmp_path):
     assert any(e["kind"] == "correction" for e in entries)
 
 
+def test_steer_help_says_which_note_kinds_the_audit_checks(tmp_path):
+    """`refactory steer --kind`'s help says what the audit does: an info note is context, and
+    a correction and a constraint alike are requirements it checks after the attempt."""
+    import argparse
+
+    from refactory_dsh import console
+
+    ctx = audit_context(tmp_path)
+    for kind in ("info", "correction", "constraint"):
+        Ledger(tmp_path).note(kind, f"a {kind} note")
+    audited = {r["kind"] for r in evidence.requirements(ctx)
+               if r.get("kind") in ("info", "correction", "constraint")}
+    assert audited == {"correction", "constraint"}
+
+    verbs = next(action for action in console._parser()._actions
+                 if isinstance(action, argparse._SubParsersAction))
+    help_text = next(action.help for action in verbs.choices["steer"]._actions
+                     if "--kind" in action.option_strings)
+    assert "info (the default) is context" in help_text
+    assert "a correction or a constraint is also audited" in help_text
+
+
 def test_ceo_notes_are_not_requirements(tmp_path):
     """C5: CEO-sourced corrections are context, not auditable requirements."""
     ctx = audit_context(tmp_path)
