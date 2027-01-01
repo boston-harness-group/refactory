@@ -949,6 +949,7 @@ class Optimizer:
             edits=[*parent.edits, *applied],
             edit_reports=[*parent_reports, *edit_reports],
             step_edits=len(applied),
+            parents=proposal.parents,
         )
         # What a core operator wired beside the steps it names, said with the candidate: what
         # each edit did, and what is true of the candidate judged on its own state, after

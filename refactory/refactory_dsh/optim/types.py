@@ -94,6 +94,10 @@ class Proposal:
     addresses: str = ""
     #: ... and how it changes the information flow or the way the work is done.
     flow_change: str = ""
+    #: The candidates the proposal was made from besides ``parent``, in order: a
+    #: crossover's or a merge's further parents; empty for one parent. Lineage only:
+    #: ``attempt`` applies the edits to ``parent``, and the candidate's id is its state's.
+    parents: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         steps = tuple(self.edits or ())
@@ -185,6 +189,10 @@ class Candidate:
     #: for a single edit, the list's length for a compound proposal (``Proposal.edits``),
     #: 0 for the seed. ``own_edits()`` is that tail.
     step_edits: int = 1
+    #: The candidates this one was made from besides ``parent``, in order (a crossover's
+    #: or a merge's further parents; ``Proposal.parents``); empty for one parent, and then
+    #: written nowhere, so a single-parent run's records are as before.
+    parents: tuple[str, ...] = ()
     #: The score the search compares: the evaluator's number minus the run's size
     #: cost. Set by the loop, which is the only place the cost is known.
     score: float | None = None
@@ -214,10 +222,12 @@ class Candidate:
         edits: Iterable[dict[str, Any]] = (),
         edit_reports: Iterable[dict[str, Any] | None] = (),
         step_edits: int = 1,
+        parents: Iterable[str] = (),
     ) -> "Candidate":
         return cls(
             id=candidate_id(state), parent=parent, state=state,
             edits=list(edits), edit_reports=list(edit_reports), step_edits=int(step_edits),
+            parents=tuple(parents),
         )
 
     def own_edits(self) -> list[dict[str, Any]]:
@@ -246,6 +256,7 @@ class Candidate:
         d: dict[str, Any] = {
             "id": self.id,
             "parent": self.parent,
+            **({"parents": list(self.parents)} if self.parents else {}),
             "score": self.score,
             "raw_score": self.raw_score,
             "edits": self.edits,

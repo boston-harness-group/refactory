@@ -727,6 +727,8 @@ class _ResumeMixin:
                     edit_reports=record.get("edit_reports") or (),
                     # A journal written before compound proposals: one edit each.
                     step_edits=int(record.get("step_edits", 1)),
+                    # Further parents (a crossover's), journaled only when there are any.
+                    parents=record.get("parents") or (),
                 )
                 candidate.repairs = list(record.get("repairs") or ())
                 candidate.notes = list(record.get("notes") or ())

@@ -229,6 +229,10 @@ is the library's, not one strategy's:
   phase saved so a resumed run continues where it stopped.
 - `Run.keep` journals what it keeps and `Run.candidate(id)` returns it, so a strategy
   saves candidate ids (not knob values) and gets the candidates back after a resume.
+  A candidate made from several parents (a crossover, a merge) names the ones besides
+  `parent` in `Candidate.parents` (from `Proposal.parents`; lineage, not identity). The
+  journal, a resume, the pending file and `describe` carry them, written only when there
+  are any, and `Run.keep` refuses one the search does not hold or one named twice.
 
 The default loop uses the gate whenever the parts manifest has val items, with any
 optimizer (there is no switch), and then
