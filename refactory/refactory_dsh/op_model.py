@@ -30,6 +30,9 @@ from __future__ import annotations
 import ast
 import json
 import os
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from importlib.machinery import PathFinder
 import sys
 from pathlib import Path
@@ -163,6 +166,31 @@ def handed_context(model: Any) -> dict[str, Any]:
         return context
     named = (os.environ.get("REFACTORY_MODEL_DSH_HOME") or "").strip()
     return {"dsh_home": str(dsh_home(named or None))}
+
+
+#: The run's model context a walk binds in this process (`running`), for a model client
+#: the run's own code builds here with no context in its environment (`bound`).
+_RUNNING: ContextVar[dict[str, Any] | None] = ContextVar("op_model_running", default=None)
+
+
+@contextmanager
+def running(model: Any) -> Iterator[None]:
+    """Inside it, a model client built in this process with no context in its environment
+    (``ENV``) takes the run's: ``model``'s, as the walker hands an op (`handed_context`).
+    The walker walks a graph inside it, so code of the run that builds its own client in
+    the walker's process (a Task scorer that asks a judge, `pairwise_judge.judge_scorer`)
+    calls on the run's route and DSH home, as a node command does on the spine. A thread
+    the walk starts runs in a copy of the walk's context; each walk binds its own."""
+    token = _RUNNING.set(handed_context(model))
+    try:
+        yield
+    finally:
+        _RUNNING.reset(token)
+
+
+def bound() -> dict[str, Any]:
+    """The run's model context the walk this runs in binds (`running`); empty outside one."""
+    return dict(_RUNNING.get() or {})
 
 
 def given() -> dict[str, Any]:

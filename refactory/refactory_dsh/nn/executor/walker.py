@@ -1895,10 +1895,12 @@ def execute(
         if gate_iterations:
             executor._gate_iterations.update(gate_iterations)
         # A model client the run's own code builds in this process is the run's to check
-        # and charge (`budgets.charging`): a Task scorer that asks a judge, say.
+        # and charge (`budgets.charging`), on the run's route and DSH home
+        # (`op_model.running`): a Task scorer that asks a judge, say.
         from refactory_dsh.budgets import charging
+        from refactory_dsh.op_model import running
 
-        with charging(budget):
+        with charging(budget), running(ctx.model):
             result = executor.run(start=start)
         if budget is not None:
             result.facts["resources"] = budget.snapshot()

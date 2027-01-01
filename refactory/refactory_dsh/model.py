@@ -39,7 +39,7 @@ import importlib.metadata
 
 from refactory_dsh.invocations import HOOK_SUPPRESS, WORKTREE_RECORD
 from refactory_dsh.owned_process import SHUTDOWN_GRACE_S, shutdown, _termination_as_exit
-from refactory_dsh import tool_policy as tool_policies
+from refactory_dsh import op_model, tool_policy as tool_policies
 
 
 class CompletionTimeout(RuntimeError):
@@ -1046,7 +1046,8 @@ class DshModelClient:
         bash_output_chars: str = "",
     ) -> None:
         from refactory_dsh.workers import session_store_choice, validate_route
-        inherited = json.loads(os.environ.get("REFACTORY_WORKER_CONTEXT") or "{}")
+        handed = os.environ.get("REFACTORY_WORKER_CONTEXT")  # else a walk's (`op_model.running`)
+        inherited = json.loads(handed or "{}") if handed is not None else op_model.bound()
         if not isinstance(inherited, dict):
             raise ValueError("REFACTORY_WORKER_CONTEXT must contain an object")
         if not routes_resolved and (project is not None or inherited.get("routes_resolved")):
