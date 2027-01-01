@@ -6060,7 +6060,7 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
 
 ## cli:design
 
-Design a checked artifact. This is the default authoring mode. Equivalent to refactory run --mode design.
+Design a checked artifact. This is the default authoring mode. Equivalent to refactory run --mode design. --mode <package>/<mode> runs a design variant (a shipped mode built on design) in design's place, with design's flags; any other name is refused.
 
 Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
 
@@ -6079,7 +6079,7 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
   ],
   "interfaces": {
     "chat": "Equivalent to ceo --mode design; use the ceo operation.",
-    "cli": "refactory design \"<what you want>\" --check \"<command>\"",
+    "cli": "refactory design \"<what you want>\" --check \"<command>\" [--mode <package>/<mode>]",
     "panel": "Equivalent to ceo --mode design; use the ceo operation."
   },
   "parameters": {
@@ -6557,6 +6557,17 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
       "required": false,
       "type": "integer"
     },
+    "variant": {
+      "default": "",
+      "description": "a design variant to run instead of design, with design's flags",
+      "flags": [
+        "--mode"
+      ],
+      "nargs": null,
+      "positional": false,
+      "required": false,
+      "type": "string"
+    },
     "verdict": {
       "default": [],
       "description": "answer a gate up front, e.g. gate_strategy=proceed, for a run with nobody sitting at it (repeatable; --verdict is an alias of --approve)",
@@ -6616,8 +6627,8 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
       "type": "string"
     }
   },
-  "purpose": "Design a checked artifact. This is the default authoring mode. Equivalent to refactory run --mode design.",
-  "reviewed_schema": "18ebf31b50b441432e97b927467153287d6ba465f181df2c65587e4ee847d803"
+  "purpose": "Design a checked artifact. This is the default authoring mode. Equivalent to refactory run --mode design. --mode <package>/<mode> runs a design variant (a shipped mode built on design) in design's place, with design's flags; any other name is refused.",
+  "reviewed_schema": "bc8f4ca94863e0dd46cf1b0636abb93c68e1b7ee0dc8e4127ab87e73321b89fd"
 }
 ```
 
