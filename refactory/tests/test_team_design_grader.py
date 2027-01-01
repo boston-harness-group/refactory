@@ -1,5 +1,5 @@
 """The team's test-command grader for a design run, without the engine
-(``refactory_packages/team_design/grader.py``, akashgit/refactory#14).
+(``refactory_packages/team_design/grader.py``).
 
 Each candidate is graded by the run's test command run sealed in a fresh clone of it,
 scored by its pass fraction; the train side is that score, the command's summary and

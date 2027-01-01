@@ -1,8 +1,8 @@
 """The team's grader for a design run: the run's test command on each candidate, sealed,
 and, when the grader has a rubric, the pairwise judge to break its ties.
 
-``CommandGrader`` is the team engine's ``seams.Grader`` (akashgit/refactory#13) for a
-candidate that is a commit (``git_workspace.py``, akashgit/refactory#14). It reaches no
+``CommandGrader`` is the team engine's ``seams.Grader`` for a
+candidate that is a commit (``git_workspace.py``). It reaches no
 ``Run``: the design-run op (``ops.py``) gives it the store, the test command, the model
 for its judge and the op's trace.
 
@@ -97,7 +97,7 @@ grade only with a rubric) is beaten by any build that still passes, the judge ch
 among them; graded by the judge, when its tests did no worse than the seed's (the floor:
 every build, when the tests count nothing). With a rubric, graded by the judge or by a
 check command's pass or fail, an eligible child whose test score ties the best build's is ranked by the pairwise judge
-(``pairwise_judge.PairwiseJudge``, #10) on the ``criterion`` among the builds at that
+(``pairwise_judge.PairwiseJudge``) on the ``criterion`` among the builds at that
 score -- itself and the ``JUDGED`` - 1 best of the others by selection score, never the
 seed -- each shown as its change from the seed; so is a child at the top while no build
 is eligible, so the best attempt (below) is the judge's choice among the builds the tests

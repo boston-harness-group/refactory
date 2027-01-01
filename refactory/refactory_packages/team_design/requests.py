@@ -2,7 +2,7 @@
 
 The team engine (``team/engine.py``) asks its workspace for each request's text; for a
 mode state they are ``team/stages.py``'s and ``team/build.py``'s, and for a candidate that
-is a commit (``git_workspace.py``, akashgit/refactory#14) they are these. Same stages, same
+is a commit (``git_workspace.py``) they are these. Same stages, same
 replies -- each request ends asking for the JSON object its stage's reader reads
 (``stages.RESEARCH_REPLY`` ...), and a build's modes ask what the swarm's do
 (``build.ASKS``) -- adapted to a repository:

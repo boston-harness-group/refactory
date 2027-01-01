@@ -2099,7 +2099,7 @@ def _write_pass_all_package(project: Path) -> None:
     )
 
 
-# ── team_design/design on the spine (akashgit/refactory#14, #15) ──────────────
+# ── team_design/design on the spine ───────────────────────────────────────────
 #
 # `refactory design --mode team_design/design` runs on the spine, as every design run does:
 # the strategy gate shows the team's brief, grader and tests (`show_team`), a route sends

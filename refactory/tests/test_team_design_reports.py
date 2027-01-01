@@ -1,6 +1,5 @@
 """What the team's grader counts a candidate's tests by, and which tests those are
-(``refactory_packages/team_design/reports.py`` and ``approved_tests.py``,
-akashgit/refactory#14).
+(``refactory_packages/team_design/reports.py`` and ``approved_tests.py``).
 
 A unittest or pytest command is asked for a report at a path the op chose, and the
 report, never the command's output, counts the tests; any other command runs as it is.

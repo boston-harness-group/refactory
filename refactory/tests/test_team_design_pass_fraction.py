@@ -1,5 +1,4 @@
-"""A test command's score (``refactory_packages/team_design/pass_fraction.py``,
-akashgit/refactory#14).
+"""A test command's score (``refactory_packages/team_design/pass_fraction.py``).
 
 The team's grader scores a design run's candidate by the fraction of the seed's tests that
 pass: counted by the command's report or, for a command that writes none, by the final

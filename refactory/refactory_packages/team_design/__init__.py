@@ -1,7 +1,7 @@
 """The team for design runs: a team of agents builds a repository change, where a design
 run's single builder would.
 
-A product pack (akashgit/refactory#14, #15). Its op, ``team_build`` (``ops.py``), stands
+A product pack. Its op, ``team_build`` (``ops.py``), stands
 where the build loop's first ``emit`` is: it runs the team engine of the ``team`` pack
 (``team/engine.py``) over two seams of its own and writes the kept build's change into
 ``emit.txt`` exactly as the single builder's is written, for materialise to apply. Its

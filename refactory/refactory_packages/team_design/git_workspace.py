@@ -1,7 +1,7 @@
 """The team's workspace for a design run: each candidate a commit, each build a clone.
 
-``GitWorkspace`` is the team engine's ``seams.Workspace`` (akashgit/refactory#13) over
-git (akashgit/refactory#14). It reaches no ``Run``: the design-run op (``ops.py``) gives
+``GitWorkspace`` is the team engine's ``seams.Workspace`` over
+git. It reaches no ``Run``: the design-run op (``ops.py``) gives
 it the run's store of commits (``store.py``), the problem (the brief, the test command, the
 seed's files), the grader's train-side output and the run's intent ledger.
 

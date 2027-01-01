@@ -1,7 +1,7 @@
 """Where a design run's team keeps its candidates: commits in a store inside the run, and
 the clones a build or a grading works in, outside it.
 
-A candidate of the team's design-run op (``ops.py``, akashgit/refactory#14) is a commit.
+A candidate of the team's design-run op (``ops.py``) is a commit.
 This module has one job: those commits and the folders made from them.
 
 **The store** (``Store``) is a bare repository in the op's folder of the run

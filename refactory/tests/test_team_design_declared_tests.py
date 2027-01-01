@@ -1,5 +1,5 @@
 """The tests an approved new test file declares, read from its source before it runs
-(``refactory_packages/team_design/declared_tests.py``, akashgit/refactory#14).
+(``refactory_packages/team_design/declared_tests.py``).
 
 The grader names an approved module the seed cannot import by the tests its file declares,
 as its runner would name them; a file whose ids only its run makes is refused, naming the

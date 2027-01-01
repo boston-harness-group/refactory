@@ -1,6 +1,5 @@
 """The team engine as the ``team_build`` op drives it: its room, its time and its client
-(``refactory_packages/team_design/driver.py`` and ``ops.team_build``,
-akashgit/refactory#14).
+(``refactory_packages/team_design/driver.py`` and ``ops.team_build``).
 
 A task starts only while the cap has room and a build session starting now would be
 given ``MIN_BUILD_S`` at least, beside a grading for every agent's build and the op's end;

@@ -1,5 +1,5 @@
 """``team_design/design``: design, with a team building the first attempt from a brief and
-a grader the person approves (akashgit/refactory#15).
+a grader the person approves.
 
 The mode is design (``refactory_dsh.design.DesignMode``), its graph changed in four places
 and nowhere else, so its front end, its gates, its build loop after the first attempt and

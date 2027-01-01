@@ -1,5 +1,4 @@
-"""Helpers and fixtures the team-design tests share (``test_team_design*.py``,
-akashgit/refactory#14).
+"""Helpers and fixtures the team-design tests share (``test_team_design*.py``).
 
 A design run's folder on a worktree of a fixture repository -- a calculator whose two
 tests fail -- with its brief and test command (``python3 -m unittest``), a scripted model

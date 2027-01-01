@@ -1,9 +1,9 @@
 """The team engine as a design-run op drives it: its room, its time, a person's steering
 and its journal.
 
-``TeamDriver`` is an ``Engine`` (``team/engine.py``, akashgit/refactory#13) over the git
-workspace and the test-command grader, driven by the ``team_build`` op (``ops.py``,
-akashgit/refactory#14) with no ``OuterLoop`` and no ``Run``. It implements the hooks that
+``TeamDriver`` is an ``Engine`` (``team/engine.py``) over the git
+workspace and the test-command grader, driven by the ``team_build`` op (``ops.py``)
+with no ``OuterLoop`` and no ``Run``. It implements the hooks that
 are a driver's:
 
 - **Room** (``_room``, ``_spent``). A task starts only while the team's build cap

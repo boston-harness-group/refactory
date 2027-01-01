@@ -1,6 +1,5 @@
 """The team's git workspace for a design run, without the engine
-(``refactory_packages/team_design/git_workspace.py`` and ``store.py``,
-akashgit/refactory#14).
+(``refactory_packages/team_design/git_workspace.py`` and ``store.py``).
 
 A candidate is a commit in a store inside the run; a build's clone is a repository of its
 own outside it. What a build left is read back as a single builder's emit collects its

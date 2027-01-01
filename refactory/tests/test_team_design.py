@@ -1,5 +1,4 @@
-"""The team builds a design run's first attempt (``refactory_packages/team_design``,
-akashgit/refactory#14).
+"""The team builds a design run's first attempt (``refactory_packages/team_design``).
 
 The ``team_build`` op runs the team engine over a git workspace -- each candidate a commit
 in a store inside the run, each build a clone of its own outside it -- and a grader that

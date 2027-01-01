@@ -1,4 +1,4 @@
-"""``team_design/design`` (akashgit/refactory#15): design, with a team building the first
+"""``team_design/design``: design, with a team building the first
 attempt from a brief and a grader the person approves at the strategy gate.
 
 No model is reached: design's own agents answer from ``tests_support``'s script, in the

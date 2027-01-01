@@ -4,19 +4,19 @@ single builder's ``emit`` would.
 A design run's build loop starts with its builder, the ``emit`` agent node, which changes a
 clone of the run's last attempt and whose diff the runtime writes into ``emit.txt``
 (``build_loop.wire_build_loop``; ``materialise`` then applies and commits it). The
-``team_build`` op (akashgit/refactory#14) stands in for that first ``emit``: it runs the
+``team_build`` op stands in for that first ``emit``: it runs the
 team engine (``team/engine.py``) over a git workspace (``git_workspace.py``) and a
 test-command grader (``grader.py``), driven by ``driver.TeamDriver``, with no ``OuterLoop``
 and no ``Run``, and writes the winner's change into ``emit.txt`` in exactly the format the
 single builder's is written in. The mode that wires it in is ``team_design/design``
-(``design.py``, akashgit/refactory#15), from what this module declares such a node needs
+(``design.py``), from what this module declares such a node needs
 (``READS``, ``WRITES``, ``PRODUCES``, ``KNOBS``).
 
 **Inputs** (``inputs``). The brief is ``team/brief.md``, the grader ``team/grader.json``
 (``{"command": ..., "rubric": ..., "tests": [...]}``, the rubric and the test paths
 optional) and the approved new tests the files under ``team/tests/`` (optional), which
 ``team_design/design``'s design step writes and its strategy gate binds the person's
-verdict to (#15). Without the first two the op falls back to the run's own: the brief from
+verdict to. Without the first two the op falls back to the run's own: the brief from
 ``brief.json`` (with ``design.md``, the approved design, when there is one) and the
 grader's command from the run's check (``--check``: the ``check`` fact, or
 ``brief.json``'s). The grader's tests (``approved_tests.py``) are the files named like
@@ -168,7 +168,7 @@ CHECKS = "checks"
 INPUTS = "inputs.json"
 EARLIER = "earlier"
 LOCK = ".lock"
-#: The inputs the design-run's design step writes (#15): the brief, the grader, and the
+#: The inputs the design-run's design step writes: the brief, the grader, and the
 #: folder of approved new tests, each at its repository path beneath it.
 BRIEF = "team/brief.md"
 GRADER = "team/grader.json"
