@@ -40,7 +40,7 @@ evaluation and trace, and any helper it duplicated has been moved to core.
 | strategy trace | `refactory_dsh/strategy_trace.py` (`TraceRecorder`, `ask`) | one JSONL trace of decisions and model calls, with retries and call keys, so a run can be replayed |
 | pairwise judge | `refactory_dsh/pairwise_judge.py` (`PairwiseJudge`, `judge_client`) | a model compares candidates two at a time against a rubric, in both positions, with repeats and ties, every call charged to the run's budget and traced; an optional hidden rubric and a separate val judge route ([the pairwise judge](outer-loop.md#the-pairwise-judge)) |
 | early stop | `OuterLoop.should_stop` | a hook a strategy overrides to end the search early |
-| run header | `OuterLoop.run_shape` | a hook a strategy that runs its own loop, and so ignores the epochs and the batch size, overrides to say what shapes its search instead: the header then reads `run · strategy <name> · <shape>`. It returns `""` by default, and a plain run's header is unchanged |
+| run header | `OuterLoop.run_shape` | a hook a strategy that runs its own loop, and so ignores the epochs and the batch size, overrides to say what shapes its search instead: the header then reads `run · strategy <name> · <shape>` (the team's: `4 agents · one board · stage policy rules`). It returns `""` by default, and a plain run's header is unchanged |
 | train minibatches | `train_minibatch` setting (default loop); `EvalRequest.items` (strategies) | score a candidate on a sample of train rather than all of it |
 
 ## Worked examples
