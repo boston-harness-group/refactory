@@ -1,7 +1,7 @@
 """Which stage the team works on next: the stage policies.
 
 Ported from refactory-swarm ``src/swarm/stages.py`` and ``src/swarm/island.py``
-(``Island.next_task``, ``Island._share_task``, ``StageState``) (akashgit/refactory#5, #7).
+(``Island.next_task``, ``Island._share_task``, ``StageState``).
 The swarm's agents are generic: whenever one is free, a policy decides which stage it
 works on next -- research, strategize, build or review:
 

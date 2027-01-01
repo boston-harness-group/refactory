@@ -1,4 +1,4 @@
-"""An island of the team (``refactory_packages/team/island.py``, akashgit/refactory#7).
+"""An island of the team (``refactory_packages/team/island.py``).
 
 The agents go round the islands in turn; a flat team of several agents chooses from five
 elites and any other board from three, as the swarm's arms do; an island counts the tasks

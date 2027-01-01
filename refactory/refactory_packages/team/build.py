@@ -1,6 +1,6 @@
 """The build stage's session: what a builder is told.
 
-A build is an agent session (akashgit/refactory#6): the builder works in a folder of its
+A build is an agent session: the builder works in a folder of its
 own (``workdir.py``) that holds one file per knob the team may edit, with the parent's
 value, and rewrites the files of the knobs it changes. Its one tool is a shell sealed to
 that folder (the engine's build session, confined by ``mode_state.KnobWorkspace.session``):
@@ -32,8 +32,8 @@ keeps.
 This module has one job: the request for a mode state's build. The engine picks the
 mode and parents (``bandit.py``) and runs the session; ``mode_state.KnobWorkspace`` makes
 this request and the folder and reads the files back. A build's ``Parent`` is
-``seams.Parent``; a workspace whose candidates live elsewhere (a git clone,
-akashgit/refactory#14) writes its own request.
+``seams.Parent``; a workspace whose candidates live elsewhere (a git clone)
+writes its own request.
 """
 
 from __future__ import annotations

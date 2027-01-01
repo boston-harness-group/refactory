@@ -1131,7 +1131,7 @@ def test_a_strategy_state_of_another_version_or_malformed_is_refused(tmp_path):
     assert only.strategy_builds == state["islands"][0]["strategy_builds"] == {"s1": 1, "s2": 1}
     with pytest.raises(ValueError, match=r"cannot resume strategy state version 5; this code "
                                          r"reads 6 \(version 5 was written before the "
-                                         r"strategies' builds taken, akashgit/refactory#7: start "
+                                         r"strategies' builds taken: start "
                                          r"a new run\)"):
         load({**state, "team_state_version": 5})
     with pytest.raises(ValueError, match=r"version 4 was written before the scheduler"):

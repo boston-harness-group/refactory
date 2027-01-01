@@ -19,7 +19,7 @@ full. Train records only, never a val or test one.
 The knobs the team writes are the mode's open text and code knobs, or those of them the
 ``knobs`` option names (``editable``), checked before anything is spent.
 
-On the islands layout (akashgit/refactory#7) each island's tasks are also shown the
+On the islands layout each island's tasks are also shown the
 island's angle of attack (``framing_lines``), the swarm's island framing; a flat team has
 none, and its requests do not mention one.
 

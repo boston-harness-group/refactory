@@ -1,6 +1,6 @@
 """TeamLoop: the team strategy, a gated search by a team of agents over the core blocks.
 
-The team method (akashgit/refactory#1). It works only through ``Run``'s public API and
+The team method. It works only through ``Run``'s public API and
 composes the core blocks. The seed is rolled out on train and val first and is the first
 candidate of each board; then the team works in **tasks**, each one of one stage, which
 the board's stage policy chooses (``policy.py``; the ``stages`` option: ``rules``, the
@@ -16,7 +16,7 @@ builds, otherwise build -- or ``fixed`` or ``adaptive`` shares):
 - **Review** diagnoses one elite -- the best board candidates by val mean, one per
   lineage, chosen here and never shown to a model -- from its knobs and its train
   evidence: what limits it, what to keep, what to try next.
-- **Build** is an agent session (``build.py``, akashgit/refactory#6). The build-mode
+- **Build** is an agent session (``build.py``). The build-mode
   bandit (``bandit.py``, the swarm's) chooses a **fresh** line (from the seed, following
   the open strategy the policy names), a **refinement** of an elite or a **crossover** of
   two, on the elites by val mean (selection side, never shown); its reward is the child's
@@ -43,8 +43,8 @@ builds, otherwise build -- or ``fixed`` or ``adaptive`` shares):
 
 The team at work -- its agents and layout, choosing, making and applying each task, the
 calls, the build session, the budget, the end and the board -- is the engine's
-(``engine.py``'s docstring), and ``TeamLoop`` is an ``Engine`` with the strategy around it
-(akashgit/refactory#13). The engine reaches candidates only through its two seams
+(``engine.py``'s docstring), and ``TeamLoop`` is an ``Engine`` with the strategy around it.
+The engine reaches candidates only through its two seams
 (``seams.py``); ``TeamLoop`` gives it a mode state's (``mode_state.py``): the knob-file
 folders, ``Run.attempt`` and ``Run.keep`` above are its ``KnobWorkspace``, and
 ``Run.evaluate_many`` with ``ValidationGate`` its ``RunGrader``. Its hooks act on the run:
@@ -134,8 +134,8 @@ from refactory_packages.team.problem import editable, task_files
 from refactory_packages.team.scheduler import Agents
 
 #: The version of the strategy state this code writes and reads: 6 holds each island's
-#: fresh builds taken per strategy (#7); 5 (the islands and the tasks in flight, #7), 4
-#: (the bandit's windows, #6), 3 (the stage tasks, #5), 2 (the board, #4) and 1 (before it)
+#: fresh builds taken per strategy; 5 (the islands and the tasks in flight), 4
+#: (the bandit's windows), 3 (the stage tasks), 2 (the board) and 1 (before it)
 #: are refused rather than resumed without them.
 STATE_VERSION = 6
 #: The trace file, in the run's directory.
@@ -601,11 +601,11 @@ class TeamLoop(Engine, OuterLoop):
             return
         version = data.get("team_state_version")
         if version != STATE_VERSION:
-            before = {1: "before the board, akashgit/refactory#4",
-                      2: "before the stage tasks, akashgit/refactory#5",
-                      3: "before the build sessions, akashgit/refactory#6",
-                      4: "before the scheduler, akashgit/refactory#7",
-                      5: "before the strategies' builds taken, akashgit/refactory#7"}
+            before = {1: "before the board",
+                      2: "before the stage tasks",
+                      3: "before the build sessions",
+                      4: "before the scheduler",
+                      5: "before the strategies' builds taken"}
             raise ValueError(f"team: cannot resume strategy state version {version!r}; this "
                              f"code reads {STATE_VERSION}" + (
                                  f" (version {version} was written {before[version]}: start "

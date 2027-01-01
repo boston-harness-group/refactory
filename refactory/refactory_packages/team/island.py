@@ -2,8 +2,7 @@
 
 Ported from refactory-swarm ``src/swarm/island.py`` (``Island``: a board, a framing, some
 agent slots, its build-mode statistics and its stage state) and ``src/swarm/engine.py``'s
-layouts (``RunConfig.shape``), for the two layouts the ``layout`` option names
-(akashgit/refactory#7):
+layouts (``RunConfig.shape``), for the two layouts the ``layout`` option names:
 
 - **flat** (the default): one island, every agent on it. Its elites number
   ``policy.ELITE_K`` with one agent (the swarm's ``single`` arm) and ``FLAT_ELITE_K``

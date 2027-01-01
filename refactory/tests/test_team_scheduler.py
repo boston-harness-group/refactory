@@ -1,4 +1,4 @@
-"""The team's scheduler (``refactory_packages/team/scheduler.py``, akashgit/refactory#7).
+"""The team's scheduler (``refactory_packages/team/scheduler.py``).
 
 A task in flight is a ``Ticket`` that round-trips through the strategy state and is
 refused when malformed; a task goes to the lowest free agent; an agent's calls are held per

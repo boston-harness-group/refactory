@@ -1,6 +1,6 @@
 """The team's board: its shared state -- notes, strategies, candidates and reviews.
 
-Ported from refactory-swarm ``src/swarm/board.py`` (akashgit/refactory#4). The board is
+Ported from refactory-swarm ``src/swarm/board.py``. The board is
 what the team's agents share: an agent is a bounded session that reads a slice of it (a
 rendering below) and adds one kind of entry. It is **add-only**: no entry is changed or
 removed. A review, or a strategy that supersedes another, is a new entry, and adding a
@@ -48,10 +48,10 @@ has its run candidate's id.
 
 Who writes what, today (``engine.py``): the engine adds the seed and every judged child,
 with the strategy it followed and its parents (two for a crossover), and a refusal note
-for every refused build (akashgit/refactory#6); the research stage adds research notes,
-the strategize stage strategies and the review stage reviews (akashgit/refactory#5); the
+for every refused build; the research stage adds research notes,
+the strategize stage strategies and the review stage reviews; the
 design-run op adds a steering note for each entry a person or the CEO adds to the run's
-intent ledger while the team works (akashgit/refactory#14). Lessons, migrations and
+intent ledger while the team works. Lessons, migrations and
 superseding strategies have no producer yet.
 """
 
@@ -66,7 +66,7 @@ from refactory_dsh.optim.evidence import clip, quoted
 #: The version of ``Board.state_dict`` this code writes and reads.
 BOARD_VERSION = 1
 #: What a note is: what a person said to the run while it worked (their steering, which
-#: the design-run op posts from the intent ledger, akashgit/refactory#14), research a stage
+#: the design-run op posts from the intent ledger), research a stage
 #: looked up, a lesson the search taught, what another board passed on, or the state of
 #: the search (the findings); or a build the validator refused, and why.
 FINDINGS = ("steering", "research", "lesson", "migration", "state")

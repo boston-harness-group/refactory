@@ -1,7 +1,7 @@
 """The team engine's two seams: where its candidates live, and how they are graded.
 
 The engine (``engine.py``: the scheduler, the boards, the stages) names a candidate by its
-id only, and reaches one through two objects it is given (akashgit/refactory#13):
+id only, and reaches one through two objects it is given:
 
 - a ``Workspace``, where candidates live: what a stage is shown of one (each request's
   text), how a build gets a place to work from its parents, what the build session left
@@ -19,11 +19,11 @@ Two pairs implement them:
   files it changed are a ``set_knob`` proposal ``Run.attempt`` validates, and the grader is
   ``Run.evaluate_many`` on train and val with ``ValidationGate``. ``TeamLoop`` (``loop.py``)
   drives the engine over them as an outer-loop strategy.
-- **A git clone** (akashgit/refactory#14, in the product pack ``team_design``, since it
+- **A git clone** (in the product pack ``team_design``, since it
   imports product modules: ``clones``, ``build_loop``, ``repo_change``): a candidate is a
   commit in a clone, a build works in a clone at its first parent's commit and its result
   is a new commit, and the grader runs the run's test command in the sealed sandbox,
-  optionally followed by the pairwise judge (#10). A design-run op drives the engine over
+  optionally followed by the pairwise judge. A design-run op drives the engine over
   them, with no ``OuterLoop`` and no ``Run``: the shared budget ledger, a run folder and a
   model client.
 
@@ -172,7 +172,7 @@ class Workspace(Protocol):
     def opened(self, plan: Any) -> ContextManager[Any]:
         """On an agent: the build's place, made from ``plan`` and removed when the block
         ends, however it ends. ``OSError`` or ``UnicodeError`` when it cannot be made or
-        read is a failed build. A git workspace (#14) makes a clone at the first parent's
+        read is a failed build. A git workspace makes a clone at the first parent's
         commit (its second parent's tree beside it for a crossover), outside the run."""
         ...
 

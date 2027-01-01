@@ -2,7 +2,7 @@
 in task order.
 
 Ported from refactory-swarm ``src/swarm/engine.py`` (``Run._worker``: every free agent takes
-the next task its board's policy chooses) and adapted (akashgit/refactory#7): the swarm's
+the next task its board's policy chooses) and adapted: the swarm's
 agents are asyncio tasks that read and write the board and the budget as they finish, in
 whatever order they finish; here the agents are threads that only make calls, and one
 thread -- the strategy's own, the **coordinator** -- does everything else, in task order,

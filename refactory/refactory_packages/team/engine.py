@@ -1,6 +1,6 @@
 """The team engine: a team of agents at work on its boards, over a workspace and a grader.
 
-``Engine`` (akashgit/refactory#13) holds the team's work -- choosing each task, making it on
+``Engine`` holds the team's work -- choosing each task, making it on
 an agent, taking it back in task order and applying it, the stages applied -- and names a
 candidate by its id only. It reaches candidates through its two seams (``seams.py``): a
 ``Workspace``, where they live (each request's text, a build's place, what its session
@@ -16,11 +16,11 @@ run (``_build_wall``) -- and calls ``take_seed``, ``open`` and ``search``:
   mode state's workspace and grader (``mode_state.py``), its hooks the run's, and around
   it the options, the seed's rollouts, the final evaluation, the report and the strategy
   state;
-- a design-run op (akashgit/refactory#14) drives it over a git clone's workspace and a
+- a design-run op drives it over a git clone's workspace and a
   test-command grader, with no ``Run``;
 - ``tests/test_team_engine.py`` drives it over fakes.
 
-**The team** (``scheduler.py``, akashgit/refactory#7). ``agents`` agents (the options'
+**The team** (``scheduler.py``). ``agents`` agents (the options'
 default ``scheduler.DEFAULT_AGENTS``, 4; at most ``scheduler.MAX_AGENTS``) work at once,
 each on one task. The ``layout`` arranges them
 (``island.py``): ``flat`` (the default), one board that every agent works on; or

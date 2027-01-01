@@ -1,4 +1,4 @@
-"""The team engine without a run (``refactory_packages/team/engine.py``, akashgit/refactory#13).
+"""The team engine without a run (``refactory_packages/team/engine.py``).
 
 The engine -- the scheduler, the boards and the stages -- reaches a candidate only through
 its two seams (``seams.py``): a workspace, where candidates live, and a grader, how they

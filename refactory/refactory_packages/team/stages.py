@@ -2,8 +2,7 @@
 
 Ported from refactory-swarm ``src/swarm/tasks.py`` (``SYSTEM``, ``research_prompt``,
 ``strategize_prompt``, ``review_prompt`` and their ``RESEARCH_SCHEMA``, ``STRATEGY_SCHEMA``
-and ``REVIEW_SCHEMA``), faithful in intent and adapted to refactory's problem shape
-(akashgit/refactory#5):
+and ``REVIEW_SCHEMA``), faithful in intent and adapted to refactory's problem shape:
 
 - **The problem** is the mode's open text and code knobs, each with its description and
   its value (``problem.settings``), where the swarm shows its problem's brief and an
@@ -30,7 +29,7 @@ What each stage writes, and what the reader keeps:
 - review: ``{"diagnosis", "keep", "next_steps": [...]}``; the first ``STEPS_KEPT`` steps
   are kept.
 
-And the two calls the team makes once, before its first task (akashgit/refactory#7; the
+And the two calls the team makes once, before its first task (the
 swarm's ``frame_prompt`` and ``assess_prompt``), shown the open settings and the seed's
 train results:
 
@@ -44,7 +43,7 @@ This module has one job: those requests and readers. The engine (``engine.py``) 
 the stage, makes the call (``strategy_trace.ask``) and adds what a reader returns to the
 board (or, for frame and assess, keeps it with the island and the policy). The requests
 are a mode state's -- its open knobs -- and ``mode_state.KnobWorkspace`` makes them; a
-workspace whose candidates live elsewhere (a git clone, akashgit/refactory#14) writes its
+workspace whose candidates live elsewhere (a git clone) writes its
 own, asking for the replies these readers read.
 """
 
@@ -75,7 +74,7 @@ _SETTINGS = "The pipeline's open settings, which the team's builders rewrite:"
 
 #: The JSON object each call's reply is, as its request ends asking for it: what the call's
 #: reader (``read_research`` ...) reads. A workspace whose requests are its own (a git
-#: clone's, akashgit/refactory#14) ends them with these too, so every reply reads alike.
+#: clone's) ends them with these too, so every reply reads alike.
 RESEARCH_REPLY = ('Reply with one JSON object: {"notes": [{"title": "<a short title>", '
                   '"body": "<the note>"}, ...]}')
 STRATEGY_REPLY = ('Reply with one JSON object: {"title": "<a short title>", "approach": "<the '

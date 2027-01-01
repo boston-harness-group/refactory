@@ -2,8 +2,7 @@
 
 Ported from refactory-swarm ``src/swarm/island.py`` (``IslandConfig``, ``ModeStat``,
 ``Island._build_task`` and ``Island.record_build``), faithful in its rule, its constants
-and the order of its draws, with builds in flight and no migrants (akashgit/refactory#6,
-#7):
+and the order of its draws, with builds in flight and no migrants:
 
 - **What is open.** ``fresh`` (the swarm's ``new``) when an open strategy is there to
   follow; ``refine`` when an elite is not the seed; ``crossover`` when the partners --

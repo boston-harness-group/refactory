@@ -2,7 +2,7 @@
 workspace, ``Run.evaluate_many`` and ``ValidationGate`` for the grader.
 
 ``TeamLoop`` (``loop.py``) drives the engine (``engine.py``) over these two
-(akashgit/refactory#13; the contracts are ``seams.py``'s). Each reaches the run through
+(the contracts are ``seams.py``'s). Each reaches the run through
 ``Run``'s public API only, and each is made over the run ``TeamLoop.strategy`` is given;
 the state each acts on -- the knobs a build may edit, the gate, the final evaluation --
 is ``TeamLoop``'s, journaled with its strategy state.

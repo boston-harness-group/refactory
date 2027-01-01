@@ -1,4 +1,4 @@
-"""The team strategy with several agents (``refactory_packages/team``, akashgit/refactory#7).
+"""The team strategy with several agents (``refactory_packages/team``).
 
 End to end on the walker with a scripted model whose every reply is a function of its call
 key alone (a build's text, of its task number), each call held for a while first, so the

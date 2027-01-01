@@ -2,7 +2,7 @@
 
 Every driver of the engine (``engine.py``) journals the same state of it, so a resumed team
 goes on where it stopped: ``TeamLoop`` (``loop.py``) inside its strategy state, beside the
-gate's and the final evaluation's, and the design-run op (akashgit/refactory#14) in its own
+gate's and the final evaluation's, and the design-run op in its own
 state file under the run. So the engine's part is written and read here, once:
 
 - ``state_dict``: the engine's state as a driver journals it -- its seed, its team

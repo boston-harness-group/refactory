@@ -1,6 +1,6 @@
 """A build session's folder: the knob files in, the changed values out.
 
-A build is an agent session (akashgit/refactory#6) that works in a folder of its own, and
+A build is an agent session that works in a folder of its own, and
 this module makes that folder and reads it back. It has one job: the files. The session
 itself -- its request, its seal, its call -- is ``build.py``'s, ``mode_state.py``'s and the
 engine's.
