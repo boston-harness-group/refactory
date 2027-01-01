@@ -786,6 +786,20 @@ def test_the_run_prints_meaningful_events_while_it_goes(tmp_path, capsys):
     assert report["best_score"] is not None
 
 
+def test_a_plain_runs_header_is_the_one_it_always_printed(tmp_path, capsys):
+    """A search the epochs and batch size shape has no ``run_shape``: its init event has no
+    ``shape`` key, and its header line is byte for byte the one a plain run always printed."""
+    Loop(MODE, _config(tmp_path, epochs=1, batch_size=2, print_events=True),
+         project=Path(".")).run()
+    records = [json.loads(line) for line in (tmp_path / "progress.jsonl").read_text().splitlines()]
+    init = next(record for record in records if record.get("step") == "init")
+    assert "shape" not in init
+    # The header as the renderer wrote it before strategies could name a shape.
+    before = (f"run · optimizer random · 1 epoch(s) x 2 · population {init['population']}"
+              + (f" · {init['note']}" if init.get("note") else ""))
+    assert capsys.readouterr().err.splitlines()[0] == before
+
+
 def test_a_verbose_run_prints_more_than_the_default(tmp_path, capsys):
     """Verbose is a superset: the events the meaningful level summarizes, shown."""
     Loop(

@@ -60,10 +60,17 @@ def render(record: dict[str, Any], *, verbose: bool = False) -> str | None:
     step = str(record.get("step", ""))
     epoch = record.get("epoch", 0)
     if step == "init":
-        return (
+        # A strategy that runs its own loop ignores the epochs and the batch size, so
+        # its header says what shapes its search instead (``OuterLoop.run_shape``).
+        head = (
+            f"run · strategy {record.get('optimizer', '?')} · {record['shape']} · "
+            if record.get("shape") else
             f"run · optimizer {record.get('optimizer', '?')} · "
             f"{record.get('epochs', '?')} epoch(s) x {record.get('batch_size', '?')} · "
-            f"population {record.get('population', '?')}"
+        )
+        return (
+            head
+            + f"population {record.get('population', '?')}"
             + (" · resumed" if record.get("resumed") else "")
             + (f" · warning: {record['warning']}" if record.get("warning") else "")
             + (f" · {record['note']}" if record.get("note") else "")

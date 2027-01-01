@@ -52,6 +52,20 @@ def test_a_failed_candidate_says_so_with_its_reason():
     assert "failed" in line and "did not finish" in line
 
 
+def test_a_strategy_with_a_shape_says_it_in_place_of_the_epochs_and_batch_size():
+    """A strategy that runs its own loop names its shape (``OuterLoop.run_shape``) where a
+    plain run names its epochs and batch size; the rest of the header is as always."""
+    line = events.render({
+        "step": "init", "epoch": 0, "optimizer": "team", "epochs": 2, "batch_size": 4,
+        "population": 1, "resumed": True, "shape": "4 agents · one board · stage policy rules",
+    })
+    assert line == ("run · strategy team · 4 agents · one board · stage policy rules · "
+                    "population 1 · resumed")
+    plain = events.render({"step": "init", "epoch": 0, "optimizer": "random", "epochs": 2,
+                           "batch_size": 4, "population": 1})
+    assert plain == "run · optimizer random · 2 epoch(s) x 4 · population 1"
+
+
 def test_the_printer_shows_meaningful_events_and_verbose_shows_more():
     records = [
         {"step": "init", "epoch": 0, "optimizer": "random", "epochs": 1, "batch_size": 2, "population": 1},
