@@ -343,7 +343,7 @@ Set these in a profile (`refactory profile-save --name NAME --spec '{"settings":
 | `claude_executable` | the Claude Code claude_code workers run, an absolute path; else `REFACTORY_CLAUDE_EXECUTABLE` | the one bundled with the Agent SDK |
 | `role_routes` / `node_routes` | route overrides; node takes precedence over role, then run | empty |
 | `max_elapsed_s` / `max_tokens` | shared limits for proposals, trials, nested work and final validation | unlimited |
-| `max_cost_usd` | a shared limit in US dollars at list prices ([`prices.py`](../refactory_dsh/prices.py): the Anthropic API, and Opus and Sonnet 5.5 on Vertex), checked where `max_tokens` is; the run stops with `cost budget exhausted`. Only a model call costs dollars, so the limit refuses only work that can make one: a model call, or a node, graph or worker that calls a model (an agent node, or a gate an agent answers). Work that calls no model is never refused by it, however far over the limit the ledger reads: a sealed program run, any evaluation of a mode whose graph has no such node, its end-of-run val and test scoring and its holdout audit (the time and token limits still apply). A model client the run's own code makes while a graph runs (a scorer that asks a judge, say) is the run's: it is charged to the run's ledger and checked before each call (`budgets.charging`), so past the line its first call is refused before it reaches the provider. Only the whole limit cuts a model call mid-request (below it, a call running at `validation_reserve_usd`'s line finishes on the reserve), and a worker a limit's stop, refactory's own cancel (a person's stop, a search cut short), or its own timeout, wall or harness backstop ends mid-request is charged an estimate from its node's measured workers, never the partial cost its receipt measured, listed in the report. When none bounds it the cost is unknown, but for a cancel's: a fork ends its sibling branches as routine work, so a cancelled worker keeps the partial cost it measured ($0 when none of its requests had finished), and the report says the dollar total may be low by up to one in-flight request per such worker. A worker whose DSH failed to start made no request, and costs $0. The limit is exact when the worker's provider is declared under `provider_config` (refactory composes it for 5-minute cache writes) and, on Vertex, when a confined run grants it the `global` location; otherwise it errs high, never low: cache writes are priced at the 1-hour rate and Vertex calls at the regional endpoints' 10% premium, which measured ×1.72 the real spend of a cache-heavy capped session. A call it cannot price is refused before it spends: another provider, a model not in the table, the `codex` and `claude_code` backends (they bill through their own products), a model client that keeps no worker receipts, and subagent providers that run outside the metered process. Unset, nothing is priced | unlimited |
+| `max_cost_usd` | a shared limit in US dollars at list prices, checked where `max_tokens` is; the run stops with `cost budget exhausted`. Only Claude on the Anthropic API and Opus and Sonnet 5.5 on Vertex are priced; another route is refused under it. See [Dollar limits](#dollar-limits). Unset, nothing is priced | unlimited |
 | `validation_reserve_s` / `validation_reserve_tokens` | part of the shared allocation reserved for validation: the holdout audit and the end-of-run val/test scoring (`FinalEvaluation`); a gated search stopped at the reserve still runs that scoring | 0 |
 | `validation_reserve_usd` | the part of `max_cost_usd`, in US dollars, reserved for the end-of-run scoring: at `max_cost_usd` less it no new model call starts (`cost budget exhausted (final validation reserve retained)`), calls already running finish on the reserve and are measured in full (the report lists what they took), and the scoring may spend the rest. Size it for the scoring plus the work running at the line, up to one task per agent (a build session or a rollout each); if that work leaves too little, the scoring's refusal says so. Less than `max_cost_usd`, and refused without it. A search with a cost limit and no reserve warns as it starts and in its report: if the limit stops it, it ends without a test score and `adopt` refuses its winner | unset |
 | `max_steps` | step ceiling for one inner run, enforced by the executor | 2000 |
@@ -371,6 +371,66 @@ Set these in a profile (`refactory profile-save --name NAME --spec '{"settings":
 | `train_minibatch` | with the validation gate: score each epoch's candidates on `n` train items sampled with the per-epoch seed (the edited candidate too, so the optimizer's evidence is that minibatch); 0 or a train part of `n` items or fewer scores the whole train part; val and test are unaffected; refused without the gate and when changed on resume | 0 |
 
 **For Task-bound modes, candidates use the training items and the winner is audited on held-out items.** Modes without a data split report holdout as not applicable. The part travels in the run directory (`subset.json` beside each candidate), not in a knob, so a search cannot choose its own exam; the audit lands in `<run root>/holdout.json` and in the report as `{"train", "holdout", "gap", "overfit", "threshold", "standard_error", "instances"}`, with `overfit` true when `train − holdout` exceeds 0.15; the gap's standard error from the two scores and the parts' sizes is reported beside it for information. A winner that is the seed, which the search did not change, is never overfit; the note says why. `refactory best` reports the audit, and `refactory adopt` refuses an overfit winner unless you pass `--allow-overfit`.
+
+### Dollar limits
+
+A dollar limit is the profile setting `max_cost_usd`, with `validation_reserve_usd` for
+the end-of-run scoring; `optimize` has no flag for either. Save them in a profile
+(`refactory profile-save --name NAME --spec '{"settings":{"max_cost_usd":10,"validation_reserve_usd":2}}'`)
+and run with `--profile NAME`.
+
+What is priced, at list prices ([`prices.py`](../refactory_dsh/prices.py)):
+
+- the Anthropic API's Claude models;
+- Opus 5.5 and Sonnet 5.5 on Vertex.
+
+When the limit errs high (never low):
+
+- it is exact when the worker's provider is declared under `provider_config` (refactory
+  composes it for 5-minute cache writes) and, on Vertex, when a confined run grants it
+  the `global` location;
+- otherwise cache writes are priced at the 1-hour rate and Vertex calls at the regional
+  endpoints' 10% premium, which measured ×1.72 the real spend of a cache-heavy capped
+  session.
+
+What the limit guarantees: measured spend stays within `max_cost_usd`. There the calls
+still running are cut, and a request in flight when its call is cut is charged an estimate
+that errs high (what the call measured plus one more request), so the ledger can read
+slightly over the limit.
+
+What the limit refuses. Only a model call costs dollars, so the limit refuses only work
+that can make one: a model call, or a node, graph or worker that calls a model (an agent
+node, or a gate an agent answers). Work that calls no model is never refused by it, however far
+over the limit the ledger reads: a sealed program run, any evaluation of a mode
+whose graph has no such node, its end-of-run val and test scoring and its
+holdout audit (the time and token limits still apply). A model client the run's own code
+makes while a graph runs (a scorer that asks a judge, say) is the run's: it is charged to
+the run's ledger and checked before each call (`budgets.charging`), so past the line its
+first call is refused before it reaches the provider.
+
+What is refused before it spends, because it cannot be priced:
+
+- another provider, or a model not in the table;
+- the `codex` and `claude_code` backends, which bill through their own products;
+- a model client that keeps no worker receipts;
+- subagent providers that run outside the metered process.
+
+A search checks its routes as it starts: the run's route and each `role_routes` and
+`node_routes` entry. The first one that cannot be priced is refused before the seed is
+scored, with what to do: `max_cost_usd is set, but the run's route cannot be priced:
+deepseek-official/deepseek-v4-pro has no price (...). Use a priced Claude route (the
+Anthropic API, or Opus or Sonnet 5.5 on Vertex), or drop max_cost_usd from the profile`.
+
+Work cut mid-request. Only the whole limit cuts a model call mid-request: below it, a
+call running at `validation_reserve_usd`'s line finishes on the reserve. A worker that a
+limit's stop, refactory's own cancel (a person's stop, a search cut short), or its own
+timeout, wall or harness backstop ends mid-request is charged an estimate from its
+node's measured workers, never the partial cost its receipt measured, and the report
+lists it. When nothing bounds it the cost is unknown, except for a cancel: a fork ends
+its sibling branches as routine work, so a cancelled worker keeps the partial cost it
+measured ($0 when none of its requests had finished), and the report says the dollar
+total may be low by up to one in-flight request per such worker. A worker whose DSH
+failed to start made no request, and costs $0.
 
 ## Read the run, and steer it
 
