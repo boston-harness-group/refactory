@@ -926,6 +926,12 @@ def gates(run_root: Path) -> list[dict[str, Any]]:
     format in the console, the way the ledger's format is, rather than making every
     caller parse a run directory it did not lower.
 
+    Each gate also carries ``binds``: the absolute paths of the files its node reads,
+    which the verdict is scoped to (``Ledger.verdict``) -- what a person approves. The
+    ``prompt`` is the card the gate puts to a person, filled from the run's facts, as
+    a headless stop prints it (``run_preparation.print_gate_stop``), so a caller that
+    reads this alone sees what it is answering.
+
     Empty for a run with no status (a search, whose graph lives per candidate), for
     a due node that is not a gate, and for a gate a machine answers: only a `user`
     gate is a person's to route.
@@ -970,6 +976,7 @@ def gates(run_root: Path) -> list[dict[str, Any]]:
                 "prompt": render(str(node.get("gate_prompt") or ""),
                                  SimpleNamespace(knobs={}, facts=_read_json(Path(run_root) / "facts.json"))),
                 "verdicts": verdicts,
+                "binds": [str(Path(run_root) / str(read)) for read in node.get("reads") or []],
             }
     # Append CEO-sourced ledger notes to each gate, labelled as the CEO's.
     for node_id, gate_dict in found.items():
