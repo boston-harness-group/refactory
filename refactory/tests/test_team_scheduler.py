@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import threading
 import time
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -216,3 +217,20 @@ def test_leaving_on_an_error_cancels_the_calls_in_flight_and_waits_for_them():
         calm.start(1, lambda held: None)
         calm.take(1)
     assert not calm.cancel.is_set(), "a clean exit cancels nothing"
+
+
+def test_the_team_packs_import_no_private_name_of_the_core():
+    """A pack that imports a core helper by its private name breaks, unnoticed, when the
+    core changes it: the team packs import only public names from ``refactory_dsh``
+    (``owned_process.termination_as_exit`` among them)."""
+    import ast
+
+    packs = Path(__file__).resolve().parents[1] / "refactory_packages"
+    found = []
+    for path in sorted([*(packs / "team").glob("*.py"), *(packs / "team_design").glob("*.py")]):
+        for node in ast.walk(ast.parse(path.read_text())):
+            if isinstance(node, ast.ImportFrom) and (node.module or "").startswith(
+                    "refactory_dsh"):
+                found += [f"{path.name}: {node.module}.{alias.name}" for alias in node.names
+                          if alias.name.startswith("_")]
+    assert found == []

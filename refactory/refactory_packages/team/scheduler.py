@@ -30,7 +30,7 @@ so a run does not depend on which call ends first.
   work makes (``DshModelClient.with_cancellation``), so a call in flight ends its process
   and raises -- and waits for every agent to finish before the error goes on. On the
   coordinator a SIGTERM is a ``SystemExit`` while it runs (``owned_process.
-  _termination_as_exit``, as ``Run.evaluate_many`` makes it for its pool), so the agents'
+  termination_as_exit``, as ``Run.evaluate_many`` makes it for its pool), so the agents'
   calls are ended, not orphaned.
 
 This module has one job: tasks in flight -- what each is, the threads that make them, and
@@ -188,9 +188,9 @@ class Agents:
         self._stack = ExitStack()
 
     def __enter__(self) -> "Agents":
-        from refactory_dsh.owned_process import _termination_as_exit
+        from refactory_dsh.owned_process import termination_as_exit
 
-        self._stack.enter_context(_termination_as_exit())
+        self._stack.enter_context(termination_as_exit())
         self._pool = ThreadPoolExecutor(max_workers=self.agents, thread_name_prefix="team-agent")
         return self
 
