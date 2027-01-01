@@ -1,6 +1,7 @@
-"""Two optional facts a mode's build step may leave for the run's delivery and its ending:
-a one-line summary of how the build was made, and how the new tests did on the base when
-the build step ran them there.
+"""Optional facts a mode's build step may leave for the run's delivery and its ending: a
+one-line summary of how the build was made, how the new tests did on the base when the
+build step ran them there, and which approved tests a later attempt changed and a step put
+back.
 
 - ``build_summary`` (``summary_line``): one line, shown in the pull request's
   Verification section (``delivery``) and stamped at the top of the run's final report
@@ -13,9 +14,17 @@ the build step ran them there.
   It is taken only as a whole: counts that are non-negative integers with ``passed`` at
   most ``total``, and ``by`` one of ``BY``; anything else is ignored, and the delivery
   says what it says without it.
+- ``approved_tests_restored`` (``restored_lines``): ``{"files": [...], "round": int,
+  "restorations": [{"file", "round", "saved", "change", ..., "said"}, ...]}``, each
+  approved test a later attempt changed or deleted and a step put back as approved (as
+  team_design's ``hold_approved_tests`` leaves it). Shown under the summary, in the pull
+  request's Verification section and at the top of the run's final report, one line a
+  restoration: its ``said``, or without one its ``file``. A file's path is named by a model
+  (the design step's), so every line is rendered as the summary is (``inert``), and past
+  ``RESTORED_SHOWN`` the rest are counted, not shown.
 
-A run with neither fact reads exactly as before. This module has one job: reading the two
-facts into the lines a person reads.
+A run with none of the facts reads exactly as before. This module has one job: reading
+the facts into the lines a person reads.
 """
 
 from __future__ import annotations
@@ -26,8 +35,14 @@ from typing import Any, Mapping
 #: The facts, by name.
 BUILD_SUMMARY = "build_summary"
 NEW_TESTS_ON_BASE = "new_tests_on_base"
+APPROVED_TESTS_RESTORED = "approved_tests_restored"
 #: The most characters of the summary a reader is shown.
 SUMMARY_CHARS = 300
+#: The most restorations a reader is shown one by one; the rest are counted.
+RESTORED_SHOWN = 10
+#: What the restoration lines are shown under, in the pull request and the ending.
+RESTORED_HEADING = ("Approved tests restored (a later attempt changed them; each is "
+                    "delivered as approved)")
 #: Who may have run the new tests on the base (``new_tests_on_base``'s ``by``).
 BY = frozenset({"the team's grader"})
 #: What markdown reads as structure (a link or an image needs its brackets, a heading its
@@ -68,3 +83,27 @@ def base_tests_line(facts: Mapping[str, Any]) -> str:
     if len(counts) != 2 or passed > total or by not in BY:
         return ""
     return f"New tests on the base: {passed} of {total} passed (run by {by})."
+
+
+def restored_lines(facts: Mapping[str, Any]) -> list[str]:
+    """One line for each approved test put back (``approved_tests_restored``'s
+    ``restorations``): its ``said``, or without one its ``file``, rendered inert; past
+    ``RESTORED_SHOWN``, one line counting the rest. Empty when there is none, or the fact
+    is not a record with a list of them."""
+    value = facts.get(APPROVED_TESTS_RESTORED)
+    entries = value.get("restorations") if isinstance(value, Mapping) else None
+    if not isinstance(entries, list):
+        return []
+    lines = []
+    for entry in entries:
+        if not isinstance(entry, Mapping):
+            continue
+        said, name = entry.get("said"), entry.get("file")
+        if isinstance(said, str) and said.strip():
+            lines.append(inert(said))
+        elif isinstance(name, str) and name.strip():
+            lines.append(f"{inert(name)}: restored to the approved version")
+    if len(lines) > RESTORED_SHOWN:
+        rest = len(lines) - RESTORED_SHOWN
+        lines = [*lines[:RESTORED_SHOWN], f"and {rest} more, named in the run's facts.json"]
+    return lines

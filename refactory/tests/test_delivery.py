@@ -372,6 +372,72 @@ def test_a_build_summary_is_plain_text_on_one_short_line_whatever_it_holds(tmp_p
     assert len(line.replace("\\", "")) <= len("- ") + build_facts.SUMMARY_CHARS
 
 
+#: An approved test a later round changed and the build step put back, as team_design's
+#: hold leaves it (``held_tests``).
+RESTORED = {"files": ["test_sub.py"], "round": 2, "restorations": [{
+    "file": "test_sub.py", "round": 2, "saved": "team/restored/2/test_sub.py",
+    "change": "changed", "tests_added": 0, "lines_added": 2, "lines_removed": 1,
+    "said": "test_sub.py: restored to the approved version; the round-2 edit (3 lines "
+            "changed) is saved at team/restored/2/test_sub.py"}]}
+#: A path a model named, with what markdown or HTML would read as structure: code spans,
+#: a link, a newline and a tag.
+HOSTILE_PATH = "tests/`rm -rf`[x](https://evil.invalid)\n<script>alert(1)</script>.py"
+
+
+def _restored(path: str, count: int = 1) -> dict:
+    saved = f"team/restored/2/{path}"
+    return {"files": [path] * count, "round": 2, "restorations": [{
+        "file": path, "round": 2, "saved": saved, "change": "added", "tests_added": 1,
+        "lines_added": 3, "lines_removed": 0,
+        "said": f"{path}: restored to the approved version; the round-2 edit only added to "
+                f"it (1 test added) and is saved at {saved}; to keep what it added, put it in "
+                "a new test file"} for _ in range(count)]}
+
+
+def test_a_pr_body_names_the_approved_tests_a_later_round_changed_and_a_step_put_back(tmp_path):
+    """Under the build summary, the Verification section names each approved test put back,
+    by the line its restoration says; nothing else changes."""
+    body = _built_body(tmp_path, build_summary=TEAM_SUMMARY, approved_tests_restored=RESTORED)
+    said = ("test\\_sub.py: restored to the approved version; the round-2 edit (3 lines "
+            "changed) is saved at team/restored/2/test\\_sub.py")
+    assert body == PLAIN_BODY.replace(
+        "passed.\n- **Reviews:**",
+        f"passed.\n- {TEAM_SUMMARY}\n- **Approved tests restored (a later attempt changed "
+        f"them; each is delivered as approved):**\n  - {said}\n- **Reviews:**")
+
+
+def test_a_restored_tests_model_named_path_reaches_the_body_as_plain_text(tmp_path):
+    """The file's path is named by the design step's model: its code spans, link, newline
+    and tag reach the body escaped, on the restoration's one line, cut short; past
+    ``RESTORED_SHOWN`` restorations the rest are counted."""
+    import html
+
+    from refactory_dsh import build_facts
+
+    body = _built_body(tmp_path / "hostile", approved_tests_restored=_restored(HOSTILE_PATH))
+    [line] = [line for line in body.splitlines() if line.startswith("  - ")]
+    assert "<script" not in body and "&lt;script&gt;" in line
+    assert "](https://" not in body and "\\[x\\](https\\://evil.invalid)" in line
+    assert "`" not in line.replace("\\`", "")
+    assert not any(row.startswith(("<script", "[x]", "(https")) for row in body.splitlines())
+    # Cut to ``SUMMARY_CHARS`` before it is escaped.
+    assert line.endswith("…")
+    assert len(html.unescape(line.replace("\\", ""))) <= len("  - ") + build_facts.SUMMARY_CHARS
+    many = _built_body(tmp_path / "many", approved_tests_restored=_restored(
+        "t.py", build_facts.RESTORED_SHOWN + 3))
+    rows = [line for line in many.splitlines() if line.startswith("  - ")]
+    assert len(rows) == build_facts.RESTORED_SHOWN + 1
+    assert rows[-1] == "  - and 3 more, named in the run's facts.json"
+
+
+@pytest.mark.parametrize("restored", [
+    "test_sub.py", {"files": ["test_sub.py"]}, {"restorations": "test_sub.py"},
+    {"restorations": [{"said": 3, "file": None}, "test_sub.py"]},
+], ids=["not a record", "no restorations", "restorations not a list", "no line in them"])
+def test_a_malformed_restored_tests_fact_leaves_the_body_as_it_was(tmp_path, restored):
+    assert _built_body(tmp_path, approved_tests_restored=restored) == PLAIN_BODY
+
+
 @pytest.mark.parametrize("on_base", [
     {"passed": "5", "total": 96, "by": "the team's grader"},
     {"passed": 97, "total": 96, "by": "the team's grader"},

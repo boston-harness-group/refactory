@@ -277,6 +277,57 @@ def test_a_run_without_a_build_summary_ends_and_leaves_its_report_as_before(tmp_
     assert report.read_text() == "All done.\n"
 
 
+#: A path a model named (the design step's), with code spans, a link, a newline and a tag.
+HOSTILE_PATH = "tests/`rm -rf`[x](https://evil.invalid)\n<script>alert(1)</script>.py"
+
+
+def test_the_approved_tests_a_step_put_back_reach_the_ending_and_the_report_as_plain_text(
+        tmp_path):
+    """The approved tests a later attempt changed and a step put back are said under the
+    build summary, one line each, and stamped first in the report, once; a path a model
+    named reaches both escaped, as the summary does (``build_facts.inert``)."""
+    from refactory_dsh import build_facts
+
+    saved = f"team/restored/2/{HOSTILE_PATH}"
+    restored = {"files": [HOSTILE_PATH], "round": 2, "restorations": [{
+        "file": HOSTILE_PATH, "round": 2, "saved": saved, "change": "deleted",
+        "said": f"{HOSTILE_PATH}: restored to the approved version; the round-2 attempt "
+                f"deleted it, and its last version is saved at {saved}"}]}
+    run = _finished_run(tmp_path)
+    _write(run / "facts.json", {"x": 1, "build_summary": TEAM_SUMMARY,
+                                "approved_tests_restored": restored})
+    report = run / ending.FINAL_REPORT
+    _write(report, "All done.\n")
+    lines = ending.ending(run).splitlines()
+    assert lines[:3] == ["refactory: Done. pkg/fix finished.", f"  {TEAM_SUMMARY}",
+                         f"  {build_facts.RESTORED_HEADING}:"]
+    said = lines[3]
+    assert said.startswith("    - tests/\\`rm -rf\\`\\[x\\](https\\://evil.invalid) "
+                           "&lt;script&gt;alert(1)&lt;/script&gt;.py: restored")
+    assert lines[4].startswith("  Results: the run folder")
+    ending.say(run)
+    ending.say(run)
+    text = report.read_text()
+    assert text.count("<!-- run-outcome -->") == 1
+    assert f"> {said.strip()}\n" in text and text.index(said.strip()) < text.index("All done.")
+    assert "<script" not in text and "](https://" not in text
+    assert "`" not in text.replace("\\`", "")
+
+
+def test_the_approved_tests_put_back_alone_stamp_the_report(tmp_path):
+    """Without a build summary, the approved tests a step put back still reach the ending
+    and the top of the report."""
+    run = _finished_run(tmp_path)
+    _write(run / "facts.json", {"x": 1, "approved_tests_restored": {"restorations": [
+        {"file": "test_sub.py", "said": ""}]}})
+    report = run / ending.FINAL_REPORT
+    _write(report, "All done.\n")
+    assert ending.ending(run).splitlines()[2] == (
+        "    - test\\_sub.py: restored to the approved version")
+    ending.say(run)
+    assert report.read_text().startswith("<!-- run-outcome -->")
+
+
 def test_a_new_run_in_a_reused_folder_forgets_the_old_item_scores(tmp_path, monkeypatch):
     """The spine writes item_records.json only when a run is done, so a new run in a reused
     folder that ends early must not show the earlier run's score."""

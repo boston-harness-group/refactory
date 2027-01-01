@@ -2480,6 +2480,15 @@ def _reviews_line(ctx: Any, check_passed: bool, left: list[str]) -> str:
             "nothing blocking, and the overwatch audit passed.")
 
 
+def _restored_line(ctx: Any) -> str:
+    """The approved tests a later attempt changed and a step put back, under their heading,
+    one sub-bullet each (`build_facts.restored_lines`); empty when none were."""
+    restored = build_facts.restored_lines(ctx.facts)
+    if not restored:
+        return ""
+    return f"**{build_facts.RESTORED_HEADING}:**\n" + "\n".join(f"  - {line}" for line in restored)
+
+
 def _body(ctx: Any, found: worktree.Worktree, *, merge: MergeResult | None = None) -> str:
     """The pull request's description, as delivery writes it: short (the person, 2026-10-26).
 
@@ -2490,7 +2499,8 @@ def _body(ctx: Any, found: worktree.Worktree, *, merge: MergeResult | None = Non
     the branch changes, by name, then whether the new test files fail without the change
     (`_guardedness`). ``## Verification``: one line on the
     check with its suite counts (`_check_line`), the build step's summary when it left one
-    (`build_facts.summary_line`), one on the reviews (`_reviews_line`),
+    (`build_facts.summary_line`), the approved tests a step put back when any were
+    (`_restored_line`), one on the reviews (`_reviews_line`),
     and a line each for an uncommitted base and for advisories, when there are any.
     ``## Follow-ups`` and ``## Corrections given at approval``: a short bullet each. All of
     it between `BODY_START` and `BODY_END`, so a later delivery replaces only this
@@ -2535,7 +2545,8 @@ def _body(ctx: Any, found: worktree.Worktree, *, merge: MergeResult | None = Non
     check_passed = (isinstance(ev_data, dict) and isinstance(ev_data.get("validation"), dict)
                     and ev_data["validation"].get("status") == "pass")
     left = _follow_ups(ctx)
-    lines = [_check_line(ctx, found, ev_data, merge), build_facts.summary_line(ctx.facts)]
+    lines = [_check_line(ctx, found, ev_data, merge), build_facts.summary_line(ctx.facts),
+             _restored_line(ctx)]
     uncommitted = worktree.uncommitted_record(found)
     if uncommitted:
         paths = [entry["path"] for entry in uncommitted]
