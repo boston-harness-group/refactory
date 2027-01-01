@@ -227,6 +227,13 @@ ROLES = {"research": "researcher", "strategize": "strategist", "build": "builder
          "review": "reviewer"}
 
 
+def routed(model: Any, stage: str) -> Any:
+    """``model`` on ``stage``'s route (``NODES``, role ``ROLE``); a client that routes no
+    node, a test's, as it is."""
+    route = getattr(model, "for_node", None)
+    return route(NODES[stage], role=ROLE) if callable(route) else model
+
+
 @dataclass(frozen=True)
 class Shape:
     """The team the options ask for: its ``agents``, its ``layout`` and ``islands`` (1 on a
@@ -880,10 +887,8 @@ class Engine:
         return text_only(_cancellable(self._routed(stage), cancel))
 
     def _routed(self, stage: str) -> Any:
-        """The team's model on ``stage``'s route (``NODES``; a client that routes no node,
-        a test's, as it is)."""
-        route = getattr(self.model, "for_node", None)
-        return route(NODES[stage], role=ROLE) if callable(route) else self.model
+        """The team's model on ``stage``'s route (``routed``)."""
+        return routed(self.model, stage)
 
     def _session_client(self, cancel: Any = None) -> Any:
         """The build's routed client on the sealed route (``for_sealed_step``; a client
