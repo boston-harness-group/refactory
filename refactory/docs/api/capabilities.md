@@ -6060,7 +6060,7 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
 
 ## cli:design
 
-Design a checked artifact. This is the default authoring mode. Equivalent to refactory run --mode design. --mode <package>/<mode> runs a design variant (a shipped mode built on design) in design's place, with design's flags; any other name is refused.
+Design a checked artifact. This is the default authoring mode. Equivalent to refactory run --mode design. --mode <package>/<mode> runs a design variant (a shipped mode built on design, such as team_design/design) in design's place, with design's flags; any other name is refused.
 
 Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
 
@@ -6075,6 +6075,14 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
         "what": "add a healthcheck endpoint"
       },
       "explanation": "Design a checked artifact \u2014 equivalent to refactory run --mode design."
+    },
+    {
+      "arguments": {
+        "check": "python3 -m unittest discover -s tests -t . -q",
+        "variant": "team_design/design",
+        "what": "add a history panel to the calculator page"
+      },
+      "explanation": "Design with a team of agents building the first attempt: the design step also writes team/brief.md and team/grader.json (a test command and an optional judge rubric), which the person approves at the strategy gate."
     }
   ],
   "interfaces": {
@@ -6559,7 +6567,7 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
     },
     "variant": {
       "default": "",
-      "description": "a design variant to run instead of design, with design's flags",
+      "description": "a design variant to run instead of design, with design's flags (e.g. team_design/design)",
       "flags": [
         "--mode"
       ],
@@ -6627,8 +6635,8 @@ Documentation: [refactory/docs/cli.md](../../../refactory/docs/cli.md)
       "type": "string"
     }
   },
-  "purpose": "Design a checked artifact. This is the default authoring mode. Equivalent to refactory run --mode design. --mode <package>/<mode> runs a design variant (a shipped mode built on design) in design's place, with design's flags; any other name is refused.",
-  "reviewed_schema": "bc8f4ca94863e0dd46cf1b0636abb93c68e1b7ee0dc8e4127ab87e73321b89fd"
+  "purpose": "Design a checked artifact. This is the default authoring mode. Equivalent to refactory run --mode design. --mode <package>/<mode> runs a design variant (a shipped mode built on design, such as team_design/design) in design's place, with design's flags; any other name is refused.",
+  "reviewed_schema": "b19869c0a64bd53f6d430c635b58e5bd8fdfac9de6bb3ec91cfd104d50978729"
 }
 ```
 
@@ -18144,6 +18152,1586 @@ establish closed forms of sums with sympy and score what checked out. Inspect de
     },
     "purpose": "establish closed forms of sums with sympy and score what checked out. Inspect declared ports and Task inputs before launch. Optimize only when scored; higher is better.",
     "reviewed_schema": "3fe98d311be0af3d62ac7f88789db0452a6e5a032d15b6eb859d3507a8ab8e79"
+  }
+}
+```
+
+## team_design/design
+
+Design, with a team of agents (team_agents, 4 by default) building the first attempt (team_build) instead of design's single builder, from scratch or on existing code: the design step also writes team/brief.md, team/grader.json (a test command, an optional judge rubric and optional test paths) and, optionally, new tests under team/tests/; the strategy gate shows them, grades the seed sealed and model-free and says how the builds will be compared, and binds its verdict to their hash (an up-front --approve gate_strategy approves them unseen, with a warning). The team's builds run sealed in clones and are graded by the command on the seed's own test files and runner configuration with the approved new tests laid over them (a build's changes to the tests and the runner's configuration are set aside; unittest and pytest counts are read from a report the op asks for), with the pairwise judge breaking ties; when the tests cannot grade the builds (they cannot run, count nothing, already pass on the seed, or none are named) the judge compares them on the rubric or the brief, and a check that counts no tests grades pass or fail with the judge ranking those that pass. The winner, or with none the best attempt, with the new tests is the first attempt; a team that made no usable change says so and design's builder makes the next attempt. Every later attempt, the check, the reviews and delivery are design's, but an approved new test a later attempt changed or deleted is put back byte for byte, amended into that attempt, its version saved under team/restored/<round>/, and named in the approved_tests_restored fact; new tests a round wrote into an approved file are moved to a new file beside it (tests/test_x_added_r2.py) when they pass on their own and leave every approved test's outcome as it was. It needs design's worktree and a sealable route: --no-worktree, --source-project and an unsealable machine or route are refused before the run starts. Bounded by team_builds, team_time_s (at most 3300) and the run's --max-tokens and --max-elapsed-s; no dollar cap. team_grade_s is the wall of one grading. Unscored.
+
+```json
+{
+  "description": "design, emit and check a software artifact from a brief, with a team building the first attempt from a brief and a grader the person approves",
+  "edges": [
+    {
+      "condition": null,
+      "source": "apply_corrections",
+      "target": "show_corrections"
+    },
+    {
+      "condition": null,
+      "source": "audit_corrections",
+      "target": "overwatch"
+    },
+    {
+      "condition": null,
+      "source": "await_code_graph",
+      "target": "fork_explore"
+    },
+    {
+      "condition": null,
+      "source": "build_code_graph",
+      "target": "await_code_graph"
+    },
+    {
+      "condition": null,
+      "source": "check_design_claims",
+      "target": "gate_design_review"
+    },
+    {
+      "condition": null,
+      "source": "classify_reloop",
+      "target": "scope_reloop"
+    },
+    {
+      "condition": null,
+      "source": "classify_scale",
+      "target": "widen_research"
+    },
+    {
+      "condition": null,
+      "source": "clear_sizing",
+      "target": "fork_size"
+    },
+    {
+      "condition": null,
+      "source": "deliver",
+      "target": "delivery_gate"
+    },
+    {
+      "condition": "proceed",
+      "source": "delivery_gate",
+      "target": "done"
+    },
+    {
+      "condition": "reloop",
+      "source": "delivery_gate",
+      "target": "pick_corrections"
+    },
+    {
+      "condition": null,
+      "source": "design",
+      "target": "check_design_claims"
+    },
+    {
+      "condition": null,
+      "source": "emit",
+      "target": "materialise"
+    },
+    {
+      "condition": null,
+      "source": "fork_explore",
+      "target": "join_explore"
+    },
+    {
+      "condition": null,
+      "source": "fork_qa",
+      "target": "join_qa"
+    },
+    {
+      "condition": null,
+      "source": "fork_size",
+      "target": "join_size"
+    },
+    {
+      "condition": "reloop",
+      "source": "gate_check",
+      "target": "pick_corrections"
+    },
+    {
+      "condition": "draft",
+      "source": "gate_check",
+      "target": "report"
+    },
+    {
+      "condition": "proceed",
+      "source": "gate_check",
+      "target": "synthesize_qa"
+    },
+    {
+      "condition": "reloop",
+      "source": "gate_design_review",
+      "target": "design"
+    },
+    {
+      "condition": "proceed",
+      "source": "gate_design_review",
+      "target": "show_team"
+    },
+    {
+      "condition": "reloop",
+      "source": "gate_judges",
+      "target": "pick_corrections"
+    },
+    {
+      "condition": "proceed",
+      "source": "gate_judges",
+      "target": "report"
+    },
+    {
+      "condition": "proceed",
+      "source": "gate_pitfalls",
+      "target": "classify_scale"
+    },
+    {
+      "condition": "reloop",
+      "source": "gate_pitfalls",
+      "target": "prepare_research"
+    },
+    {
+      "condition": "reloop",
+      "source": "gate_research",
+      "target": "prepare_research"
+    },
+    {
+      "condition": "proceed",
+      "source": "gate_research",
+      "target": "record_pitfalls"
+    },
+    {
+      "condition": "reloop",
+      "source": "gate_strategy",
+      "target": "classify_reloop"
+    },
+    {
+      "condition": "proceed",
+      "source": "gate_strategy",
+      "target": "pick_corrections"
+    },
+    {
+      "condition": null,
+      "source": "hold_approved_tests",
+      "target": "prepare_check"
+    },
+    {
+      "condition": null,
+      "source": "join_explore",
+      "target": "record_graph_context"
+    },
+    {
+      "condition": null,
+      "source": "join_qa",
+      "target": "gate_check"
+    },
+    {
+      "condition": null,
+      "source": "join_size",
+      "target": "presize_scale"
+    },
+    {
+      "condition": null,
+      "source": "materialise",
+      "target": "hold_approved_tests"
+    },
+    {
+      "condition": null,
+      "source": "overwatch",
+      "target": "read_overwatch"
+    },
+    {
+      "condition": "proceed",
+      "source": "pick_corrections",
+      "target": "apply_corrections"
+    },
+    {
+      "condition": "skip",
+      "source": "pick_corrections",
+      "target": "route_build"
+    },
+    {
+      "condition": null,
+      "source": "prepare",
+      "target": "route_refine_design"
+    },
+    {
+      "condition": "fixup",
+      "source": "prepare_check",
+      "target": "emit"
+    },
+    {
+      "condition": "proceed",
+      "source": "prepare_check",
+      "target": "fork_qa"
+    },
+    {
+      "condition": "reloop",
+      "source": "prepare_check",
+      "target": "pick_corrections"
+    },
+    {
+      "condition": "draft",
+      "source": "prepare_check",
+      "target": "report"
+    },
+    {
+      "condition": null,
+      "source": "prepare_research",
+      "target": "research_director"
+    },
+    {
+      "condition": null,
+      "source": "presize_scale",
+      "target": "prepare_research"
+    },
+    {
+      "condition": "proceed",
+      "source": "read_overwatch",
+      "target": "gate_judges"
+    },
+    {
+      "condition": "reread",
+      "source": "read_overwatch",
+      "target": "overwatch"
+    },
+    {
+      "condition": null,
+      "source": "record_findings",
+      "target": "gate_research"
+    },
+    {
+      "condition": null,
+      "source": "record_graph_context",
+      "target": "clear_sizing"
+    },
+    {
+      "condition": null,
+      "source": "record_perspectives",
+      "target": "synthesize_strategy"
+    },
+    {
+      "condition": null,
+      "source": "record_pitfalls",
+      "target": "gate_pitfalls"
+    },
+    {
+      "condition": null,
+      "source": "report",
+      "target": "deliver"
+    },
+    {
+      "condition": null,
+      "source": "research_director",
+      "target": "record_findings"
+    },
+    {
+      "condition": "proceed",
+      "source": "route_build",
+      "target": "emit"
+    },
+    {
+      "condition": "team",
+      "source": "route_build",
+      "target": "team_build"
+    },
+    {
+      "condition": "proceed",
+      "source": "route_refine_design",
+      "target": "build_code_graph"
+    },
+    {
+      "condition": "light",
+      "source": "route_refine_design",
+      "target": "design"
+    },
+    {
+      "condition": "scoped",
+      "source": "route_strategy",
+      "target": "synthesize_strategy"
+    },
+    {
+      "condition": "proceed",
+      "source": "route_strategy",
+      "target": "write_perspectives"
+    },
+    {
+      "condition": "document",
+      "source": "scope_reloop",
+      "target": "design"
+    },
+    {
+      "condition": "research",
+      "source": "scope_reloop",
+      "target": "prepare_research"
+    },
+    {
+      "condition": "approach",
+      "source": "scope_reloop",
+      "target": "synthesize_strategy"
+    },
+    {
+      "condition": null,
+      "source": "show_corrections",
+      "target": "route_build"
+    },
+    {
+      "condition": null,
+      "source": "show_team",
+      "target": "gate_strategy"
+    },
+    {
+      "condition": null,
+      "source": "synthesize_qa",
+      "target": "audit_corrections"
+    },
+    {
+      "condition": null,
+      "source": "synthesize_strategy",
+      "target": "design"
+    },
+    {
+      "condition": null,
+      "source": "team_build",
+      "target": "materialise"
+    },
+    {
+      "condition": "reloop",
+      "source": "widen_research",
+      "target": "prepare_research"
+    },
+    {
+      "condition": "proceed",
+      "source": "widen_research",
+      "target": "route_strategy"
+    },
+    {
+      "condition": null,
+      "source": "write_perspectives",
+      "target": "record_perspectives"
+    }
+  ],
+  "gates": [
+    {
+      "id": "delivery_gate",
+      "user": false
+    },
+    {
+      "id": "gate_check",
+      "user": false
+    },
+    {
+      "id": "gate_design_review",
+      "user": false
+    },
+    {
+      "id": "gate_judges",
+      "user": false
+    },
+    {
+      "id": "gate_pitfalls",
+      "user": false
+    },
+    {
+      "id": "gate_research",
+      "user": false
+    },
+    {
+      "id": "gate_strategy",
+      "user": true
+    },
+    {
+      "id": "pick_corrections",
+      "user": false
+    },
+    {
+      "id": "prepare_check",
+      "user": false
+    },
+    {
+      "id": "read_overwatch",
+      "user": false
+    },
+    {
+      "id": "route_build",
+      "user": false
+    },
+    {
+      "id": "route_refine_design",
+      "user": false
+    },
+    {
+      "id": "route_strategy",
+      "user": false
+    },
+    {
+      "id": "scope_reloop",
+      "user": false
+    },
+    {
+      "id": "widen_research",
+      "user": false
+    }
+  ],
+  "guidance": "",
+  "id": "team_design/design",
+  "nodes": [
+    {
+      "call": "",
+      "id": "apply_corrections",
+      "kind": "agent",
+      "knobs": [
+        "apply_corrections__system_prompt"
+      ],
+      "notes": "revise design.md with the person's corrections before the builder runs",
+      "role": "ceo"
+    },
+    {
+      "call": "refactory_dsh.design_ops:audit_corrections",
+      "id": "audit_corrections",
+      "kind": "op",
+      "knobs": [],
+      "notes": "measure each correction's sites in the diff and their tests, as evidence for both judges",
+      "role": "ceo"
+    },
+    {
+      "call": "refactory_dsh.code_graph:await_code_graph",
+      "id": "await_code_graph",
+      "kind": "op",
+      "knobs": [
+        "code_graph",
+        "code_graph_wait_s"
+      ],
+      "notes": "wait a bounded time for the background graph build; say whether the explorer has a graph",
+      "role": "ceo"
+    },
+    {
+      "call": "refactory_dsh.code_graph:build_code_graph",
+      "id": "build_code_graph",
+      "kind": "op",
+      "knobs": [
+        "code_graph",
+        "code_graph_timeout_s",
+        "code_graph_max_files"
+      ],
+      "notes": "start the code knowledge graph build as a detached process; returns the prompt paragraph",
+      "role": "ceo"
+    },
+    {
+      "call": "refactory_dsh.design_ops:check_beside_reviews",
+      "id": "check",
+      "kind": "op",
+      "knobs": [
+        "check_attempts",
+        "check_timeout_s",
+        "check_attempt_cap"
+      ],
+      "notes": "run the brief's check, in a sandbox, beside the reviews",
+      "role": "validation"
+    },
+    {
+      "call": "refactory_dsh.design_claims:check_design_claims",
+      "id": "check_design_claims",
+      "kind": "op",
+      "knobs": [],
+      "notes": "check cited paths, quoted lines and identifiers",
+      "role": "ceo"
+    },
+    {
+      "call": "",
+      "id": "classify_reloop",
+      "kind": "agent",
+      "knobs": [
+        "classify_reloop__system_prompt"
+      ],
+      "notes": "classify the person's gate feedback",
+      "role": "ceo"
+    },
+    {
+      "call": "refactory_dsh.design_ops:classify_scale",
+      "id": "classify_scale",
+      "kind": "op",
+      "knobs": [],
+      "notes": "classify the change\u2019s scale from the research footprint",
+      "role": "ceo"
+    },
+    {
+      "call": "refactory_dsh.design_ops:clear_sizing",
+      "id": "clear_sizing",
+      "kind": "op",
+      "knobs": [],
+      "notes": "remove an earlier visit's sizing verdict, so only this visit's is read",
+      "role": "ceo"
+    },
+    {
+      "call": "",
+      "id": "code_reviewer",
+      "kind": "agent",
+      "knobs": [
+        "code_reviewer__system_prompt"
+      ],
+      "notes": "review the emitted files against the design, and run them: the person's files untouched, the README's command, every knob read (C62)",
+      "role": "ceo"
+    },
+    {
+      "call": "refactory_dsh.delivery:deliver_design",
+      "id": "deliver",
+      "kind": "op",
+      "knobs": [
+        "check_timeout_s"
+      ],
+      "notes": "push the run's branch and open its pull request, as the approval gate said",
+      "role": "ceo"
+    },
+    {
+      "call": "refactory_dsh.delivery:evaluate_delivery_conflicts",
+      "gate_kind": "fn",
+      "id": "delivery_gate",
+      "kind": "gate",
+      "knobs": [
+        "check_attempts",
+        "fix_rounds"
+      ],
+      "notes": "on authored-file conflict reloop to the builder; otherwise proceed to done",
+      "role": "ceo"
+    },
+    {
+      "call": "",
+      "id": "design",
+      "kind": "agent",
+      "knobs": [
+        "design__system_prompt"
+      ],
+      "notes": "plan the artifact before any code is written",
+      "role": "ceo"
+    },
+    {
+      "call": "refactory_dsh.design_ops:noop",
+      "id": "done",
+      "kind": "op",
+      "knobs": [],
+      "notes": "terminal node after delivery succeeds",
+      "role": "ceo"
+    },
+    {
+      "call": "",
+      "id": "emit",
+      "kind": "agent",
+      "knobs": [
+        "builder_timeout_s",
+        "emit__system_prompt"
+      ],
+      "notes": "make the change in a clone of the last attempt; its diff is the emission",
+      "role": "ceo"
+    },
+    {
+      "call": "",
+      "id": "explore_code",
+      "kind": "agent",
+      "knobs": [
+        "explore_code__system_prompt"
+      ],
+      "notes": "map the code the brief names with the code graph's query, explain and path, or the files without a graph; read only, no subagents, no web. The spine's CEO-subagent route does not enforce timeout_s: there the bound is the prompt's",
+      "role": "ceo"
+    },
+    {
+      "call": "",
+      "id": "fork_explore",
+      "kind": "fork",
+      "knobs": [],
+      "notes": "start the code explorer; one that fails or times out is missing, and the later steps go on without its context",
+      "role": "ceo"
+    },
+    {
+      "call": "",
+      "id": "fork_qa",
+      "kind": "fork",
+      "knobs": [],
+      "notes": "start the code review, the QA director's live runs and the binding check",
+      "role": "ceo"
+    },
+    {
+      "call": "",
+      "id": "fork_size",
+      "kind": "fork",
+      "knobs": [],
+      "notes": "start the change sizer; a sizer that fails or times out is missing, and the change is sized full",
+      "role": "ceo"
+    },
+    {
+      "call": "refactory_dsh.design_ops:gate_check",
+      "gate_kind": "fn",
+      "id": "gate_check",
+      "kind": "gate",
+      "knobs": [
+        "check_attempts",
+        "check_timeout_s",
+        "check_attempt_cap",
+        "fix_rounds"
+      ],
+      "notes": "compose one send-back from check failures and review findings without spending an attempt; the combined send-back names every failing test and every review finding of the round; a failing check skips the judge by graph topology (gate_check \u2192 pick_corrections bypasses synthesize_qa \u2192 overwatch); at its limit, deliver the attempt as a draft marked check failing; when the check and all reviews passed, proceed",
+      "role": "validation"
+    },
+    {
+      "call": "refactory_dsh.design_ops:gate_design_review",
+      "gate_kind": "fn",
+      "id": "gate_design_review",
+      "kind": "gate",
+      "knobs": [
+        "design_review_attempts"
+      ],
+      "notes": "reloop to design only for a missing or empty ## Changes; list everything else on the approval card; never fail the run",
+      "role": "ceo"
+    },
+    {
+      "call": "refactory_dsh.design_ops:gate_judges",
+      "gate_kind": "fn",
+      "id": "gate_judges",
+      "kind": "gate",
+      "knobs": [
+        "fix_rounds",
+        "review_attempts"
+      ],
+      "notes": "decide from the judge's verdict: what it holds the change back for, and any finding it left unaccounted for, goes to the builder as one list, or, at the review limit, on as a draft; unverified requirements and follow-ups go to the pull request",
+      "role": "ceo"
+    },
+    {
+      "call": "refactory_dsh.design_ops:gate_pitfalls",
+      "gate_kind": "fn",
+      "id": "gate_pitfalls",
+      "kind": "gate",
+      "knobs": [],
+      "notes": "send research back once if pitfalls.json holds no parseable pitfalls; then proceed with whatever exists. Validation problems are advisory.",
+      "role": "ceo"
+    },
+    {
+      "call": "refactory_dsh.design_ops:gate_design_research",
+      "gate_kind": "fn",
+      "id": "gate_research",
+      "kind": "gate",
+      "knobs": [],
+      "notes": "reloop once only when there is no parseable plan; otherwise proceed, with what is off listed on the approval card",
+      "role": "ceo"
+    },
+    {
+      "call": "",
+      "gate_kind": "user",
+      "id": "gate_strategy",
+      "kind": "gate",
+      "knobs": [],
+      "notes": "{{design_card}}\n\n{{team_card}}\n\n\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\nYour approval. Nothing is built until you answer.\n\n  Decisions waiting: {{decisions_count}}. Approving accepts the recommended answers.\n  After you approve: {{delivery}}.\n\n  approve        build it as designed       (add a note to answer a decision: approve 1b)\n  change ...     say what to change; the design is revised and shown again ({{change_budget}} left)\n  ask ...        ask anything about the design; asking decides nothing\n  stop           end the run; nothing is built or installed",
+      "role": "ceo"
+    },
+    {
+      "call": "refactory_packages.team_design.held_tests:hold_approved_tests",
+      "id": "hold_approved_tests",
+      "kind": "op",
+      "knobs": [],
+      "notes": "put back, byte for byte, any approved new test this attempt changed or deleted, amended into the attempt, and name it",
+      "role": "ceo"
+    },
+    {
+      "call": "",
+      "id": "join_explore",
+      "kind": "join",
+      "knobs": [],
+      "notes": "wait for the code explorer",
+      "role": "ceo"
+    },
+    {
+      "call": "",
+      "id": "join_qa",
+      "kind": "join",
+      "knobs": [],
+      "notes": "wait for the check and the two reviews",
+      "role": "ceo"
+    },
+    {
+      "call": "",
+      "id": "join_size",
+      "kind": "join",
+      "knobs": [],
+      "notes": "wait for the change sizer",
+      "role": "ceo"
+    },
+    {
+      "call": "refactory_dsh.design_ops:design_materialise",
+      "id": "materialise",
+      "kind": "op",
+      "knobs": [
+        "refusal_attempts"
+      ],
+      "notes": "commit the emitted files on the run's branch, or write the artifact directory",
+      "role": "ceo"
+    },
+    {
+      "call": "",
+      "id": "overwatch",
+      "kind": "agent",
+      "knobs": [
+        "overwatch__system_prompt"
+      ],
+      "notes": "judge the reviews' findings, every one accounted for, verify acceptance with the correction audit as evidence, map every requirement to its evidence, and decide",
+      "role": "ceo"
+    },
+    {
+      "call": "refactory_dsh.design_ops:pick_gate_corrections",
+      "gate_kind": "fn",
+      "id": "pick_corrections",
+      "kind": "gate",
+      "knobs": [],
+      "notes": "deterministically extract the person's corrections to the approved design from the ledger, after the approval and on every send-back to the builder; skip the agent when none is new",
+      "role": "ceo"
+    },
+    {
+      "call": "refactory_dsh.design_ops:prepare_design",
+      "id": "prepare",
+      "kind": "op",
+      "knobs": [
+        "name",
+        "brief",
+        "check",
+        "target",
+        "base",
+        "worktree",
+        "setup",
+        "generate",
+        "include_uncommitted",
+        "pr",
+        "repo_owner",
+        "repo_visibility",
+        "refine",
+        "review_comments",
+        "finish",
+        "finish_items"
+      ],
+      "notes": "read the brief and the command that decides whether it is done",
+      "role": "ceo"
+    },
+    {
+      "call": "refactory_dsh.design_ops:prepare_check",
+      "gate_kind": "fn",
+      "id": "prepare_check",
+      "kind": "gate",
+      "knobs": [
+        "check_attempts",
+        "check_timeout_s",
+        "check_attempt_cap",
+        "self_check_fixups",
+        "self_check_timeout_s",
+        "fix_rounds"
+      ],
+      "notes": "settle the commit the check and the reviews see; every attempt's self-check runs the tests the change touches here (first or fix-up): a failure goes back to emit as a fix-up, spending no attempt and running no review; the full check runs beside the reviews in fork_qa; a limit stop with an applied commit and current check evidence goes to the report as a draft",
+      "role": "validation"
+    },
+    {
+      "call": "refactory_dsh.create_ops:prepare_research",
+      "id": "prepare_research",
+      "kind": "op",
+      "knobs": [],
+      "notes": "pre-read source files into the prompt to prevent tool-call file reads",
+      "role": "ceo"
+    },
+    {
+      "call": "refactory_dsh.design_ops:presize_scale",
+      "id": "presize_scale",
+      "kind": "op",
+      "knobs": [],
+      "notes": "the research scope before research, from the sizer's verdict and the same rule as classify_scale; full unless the verdict proves it scoped",
+      "role": "ceo"
+    },
+    {
+      "call": "",
+      "id": "qa_director",
+      "kind": "agent",
+      "knobs": [
+        "qa_director__system_prompt"
+      ],
+      "notes": "attack the artifact against the brief",
+      "role": "ceo"
+    },
+    {
+      "call": "refactory_dsh.design_ops:read_overwatch",
+      "gate_kind": "fn",
+      "id": "read_overwatch",
+      "kind": "gate",
+      "knobs": [
+        "judge_rereads"
+      ],
+      "notes": "ask the judge again, once, when its verdict could not be read or leaves a finding unaccounted for; a dependency it says is unavailable stops the run",
+      "role": "ceo"
+    },
+    {
+      "call": "refactory_dsh.create_ops:record_findings",
+      "id": "record_findings",
+      "kind": "op",
+      "knobs": [],
+      "notes": "write each direction's finding and set research_content fact",
+      "role": "ceo"
+    },
+    {
+      "call": "refactory_dsh.code_graph:record_graph_context",
+      "id": "record_graph_context",
+      "kind": "op",
+      "knobs": [],
+      "notes": "head the code context with what it was made from (the graph, or the files and why) for the later prompts",
+      "role": "ceo"
+    },
+    {
+      "call": "refactory_dsh.create_ops:record_perspectives",
+      "id": "record_perspectives",
+      "kind": "op",
+      "knobs": [],
+      "notes": "set strategy_plan and perspectives_content facts from the written perspectives",
+      "role": "ceo"
+    },
+    {
+      "call": "refactory_dsh.design_ops:record_pitfalls",
+      "id": "record_pitfalls",
+      "kind": "op",
+      "knobs": [],
+      "notes": "publish the pitfalls fact from the research director\u2019s pitfalls.md",
+      "role": "ceo"
+    },
+    {
+      "call": "refactory_dsh.design_ops:report_judged",
+      "id": "report",
+      "kind": "op",
+      "knobs": [],
+      "notes": "summarise what was designed",
+      "role": "ceo"
+    },
+    {
+      "call": "",
+      "id": "research_director",
+      "kind": "agent",
+      "knobs": [
+        "research_director__system_prompt"
+      ],
+      "notes": "answer each research question directly, writing compact findings to files",
+      "role": "ceo"
+    },
+    {
+      "call": "refactory_packages.team_design.gate_ops:route_build",
+      "gate_kind": "fn",
+      "id": "route_build",
+      "kind": "gate",
+      "knobs": [],
+      "notes": "send the first attempt to the team and every later one to the builder",
+      "role": "ceo"
+    },
+    {
+      "call": "refactory_dsh.design_ops:route_refine_design",
+      "gate_kind": "fn",
+      "id": "route_refine_design",
+      "kind": "gate",
+      "knobs": [],
+      "notes": "on a refine, skip research and strategy and go straight to design; on a finish whose items are all concrete, answer gate_strategy proceed up front",
+      "role": "ceo"
+    },
+    {
+      "call": "refactory_dsh.design_ops:route_strategy",
+      "gate_kind": "fn",
+      "id": "route_strategy",
+      "kind": "gate",
+      "knobs": [],
+      "notes": "a scoped change is planned straight from the research; a full design weighs perspectives",
+      "role": "ceo"
+    },
+    {
+      "call": "refactory_dsh.design_ops:scope_reloop",
+      "gate_kind": "fn",
+      "id": "scope_reloop",
+      "kind": "gate",
+      "knobs": [],
+      "notes": "route the reloop to the right target",
+      "role": "ceo"
+    },
+    {
+      "call": "refactory_dsh.design_ops:show_corrections",
+      "id": "show_corrections",
+      "kind": "op",
+      "knobs": [],
+      "notes": "print the design's ## Corrections at approval to the run output, so the person sees how their note at the approval was taken",
+      "role": "ceo"
+    },
+    {
+      "call": "refactory_packages.team_design.gate_ops:show_team",
+      "id": "show_team",
+      "kind": "op",
+      "knobs": [
+        "team_grade_s"
+      ],
+      "notes": "put the team's brief, grader and new tests on the strategy gate's card, as the team will read them, and how its builds will be compared",
+      "role": "ceo"
+    },
+    {
+      "call": "",
+      "id": "size_change",
+      "kind": "agent",
+      "knobs": [
+        "size_change__system_prompt"
+      ],
+      "notes": "size the change by reading the code it touches, before research; read only, no subagents, no web. The spine's CEO-subagent route does not enforce timeout_s: there the bound is the prompt's",
+      "role": "ceo"
+    },
+    {
+      "call": "refactory_dsh.design_ops:synthesize_qa",
+      "id": "synthesize_qa",
+      "kind": "op",
+      "knobs": [],
+      "notes": "put this attempt's reviews, its check and its scope in one document, unread; an absent review is not a passed one",
+      "role": "ceo"
+    },
+    {
+      "call": "",
+      "id": "synthesize_strategy",
+      "kind": "agent",
+      "knobs": [
+        "synthesize_strategy__system_prompt"
+      ],
+      "notes": "compile the perspectives into one strategy (single-shot)",
+      "role": "ceo"
+    },
+    {
+      "call": "refactory_packages.team_design.ops:team_build",
+      "id": "team_build",
+      "kind": "op",
+      "knobs": [
+        "team_agents",
+        "team_builds",
+        "team_time_s",
+        "team_grade_s",
+        "team_seed"
+      ],
+      "notes": "a team of agents builds the first attempt, each build sealed in a clone of its own, graded by the approved test command, or by a judge when the tests cannot grade the builds; the kept build's change is the emission",
+      "role": "ceo"
+    },
+    {
+      "call": "refactory_dsh.design_ops:widen_research",
+      "gate_kind": "fn",
+      "id": "widen_research",
+      "kind": "gate",
+      "knobs": [],
+      "notes": "send a lean research back once at full scope when its footprint shows cross-cutting impact; otherwise proceed",
+      "role": "ceo"
+    },
+    {
+      "call": "",
+      "id": "write_perspectives",
+      "kind": "agent",
+      "knobs": [
+        "write_perspectives__system_prompt"
+      ],
+      "notes": "write each perspective file directly, then the perspective plan",
+      "role": "ceo"
+    }
+  ],
+  "parameters": {
+    "apply_corrections__system_prompt": {
+      "default": "",
+      "description": "system prompt for apply_corrections",
+      "frozen": false,
+      "kind": "str",
+      "range": [
+        null,
+        null
+      ],
+      "value": "",
+      "values": []
+    },
+    "base": {
+      "default": "",
+      "description": "the commit, branch or tag the run starts from (default: the target's HEAD, or a new project's main)",
+      "frozen": true,
+      "kind": "str",
+      "range": [
+        null,
+        null
+      ],
+      "value": "",
+      "values": []
+    },
+    "brief": {
+      "default": "",
+      "description": "what to build, in the asker's words",
+      "frozen": false,
+      "kind": "str",
+      "range": [
+        null,
+        null
+      ],
+      "value": "",
+      "values": []
+    },
+    "builder_timeout_s": {
+      "default": 14400,
+      "description": "the most wall time the builder's model session may take (a backstop: it is stopped sooner after 10 minutes with no model output and no running command); its retry gets the same",
+      "frozen": true,
+      "kind": "int",
+      "range": [
+        60,
+        43200
+      ],
+      "value": 14400,
+      "values": []
+    },
+    "check": {
+      "default": "",
+      "description": "the command that decides whether the artifact works",
+      "frozen": false,
+      "kind": "str",
+      "range": [
+        null,
+        null
+      ],
+      "value": "",
+      "values": []
+    },
+    "check_attempt_cap": {
+      "default": 8,
+      "description": "hard cap on total check attempts including convergence grants; 0 or a value at or below check_attempts disables the extension",
+      "frozen": false,
+      "kind": "int",
+      "range": [
+        0,
+        null
+      ],
+      "value": 8,
+      "values": []
+    },
+    "check_attempts": {
+      "default": 3,
+      "description": "how many times the emit step may be retried when the artifact does not pass its check",
+      "frozen": false,
+      "kind": "int",
+      "range": [
+        1,
+        5
+      ],
+      "value": 3,
+      "values": []
+    },
+    "check_timeout_s": {
+      "default": 180,
+      "description": "inactivity limit for the brief's check (seconds of no output); the command is stopped only when it has produced no stdout/stderr for this many seconds, and the shared backstop is the absolute wall cap",
+      "frozen": false,
+      "kind": "int",
+      "range": [
+        10,
+        1800
+      ],
+      "value": 180,
+      "values": []
+    },
+    "classify_reloop__system_prompt": {
+      "default": "",
+      "description": "system prompt for classify_reloop",
+      "frozen": false,
+      "kind": "str",
+      "range": [
+        null,
+        null
+      ],
+      "value": "",
+      "values": []
+    },
+    "code_graph": {
+      "default": true,
+      "description": "build a code knowledge graph for the research agents",
+      "frozen": true,
+      "kind": "bool",
+      "range": [
+        null,
+        null
+      ],
+      "value": true,
+      "values": []
+    },
+    "code_graph_max_files": {
+      "default": 20000,
+      "description": "the most code files a worktree may have for its code graph to be built; a larger one is skipped",
+      "frozen": true,
+      "kind": "int",
+      "range": [
+        1,
+        10000000
+      ],
+      "value": 20000,
+      "values": []
+    },
+    "code_graph_timeout_s": {
+      "default": 300,
+      "description": "how long the background code graph build may run before it is stopped; the run never waits for it",
+      "frozen": true,
+      "kind": "int",
+      "range": [
+        10,
+        3600
+      ],
+      "value": 300,
+      "values": []
+    },
+    "code_graph_wait_s": {
+      "default": 120,
+      "description": "how long the explorer step waits for a code graph still being built before it explores the files instead",
+      "frozen": true,
+      "kind": "int",
+      "range": [
+        0,
+        540
+      ],
+      "value": 120,
+      "values": []
+    },
+    "code_reviewer__system_prompt": {
+      "default": "",
+      "description": "system prompt for code_reviewer",
+      "frozen": false,
+      "kind": "str",
+      "range": [
+        null,
+        null
+      ],
+      "value": "",
+      "values": []
+    },
+    "design__system_prompt": {
+      "default": "",
+      "description": "system prompt for design",
+      "frozen": false,
+      "kind": "str",
+      "range": [
+        null,
+        null
+      ],
+      "value": "",
+      "values": []
+    },
+    "design_review_attempts": {
+      "default": 0,
+      "description": "how many times a design whose ## Changes section is missing or empty is sent back for a rewrite before it goes to the approval gate as it is; every other finding is advisory and never sends it back",
+      "frozen": false,
+      "kind": "int",
+      "range": [
+        0,
+        3
+      ],
+      "value": 0,
+      "values": []
+    },
+    "emit__system_prompt": {
+      "default": "",
+      "description": "system prompt for emit",
+      "frozen": false,
+      "kind": "str",
+      "range": [
+        null,
+        null
+      ],
+      "value": "",
+      "values": []
+    },
+    "explore_code__system_prompt": {
+      "default": "",
+      "description": "system prompt for explore_code",
+      "frozen": false,
+      "kind": "str",
+      "range": [
+        null,
+        null
+      ],
+      "value": "",
+      "values": []
+    },
+    "finish": {
+      "default": false,
+      "description": "with refine: a truncated refine that fixes the pull request's Open items, in one fix round, and updates them in its description (`refactory_dsh.finish`)",
+      "frozen": true,
+      "kind": "bool",
+      "range": [
+        null,
+        null
+      ],
+      "value": false,
+      "values": []
+    },
+    "finish_items": {
+      "default": "",
+      "description": "with finish: the ids of the Open items to work on, comma separated (default: every open item that is not a judgment_call)",
+      "frozen": true,
+      "kind": "str",
+      "range": [
+        null,
+        null
+      ],
+      "value": "",
+      "values": []
+    },
+    "fix_rounds": {
+      "default": 5,
+      "description": "hard cap on repair rounds; a round is granted while the run makes progress (findings fixed or changed), and denied when stuck or at this cap",
+      "frozen": false,
+      "kind": "int",
+      "range": [
+        0,
+        10
+      ],
+      "value": 5,
+      "values": []
+    },
+    "generate": {
+      "default": "",
+      "description": "a command run in the worktree after dependencies are installed, before setup and each check; whatever it changes in tracked files is amended into the attempt. A generator that itself needs a build includes that build in its own command",
+      "frozen": true,
+      "kind": "str",
+      "range": [
+        null,
+        null
+      ],
+      "value": "",
+      "values": []
+    },
+    "include_uncommitted": {
+      "default": false,
+      "description": "start from the target's uncommitted changes instead of only committed HEAD; copies modified, staged, untracked and deleted files into the worktree and commits them as the run's base",
+      "frozen": true,
+      "kind": "bool",
+      "range": [
+        null,
+        null
+      ],
+      "value": false,
+      "values": []
+    },
+    "judge_rereads": {
+      "default": 1,
+      "description": "how many times a round a judge whose verdict could not be read is asked again, with no builder round, before its gate goes on without it",
+      "frozen": true,
+      "kind": "int",
+      "range": [
+        0,
+        3
+      ],
+      "value": 1,
+      "values": []
+    },
+    "name": {
+      "default": "",
+      "description": "the artifact to design (empty takes the name from the brief)",
+      "frozen": false,
+      "kind": "str",
+      "range": [
+        null,
+        null
+      ],
+      "value": "",
+      "values": []
+    },
+    "overwatch__system_prompt": {
+      "default": "",
+      "description": "system prompt for overwatch",
+      "frozen": false,
+      "kind": "str",
+      "range": [
+        null,
+        null
+      ],
+      "value": "",
+      "values": []
+    },
+    "pr": {
+      "default": true,
+      "description": "open a pull request once the reviews pass: into the target's default branch, or a new project's own GitHub repository; off keeps the work on the run's local branch, with its pull request text in pull-request.md and finishing commands in delivery.json",
+      "frozen": true,
+      "kind": "bool",
+      "range": [
+        null,
+        null
+      ],
+      "value": true,
+      "values": []
+    },
+    "qa_director__system_prompt": {
+      "default": "",
+      "description": "system prompt for qa_director",
+      "frozen": false,
+      "kind": "str",
+      "range": [
+        null,
+        null
+      ],
+      "value": "",
+      "values": []
+    },
+    "refine": {
+      "default": "",
+      "description": "an open pull request to follow up, as its URL or owner/repo#number: the run starts from its branch and its result updates it",
+      "frozen": true,
+      "kind": "str",
+      "range": [
+        null,
+        null
+      ],
+      "value": "",
+      "values": []
+    },
+    "refusal_attempts": {
+      "default": 3,
+      "description": "consecutive refused emissions before the run stops",
+      "frozen": true,
+      "kind": "int",
+      "range": [
+        1,
+        10
+      ],
+      "value": 3,
+      "values": []
+    },
+    "repo_owner": {
+      "default": "",
+      "description": "the GitHub account or organisation a new project's repository is created under (default: the account gh is logged in to)",
+      "frozen": true,
+      "kind": "str",
+      "range": [
+        null,
+        null
+      ],
+      "value": "",
+      "values": []
+    },
+    "repo_visibility": {
+      "default": "private",
+      "description": "who can see a new project's GitHub repository",
+      "frozen": true,
+      "kind": "str",
+      "range": [
+        null,
+        null
+      ],
+      "value": "private",
+      "values": [
+        "private",
+        "internal",
+        "public"
+      ]
+    },
+    "research_director__system_prompt": {
+      "default": "",
+      "description": "system prompt for research_director",
+      "frozen": false,
+      "kind": "str",
+      "range": [
+        null,
+        null
+      ],
+      "value": "",
+      "values": []
+    },
+    "review_attempts": {
+      "default": 3,
+      "description": "how many times the review gates may reloop before stopping; defaults to the same as check_attempts",
+      "frozen": false,
+      "kind": "int",
+      "range": [
+        1,
+        5
+      ],
+      "value": 3,
+      "values": []
+    },
+    "review_comments": {
+      "default": false,
+      "description": "with refine: add the pull request's reviews and comments to the run's steering",
+      "frozen": true,
+      "kind": "bool",
+      "range": [
+        null,
+        null
+      ],
+      "value": false,
+      "values": []
+    },
+    "self_check_fixups": {
+      "default": 2,
+      "description": "how many times the self-check may send an attempt back to emit, spending nothing, before the early stop spends it; a run gets this many times check_attempts",
+      "frozen": false,
+      "kind": "int",
+      "range": [
+        0,
+        5
+      ],
+      "value": 2,
+      "values": []
+    },
+    "self_check_timeout_s": {
+      "default": 300,
+      "description": "inactivity limit for the self-check's tests (seconds of no output); never more than a third of check_timeout_s",
+      "frozen": false,
+      "kind": "int",
+      "range": [
+        10,
+        600
+      ],
+      "value": 300,
+      "values": []
+    },
+    "setup": {
+      "default": "",
+      "description": "a command run in the worktree before each check, after its dependencies are installed, such as a build",
+      "frozen": true,
+      "kind": "str",
+      "range": [
+        null,
+        null
+      ],
+      "value": "",
+      "values": []
+    },
+    "size_change__system_prompt": {
+      "default": "",
+      "description": "system prompt for size_change",
+      "frozen": false,
+      "kind": "str",
+      "range": [
+        null,
+        null
+      ],
+      "value": "",
+      "values": []
+    },
+    "synthesize_strategy__system_prompt": {
+      "default": "",
+      "description": "system prompt for synthesize_strategy",
+      "frozen": false,
+      "kind": "str",
+      "range": [
+        null,
+        null
+      ],
+      "value": "",
+      "values": []
+    },
+    "target": {
+      "default": "",
+      "description": "the git repository to change, or a plain folder, which the run snapshots and only reads; empty starts a new project in the projects folder",
+      "frozen": true,
+      "kind": "str",
+      "range": [
+        null,
+        null
+      ],
+      "value": "",
+      "values": []
+    },
+    "team_agents": {
+      "default": 4,
+      "description": "how many agents of the team work at once",
+      "frozen": false,
+      "kind": "int",
+      "range": [
+        1,
+        16
+      ],
+      "value": 4,
+      "values": []
+    },
+    "team_builds": {
+      "default": 6,
+      "description": "the most builds the team's grader scores",
+      "frozen": false,
+      "kind": "int",
+      "range": [
+        1,
+        100
+      ],
+      "value": 6,
+      "values": []
+    },
+    "team_grade_s": {
+      "default": 180,
+      "description": "the most one grading runs, in seconds: the test command on one candidate, ended at this wall whatever it prints",
+      "frozen": false,
+      "kind": "int",
+      "range": [
+        10,
+        1800
+      ],
+      "value": 180,
+      "values": []
+    },
+    "team_seed": {
+      "default": 0,
+      "description": "the seed of the team's draws; frozen, so a score measures the team rather than the draw",
+      "frozen": true,
+      "kind": "int",
+      "range": [
+        0,
+        null
+      ],
+      "value": 0,
+      "values": []
+    },
+    "team_time_s": {
+      "default": 3000,
+      "description": "the team's time envelope, in seconds, at most its op's timeout less a margin for the work in flight",
+      "frozen": false,
+      "kind": "int",
+      "range": [
+        60,
+        3300
+      ],
+      "value": 3000,
+      "values": []
+    },
+    "worktree": {
+      "default": true,
+      "description": "work in a worktree of the target on the run's own branch; off writes the artifact under .factory/artifacts instead",
+      "frozen": true,
+      "kind": "bool",
+      "range": [
+        null,
+        null
+      ],
+      "value": true,
+      "values": []
+    },
+    "write_perspectives__system_prompt": {
+      "default": "",
+      "description": "system prompt for write_perspectives",
+      "frozen": false,
+      "kind": "str",
+      "range": [
+        null,
+        null
+      ],
+      "value": "",
+      "values": []
+    }
+  },
+  "ports": [],
+  "scored": false,
+  "usage": {
+    "doc": "refactory/docs/architecture.md",
+    "examples": [
+      {
+        "explanation": "Design on an existing repository with a team building the first attempt: the person approves the design, team/brief.md, team/grader.json and any new tests under team/tests/ at the strategy gate (headless: refactory steer --run <dir> --gates prints the card and the files the answer approves); four agents build, each sealed in a clone of its own, graded by the approved test command and judge.",
+        "knobs": {
+          "brief": "Turn the calculator page into a small website with a history panel",
+          "check": "python3 -m unittest discover -s tests -t . -q",
+          "name": "calc_site",
+          "pr": false,
+          "target": "/path/to/repository",
+          "team_agents": 4
+        }
+      }
+    ],
+    "interfaces": {
+      "chat": "wf_open mode=team_design/design; use refactory help topic=team_design/design first",
+      "cli": "refactory design \"<what you want>\" --check \"<command>\" --mode team_design/design",
+      "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
+    },
+    "purpose": "Design, with a team of agents (team_agents, 4 by default) building the first attempt (team_build) instead of design's single builder, from scratch or on existing code: the design step also writes team/brief.md, team/grader.json (a test command, an optional judge rubric and optional test paths) and, optionally, new tests under team/tests/; the strategy gate shows them, grades the seed sealed and model-free and says how the builds will be compared, and binds its verdict to their hash (an up-front --approve gate_strategy approves them unseen, with a warning). The team's builds run sealed in clones and are graded by the command on the seed's own test files and runner configuration with the approved new tests laid over them (a build's changes to the tests and the runner's configuration are set aside; unittest and pytest counts are read from a report the op asks for), with the pairwise judge breaking ties; when the tests cannot grade the builds (they cannot run, count nothing, already pass on the seed, or none are named) the judge compares them on the rubric or the brief, and a check that counts no tests grades pass or fail with the judge ranking those that pass. The winner, or with none the best attempt, with the new tests is the first attempt; a team that made no usable change says so and design's builder makes the next attempt. Every later attempt, the check, the reviews and delivery are design's, but an approved new test a later attempt changed or deleted is put back byte for byte, amended into that attempt, its version saved under team/restored/<round>/, and named in the approved_tests_restored fact; new tests a round wrote into an approved file are moved to a new file beside it (tests/test_x_added_r2.py) when they pass on their own and leave every approved test's outcome as it was. It needs design's worktree and a sealable route: --no-worktree, --source-project and an unsealable machine or route are refused before the run starts. Bounded by team_builds, team_time_s (at most 3300) and the run's --max-tokens and --max-elapsed-s; no dollar cap. team_grade_s is the wall of one grading. Unscored.",
+    "reviewed_schema": "8aafcb019bc188e851bab6bc04537936c13eb1f746e57168de1352370b2ec53b"
   }
 }
 ```
