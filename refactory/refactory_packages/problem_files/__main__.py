@@ -31,7 +31,7 @@ def main(argv: list[str] | None = None) -> int:
     problem = load(folder / "problem.py", default_name=Path(args.problem_file).stem)
     print(f"wrote {folder}")
     print(f"run it from its project: refactory optimize {folder.name}/"
-          f"{_mode_name(problem.name)} --project <project>")
+          f"{_mode_name(problem.name)} --strategy team --project <project>")
     return 0
 
 

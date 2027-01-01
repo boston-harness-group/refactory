@@ -314,7 +314,8 @@ def test_python_m_writes_the_pack_and_says_how_to_run_it(tmp_path):
     assert done.returncode == 0, done.stderr
     assert (tmp_path / "out" / "long_source" / "problem.py").is_file()
     assert done.stdout.splitlines()[-1] == ("run it from its project: refactory optimize "
-                                            "long_source/long_source --project <project>")
+                                            "long_source/long_source --strategy team "
+                                            "--project <project>")
     again = subprocess.run([sys.executable, "-m", "refactory_packages.problem_files", str(path),
                             str(tmp_path / "out")], capture_output=True, text=True, timeout=120)
     assert again.returncode == 2 and "already exists" in again.stderr
