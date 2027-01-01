@@ -181,8 +181,12 @@ class TeamDesignMode(DesignMode):
                                  description="the most one grading runs, in seconds: the "
                                              "test command on one candidate, ended at this "
                                              "wall whatever it prints"),
-            "team_seed": Knob(ops.KNOBS["team_seed"], "int", lo=0, hi=2**31 - 1,
-                              description="the seed of the team's draws"),
+            # Frozen, as loop_mode's seed is, and with no upper bound: the search lists an
+            # int knob's alternatives one by one, so a bound of 2**31 - 1 made that list two
+            # billion values long. A person still sets it with --knob team_seed=N.
+            "team_seed": Knob(ops.KNOBS["team_seed"], "int", lo=0, frozen=True,
+                              description="the seed of the team's draws; frozen, so a score "
+                                          "measures the team rather than the draw"),
         }
 
     def build(self) -> Graph:

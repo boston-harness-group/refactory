@@ -22,6 +22,7 @@ from refactory_dsh import steering
 from refactory_dsh.design import DesignMode
 from refactory_dsh.front_end import APPROVAL, DESIGN_STEP
 from refactory_dsh.nn import validate_state
+from refactory_dsh.nn.knob import Knob
 from refactory_packages.team_design import gate_ops, ops
 from refactory_packages.team_design import held_tests
 from refactory_packages.team_design.design import (BUILDER, FIXED_TESTS_LINE, HOLD, MATERIALISE,
@@ -216,6 +217,19 @@ def test_the_mode_is_design_s_graph_with_the_team_s_files_gate_reads_and_first_b
     state["knobs"]["team_agents"]["value"] = 2
     other.load_state_dict(state)
     assert other.graph().to_state() == graph.to_state()
+
+
+def test_the_team_s_int_knobs_have_ranges_the_search_can_list():
+    """The search lists an int knob's alternatives one value at a time (``Knob.alternatives``),
+    so a bound of 2**31 - 1 made ``team_seed``'s list two billion values long. The seed is
+    frozen, as loop_mode's is, with no upper bound; the other team knobs have short ranges."""
+    specs = {name: entry["spec"] for name, entry in TeamDesignMode().state_dict()["knobs"].items()}
+    for name in ops.KNOBS:
+        spec = specs[name]
+        assert spec["kind"] == "int", name
+        assert spec["hi"] is None or spec["hi"] - (spec["lo"] or 0) <= 100_000, (name, spec)
+    assert specs["team_seed"]["frozen"] and specs["team_seed"]["hi"] is None
+    assert len(Knob.from_spec(specs["team_seed"]).alternatives(0)) <= 100
 
 
 def test_the_team_s_op_is_lowered_with_the_timeout_its_envelope_is_computed_under():

@@ -211,6 +211,11 @@ anything. A proposal that would produce an invalid graph costs no budget.
 - `Loop.unreachable_knobs()` reports knobs that *this optimizer* cannot move even
   though they are declared and consumed. It warns rather than refuses, because a
   knob-only optimizer on a structural mode is a legitimate pairing.
+- An `int` knob's alternatives are listed one value at a time (`Knob.alternatives`),
+  so give it a range that can be listed. A seed or an id is not a search axis:
+  declare it `frozen=True` with no upper bound, as `loop_mode`'s `seed` and
+  `team_design`'s `team_seed` are. A person still sets it with `--knob`. A bound of
+  `2**31 - 1` made one list two billion values long.
 
 ### The journal is the only durable state
 
