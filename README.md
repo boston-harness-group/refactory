@@ -186,10 +186,10 @@ A team of agents can do a design run's first attempt, or a search. The agents re
 
 ```bash
 # design: a team builds the first attempt, graded by the tests you approve on the plan's card
-refactory design "<what you want>" --check "<test command>" --mode team_design/design
+uv run refactory design "<what you want>" --check "<test command>" --mode team_design/design
 
 # optimize: a team improves a scored mode; --max-evaluations bounds it, since the DeepSeek route above takes no dollar cap
-refactory optimize banking77/route --strategy team --max-evaluations 12
+uv run refactory optimize banking77/route --strategy team --max-evaluations 12
 ```
 
 A team spends more than one agent, and its speed in Refactory has not been measured. For what is known, see [Swarm Refactory's study](https://github.com/akashgit/refactory-swarm/blob/main/RESULTS.md): a team of 4 matched one agent's quality at equal dollars and finished about 3.6× sooner. Dollar caps (`max_cost_usd`, in a saved profile) need a Claude route (Anthropic, or Opus or Sonnet 5.5 on Vertex); on any other route a capped run is refused at the start. The real runs that checked the team used Claude Sonnet 5.5.
