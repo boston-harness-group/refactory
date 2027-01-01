@@ -2192,7 +2192,8 @@ def _team_design(world: World) -> subprocess.CompletedProcess[str]:
     return world.call([REFACTORY, "design", CALC_BRIEF, "--mode", TEAM_MODE, "--name", "calc",
                        "--check", CALC_CHECK, "--target", str(world.base / "app"),
                        "--workdir", str(world.run), "--headless", "--no-pr",
-                       "--knob", f"team_builds={TEAM_BUILDS}"], timeout=1200)
+                       "--knob", f"team_builds={TEAM_BUILDS}", "--knob", "team_agents=2"],
+                      timeout=1200)
 
 
 def test_team_design_runs_on_the_spine_from_the_card_to_a_local_branch(tmp_path, _real_gh_shim):
