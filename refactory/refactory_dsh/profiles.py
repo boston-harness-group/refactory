@@ -777,7 +777,9 @@ CLI_SETTINGS: dict[str, str] = {
                    "(default: broad)",
     "evaluator": "which runtime scores a candidate: walker (fast) or dsh (the spine) "
                  "(default: walker)",
-    "strategy": "which outer loop drives the search, e.g. default or skillopt "
+    "strategy": "which outer loop drives the search, e.g. default, gepa, skillopt or team "
+                "(a team of agents researching, planning, building and reviewing a mode's "
+                "text and code knobs; `refactory help` lists every strategy) "
                 "(default: default)",
     "intent": "what the run is for, in your words; seeds the ledger the agents read",
     "seed_results": "seed results exported from an earlier run "
