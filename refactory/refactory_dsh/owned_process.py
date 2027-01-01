@@ -75,8 +75,12 @@ class StoppableGate:
 
 
 @contextmanager
-def _termination_as_exit() -> Iterator[None]:
-    """Let a CLI's default SIGTERM path unwind its owned subprocess first."""
+def termination_as_exit() -> Iterator[None]:
+    """Let a CLI's default SIGTERM path unwind its owned subprocess first: on the main
+    thread, while SIGTERM still has its default action, it raises ``SystemExit(128 +
+    signum)`` instead, so ``finally`` blocks and context managers end what they own (a
+    pool's threads, a child's process) before the process exits. Elsewhere it changes
+    nothing. Public: a pack that owns threads or processes enters it as core does."""
     main = threading.current_thread() is threading.main_thread()
     previous = signal.getsignal(signal.SIGTERM) if main else None
     changed = main and previous == signal.SIG_DFL
@@ -91,6 +95,10 @@ def _termination_as_exit() -> Iterator[None]:
     finally:
         if changed:
             signal.signal(signal.SIGTERM, previous)
+
+
+#: The name core's callers import it by.
+_termination_as_exit = termination_as_exit
 
 
 def _process_cpu(pid: int) -> int | None:
