@@ -210,8 +210,9 @@ def cmd_ceo(args: argparse.Namespace) -> int:
               "--mode` takes a shipped mode built on design, as <package>/<mode>",
               file=sys.stderr)
         return 2
-    problem = run_flags.refusal(args, identifier or None, runtime=run_flags.SPINE,
-                                label=f"--mode {mode or 'design'}")
+    problem = (run_flags.variant_refusal(variant, args) if variant else None) or \
+        run_flags.refusal(args, identifier or None, runtime=run_flags.SPINE,
+                          label=f"--mode {mode or 'design'}")
     if problem:
         print(problem, file=sys.stderr)
         return 2

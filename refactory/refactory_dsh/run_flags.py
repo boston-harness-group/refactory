@@ -56,10 +56,14 @@ def is_design(identifier: str) -> bool:
     """Whether ``identifier`` names design or a design variant: a shipped mode built on
     design's (``DesignMode``), as ``team_design/design`` is (#15). A variant takes design's
     flags and is started and delivered as design is (``refactory design --mode``)."""
-    if identifier in DESIGN_MODES:
-        return True
+    return identifier in DESIGN_MODES or _variant(identifier) is not None
+
+
+def _variant(identifier: str) -> Any:
+    """The shipped mode class ``identifier`` names when it is built on design's
+    (``DesignMode``); ``None`` otherwise."""
     if identifier.count("/") != 1:
-        return False
+        return None
     from refactory_dsh import registry
     from refactory_dsh.design import DesignMode
 
@@ -67,9 +71,24 @@ def is_design(identifier: str) -> bool:
     try:
         package = registry.load(package_name)
     except Exception:  # noqa: BLE001 - a name that loads no package names no variant
-        return False
-    return any(mode.name == mode_name and issubclass(mode, DesignMode)
-               for mode in package.modes)
+        return None
+    return next((mode for mode in package.modes
+                 if mode.name == mode_name and issubclass(mode, DesignMode)), None)
+
+
+def variant_refusal(identifier: str, args: argparse.Namespace) -> str | None:
+    """Why the design variant ``identifier`` cannot take this run's flags, or ``None``: one
+    that builds only in a worktree (``DesignMode.needs_worktree``) refuses
+    ``--no-worktree`` and ``--source-project``, before anything runs."""
+    mode = _variant(identifier)
+    given = [flag for flag, value in (("--no-worktree", getattr(args, "no_worktree", False)),
+                                      ("--source-project", getattr(args, "source_project", "")))
+             if value]
+    if mode is None or not mode.needs_worktree or not given:
+        return None
+    return (f"refactory: --mode {identifier} builds in a worktree of the target repository, "
+            f"so it takes no {' or '.join(given)}; give --target <repo> (or none, for a new "
+            "project), or run plain `refactory design` without --mode")
 
 
 def slug(text: str, *, words: int = 3) -> str:

@@ -360,6 +360,18 @@ class DesignMode(build_loop.LoopLimits, Mode):
     description = "design, emit and check a software artifact from a brief"
     unscored_reason = "it is judged by whether the artifact passes the check its brief declared"
     writes_outside_workdir: str = "repo"
+    #: Whether the mode builds only in a worktree of its target: a design variant that does
+    #: (``refactory design --mode <package>/<mode>``) refuses ``--no-worktree`` and
+    #: ``--source-project`` before anything runs (`run_flags.variant_refusal`).
+    needs_worktree: bool = False
+
+    def start_refusal(self, model: Any) -> str:
+        """Why this run, with its knobs, cannot start on ``model`` (a client on the run's
+        route), in a sentence; empty when it can. Asked before the run directory exists
+        (`interactive.run`), so a variant whose steps need what design's do not -- a
+        sealed session, a worktree -- refuses then, not after its paid steps. Design
+        refuses nothing here."""
+        return ""
 
     @classmethod
     def declare(cls) -> dict[str, Knob]:
