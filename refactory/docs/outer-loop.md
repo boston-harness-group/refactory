@@ -31,7 +31,7 @@ Key flags:
 | flag | what it sets |
 |---|---|
 | `--optimizer <name>` | how candidates are proposed: `random`, `autoresearch`, `hill_climb`, `evolutionary`, `archive`, `islands`, `map_elites`, or one a package contributes |
-| `--strategy <name>` | which outer loop drives the search: `default`, `best_of_n`, `reflective`, `tree_search`, `staged_curriculum`, `adaptive_meta`, `autoscientists`, `research_then_optimize`, or one a package contributes |
+| `--strategy <name>` | which outer loop drives the search: `default`, `best_of_n`, `reflective`, `tree_search`, `staged_curriculum`, `adaptive_meta`, `autoscientists`, `research_then_optimize`, or one a package contributes: `skillopt`, `gepa`, or `team` ([a team of agents](#the-team---strategy-team)); `refactory help` lists them all |
 | `--profile <name>` | a saved, immutable set of settings (see [optimization profiles](optimization-profiles.md)) |
 | `--resume` | continue from the journal in the run directory |
 
@@ -182,9 +182,39 @@ The built-in strategies are `default`, `best_of_n`, `reflective`,
 `autoscientists` and `research_then_optimize`. Packages may contribute more: SkillOpt,
 GEPA and [the team](#the-team---strategy-team) each register their own strategy.
 
-A Swarm Refactory problem file becomes a pack any strategy searches, the team's included:
-`python -m refactory_packages.problem_files <file> <project>/.factory/packages` writes it
-(`refactory_packages/problem_files`, `generate_pack`), and its README says how to run it.
+### Swarm problem files
+
+A [Swarm Refactory](https://github.com/akashgit/refactory-swarm) problem file becomes a
+pack any strategy searches, the team's included. A problem file is a plain Python module:
+
+- `BRIEF` (required): the problem statement: what to produce and how it is scored;
+- `SEED` (optional): the starting program; without one the search starts from a stub
+  that scores 0;
+- exactly one grader: `score(output)`, given the dict the program's `main()` returns
+  (the program runs sealed), or `evaluate(program)`, given the program's source, which
+  runs it itself;
+- `validate(program)` and `test(program)` (optional): the hidden graders for the val and
+  test parts. Without `validate`, val is graded by the train grader; without `test`, the
+  pack has no test part;
+- `NAME`, `TIMEOUT_S` (60), `BEST`, `SCALE` (`linear` or `log`) and `FILES` (files placed
+  next to the program when it runs), all optional.
+
+A grader returns a number, `(number, feedback)`, or `None` for an invalid candidate;
+higher is better. One of Swarm's benchmarks ships as an example,
+`refactory/refactory_packages/problem_files/benchmarks/job_shop.py`. To make its pack and
+search it:
+
+```bash
+uv run python -m refactory_packages.problem_files \
+  refactory/refactory_packages/problem_files/benchmarks/job_shop.py <project>/.factory/packages
+refactory optimize job_shop/job_shop --strategy team --project <project> --profile <profile>
+```
+
+The first command prints the pack's mode name and the command that searches it; the
+profile gives the search its budget, as [the team's recipe](#the-team---strategy-team)
+shows. The generated pack's own README says which grader scores each part. The pack's mode has one code knob,
+`program`, written into its `mode.py` as code, so `refactory adopt` writes a winner back
+into it.
 
 A new optimization method (a strategy, a parent picker, or a proposer) is a package
 that composes the core building blocks. See [Adding an optimization
@@ -2106,24 +2136,51 @@ the open text and code knobs of any mode. It writes new values with `set_knob` (
 under any preset) and never changes the graph. The module docstrings
 (`refactory_packages/team/loop.py`, `engine.py`) give every rule below in full.
 
+Give the run its budget in a saved profile first, then start it with that profile:
+
 ```bash
-refactory optimize <package>/<mode> --strategy team --profile <profile> \
+refactory profile-save --name team-small \
+  --spec '{"settings":{"max_cost_usd":10,"validation_reserve_usd":2,"max_evaluations":12}}'
+refactory optimize banking77/route --strategy team --profile team-small \
   --strategy-option agents=4
 ```
 
-- **When to use it.** In Swarm Refactory's own study (Sonnet 5.5, 5 problems, 140 runs), a
-  team of 4 matched one agent's quality at equal dollars (no difference was detected),
-  and finished about 3.6× sooner. No quality gain has been shown. Refactory's own runs of
-  the team so far check that the process works, not its quality. It fits a mode with a fast,
-  automatic, higher-is-better score that has room to improve, when wall time matters. The
-  public results are in
+Without a profile the run has the default 64 evaluations and no time or dollar limit,
+and each build session may run 30 minutes. `optimize` takes no `--max-cost-usd`: a dollar
+limit lives in a profile. Dollar caps need an Anthropic or Vertex Claude route (the
+models [`prices.py`](../refactory_dsh/prices.py) prices: the Anthropic API, and Opus and
+Sonnet 5.5 on Vertex); on any other route a cost-capped run is refused as it starts,
+before the seed is scored ([dollar limits](cli.md#dollar-limits)). `refactory profile-resolve banking77/route
+--strategy team --profile team-small` previews the settings first.
+
+**Which team?** Two routes put a team of agents to work:
+
+| route | what it improves | what it needs | how it is scored |
+|---|---|---|---|
+| `refactory optimize <package>/<mode> --strategy team` (this section) | a scored mode's open text or code knobs | a val split (from the Task, or a `parts_manifest`), an open text or code knob, a sealable API route | the Task's val score |
+| a [Swarm problem file](#swarm-problem-files) turned into a pack, then `--strategy team` | a program | a problem file with `BRIEF` and `score` or `evaluate` | the problem file's graders |
+
+`banking77/route` is a shipped mode the strategy works on. `discovery_math` has no val
+part, and `circle_packing/adaptive` has no text or code knob, so the strategy refuses both.
+
+- **When to use it.** In Swarm Refactory's own study (Sonnet 5.5, 5 problems, 140 runs),
+  a team of 4 agents, the default here, matched one agent's quality at equal dollars (no
+  difference was detected) and finished about 3.6× sooner. That was Swarm's own loop:
+  this port's speed is unmeasured, and no quality gain has been shown. Refactory's own
+  runs of the team so far check that the process works, not its speed or quality. With
+  one agent (`agents=1`) there is no speed-up: it is the sequential loop. It fits a mode
+  with a fast, automatic, higher-is-better score that has room to improve. The public
+  results are in
   [RESULTS.md](https://github.com/akashgit/refactory-swarm/blob/main/RESULTS.md).
 - **What a run needs.** Each of these is checked before anything is spent:
   - a model: every stage asks one;
-  - a val part in the parts manifest (`parts_manifest`), since the validation gate
+  - a val split (from the Task, or a `parts_manifest`), since the validation gate
     selects on val;
   - an open text or code knob for the builds to write;
-  - a machine and route that can seal a build session (`workspace.sealed_steps`).
+  - a machine and route that can seal a build session (`workspace.sealed_steps`). Builds
+    run on the DSH backend, on an API route: a run on a Claude Code subscription alone
+    (the `claude_code` backend) cannot build, and under a cost cap the `claude_code` and
+    `codex` backends are refused, since they bill through their own products.
 - **Tasks.** After the seed is rolled out on train and val, the team works in tasks, each
   of one stage:
   - **research** writes notes for the builders;
@@ -2156,7 +2213,8 @@ refactory optimize <package>/<mode> --strategy team --profile <profile> \
   The session works in a fresh folder in the system's temporary directory, never in the
   run. The folder holds one file per knob (`<knob>.txt`, or `<knob>.py` for a code knob)
   with the first parent's value, `TASK.md` and `train_items.md`; a crossover's second
-  parent's files are under `parent_b/`. The session is sealed to that folder, with no
+  parent's files are under `parent_b/`, and the files the run's Task gives a build (a
+  problem file's `FILES`, for one) are under `task_files/`, read only. The session is sealed to that folder, with no
   network, and is ended after 30 minutes (`BUILD_WALL_S`). Each changed file is read back
   byte-exact as one `set_knob`, and several make one compound proposal, refused beyond the
   core's limit ([compound proposals](#compound-proposals-up-to-4-changes)). A refused
@@ -2175,7 +2233,8 @@ refactory optimize <package>/<mode> --strategy team --profile <profile> \
   started from, and its `parents` is `[B]` (`Proposal.parents`). Its `edits` are A's
   lineage's edits followed by its own `set_knob`.
 - **The team.**
-  - `agents`: how many agents work at once, from 1 (the default) to 16. The strategy's own
+  - `agents`: how many agents work at once, from 1 to 16; 4 by default
+    (`scheduler.DEFAULT_AGENTS`), the team Swarm's study measured. The strategy's own
     thread applies the tasks in task order, whatever order their calls end in, so a run
     is a function of its seed and the model's replies. The bandit's draws come from
     `--seed` and the task's number.
@@ -2219,10 +2278,14 @@ refactory optimize <package>/<mode> --strategy team --profile <profile> \
     measured partial cost and flagged: the report says the dollar total may be low by up
     to one in-flight request per such worker.
   - When nothing has room and nothing is in flight, the search ends. The report's
-    `stopped_by` names the budget: `evaluations`, `rollouts`, or `time or token budget`.
+    `stopped_by` names the budget: `evaluations`, `rollouts`, `time or token budget`, or
+    under `max_cost_usd` the dollar work line's reason: `cost budget exhausted`, with
+    `(final validation reserve retained)` when the profile holds a reserve, or `cost
+    unavailable; cost-limited work cannot continue` when a spend has no price.
   - A spent time, token or cost limit ends the search at once. The tasks in flight are
     cut: their calls are ended and written to the trace, and no decision is recorded for
-    them.
+    them. How `max_cost_usd` charges the requests it cuts is in
+    [Dollar limits](cli.md#dollar-limits).
   - **The dollar work line.** With `max_cost_usd` and `validation_reserve_usd` in the
     profile, the line is the limit less the reserve (`Run.at_work_line`). At the line no
     model call starts, nor a grading whose mode calls a model, but nothing running is cut.
@@ -2237,10 +2300,7 @@ refactory optimize <package>/<mode> --strategy team --profile <profile> \
     what is left of the reserve. The report's `reserve_spent_at_line` lists what the work
     running at the line took. If that work reaches the whole limit, it is cut, and a final
     evaluation that could call a model is refused, saying the reserve went to work running
-    at the line; one that calls no model still runs. Measured spend stays within the
-    limit: a request in flight when its call is cut is charged an estimate that errs high
-    (what the call measured plus one more request), so the ledger can read a little over
-    it. The search's reason is read again once the cut work is charged: past the whole
+    at the line; one that calls no model still runs. The search's reason is read again once the cut work is charged: past the whole
     limit it is `cost budget exhausted (the reserve went to work running at the line:
     $X)`, never "reserve retained", so the report's `stopped_by` and the run's `bound` say
     the same.
@@ -2271,6 +2331,13 @@ refactory optimize <package>/<mode> --strategy team --profile <profile> \
   the trace; the model client's receipts hold them, and the budget has charged them. A run
   resumed after its search ended only finishes the final evaluation. A strategy state of
   another version is refused: start a new run.
+- **Flags it ignores, and the result.** The strategy runs its own loop, so `--epochs`,
+  `--batch-size` and `--optimizer` have no effect on it; its budget is `--max-evaluations`
+  (default 64) and the profile's limits. Its run header names the team in their place
+  (`run · strategy team · 4 agents · one board · stage policy rules · population 1`). The
+  result is an ordinary search's: `refactory
+  best`, `refactory leaderboard` and `refactory adopt` work as usual, and `adopt` writes
+  the winning knob values back into the mode's `declare()`.
 - **What a run leaves** in its run directory:
   - `config.json`: the `strategy`, its `strategy_options`, and the package and version
     that provided it (`package_sources`).

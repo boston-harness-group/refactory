@@ -42,6 +42,7 @@ evaluation and trace, and any helper it duplicated has been moved to core.
 | early stop | `OuterLoop.should_stop` | a hook a strategy overrides to end the search early |
 | run header | `OuterLoop.run_shape` | a hook a strategy that runs its own loop, and so ignores the epochs and the batch size, overrides to say what shapes its search instead: the header then reads `run · strategy <name> · <shape>` (the team's: `4 agents · one board · stage policy rules`). It returns `""` by default, and a plain run's header is unchanged |
 | train minibatches | `train_minibatch` setting (default loop); `EvalRequest.items` (strategies) | score a candidate on a sample of train rather than all of it |
+| team blocks (package `team`; another pack imports them after naming `team` in its `Package.requires`) | `refactory_packages/team`: `engine.Engine` and the seams it reaches candidates through (`seams.Workspace`, `seams.Grader`), `scheduler.Agents` (several agents' calls at once, applied in task order), `board.Board`, `bandit.Bandit`, `policy` (`rules`, `by_shares`), `island.Island` | a team of agents on a shared board over any place candidates live: write a `Workspace` and a `Grader`, and a driver that subclasses `Engine` ([how the pieces fit](#the-teams-pieces)) |
 
 ## Worked examples
 
@@ -83,6 +84,45 @@ evaluation and trace, and any helper it duplicated has been moved to core.
   policy and the bandit are ports of Swarm Refactory's;
   `test_a_fixed_seed_trace_is_unchanged` pins the bandit's choices. Its options and run
   files are in [the outer loop](outer-loop.md#the-team---strategy-team).
+
+### The team's pieces
+
+| piece | module | its job |
+|---|---|---|
+| driver | `team/loop.py` (`TeamLoop`, over a run) | subclasses `Engine`; tells it whether the budget has room and what ended it (`_room`, `_spent`, and under a cost limit `_reserve` and `_settle`), and saves and loads its state |
+| engine | `team/engine.py` (`Engine`) | chooses each task, makes its call on an agent's thread, applies it on its own thread in task order, writes the trace |
+| seams | `team/seams.py` (`Workspace`, `Grader`) | the only way the engine reaches candidates: where they live and how they are scored. `team/mode_state.py` implements both over a mode state |
+| board | `team/board.py` (`Board`) | every note, strategy, candidate, review and refused build, and the views a request shows (train evidence only) |
+| stage policy | `team/policy.py` | which stage a free agent takes next: the rules, or fixed or adaptive shares |
+| bandit | `team/bandit.py` (`Bandit`) | a build's mode: fresh, refinement or crossover |
+| scheduler | `team/scheduler.py` (`Agents`) | runs the agents' calls at once and hands them back in task order |
+| islands | `team/island.py` (`Island`) | one board, bandit and policy counts per island on the islands layout |
+| costs | `team/costs.py` | under a cost limit, the dollar estimates a run has before it has measured its own: a stage's first hold (`first_hold`) and the reserve a launch should keep (`reserve_advice`) |
+| requests | `team/stages.py` and `team/build.py` (mode states) | each stage's prompt and the reader of its reply |
+
+The module docstrings hold the detail.
+
+### Adding a stage to the team
+
+The stages are written into several modules, which change together. A new stage (say
+`critique`) touches:
+
+1. `team/policy.py`: `STAGES`; `SHARE_STAGES` and `DEFAULT_SHARES` if a fixed share
+   may name it; `rules` and `by_shares`, which choose it; `MOST_BETWEEN_BUILDS` if it
+   changes how many tasks may come between builds.
+2. `team/engine.py`: `NODES` (its model-route node, `team_<stage>`) and `ROLES` (who
+   writes its board entries); the `_apply` dispatch and a new `_<stage>` method that
+   applies its reply.
+3. `team/seams.py`: a `<stage>_request` method on `Workspace`.
+4. The workspace, which implements every request: `team/mode_state.py`.
+5. The prompt set: `team/stages.py`, which also holds the reply formats
+   (`<STAGE>_REPLY`) and the reader (`stages.read_<stage>`); the engine calls the reader
+   where it asks the request.
+6. `team/board.py`: the entry kind it writes and the views that show it.
+7. The state version: `STATE_VERSION` in `team/loop.py`, raised, with the old version
+   refused.
+8. The docs: the stage list in [the outer loop](outer-loop.md#the-team---strategy-team)
+   and the node list a profile's `node_routes` may name.
 
 ## A picker and a proposer in a package
 
