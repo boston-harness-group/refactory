@@ -10,6 +10,7 @@ Each release lists what changed, and the behaviour changes a user would notice. 
 - **An optimizer call can be an agent session.** `strategy_trace.ask` passes an agent session's own keywords to the model client (`session`: `cwd`, `confine`, `seal`) and takes how many attempts to make (`attempts`), and `TraceRecorder.record_model_call` takes the time a call ended, for a strategy that writes its calls after they end.
 - **A dollar limit for a search.** A profile's `max_cost_usd` caps what a search spends at list prices, and `validation_reserve_usd` keeps part of it for the end-of-run scoring. Only work that can call a model is refused by it, and a route it cannot price is refused. See [Dollar limits](refactory/docs/cli.md#dollar-limits).
 - **A candidate can name several parents.** `Proposal.parents` and `Candidate.parents` name the candidates a crossover or a merge was made from besides `parent`; the journal, a resume and the pending file keep them, and a single-parent run writes them nowhere.
+- **A pairwise judge.** `refactory_dsh.pairwise_judge` compares candidates two at a time against a rubric, on the run's model and budget. A Task scorer can score an item with it (`judge_scorer`), and `proposal_ranker: judge` picks among K drafts with it. See [Tasks](refactory/docs/tasks.md).
 
 ### Changed
 - **A dollar limit on a route it cannot price is refused as the search starts**, before the seed is scored, naming the route and the fix (a priced Claude route, or no `max_cost_usd`); it used to be refused at the first model call.
