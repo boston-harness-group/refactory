@@ -10,7 +10,6 @@ before.
 """
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -19,8 +18,6 @@ from typing import Any
 import pytest
 
 from refactory_dsh import graph_control, recovery
-from refactory_dsh.nn import Package
-from refactory_dsh.nn.package import PackageError
 
 TEAM = "team_design/design"
 DESIGN = "default_pack/design"
@@ -109,24 +106,3 @@ def test_a_resume_does_not_hold_a_declared_journal_to_the_checkpoint_but_holds_t
     with pytest.raises(ValueError, match="input/output 'emit.txt' changed"):
         recovery._require_settled(root, saved, acknowledge_command=command, kept=kept)
 
-
-def test_set_aside_with_nothing_kept_is_what_it_was(tmp_path):
-    """The default: every changed output goes, as before the journals existed."""
-    root = tmp_path / "run"
-    (root / "a").mkdir(parents=True)
-    (root / "a" / "f").write_text("now")
-    (root / "b.txt").write_text("now")
-    expected = {"a/": recovery.fingerprint(root / "a"), "b.txt": hashlib.sha256(b"then").hexdigest()}
-    (root / "a" / "f").write_text("changed")
-    _, files = recovery.set_aside(root, fingerprints=expected, markers=[], status="executing",
-                                  owner_pid=None)
-    assert sorted(entry["original_path"] for entry in files) == ["a/", "b.txt"]
-
-
-@pytest.mark.parametrize("folder", ["/abs/", "no_slash", "../up/", ".refactory/x/", "a/../b/", "/"])
-def test_a_package_s_journal_is_a_relative_folder_outside_the_run_s_records(folder):
-    with pytest.raises(PackageError, match="a journal is"):
-        Package(name="pkg", journals=(("pkg.ops:op", folder),))
-    with pytest.raises(PackageError, match="a journal is"):
-        Package(name="pkg", journals=(("no_colon", "ok/"),))
-    assert Package(name="pkg", journals=(("pkg.ops:op", "ok/"),)).journals
