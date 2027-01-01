@@ -222,6 +222,61 @@ def test_a_finished_runs_report_is_left_as_written(tmp_path):
     assert report.read_text() == "All done.\n"
 
 
+#: A build step's summary (``build_facts``), and what a hostile hand might put there: a
+#: link, an image tag, two headings.
+TEAM_SUMMARY = ("Built by a team: 3 builds graded; winner c1 passes 96 of 96 approved tests "
+                "(the seed passed 5). The team went on from its journal after a stop.")
+HOSTILE = "[click](https://evil.invalid) <img src=x onerror=1> # Heading\n## Injected"
+HOSTILE_INERT = ("\\[click\\](https\\://evil.invalid) &lt;img src=x onerror=1&gt; \\# Heading "
+                 "\\#\\# Injected")
+
+
+def test_a_finished_run_says_how_its_build_was_made_and_its_report_starts_with_it(tmp_path):
+    """A report a resumed session wrote may not have seen the build: the run's ending says
+    the build step's summary under its first line, and stamps it first in the report, once."""
+    run = _finished_run(tmp_path)
+    _write(run / "facts.json", {"x": 1, "build_summary": TEAM_SUMMARY})
+    report = run / ending.FINAL_REPORT
+    _write(report, "All done.\n")
+    assert ending.ending(run).splitlines() == [
+        "refactory: Done. pkg/fix finished.", f"  {TEAM_SUMMARY}",
+        f"  Results: the run folder {run.resolve()}/", f"  The run's full report: "
+        f"{(run / ending.FINAL_REPORT).resolve()}"]
+    ending.say(run)
+    ending.say(run)
+    text = report.read_text()
+    assert text.count("<!-- run-outcome -->") == 1 and f"> {TEAM_SUMMARY}\n" in text
+    assert text.index(TEAM_SUMMARY) < text.index("All done.")
+
+
+def test_a_build_summary_reaches_the_ending_and_the_report_as_plain_text(tmp_path):
+    """No link, image, heading or tag of the summary reaches the report as such, and a long
+    one is cut short: the same rendering as the pull request's (``build_facts.inert``)."""
+    from refactory_dsh import build_facts
+
+    run = _finished_run(tmp_path)
+    _write(run / "facts.json", {"x": 1, "build_summary": HOSTILE})
+    report = run / ending.FINAL_REPORT
+    _write(report, "All done.\n")
+    ending.say(run)
+    text = report.read_text()
+    assert f"> {HOSTILE_INERT}\n" in text
+    assert "<img" not in text and "\n## Injected" not in text and "\n# Heading" not in text
+    _write(run / "facts.json", {"x": 1, "build_summary": "word " * 200})
+    said = ending.ending(run).splitlines()[1]
+    assert said.endswith("…") and len(said.strip()) <= build_facts.SUMMARY_CHARS
+
+
+def test_a_run_without_a_build_summary_ends_and_leaves_its_report_as_before(tmp_path):
+    run = _finished_run(tmp_path)
+    assert ending.ending(run) == ("refactory: Done. pkg/fix finished.\n"
+                                  f"  Results: the run folder {run.resolve()}/")
+    report = run / ending.FINAL_REPORT
+    _write(report, "All done.\n")
+    ending.say(run)
+    assert report.read_text() == "All done.\n"
+
+
 def test_a_new_run_in_a_reused_folder_forgets_the_old_item_scores(tmp_path, monkeypatch):
     """The spine writes item_records.json only when a run is done, so a new run in a reused
     folder that ends early must not show the earlier run's score."""

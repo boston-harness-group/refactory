@@ -15,9 +15,11 @@ a person can act on:
   and files under ``result/`` with the command that applies them, the branch, the pull
   request, or the files in the run folder.
 
-A run waiting at a user gate is not ended: the gate's own message says how to answer it.
-Every block ends by naming the CEO's full report when the run kept one (`FINAL_REPORT`),
-so nothing a person reads here stands in for it truncated.
+A run whose build step left a one-line summary (``build_facts.summary_line``) says it
+under the block's first line, whatever kind of run it is. A run waiting at a user gate is
+not ended: the gate's own message says how to answer it. Every block ends by naming the
+CEO's full report when the run kept one (`FINAL_REPORT`), so nothing a person reads here
+stands in for it truncated.
 """
 
 from __future__ import annotations
@@ -27,6 +29,8 @@ import shlex
 import shutil
 from pathlib import Path
 from typing import Any
+
+from refactory_dsh import build_facts
 
 #: Where the graph runner keeps the CEO's whole final report (`packages/bundle/graph`).
 FINAL_REPORT = Path(".refactory") / "final-report.md"
@@ -115,6 +119,9 @@ def ending(workdir: Path) -> str:
         lines = package_ending(workdir, status, status_record, facts, config)
     else:
         lines = run_ending(workdir, status, status_record, facts, config)
+    built = build_facts.summary_line(facts)
+    if lines and built:
+        lines = [lines[0], f"  {built}", *lines[1:]]
     return "\n".join([*lines, *_report_line(workdir)]) if lines else ""
 
 
@@ -732,10 +739,13 @@ _OUTCOME_END = "<!-- /run-outcome -->"
 def stamp_report(workdir: Path, said: str) -> None:
     """Put the run's own ending first in the CEO's report (`FINAL_REPORT`) when the run
     delivered a draft, so the report cannot say other than the ending does: a model's
-    summary may read a kept-aside draft as installed. ``said`` is the ending (`ending`);
+    summary may read a kept-aside draft as installed. So too when its build step left a
+    summary (``build_facts.summary_line``), which a report written by a session that did
+    not see the build, a resumed run's, may leave out. ``said`` is the ending (`ending`);
     a report stamped before is re-stamped, never stamped twice."""
     report = Path(workdir) / FINAL_REPORT
-    if not said or not report.is_file() or not delivered_draft(workdir):
+    built = build_facts.summary_line(_json(Path(workdir) / "facts.json"))
+    if not said or not report.is_file() or not (delivered_draft(workdir) or built):
         return
     text = report.read_text()
     if _OUTCOME_START in text and _OUTCOME_END in text:
