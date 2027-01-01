@@ -2314,7 +2314,9 @@ part, and `circle_packing/adaptive` has no text or code knob, so the strategy re
     candidates on test, one on val, and the holdout audit), and names the amount to set:
     `team: the reserve ($0.15) may not cover 4 agents cut at the work line plus final
     scoring; about $0.29 is safer (validation_reserve_usd)`. It does not refuse the run.
-    See [the CLI reference](cli.md#profile-settings).
+    With no reserve at all it says nothing: the run's own launch warning (a cost limit
+    without `validation_reserve_usd`) already does. See
+    [the CLI reference](cli.md#profile-settings).
 - **The end.** Besides the budget, the search ends when a person stops it (`refactory
   steer --run <run> --stop`; `--abort` also skips the test evaluation), when three builds
   in a row make no candidate (`IDLE_BUILDS`), or when five tasks in a row fail

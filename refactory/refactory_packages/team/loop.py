@@ -67,7 +67,8 @@ until a task in flight is applied and its hold settled (``Run.settle_cost``); wi
 flight, the search ends on the line's own reason (``Run.work_line_reason``), and the log
 says which task did not fit. Without a cost limit nothing is held. Once the seed is scored,
 the run warns when the reserve looks small for the team: less than a request per agent and
-the end-of-run scoring (``_advise_reserve``, ``costs.reserve_advice``).
+the end-of-run scoring (``_advise_reserve``, ``costs.reserve_advice``); with no reserve at
+all, core's launch warning says so instead.
 
 **After the search.** A run the engine ended as failed (the model failed every task of a
 run of failed tasks, or every build of a run of idle builds: ``run_error``) is not scored
@@ -297,16 +298,17 @@ class TeamLoop(Engine, OuterLoop):
         what it measured, and the end-of-run scoring, taken as ``costs.SCORING_RUNS`` times
         what the seed's train and val scoring cost (``seed_scoring``; nothing for a mode
         that calls no model). One request is priced on the costliest stage route
-        (``costs.request_usd``); a run with no priced route is not advised. A warning, not a
-        refusal: measured spend stays within the limit either way, and a scoring the
-        reserve cannot pay for is refused, saying so. Said on stderr and in
+        (``costs.request_usd``); a run with no priced route is not advised, nor one with no
+        reserve, which core's launch warning already covers (``loop.config.NO_COST_RESERVE``).
+        A warning, not a refusal: measured spend stays within the limit either way, and a
+        scoring the reserve cannot pay for is refused, saying so. Said on stderr and in
         ``strategy.log``."""
         from refactory_dsh import target_guard
 
         limit = run.cost_limit()
         requests = [usd for stage in policy.STAGES
                     if (usd := costs.request_usd(self._route(stage))) is not None]
-        if limit is None or not requests:
+        if limit is None or not limit[1] or not requests:
             return
         reserve = limit[1]
         agents = self.shape.agents

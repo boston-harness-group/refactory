@@ -1009,6 +1009,29 @@ def test_a_reserve_too_small_for_the_team_is_warned_at_launch_with_the_amount_to
     assert report["strategy_report"]["tasks"] > 1, "a warning, not a refusal"
 
 
+@pytest.mark.parametrize("reserve", [None, 0.0, 0.15], ids=["unset", "zero", "small"])
+def test_a_launch_says_a_missing_or_small_reserve_once(tmp_path, monkeypatch, capsys, reserve):
+    """A cost limit with no reserve is core's warning to give (``NO_COST_RESERVE``): the
+    team's advice said it again, as "the reserve ($0.00) may not cover...". Each launch says
+    its condition once: no reserve, core's warning alone; a small one, the team's advice."""
+    from refactory_dsh.loop.config import NO_COST_RESERVE
+    from refactory_dsh.target_guard import WARNING
+
+    limits = {} if reserve is None else {"validation_reserve_usd": reserve}
+    _billed(tmp_path, monkeypatch, _builds_cost(0.05, 0.01), max_cost_usd=1.0, **limits)
+    warned = [line for line in capsys.readouterr().err.splitlines()
+              if "validation_reserve_usd" in line]
+    log = tmp_path / "run" / "strategy.log"
+    said = [line for line in (log.read_text().splitlines() if log.exists() else [])
+            if "validation_reserve_usd" in line]
+    if reserve:
+        line = ("team: the reserve ($0.15) may not cover 4 agents cut at the work line plus "
+                "final scoring; about $0.29 is safer (validation_reserve_usd)")
+        assert warned == [WARNING + line] and said == [line]
+    else:
+        assert warned == [WARNING + NO_COST_RESERVE] and said == []
+
+
 def test_a_stage_with_no_history_holds_its_priced_first_hold_so_builds_stay_under_the_line(
         tmp_path, monkeypatch):
     """The real run this follows: four agents, research and strategize at two cents, builds
