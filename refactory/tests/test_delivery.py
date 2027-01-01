@@ -406,6 +406,27 @@ def test_a_pr_body_names_the_approved_tests_a_later_round_changed_and_a_step_put
         f"them; each is delivered as approved):**\n  - {said}\n- **Reviews:**")
 
 
+def test_a_pr_body_says_where_the_tests_a_later_round_added_were_moved(tmp_path):
+    """A restoration whose new tests the hold moved to a new file says so, next to the
+    restored file: by its line, or, with none, from its ``file`` and ``moved_to``."""
+    moved = {"file": "tests/test_sub.py", "round": 2, "saved": "team/restored/2/tests/test_sub.py",
+             "change": "added", "tests_added": 2, "lines_added": 6, "lines_removed": 0,
+             "moved_to": "tests/test_sub_added_r2.py", "tests_moved": 2,
+             "said": "tests/test_sub.py: restored to the approved version; the round-2 edit only "
+                     "added to it (2 tests added); its 2 new tests moved to "
+                     "tests/test_sub_added_r2.py"}
+    body = _built_body(tmp_path / "said", approved_tests_restored={
+        "files": ["tests/test_sub.py"], "round": 2, "restorations": [moved]})
+    assert ("\n  - tests/test\\_sub.py: restored to the approved version; the round-2 edit only "
+            "added to it (2 tests added); its 2 new tests moved to "
+            "tests/test\\_sub\\_added\\_r2.py\n"
+            ) in body
+    bare = _built_body(tmp_path / "bare", approved_tests_restored={"restorations": [
+        {**moved, "said": ""}]})
+    assert ("\n  - tests/test\\_sub.py: restored to the approved version; new tests moved to "
+            "tests/test\\_sub\\_added\\_r2.py\n") in bare
+
+
 def test_a_restored_tests_model_named_path_reaches_the_body_as_plain_text(tmp_path):
     """The file's path is named by the design step's model: its code spans, link, newline
     and tag reach the body escaped, on the restoration's one line, cut short; past

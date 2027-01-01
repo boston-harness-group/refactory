@@ -17,11 +17,12 @@ back.
 - ``approved_tests_restored`` (``restored_lines``): ``{"files": [...], "round": int,
   "restorations": [{"file", "round", "saved", "change", ..., "said"}, ...]}``, each
   approved test a later attempt changed or deleted and a step put back as approved (as
-  team_design's ``hold_approved_tests`` leaves it). Shown under the summary, in the pull
+  team_design's ``hold_approved_tests`` leaves it); a restoration whose new tests the
+  step moved to a new file names it (``moved_to``). Shown under the summary, in the pull
   request's Verification section and at the top of the run's final report, one line a
-  restoration: its ``said``, or without one its ``file``. A file's path is named by a model
-  (the design step's), so every line is rendered as the summary is (``inert``), and past
-  ``RESTORED_SHOWN`` the rest are counted, not shown.
+  restoration: its ``said``, or without one its ``file`` (and ``moved_to``). A file's path
+  is named by a model (the design step's), so every line is rendered as the summary is
+  (``inert``), and past ``RESTORED_SHOWN`` the rest are counted, not shown.
 
 A run with none of the facts reads exactly as before. This module has one job: reading
 the facts into the lines a person reads.
@@ -87,9 +88,9 @@ def base_tests_line(facts: Mapping[str, Any]) -> str:
 
 def restored_lines(facts: Mapping[str, Any]) -> list[str]:
     """One line for each approved test put back (``approved_tests_restored``'s
-    ``restorations``): its ``said``, or without one its ``file``, rendered inert; past
-    ``RESTORED_SHOWN``, one line counting the rest. Empty when there is none, or the fact
-    is not a record with a list of them."""
+    ``restorations``): its ``said``, or without one its ``file`` and where its new tests
+    were moved (``moved_to``), rendered inert; past ``RESTORED_SHOWN``, one line counting
+    the rest. Empty when there is none, or the fact is not a record with a list of them."""
     value = facts.get(APPROVED_TESTS_RESTORED)
     entries = value.get("restorations") if isinstance(value, Mapping) else None
     if not isinstance(entries, list):
@@ -98,11 +99,13 @@ def restored_lines(facts: Mapping[str, Any]) -> list[str]:
     for entry in entries:
         if not isinstance(entry, Mapping):
             continue
-        said, name = entry.get("said"), entry.get("file")
+        said, name, moved = entry.get("said"), entry.get("file"), entry.get("moved_to")
         if isinstance(said, str) and said.strip():
             lines.append(inert(said))
         elif isinstance(name, str) and name.strip():
-            lines.append(f"{inert(name)}: restored to the approved version")
+            lines.append(inert(f"{name}: restored to the approved version"
+                               + (f"; new tests moved to {moved}"
+                                  if isinstance(moved, str) and moved.strip() else "")))
     if len(lines) > RESTORED_SHOWN:
         rest = len(lines) - RESTORED_SHOWN
         lines = [*lines[:RESTORED_SHOWN], f"and {rest} more, named in the run's facts.json"]
