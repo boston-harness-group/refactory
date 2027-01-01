@@ -11,6 +11,7 @@ Each release lists what changed, and the behaviour changes a user would notice. 
 - **A dollar limit for a search.** A profile's `max_cost_usd` caps what a search spends at list prices, and `validation_reserve_usd` keeps part of it for the end-of-run scoring. Only work that can call a model is refused by it, and a route it cannot price is refused. See [Dollar limits](refactory/docs/cli.md#dollar-limits).
 - **A candidate can name several parents.** `Proposal.parents` and `Candidate.parents` name the candidates a crossover or a merge was made from besides `parent`; the journal, a resume and the pending file keep them, and a single-parent run writes them nowhere.
 - **A pairwise judge.** `refactory_dsh.pairwise_judge` compares candidates two at a time against a rubric, on the run's model and budget. A Task scorer can score an item with it (`judge_scorer`), and `proposal_ranker: judge` picks among K drafts with it. See [Tasks](refactory/docs/tasks.md).
+- **Design variants.** `refactory design "<what you want>" --check "<command>" --mode <package>/<mode>` runs a shipped mode built on design in design's place, with design's flags. A variant can refuse flags it cannot take, and refuse to start, before its run directory exists. Without `--mode`, `refactory design` is unchanged.
 
 ### Changed
 - **A dollar limit on a route it cannot price is refused as the search starts**, before the seed is scored, naming the route and the fix (a priced Claude route, or no `max_cost_usd`); it used to be refused at the first model call.

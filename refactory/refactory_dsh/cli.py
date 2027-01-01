@@ -202,8 +202,17 @@ def cmd_ceo(args: argparse.Namespace) -> int:
             return 2
     # A flag a run would ignore is refused, not dropped: the person meant it. The walker's
     # mains refuse the same flags with the same messages (`run_flags`, dm-134).
-    problem = run_flags.refusal(args, identifier or None, runtime=run_flags.SPINE,
-                                label=f"--mode {mode or 'design'}")
+    # A design variant (`refactory design --mode <package>/<mode>`) runs in design's
+    # place with design's flags: only the mode the run starts differs.
+    variant = str(getattr(args, "variant", "") or "")
+    if variant and not run_flags.is_design(variant):
+        print(f"refactory: --mode {variant!r} is not a design variant: `refactory design "
+              "--mode` takes a shipped mode built on design, as <package>/<mode>",
+              file=sys.stderr)
+        return 2
+    problem = (run_flags.variant_refusal(variant, args) if variant else None) or \
+        run_flags.refusal(args, identifier or None, runtime=run_flags.SPINE,
+                          label=f"--mode {mode or 'design'}")
     if problem:
         print(problem, file=sys.stderr)
         return 2
@@ -300,7 +309,7 @@ def cmd_ceo(args: argparse.Namespace) -> int:
             print(f"refactory: {CREATION_DIRECTIVE}", file=sys.stderr)
             return 2
     knobs = run_flags.knobs(args, identifier, brief=target, name=args.name or slug(target), revision=args.revise)
-    forwarded = [identifier, "--intent", target]
+    forwarded = [variant or identifier, "--intent", target]
     if args.timeout:
         forwarded += ["--timeout", str(args.timeout)]
     for pair in knobs:
@@ -318,7 +327,7 @@ def cmd_ceo(args: argparse.Namespace) -> int:
     forwarded += run_flags.interactive_options(args)
     first = target.split('\n', 1)[0]
     short = first[:80] + '…' if len(first) > 80 else first
-    print(f"refactory: {authoring} — {short}", file=sys.stderr)
+    print(f"refactory: {authoring}{f' ({variant})' if variant else ''} — {short}", file=sys.stderr)
     return _forward("refactory_dsh.interactive", forwarded)
 
 
@@ -886,6 +895,11 @@ def build_parser() -> argparse.ArgumentParser:
             help="create only: build a harness for one run of one thing, with no Task "
                  "binding; one of --task or --single is required",
         )
+        if _verb == "design":
+            _p.add_argument(
+                "--mode", default="", metavar="PKG/MODE", dest="variant",
+                help="a design variant to run instead of design, with design's flags",
+            )
         run_flags.add_arguments(_p)
 
     optimize = sub.add_parser("optimize", help="search a mode's architecture and knobs")

@@ -105,6 +105,19 @@ def calls_models(state: Any) -> bool:
     return False
 
 
+def _start_refusal(run_mode: Any, model_context: dict[str, Any]) -> str:
+    """Why ``run_mode`` -- a design variant -- refuses to start on the route
+    ``model_context`` resolved (`DesignMode.start_refusal`); empty for any other mode, and
+    for one that starts."""
+    from refactory_dsh.design import DesignMode
+
+    if not isinstance(run_mode, DesignMode):
+        return ""
+    from refactory_dsh.model import DshModelClient
+
+    return run_mode.start_refusal(DshModelClient(**model_context))
+
+
 def require_route(model_context: dict[str, Any], *, interactive: bool = False) -> dict[str, Any]:
     """``model_context`` with a complete DSH route, or ``ModelChoiceError`` (dm-258).
 
@@ -614,6 +627,11 @@ def run(
             from refactory_dsh.workers import agent_roles, claude_code_preflight
             claude_code_preflight(model_context, roles=agent_roles(state),
                                   pins=run_mode.claude_code_versions())
+        # A design variant whose steps need more than design's (a sealed session, a
+        # worktree) refuses here, before the run directory exists, not after its paid steps.
+        refusal = _start_refusal(run_mode, model_context)
+        if refusal:
+            raise ValueError(refusal)
         provider, model = ceo_route(model_context, interactive=interactive, required=not headless)
         if model_context.get("worker_backend", "dsh") == "dsh" and (needed or provider):
             # A provider no route serves is refused here, in plain words naming the
@@ -706,7 +724,10 @@ def run(
                 raise ValueError(f"--approve takes GATE=VALUE, not {pair!r}")
             # After prepare(), so the intent seed and the verdicts are both in the ledger.
             steering.Ledger(workdir).verdict(gate.strip(), value.strip(), approval=True)
-        if identifier == "default_pack/design" and not resume:
+        from refactory_dsh.run_flags import is_design
+
+        # Design, or a design variant (`refactory design --mode`).
+        if not resume and is_design(identifier):
             # The approval gate shows delivery.md; one answered up front shows nothing,
             # so the person is told here instead (#350).
             from refactory_dsh import delivery
@@ -714,6 +735,9 @@ def run(
             approved = any(str(pair).partition("=")[0].strip() == "gate_strategy" for pair in approve or [])
             (delivery.announce if approved else delivery.forget)(
                 dict(str(pair).split("=", 1) for pair in knobs or [] if "=" in str(pair)), workdir)
+            unseen = run_mode.approved_unseen() if approved else ""
+            if unseen:
+                print(f"refactory: warning: {unseen}", file=sys.stderr)
         argv = command(
             identifier, workdir=workdir, graphs=graphs, name=name, knobs=knobs, project=project,
             provider=provider, model=model, effort=ceo_effort(model_context), headless=headless,

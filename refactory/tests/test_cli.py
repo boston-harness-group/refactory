@@ -1358,6 +1358,18 @@ def test_pin_without_subcommand_exits_nonzero():
 # ── top-level authoring verbs ────────────────────────────────────────────
 
 
+def test_plain_design_forwards_design_s_own_argv_and_label(monkeypatch, capsys):
+    """Without ``--mode`` (a design variant), ``refactory design`` forwards design's
+    own argv and says design's label, byte for byte as before the selector existed."""
+    seen: list[tuple[str, list[str]]] = []
+    monkeypatch.setattr(cli, "_forward", lambda module, argv: seen.append((module, argv)) or 0)
+    assert cli.main(["design", "count things", "--check", "pytest -q"]) == 0
+    assert seen == [("refactory_dsh.interactive", [
+        "default_pack/design", "--intent", "count things", "--knob", "brief=count things",
+        "--knob", "name=count_things", "--knob", "check=pytest -q"])]
+    assert "refactory: design — count things\n" in capsys.readouterr().err
+
+
 @pytest.mark.parametrize("verb,mode_id,extra_flags", [
     ("design", "default_pack/design", ["--check", "pytest -q"]),
     ("create", "default_pack/create", ["--single"]),
