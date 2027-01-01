@@ -161,6 +161,7 @@
     "refactory_dsh.seal",
     "refactory_dsh.seal_cgroup",
     "refactory_dsh.seal_reaper",
+    "refactory_dsh.sealed_command",
     "refactory_dsh.seatbelt",
     "refactory_dsh.seed_cache",
     "refactory_dsh.snippet",
