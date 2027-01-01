@@ -1315,7 +1315,7 @@ Worker routes and durable receipts over DSH's named-provider registry.
 | class | `StepRoutes` | `(base: 'dict[str, Any]', role_routes: 'dict[str, Any] \| None' = None, node_routes: 'dict[str, Any] \| None' = None) -> 'None'` |
 | function | `account_usage` | `(budget: 'Any', receipt: 'dict[str, Any]', *, final: 'bool' = False, ended_by: 'str \| None' = None) -> 'None'` |
 | function | `agent_roles` | `(state: 'dict[str, Any]') -> 'dict[str, str]'` |
-| function | `begin` | `(workdir: 'Path', route: 'dict[str, Any]', *, node: 'str' = '', role: 'str' = 'worker', tool_policy: 'str' = '') -> 'Path'` |
+| function | `begin` | `(workdir: 'Path', route: 'dict[str, Any]', *, node: 'str' = '', role: 'str' = 'worker', tool_policy: 'str' = '', price_facts: 'dict[str, Any] \| None' = None) -> 'Path'` |
 | function | `bundled_claude_code` | `(runtime_root: 'Path \| str') -> 'dict[str, str] \| None'` |
 | function | `capabilities` | `(backend: 'str') -> 'dict[str, Any]'` |
 | function | `claude_code_compaction` | `(runtime_root: 'Path \| str') -> 'dict[str, Any] \| None'` |
@@ -1329,9 +1329,11 @@ Worker routes and durable receipts over DSH's named-provider registry.
 | function | `last_session` | `(workdir: 'Path', node: 'str') -> 'Path \| None'` |
 | function | `lower_workflow` | `(workflow: 'Any', workdir: 'Path', model_context: 'dict[str, Any] \| None', declarations: 'dict[str, Any] \| None' = None) -> 'Any'` |
 | function | `model_selection_rows` | `(route: 'dict[str, Any]', *, dsh_home: 'str \| Path \| None' = None) -> 'list[dict[str, Any]]'` |
+| function | `noting_workers` | `(sink: 'list[str]') -> 'Iterator[list[str]]'` |
 | function | `now` | `() -> 'str'` |
 | function | `observer_patch` | `(path: 'Path', route: 'dict[str, Any]', provider_config: 'dict[str, Any] \| None' = None, *, session_store: 'Path \| None' = None) -> 'None'` |
 | function | `permission_patch` | `(route: 'dict[str, Any]', *, workspace_root: 'Path \| None' = None) -> 'list[dict[str, Any]]'` |
+| function | `price_facts` | `(route: 'dict[str, Any]', provider_config: 'dict[str, Any] \| None', *, environment: 'Mapping[str, str \| None]', granted: 'Mapping[str, str \| None] \| None' = None) -> 'dict[str, Any]'` |
 | function | `provider_rows` | `(route: 'dict[str, Any]', provider_config: 'dict[str, Any] \| None') -> 'list[dict[str, Any]]'` |
 | function | `resolve_route` | `(base: 'dict[str, Any]', *, role: 'str' = 'worker', node: 'str' = '', role_routes: 'dict[str, Any] \| None' = None, node_routes: 'dict[str, Any] \| None' = None) -> 'dict[str, Any]'` |
 | function | `resumable` | `(client: 'Any', workdir: 'Path', node: 'str', facts: 'dict[str, Any]') -> 'Any'` |
@@ -1348,6 +1350,7 @@ Worker routes and durable receipts over DSH's named-provider registry.
 - **`StepRoutes`** — The routes a run names -- its own, and each role's and node's in its route maps --
 - **`account_usage`** — Keep measured DSH calls while exposing incomplete delegated coverage.
 - **`agent_roles`** — Each agent node of a mode state and the worker role it is dispatched under.
+- **`begin`** — Start a worker's receipt. ``price_facts`` (`price_facts`) is recorded when given:
 - **`bundled_claude_code`** — The Claude Code bundled with the Agent SDK the installed adapter resolves:
 - **`claude_code_compaction`** — Whether claude_code workers compact, and what of the person's they override.
 - **`claude_code_minimum`** — The oldest Claude Code version ``model`` runs on, or empty when none is known.
@@ -1358,7 +1361,9 @@ Worker routes and durable receipts over DSH's named-provider registry.
 - **`last_session`** — The receipt of ``node``'s last completed model session that recorded a session id,
 - **`lower_workflow`** — Resolve explicit node workers before graph dispatch, preserving all edges.
 - **`model_selection_rows`** — Select the route's model and effort for one headless invocation of a dsh-backend worker.
+- **`noting_workers`** — Note in ``sink`` the id of every worker receipt begun in this context (this thread,
 - **`permission_patch`** — Scope DSH bypass to this runtime, without leaking through child env.
+- **`price_facts`** — What a cost-limited run prices this worker's calls by (`prices.receipt_cost`),
 - **`provider_rows`** — Declare selected provider routes to a runtime that cannot see profiles.
 - **`resolve_route`** — Explicit node overrides role overrides run; runtime supplies empty fields.
 - **`resumable`** — ``client``, set to continue ``node``'s last session when the run's facts ask for it
@@ -1386,6 +1391,7 @@ Versioned search recipes and immutable, resolved run snapshots.
 | function | `defaults` | `() -> 'dict[str, Any]'` |
 | function | `digest` | `(value: 'Any') -> 'str'` |
 | function | `integrity_judge_default` | `(strategy: 'str' = 'default', optimizer: 'str' = 'autoresearch', project: "'Path \| None'" = None) -> 'str'` |
+| function | `known_settings` | `() -> 'list[str]'` |
 | function | `list_profiles` | `(project: 'Path') -> 'list[dict[str, Any]]'` |
 | function | `load` | `(project: 'Path', name: 'str', version: 'int \| None' = None) -> 'dict[str, Any]'` |
 | function | `normalize` | `(settings: 'dict[str, Any]', project: 'Path \| None' = None) -> 'dict[str, Any]'` |
@@ -1401,6 +1407,7 @@ Versioned search recipes and immutable, resolved run snapshots.
 - **`add_cli_arguments`** — The short command line of ``refactory optimize`` and ``python -m
 - **`cli_overrides`** — The settings a command line gave explicitly, to override a profile's.
 - **`integrity_judge_default`** — The integrity judge setting a run gets when nobody names one.
+- **`known_settings`** — Every search setting's key: the defaults', then those recorded only while set
 - **`normalize`** — Validate and complete ``settings``. Strategy, optimizer and parent picker names
 - **`refresh`** — Recheck source/input identity without relying on a still-existing recipe.
 - **`removed_flag_message`** — What a command line that gives a setting only a profile takes is told: the
