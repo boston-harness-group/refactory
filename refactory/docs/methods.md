@@ -38,6 +38,7 @@ evaluation and trace, and any helper it duplicated has been moved to core.
 | validation gate | `outerloop.ValidationGate` | accept a candidate only on a strictly higher val score; the incumbent; shared-item scoring when an incident left an item out |
 | final evaluation | `outerloop.FinalEvaluation` | score the winner and the seed on test once, at the end |
 | strategy trace | `refactory_dsh/strategy_trace.py` (`TraceRecorder`, `ask`) | one JSONL trace of decisions and model calls, with retries and call keys, so a run can be replayed |
+| pairwise judge | `refactory_dsh/pairwise_judge.py` (`PairwiseJudge`, `judge_client`) | a model compares candidates two at a time against a rubric, in both positions, with repeats and ties, every call charged to the run's budget and traced; an optional hidden rubric and a separate val judge route ([the pairwise judge](outer-loop.md#the-pairwise-judge)) |
 | early stop | `OuterLoop.should_stop` | a hook a strategy overrides to end the search early |
 | train minibatches | `train_minibatch` setting (default loop); `EvalRequest.items` (strategies) | score a candidate on a sample of train rather than all of it |
 

@@ -135,6 +135,7 @@
     "refactory_dsh.outerloop",
     "refactory_dsh.owned_process",
     "refactory_dsh.package_rewrite",
+    "refactory_dsh.pairwise_judge",
     "refactory_dsh.paths",
     "refactory_dsh.pin",
     "refactory_dsh.prices",

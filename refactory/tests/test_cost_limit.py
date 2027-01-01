@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from refactory_dsh import nn, workers
+from refactory_dsh import nn, tasks, workers
 from refactory_dsh.budgets import (
     CANCELLED_UNBOUNDED, PARTIAL_BASIS, PEER_BASIS, RESERVE_PART_SPENT, RESERVE_RETAINED, RESERVE_SPENT,
     STARTUP_BASIS, BudgetExhausted, ResourceLimits, RunBudget, cost_estimates, reserve_spent_at_line,
@@ -1696,3 +1696,94 @@ def test_over_the_whole_limit_a_scoring_that_calls_no_model_completes_and_a_mode
     assert _solve_call(budget, tmp_path / "after", "answer:1000:100").startswith(
         "cost budget exhausted"), "a model call is refused before it starts"
     assert not list((tmp_path / "after").glob(".refactory/workers/*.json")), "no receipt"
+
+
+# A graph with no agent node may still score by asking a model: a Task scorer that asks a
+# judge (`pairwise_judge.judge_scorer`), which builds its own client in the walker's process.
+# The search counts such a graph as one that calls no model (`Loop._spends`), so the judge's
+# own client must check the run's limits before each call.
+
+class _Asked(tasks.Dataset):
+    inputs = ("question",)
+
+    def __init__(self) -> None:
+        self.rows = [{"id": f"q{n}", "question": "Greet the reader.", "baseline": "hi"}
+                     for n in (1, 2)]
+
+    def __len__(self) -> int:
+        return len(self.rows)
+
+    def __getitem__(self, index: int) -> dict:  # type: ignore[type-arg]
+        return self.rows[index]
+
+
+class _JudgedTask(tasks.Task):
+    """Each item scored by the pairwise judge on its default client (`DshModelClient()`)."""
+
+    name = "judged_by_a_model"
+
+    def __init__(self) -> None:
+        from refactory_dsh.pairwise_judge import judge_scorer
+
+        super().__init__(_Asked(), scorer=judge_scorer("Prefer a warm greeting.", reference="baseline"))
+
+
+def _judged_graph(parallelism: int) -> "nn.Graph":
+    graph = nn.Graph()
+    graph.add(nn.Node("data", "data", subgraph_entry="work", subgraph_exit="work",
+                      writes=("current_item.json",), produces=("item_scores",),
+                      task_ref=_JudgedTask.name, parallelism=parallelism))
+    graph.add(nn.Node("work", "op", call="loop_ops:record_item", reads=("current_item.json",),
+                      writes=("seen.json",), produces=("seen",)))
+    return graph
+
+
+def _judge_calls(monkeypatch) -> list[str]:  # type: ignore[no-untyped-def]
+    """Every judge call that reached its provider: each measures $0.003 (1,000 tokens in, 100
+    out) on the route, and answers a tie."""
+    from refactory_dsh.task import register_task
+
+    register_task(_JudgedTask.name, _JudgedTask)
+    monkeypatch.setenv("REFACTORY_MODEL_PROVIDER", ROUTE["provider"])
+    monkeypatch.setenv("REFACTORY_MODEL_ID", ROUTE["model"])
+    monkeypatch.delenv("REFACTORY_WORKER_CONTEXT", raising=False)
+    monkeypatch.delenv("REFACTORY_BUDGET_LEDGER", raising=False)
+    calls: list[str] = []
+
+    def complete(self, prompt, *, system="", workdir=None, target_workdir=None):  # type: ignore[no-untyped-def]
+        calls.append(self._node_id)
+        _measure(self, 1000, 100)
+        return '{"winner": "tie"}'
+
+    monkeypatch.setattr(DshModelClient, "_complete", complete)
+    return calls
+
+
+@pytest.mark.parametrize("parallelism", [1, 2], ids=["in turn", "in parallel"])
+def test_a_judge_a_scorer_builds_is_charged_to_the_run_and_refused_at_its_line(
+        tmp_path, monkeypatch, parallelism):
+    """The judge scorer's own client, built in the walker's process with no ledger in its
+    environment, was the run's to no one: its calls were never checked or charged, so past
+    the dollar line, and past the whole limit, they went on. Every client the run's code
+    builds during a walk is bound to the walk's ledger (`budgets.charging`), on the walker's
+    thread and on the threads a data pass starts: below the line each call is charged to
+    the run, and at the line the first is refused before it reaches the provider."""
+    from refactory_dsh.nn.executor import execute
+
+    calls = _judge_calls(monkeypatch)
+    budget = RunBudget.open(tmp_path / "ledger", ResourceLimits(**SOFT))
+    result = execute(_judged_graph(parallelism), tmp_path / "below", shared_budget=budget)
+    assert result.exit_ok, result.error
+    judged = {worker: entry for worker, entry in budget.snapshot()["workers"].items()
+              if budget.snapshot()["node_workers"].get(worker) == "judge"}
+    assert len(calls) == 4 and len(judged) == 4, "each item's two calls, charged to the run"
+    assert sum(entry["estimated_cost_usd"] for entry in judged.values()) == pytest.approx(0.012)
+
+    calls.clear()
+    budget.record_usage("earlier", 1, estimated_cost_usd=0.70)  # past the $0.65 line
+    spent = budget.snapshot()["estimated_cost_usd"]
+    with pytest.raises(BudgetExhausted) as stopped:  # a budget stop ends the walk, as ever
+        execute(_judged_graph(parallelism), tmp_path / "at-the-line", shared_budget=budget)
+    assert str(stopped.value) == STOP
+    assert calls == [], "no judge call reached its provider past the line"
+    assert budget.snapshot()["estimated_cost_usd"] == pytest.approx(spent)

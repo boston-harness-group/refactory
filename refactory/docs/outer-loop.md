@@ -1213,8 +1213,20 @@ K = 1 logs a warning.
 **Built-in ranker: `SelfRanker` ("self").**  Uses the proposer's marked choice if it
 set `chosen`; otherwise by the ranks the drafts carry; otherwise source order.
 
+**Built-in ranker: `JudgeRanker` ("judge").**  A separate judge compares the drafts two
+at a time against a rubric, through [the pairwise judge](#the-pairwise-judge), and the
+best by win share are chosen. It runs on the optimizer's route, the one the run's budget
+meters, as role and node `judge`, so `role_routes: {"judge": {"model": ...}}` gives it a
+model of its own; it has no tools. The judge is shown the mode's name and guidance, the
+run's best score and each draft's edits, rationale and prediction, never the proposer's
+own ranking or critique. Equal win shares keep the proposer's order, so a judge with no
+preference leaves its choice; when every comparison fails, the proposer's choice stands
+and the ranked `DraftSet` says so in its `warning`. Each call is traced in
+`<run>/judge_trace.jsonl`. `proposal_ranker: judge` asks a model, so a run without one
+is refused at the start. A package changes the rubric, the repeats or `hidden` by
+subclassing `JudgeRanker` under another name and listing it in `Package.rankers`.
+
 **Planned rankers** (not built in this change):
-- A separate judge model that sees the round's evidence and the `ProposalContext`.
 - Consistency ranking: pick the draft most consistent with independently sampled others.
 - Minibatch evaluation: run each draft on a small train sample (needs `Run`) and keep
   the best.
@@ -1263,6 +1275,41 @@ Then set `proposal_ranker: high_confidence` in the run config.
 **Record.** The ranked `DraftSet` is recorded in `optimizer_trace.jsonl` as a following
 row with `kind="ranked_drafts"`, and the journal `proposal` record names the ranker
 when K > 1.  Drafts are NOT shown to later rounds.
+
+### The pairwise judge
+
+`refactory_dsh/pairwise_judge.py` is the one implementation of a model judging two
+candidates against a rubric. The `judge` draft ranker uses it, a Task can score an item
+with it ([a scorer that asks a judge](tasks.md#a-scorer-that-asks-a-judge)), and a
+strategy calls it for its own selection: `PairwiseJudge(client, rubric, trace=...,
+repeats=1, hidden=False, context="").rank({id: text, ...})` returns a `Ranking` with the
+order, each candidate's score, each pair's outcome and every call's record.
+
+- **Comparisons.** Every pair (a round robin, in input order), `repeats` times, each
+  repeat in both positions: `(a, b)`, then `(b, a)`. The judge answers `A`, `B` or `tie`.
+- **Aggregation.** An answer gives the candidate it names 1 point and the other 0; a tie
+  gives each 0.5. A repeat counts only when both of its positions answered, so a failed
+  call (no reply after the retries, or no readable verdict) never lets a position
+  preference decide a pair. A pair's share for `a` is its points over the pair's counted
+  votes (above 0.5 prefers `a`, below prefers `b`, 0.5 is a tie). A candidate's score is
+  its points over its counted votes across all its pairs (0 to 1, `None` with none); the
+  ranking is by score, equal scores in input order. A judge that always names the same
+  position therefore scores every candidate 0.5 and changes no order.
+- **Accounting.** Each call is `strategy_trace.ask`, the call GEPA's reflection makes: on
+  the client it was given, which a run binds to its `RunBudget`, so it is charged in the
+  run's ledger like every other call; retried as optimizer calls are; and each attempt is
+  a `model_call` line of the caller's `TraceRecorder`, with the call key `[step_type,
+  round, pair, call]`. A spent budget, a cancellation or a missing model choice ends the
+  ranking at once. The ranking itself is one `decision` line, `<step_type>_ranking`.
+- **Routes.** `judge_client(model, part)` gives the judge its route, with no tools: role
+  `judge`; node `judge` for train (and when no part is named), node `judge_val` for val
+  and test. So `role_routes: {"judge": ...}` picks the judge's model, and `node_routes:
+  {"judge_val": ...}` a different one for held-out scoring than for the search's own;
+  with neither, the judge runs on the route it was given.
+- **A hidden rubric** (`hidden=True`) reaches only the judge's calls: each trace line has
+  the rubric replaced by `[hidden rubric, sha256 <digest>]`, the judge is told not to
+  quote it, and a `Ranking` records only the rubric's digest (as it always does). The
+  judge's reasons are its own words, kept in the records.
 
 ### Item traces as files (`traces/`, written, not read)
 

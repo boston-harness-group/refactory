@@ -21,7 +21,8 @@ from .base import (
     candidate_id,
 )
 from .types import Draft, DraftSet
-from .ranking import DraftRanker, SelfRanker, RANKER_REGISTRY, resolve_ranker, ranker_names
+from .ranking import (DraftRanker, JudgeRanker, SelfRanker, RANKER_REGISTRY, resolve_ranker,
+                      ranker_names)
 from .random_optimizer import AutoresearchOptimizer, RandomOptimizer, extract_json
 from .policies import (
     ArchiveSelector,
@@ -160,6 +161,7 @@ __all__ = [
     "AutoresearchOptimizer",
     "Candidate",
     "DraftRanker",
+    "JudgeRanker",
     "Optimizer",
     "PickedParent",
     "Proposal",

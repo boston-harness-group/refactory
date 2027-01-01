@@ -62,7 +62,7 @@ Dataset + Scorer: the public task-authoring API.
 | kind | name | signature |
 |---|---|---|
 | class | `Dataset` | `()` |
-| class | `ScorerOutput` | `(reply: 'str', files: 'Mapping[str, Path]')` |
+| class | `ScorerOutput` | `(reply: 'str', files: 'Mapping[str, Path]', workspace: 'Path \| None' = None)` |
 | class | `Task` | `(dataset: 'Dataset', *, scorer: 'Callable[..., Verdict \| float] \| None' = None, train_feedback: 'bool' = False, reply_correct_fn: 'Callable[[str, Mapping[str, Any]], bool \| None] \| None' = None, item_meta_fn: 'Callable[[Mapping[str, Any]], dict[str, Any]] \| None' = None, item_context_fn: 'Callable[[Mapping[str, Any]], dict[str, Any]] \| None' = None)` |
 | class | `TaskError` | `` |
 | class | `TaskInstance` | `(id: 'str', path: 'str \| None' = None, metadata: 'dict[str, Any]' = <factory>) -> None` |
@@ -354,7 +354,7 @@ The Task protocol: what a dataset mode's items are, and how one is judged.
 | function | `manifest_part_ids` | `(manifest: 'Mapping[str, Any]', part: 'str') -> 'list[str] \| None'` |
 | function | `node_item` | `(item: 'dict[str, Any]', task: 'Task \| None') -> 'dict[str, Any]'` |
 | function | `offers_train_feedback` | `(state: 'dict[str, Any]') -> 'bool'` |
-| function | `part_seed_kwargs` | `(method: 'Any', *, part: 'str \| None', seed: 'int \| None') -> 'dict[str, Any]'` |
+| function | `part_seed_kwargs` | `(method: 'Any', *, part: 'str \| None', seed: 'int \| None', named_only: 'bool' = False) -> 'dict[str, Any]'` |
 | function | `partition` | `(items: 'Sequence[dict[str, Any]]', holdout: 'float') -> 'dict[str, list[dict[str, Any]]]'` |
 | function | `pass_tool_environment` | `(workdir: 'Path') -> 'tuple[str, ToolEnvironment] \| None'` |
 | function | `read_subset` | `(workdir: 'Path') -> 'dict[str, Any]'` |
