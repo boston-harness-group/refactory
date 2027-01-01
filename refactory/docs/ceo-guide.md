@@ -78,8 +78,10 @@ approved`; the check command's pass or fail when it counts no tests, then a judg
 builds that pass; or by a judge on the rubric or the brief, and why the tests cannot grade them
 (the test command runs no test or cannot run, approved tests do not run in the sandbox or
 cannot be named, a declared dependency is missing, or the starting project already passes
-every test and there is no rubric). Tests are the stronger signal: to have them decide,
-answer `reloop` asking for a grader or tests that work. The team always builds: when no
+every test and there is no rubric). When the starting project already passes every test,
+it says so: builds can at best tie it on the tests, and the best attempt is kept even if
+it scores below it. Tests are the stronger signal: to have them decide, answer `reloop`
+asking for a grader or tests that work. The team always builds: when no
 build beats the starting project's tests, its best attempt goes on to design's checks and
 reviews, with a run warning; when no build made a usable change, design's build loop goes
 on from the project unchanged. The approval is bound to these files: a change asks again.

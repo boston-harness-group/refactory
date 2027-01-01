@@ -88,6 +88,14 @@ DEFAULT = ("files named test*.py, *_test.py, *_test.go, *.test.*, *.spec.*, *_sp
            ".coveragerc, noxfile.py, Makefile, pyproject.toml, package.json, jest.config.*, "
            "vitest.config.*, .mocharc*, karma.conf.*, and the plugins a runner loads: files "
            "under a folder named *.dist-info or *.egg-info), whatever their case")
+#: How many patterns the rule has (``FOLDERS``, ``NAMES``, ``ALWAYS``, ``RUNNER``,
+#: ``RUNNER_NAMES``, ``METADATA``), as the card counts them (``ApprovedTests.summary``).
+PATTERNS = (len(FOLDERS) + len(NAMES) + len(ALWAYS) + len(RUNNER) + len(RUNNER_NAMES)
+            + len(METADATA))
+#: Where the rule's patterns are defined, as the card points at them (``DEFAULT``, the
+#: phrase a builder's request carries, spells out all but GNUmakefile).
+WHERE = ("FOLDERS, NAMES, ALWAYS, RUNNER, RUNNER_NAMES and METADATA in "
+         "refactory/refactory_packages/team_design/approved_tests.py")
 
 
 class Unplaced(OSError):
@@ -126,9 +134,18 @@ class ApprovedTests:
                 or any(fnmatchcase(parts[-1], pattern) for pattern in (*NAMES, *RUNNER_NAMES)))
 
     def describe(self) -> str:
-        """The rule, in a phrase a request or a card can carry."""
-        named = f", and everything under {', '.join(self.named)}" if self.named else ""
-        return DEFAULT + named
+        """The rule, in a phrase a request can carry."""
+        return DEFAULT + self._named()
+
+    def summary(self) -> str:
+        """The rule in a line, as the card says it: what it covers, how many patterns, and
+        where they are defined (``WHERE``), then any paths the grader names."""
+        return (f"test files, test-runner configuration and plugin metadata ({PATTERNS} "
+                f"patterns, whatever their case; the full list is {WHERE})" + self._named())
+
+    def _named(self) -> str:
+        """The paths the grader names, as the rule's phrases end with them."""
+        return f", and everything under {', '.join(self.named)}" if self.named else ""
 
     def overlay(self, tree: Path) -> None:
         """The approved new tests written into ``tree`` (a clone's folder), each at its

@@ -23,7 +23,11 @@ files on the strategy gate's card, and the route of the first attempt to the tea
   the judge on the rubric or the brief, with why the tests cannot grade them -- approved
   tests the sandbox cannot run among the reasons -- and that tests are the stronger signal;
   or by a check command's pass or fail, when it counts no tests, then the judge among the
-  builds that pass.
+  builds that pass -- and, when the seed already passes every test the grader runs, that
+  builds can at best tie it and the best attempt is kept even below it
+  (``Plan.passes_all``). The grader's paragraph says what a build's score is (its tests'
+  pass fraction, or whether a check that counts no tests passes) and gives the set-aside
+  rule in a line, with where it is written out whole (``ApprovedTests.summary``).
 - ``route_build``, a gate before the builder: ``team`` on the first arrival (no
   ``team_build`` fact yet), to the ``team_build`` op; ``proceed`` after it, to design's
   builder, which makes every later attempt from the team's.
@@ -89,10 +93,9 @@ def show_team(ctx: Any) -> dict[str, Any]:
                 f"test files are set aside, never graded or delivered, so if the brief asks "
                 f"the team to change {'it' if len(named) == 1 else 'them'}, no build can.",
                 ""] if named else []),
-             f"The team's grader ({graded}): each build's score is the pass fraction of",
-             f"    {command}",
+             *_score(graded, command, planned),
              f"on the starting project's own test files and runner configuration, if any, "
-             f"which no build changes: {tests.describe()};",
+             f"which no build changes: {tests.summary()};",
              *_new_tests(tests.added, ctx.path(ops.NEW_TESTS)),
              (f"and builds whose tests tie are ranked by a judge on this rubric, which no "
               f"builder sees:\n    {rubric}" if rubric else
@@ -126,14 +129,38 @@ def comparison(planned: Plan | None, *, rubric: str, added: int) -> list[str]:
     if planned.by == "judge":
         return [f"How builds are compared: by a judge on {on}, because {planned.reason}. "
                 f"Tests are the stronger signal: a judge's comparison is a model's opinion. "
-                f"{change}", ""]
+                f"{change}", *_at_best_a_tie(planned, rubric=rubric), ""]
     if planned.approved is not None:
         new = f"{planned.approved} approved"
     else:
         new = f"{added} approved test file{'' if added == 1 else 's'}" if added else "0 approved"
     return [f"How builds are compared: tests: {new}, with the project's own tests"
             + (", and a judge on the rubric among builds whose tests tie." if rubric else "."),
-            ""]
+            *_at_best_a_tie(planned, rubric=rubric), ""]
+
+
+def _at_best_a_tie(planned: Plan, *, rubric: str) -> list[str]:
+    """The card's line when the seed already passes every test the grader runs
+    (``Plan.passes_all``): builds can at best tie it, who decides among them, and that the
+    best attempt is kept even below it; none otherwise."""
+    if not planned.passes_all:
+        return []
+    decides = ("judge on the rubric" if rubric else "judge on the brief"
+               if planned.by == "judge" else "tests")
+    return [f"The starting point already passes every test, so builds can at best tie it on "
+            f"the tests; among builds the {decides} decides, and the best attempt is kept even "
+            f"if it scores below the starting point."]
+
+
+def _score(graded: str, command: str, planned: Plan | None) -> list[str]:
+    """The card's lines on what a build's score is, from ``graded`` (where the command is
+    written) by ``command``: whether it passes or fails, for a check that counts no tests
+    (``planned.by`` ``pass_fail``); its tests' pass fraction otherwise."""
+    if planned is not None and planned.by == "pass_fail":
+        return [f"The team's grader ({graded}): each build's score is whether",
+                f"    {command}", "passes or fails (it counts no tests), run"]
+    return [f"The team's grader ({graded}): each build's score is the pass fraction of",
+            f"    {command}"]
 
 
 def asks_for_tests(request: str) -> bool:

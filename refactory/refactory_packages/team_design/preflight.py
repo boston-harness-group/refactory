@@ -31,7 +31,7 @@ from refactory_dsh.workspace import sealed_steps
 
 from refactory_packages.team.engine import routed
 from refactory_packages.team_design.git_workspace import SEED, Candidate
-from refactory_packages.team_design.grader import CommandGrader
+from refactory_packages.team_design.grader import EQUAL, CommandGrader
 from refactory_packages.team_design.store import Store
 
 if TYPE_CHECKING:
@@ -57,12 +57,15 @@ class Plan(NamedTuple):
     ``"judge"`` or ``"pass_fail"`` (``CommandGrader.graded_by``), with why the tests cannot
     (``reason``); the
     approved new tests the seed's report counted (``approved``, ``None`` without a count);
-    or, when the seed could not be graded at all, why (``error``, ``by`` empty)."""
+    whether the seed already passes every test the grader runs, the approved new tests
+    among them (``passes_all``; never for a check that counts no tests); or, when the seed
+    could not be graded at all, why (``error``, ``by`` empty)."""
 
     by: str = ""
     reason: str = ""
     approved: int | None = None
     error: str = ""
+    passes_all: bool = False
 
 
 def plan(run: Path, found: Inputs, *, grade_s: float) -> Plan | None:
@@ -87,6 +90,10 @@ def plan(run: Path, found: Inputs, *, grade_s: float) -> Plan | None:
             grader.start(seed)
         except (OSError, ValueError) as exc:
             return Plan(error=str(exc).removeprefix(PREFIX))
-        counts = (grader.graded.get(SEED) or {}).get("approved")
+        graded = grader.graded.get(SEED) or {}
+        counts = graded.get("approved")
+        passes_all = (grader.graded_by != "pass_fail" and bool(graded.get("counted"))
+                      and float(graded.get("test") or 0.0) >= 1.0 - EQUAL)
         return Plan(grader.graded_by, grader.reason,
-                    counts["total"] if isinstance(counts, dict) else None)
+                    counts["total"] if isinstance(counts, dict) else None,
+                    passes_all=passes_all)

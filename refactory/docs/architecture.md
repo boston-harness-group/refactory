@@ -874,8 +874,10 @@ is a declaration rather than a special case in the library:
   carried, and is named on the board and counted in the op's summary), each candidate
   graded by the run's test command run sealed in a clone on the seed's own test files and
   test runner configuration, with the approved new tests laid over them (a build's
-  changes to the tests and to what a runner reads are set aside, by the rule the card
-  shows too, `approved_tests.DEFAULT`: files named `test*.py`, `*_test.py`, `*_test.go`,
+  changes to the tests and to what a runner reads are set aside, by the rule whose
+  patterns `approved_tests.py` defines (a builder's request spells it out,
+  `approved_tests.DEFAULT`; the card sums it up in a line that points there): files
+  named `test*.py`, `*_test.py`, `*_test.go`,
   `*.test.*`, `*.spec.*`, `*_spec.rb` or `spec_helper.rb`, files under a folder named
   `test`, `tests`, `__tests__`, `spec` or `testdata`, any `conftest.py`, and what a test
   runner reads or a test command runs (`pytest.ini`, `.pytest.ini`, `pytest.toml`,

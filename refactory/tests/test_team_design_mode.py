@@ -399,6 +399,10 @@ def test_the_card_says_first_how_builds_will_be_compared(tmp_path, sealed):
         "the stronger signal: a judge's comparison is a model's opinion. To have tests "
         f"decide, answer reloop with a note asking the design step to change {ops.GRADER} or "
         f"{ops.NEW_TESTS}."), card
+    assert card.splitlines()[1] == (
+        "The starting point already passes every test, so builds can at best tie it on the "
+        "tests; among builds the judge on the brief decides, and the best attempt is kept "
+        "even if it scores below the starting point.")
     assert "refuse" not in card and "skip" not in card
     assert not (run / ops.FOLDER).exists(), "the card grades in a store of its own"
     (run / ops.GRADER).write_text(json.dumps(GRADER))
@@ -430,6 +434,77 @@ def test_the_card_says_a_check_that_counts_no_tests_grades_pass_or_fail(tmp_path
         "a judge on the brief among the builds that pass. "), card
     assert "with no rubric: builds whose tests tie are ranked by a judge on the brief." in card
     assert "tests: 0 approved" not in card and "not ranked further" not in card
+
+
+def test_the_grader_paragraph_of_a_check_that_counts_no_tests_says_pass_or_fail(tmp_path,
+                                                                               sealed):
+    """For a check command that counts no tests, the grader's paragraph says a build's score
+    is whether the command passes or fails, never its pass fraction, which it has none of."""
+    from refactory_dsh.nn.executor.context import RunContext
+
+    run = make_run(tmp_path)
+    (run / "team").mkdir()
+    (run / ops.BRIEF).write_text(TEAM_BRIEF)
+    command = "test -s calc.py && test -s notes.txt"
+    (run / ops.GRADER).write_text(json.dumps({"command": command}))
+    card = gate_ops.show_team(RunContext(run))["team_card"]
+    assert (f"The team's grader ({ops.GRADER}): each build's score is whether\n    {command}\n"
+            "passes or fails (it counts no tests), run\non the starting project's own test "
+            "files") in card, card
+    assert "pass fraction" not in card
+    (run / ops.GRADER).write_text(json.dumps({"command": COMMAND}))
+    card = gate_ops.show_team(RunContext(run))["team_card"]
+    assert "each build's score is the pass fraction of\n" in card and "passes or fails" not in card
+
+
+def test_the_card_sums_up_the_set_aside_rule_in_a_line_and_points_at_its_patterns(tmp_path):
+    """The rule a build's test and runner files are set aside by is about 30 patterns: the
+    card gives it in one line, with how many and where they are defined, not the list; a
+    path the grader names is still said. The file it points at defines every pattern it
+    counts."""
+    from refactory_packages.team_design import approved_tests
+
+    card, _ = _history_card(tmp_path, "Edit calc.py only.",
+                            {"tests/test_history.py": HISTORY_TESTS})
+    count = (len(approved_tests.FOLDERS) + len(approved_tests.NAMES)
+             + len(approved_tests.ALWAYS) + len(approved_tests.RUNNER)
+             + len(approved_tests.RUNNER_NAMES) + len(approved_tests.METADATA))
+    assert approved_tests.PATTERNS == count == 31
+    line = ("which no build changes: test files, test-runner configuration and plugin metadata "
+            f"({count} patterns, whatever their case; the full list is FOLDERS, NAMES, ALWAYS, "
+            "RUNNER, RUNNER_NAMES and METADATA in "
+            "refactory/refactory_packages/team_design/approved_tests.py);")
+    assert line in card, card
+    assert "spec_helper.rb" not in card and "karma.conf" not in card
+    where = Path(__file__).resolve().parents[2] / approved_tests.WHERE.rsplit(" in ", 1)[1]
+    assert where.resolve() == Path(approved_tests.__file__).resolve()
+    defined = where.read_text()
+    for name in ("FOLDERS", "NAMES", "ALWAYS", "RUNNER", "RUNNER_NAMES", "METADATA"):
+        assert f"\n{name} = " in defined, name
+    named = approved_tests.ApprovedTests(["checks/"]).summary()
+    assert named.endswith("approved_tests.py), and everything under checks")
+
+
+@pytest.mark.parametrize(("rubric", "by", "decides"), [
+    ("Prefer the smaller change.", "tests", "judge on the rubric"),
+    ("", "judge", "judge on the brief"),
+    ("", "tests", "tests"),
+])
+def test_the_card_says_a_starting_point_that_passes_every_test_can_at_best_be_tied(
+        rubric, by, decides):
+    """When the seed already passes every test the grader runs, the card says builds can at
+    best tie it, who decides among them, and that the best attempt is kept even below it;
+    it says nothing of it otherwise."""
+    from refactory_packages.team_design.preflight import Plan
+
+    said = (f"The starting point already passes every test, so builds can at best tie it on "
+            f"the tests; among builds the {decides} decides, and the best attempt is kept even "
+            f"if it scores below the starting point.")
+    lines = gate_ops.comparison(Plan(by, "the starting project already passes every test",
+                                     passes_all=True), rubric=rubric, added=0)
+    assert lines[1:] == [said, ""], lines
+    lines = gate_ops.comparison(Plan(by, "a reason"), rubric=rubric, added=0)
+    assert said not in lines and len(lines) == 2
 
 
 def test_the_card_counts_the_approved_new_tests_the_tests_grade_by(tmp_path, sealed):
