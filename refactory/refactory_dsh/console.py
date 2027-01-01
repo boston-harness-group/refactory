@@ -1564,8 +1564,9 @@ def _parser() -> argparse.ArgumentParser:
     steer.add_argument("--note", default=None, help="something said while it runs")
     steer.add_argument(
         "--kind", default=None, choices=["info", "correction", "constraint"],
-        help="a constraint must be respected; the others are context (default info; a note "
-             "given with --verdict proceed or reloop and no --kind is a correction)",
+        help="info (the default) is context; a correction or a constraint is also audited "
+             "after the attempt (a note given with --verdict proceed or reloop and no --kind "
+             "is a correction)",
     )
     steer.add_argument(
         "--scope", default="product", choices=["product", "process"],

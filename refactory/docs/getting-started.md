@@ -109,7 +109,7 @@ To start a run from your uncommitted changes, set `--knob include_uncommitted=tr
 | Build software or another artifact | Design | An artifact checked against the supplied command and brief |
 | Use a workflow you already have | Run its mode | Its declared outputs and execution evidence |
 | Improve a scored workflow | Optimize | Candidate comparisons, audit and a winner eligible for adoption |
-| Put a team of agents on either (opt-in) | Optimize with `--strategy team`, or Design with `--mode team_design/design` | The same results; see [which team](outer-loop.md#the-team---strategy-team) |
+| Put a team of agents on either (opt-in) | Optimize with `--strategy team`, or Design with `--mode team_design/design` | The same results, from several agents at once; start with [Work as a team](team.md) |
 
 Start an interactive terminal run:
 

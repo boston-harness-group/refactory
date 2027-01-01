@@ -2129,6 +2129,9 @@ through `FinalEvaluation` as SkillOpt is (`eval_test`, on by default). The repor
 
 ## The team (`--strategy team`)
 
+New to the team? Start with [Work as a team](team.md), the guide: when to use it, the
+three routes as recipes, money and troubleshooting. This section is the reference.
+
 `refactory_packages/team` is a port of the team method of
 [Swarm Refactory](https://github.com/akashgit/refactory-swarm): a team of agents on a
 shared board. The package declares no modes, only the strategy `TeamLoop`, which searches

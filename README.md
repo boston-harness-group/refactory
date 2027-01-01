@@ -180,6 +180,22 @@ Two outcomes we measured:
 
 With four validation items, one item is 25 points, so a search this small can just as well keep the starting harness. Larger sets and longer searches are where it pays off. More: [Optimization tutorial](refactory/docs/tutorials/02-optimize-it.md) · [Outer-loop reference](refactory/docs/outer-loop.md)
 
+## Work as a team (opt-in)
+
+A team of agents can do a design run's first attempt, or a search. The agents research, plan, build and review on one shared board, several builds run at once, and the best-scoring build is kept. Runs that don't ask for a team behave exactly as before.
+
+```bash
+# design: a team builds the first attempt, graded by the tests you approve on the plan's card
+uv run refactory design "<what you want>" --check "<test command>" --mode team_design/design
+
+# optimize: a team improves a scored mode; --max-evaluations bounds it, since the DeepSeek route above takes no dollar cap
+uv run refactory optimize banking77/route --strategy team --max-evaluations 12
+```
+
+A team spends more than one agent, and its speed in Refactory has not been measured. For what is known, see [Swarm Refactory's study](https://github.com/akashgit/refactory-swarm/blob/main/RESULTS.md): a team of 4 matched one agent's quality at equal dollars and finished about 3.6× sooner. Dollar caps (`max_cost_usd`, in a saved profile) need a Claude route (Anthropic, or Opus or Sonnet 5.5 on Vertex); on any other route a capped run is refused at the start. The real runs that checked the team used Claude Sonnet 5.5.
+
+When to use it, the three routes step by step, money, and fixes for the refusals you may hit: [Work as a team](refactory/docs/team.md)
+
 ## Results
 
 Measured with DeepSeek v4-pro as both the task model and the optimizer. Each line is one command you can rerun. Scores depend on the model.
@@ -199,18 +215,22 @@ Measured with DeepSeek v4-pro as both the task model and the optimizer. Each lin
   ```
 - **Other workers:** DSH is the default worker; Codex and Claude Code are optional. New workers run with your account's permissions (`skip`). `--permission-mode default` keeps the backend's own checks, but it does not hide your credentials. [Models](refactory/docs/models.md)
 - **Let a model drive the search:** the same circle-packing search with `--optimizer autoresearch` instead of `--optimizer random` (needs a model key); measured 0.875 → 1.080 on two seeds, against 0.955 for random. [Outer loop](refactory/docs/outer-loop.md)
-- **Work as a team (opt-in):** `--strategy team` has several agents research, plan, build and review in one search, and `refactory design "<what you want>" --check "<command>" --mode team_design/design` has a team build design's first attempt, compared on the tests you approve, or by a judge when there are none. A team spends more than one agent does. [Outer loop](refactory/docs/outer-loop.md#the-team---strategy-team) · [Design variants](refactory/docs/cli.md)
 - **Write your own optimizer:** [How to add a strategy](refactory/docs/outer-loop.md#strategies-and-how-to-add-one)
-- **A team of agents (opt-in):** `--strategy team` searches a scored mode with a team of agents on a shared board, and `refactory design ... --mode team_design/design` has a team build a design run's first attempt. Both are a port of [Swarm Refactory](https://github.com/akashgit/refactory-swarm)'s team method; their speed here is unmeasured. [Which team?](refactory/docs/outer-loop.md#the-team---strategy-team)
 - **Scripts and CI:** `refactory run` exits 0 the run finished (create: the package is installed; design: its pull request or branch is ready); 4 it delivered its best attempt as a draft (a create or edit package kept aside, not installed, or a design's draft pull request); 5 done, unverified (--unverified-ok makes it 0); any other code means it did not finish (a bad argument, a stop, a failure, or the worker's own exit code passed on). The run's last line says which. [Exit codes](refactory/docs/cli.md#exit-codes)
 - **Updating:** after `git pull`, run `./install.sh` again and restart `refactory ui`. [More](refactory/docs/getting-started.md#updating)
 
 ## Learn more
 
-[Getting started](refactory/docs/getting-started.md) · [Concepts](refactory/docs/concepts.md) · [Tutorials](refactory/docs/tutorials/index.md) · [Contracts](refactory/docs/contracts.md) · [Chains (preview)](refactory/docs/chains.md) · [Known gaps](refactory/docs/known-gaps.md) · [Stability promise](refactory/docs/stability.md) · [Architecture](refactory/docs/architecture.md) · [Python API](refactory/docs/api/index.md) · [Contributing](refactory/docs/contributing.md) · [Changelog](CHANGELOG.md)
+[Getting started](refactory/docs/getting-started.md) · [Concepts](refactory/docs/concepts.md) · [Tutorials](refactory/docs/tutorials/index.md) · [Work as a team](refactory/docs/team.md) · [Contracts](refactory/docs/contracts.md) · [Chains (preview)](refactory/docs/chains.md) · [Known gaps](refactory/docs/known-gaps.md) · [Stability promise](refactory/docs/stability.md) · [Architecture](refactory/docs/architecture.md) · [Python API](refactory/docs/api/index.md) · [Contributing](refactory/docs/contributing.md) · [Changelog](CHANGELOG.md)
 
 **Working on Refactory with a coding agent:** the guidance agents follow is the playbook (`AGENTS.md`, the area guides, the skills and the checked lessons). It is the source of truth for how to change this repository, and CI keeps it true. [The agent guide](refactory/docs/contributing.md#the-agent-guide-the-playbook)
 
 **Acknowledgements:** the SkillOpt and GEPA strategies port their authors' methods, and the math discovery tasks derive from SkyDiscover (Apache-2.0).
 
-**History:** Refactory was created by Akash Srivastava. Its first version, [remote-factory](https://github.com/boston-harness-group/remote-factory), is kept in `v1/`.
+## History
+
+Refactory began as [remote-factory](https://github.com/boston-harness-group/remote-factory), a multi-agent harness that Akash Srivastava built for designing and evolving software. That first version lives on in [`v1/`](v1/).
+
+Refactory is remote-factory rebuilt on DSH, the DeepSeek Harness. DSH supplies the agent runtime, tools, sessions and model adapters. On top of it, Refactory adds modes written as graphs, live steering and an outer loop that improves them.
+
+Its newest piece is a swarm: the team method from [Swarm Refactory](https://github.com/akashgit/refactory-swarm), also Akash's project. A team of agents works on one shared board, for searches (`--strategy team`) and for design runs (`--mode team_design/design`).

@@ -34,7 +34,8 @@ https://github.com/akashgit/refactory-swarm/blob/main/RESULTS.md) the default 4-
 matched one agent's quality at equal dollars (no difference was detected) and was about
 3.6× faster. That was Swarm's own loop: refactory's port is unmeasured for speed, and
 with one agent there is no speed-up. No quality gain has been shown: Refactory's runs so
-far check the process.
+far check the process. For a person new to the team, point to the guide: `docs` page
+`refactory/docs/team.md`.
 
 The strategy `team`: research, strategy, review and build agents rewrite the knobs on a
 shared board, and the validation gate keeps a child only on a higher val score. It needs
