@@ -180,7 +180,10 @@ do in the meantime.
   *Meanwhile:* use it when the design leaves the how open, with `team_agents` above 1.
 - **No dollar cap.** Design takes no `max_cost_usd`, so neither does the team.
   *Meanwhile:* bound it with `team_builds`, `team_time_s`, `--max-tokens` and
-  `--max-elapsed-s`.
+  `--max-elapsed-s`. `--max-tokens` counts every token: input, output, cache writes and
+  cache reads. In acceptance runs (Sonnet 5.5 on Vertex, December 2026) a team design run
+  cost about $0.40 to $1.70 per million tokens counted that way, most of them $1.10 to
+  $1.70, so to keep under a dollar amount, divide it by about $1.70 per million.
 - **When the tests cannot grade the builds, a judge does, and it is a weaker signal.** A
   test command that cannot grade anything on the starting project (it runs no test, the
   shell cannot find it, it runs over its time; approved tests it does not run in the

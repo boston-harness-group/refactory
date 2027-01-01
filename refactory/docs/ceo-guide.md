@@ -94,7 +94,9 @@ team_builds=8`): `team_agents` (4, at most 16; above 1 for any speed-up), `team_
 (6, builds graded at most), `team_time_s` (3000, the team's time in seconds, at most
 3300), `team_grade_s` (180, seconds one grading may run), `team_seed` (0). The team is
 bounded by `team_builds`, `team_time_s` and the run's `--max-tokens` and
-`--max-elapsed-s`: design takes no dollar cap, so neither does the team. Its records are
+`--max-elapsed-s`: design takes no dollar cap, so neither does the team. `--max-tokens`
+counts every token, cache reads and writes too; for a dollar amount, see `docs` page
+`refactory/docs/known-gaps.md`, section `team-design`. Its records are
 in `<run>/team_build/`: `trace.jsonl` (every team call and decision), `checks/` (each
 grading's output), `store.git`, `state.json` and `inputs.json`; the `team_build` fact names
 the build kept and its scores, how builds were compared (`graded_by`) and whether it beat
