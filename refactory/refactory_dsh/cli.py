@@ -202,7 +202,7 @@ def cmd_ceo(args: argparse.Namespace) -> int:
             return 2
     # A flag a run would ignore is refused, not dropped: the person meant it. The walker's
     # mains refuse the same flags with the same messages (`run_flags`, dm-134).
-    # A design variant (`refactory design --mode <package>/<mode>`, #15) runs in design's
+    # A design variant (`refactory design --mode <package>/<mode>`) runs in design's
     # place with design's flags: only the mode the run starts differs.
     variant = str(getattr(args, "variant", "") or "")
     if variant and not run_flags.is_design(variant):

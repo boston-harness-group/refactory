@@ -1359,7 +1359,7 @@ def test_pin_without_subcommand_exits_nonzero():
 
 
 def test_plain_design_forwards_design_s_own_argv_and_label(monkeypatch, capsys):
-    """Without ``--mode`` (a design variant, #15), ``refactory design`` forwards design's
+    """Without ``--mode`` (a design variant), ``refactory design`` forwards design's
     own argv and says design's label, byte for byte as before the selector existed."""
     seen: list[tuple[str, list[str]]] = []
     monkeypatch.setattr(cli, "_forward", lambda module, argv: seen.append((module, argv)) or 0)

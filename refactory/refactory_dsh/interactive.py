@@ -726,7 +726,7 @@ def run(
             steering.Ledger(workdir).verdict(gate.strip(), value.strip(), approval=True)
         from refactory_dsh.run_flags import is_design
 
-        # Design, or a design variant (`refactory design --mode`, #15).
+        # Design, or a design variant (`refactory design --mode`).
         if not resume and is_design(identifier):
             # The approval gate shows delivery.md; one answered up front shows nothing,
             # so the person is told here instead (#350).

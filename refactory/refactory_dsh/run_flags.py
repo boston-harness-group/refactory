@@ -54,7 +54,7 @@ RESUME_RETAINS = ("resume retains saved inputs, knobs, instructions and routes; 
 
 def is_design(identifier: str) -> bool:
     """Whether ``identifier`` names design or a design variant: a shipped mode built on
-    design's (``DesignMode``), as ``team_design/design`` is (#15). A variant takes design's
+    design's (``DesignMode``), as ``team_design/design`` is. A variant takes design's
     flags and is started and delivered as design is (``refactory design --mode``)."""
     return identifier in DESIGN_MODES or _variant(identifier) is not None
 
