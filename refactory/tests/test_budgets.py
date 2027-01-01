@@ -395,6 +395,8 @@ def test_an_ops_declaration_is_read_from_its_source_without_importing_it(tmp_pat
         assert declared_at(f"declaring_ops:{name}") is said, name
     assert declared_at("declaring_ops.aliased") and not declared_at("no_such_module:op")
     assert "declaring_ops" not in sys.modules
+    # Another test in this process may have imported it: read it as if none had.
+    monkeypatch.delitem(sys.modules, "refactory_packages.team_design.ops", raising=False)
     build = nn.Node("team", "op", call="refactory_packages.team_design.ops:team_build")
     assert build.calls_model and "refactory_packages.team_design.ops" not in sys.modules
     assert not nn.Node("seed", "op", call="refactory_packages.team_design.ops:run_request").calls_model
