@@ -75,8 +75,10 @@ evaluation and trace, and any helper it duplicated has been moved to core.
   one, its stage's first hold priced on its route, `costs.first_hold`), so the team starts
   only the tasks that fit under the work line, and the rest wait for a task in flight to be applied
   and its hold settled (`Run.settle_cost`); when none fits and none is in flight, the
-  search ends on the line's own reason (`Run.work_line_reason`). Once the seed is
-  scored it warns when the reserve (`Run.cost_limit`) is less than a request per agent
+  search ends on the line, its reason (from `Run.work_line_reason`) naming the task that
+  could not start, its hold and what was left. A new run whose build's first hold is more
+  than the whole work line (`Run.cost_limit`) is refused before any model call. Once the
+  seed is scored it warns when the reserve (`Run.cost_limit`) is less than a request per agent
   and the end-of-run scoring (`costs.reserve_advice`).
   The package keeps only what is the team's: the engine, the board, the stage policy,
   the build-mode bandit, the scheduler and the islands. Its engine reaches candidates
@@ -97,7 +99,7 @@ evaluation and trace, and any helper it duplicated has been moved to core.
 | bandit | `team/bandit.py` (`Bandit`) | a build's mode: fresh, refinement or crossover |
 | scheduler | `team/scheduler.py` (`Agents`) | runs the agents' calls at once and hands them back in task order |
 | islands | `team/island.py` (`Island`) | one board, bandit and policy counts per island on the islands layout |
-| costs | `team/costs.py` | under a cost limit, the dollar estimates a run has before it has measured its own: a stage's first hold (`first_hold`) and the reserve a launch should keep (`reserve_advice`) |
+| costs | `team/costs.py` | under a cost limit, the dollar estimates a run has before it has measured its own: a stage's first hold (`first_hold`), the least limit a build fits under beside the reserve (`limit_for`) and the reserve a launch should keep (`reserve_advice`) |
 | requests | `team/stages.py` and `team/build.py` (mode states) | each stage's prompt and the reader of its reply |
 
 The module docstrings hold the detail.

@@ -64,11 +64,15 @@ starts only when what is spent, what the tasks in flight hold and its own hold f
 the work line, so the only work running at the line is work whose holds fit under it, and
 the reserve is left for estimate error and the end-of-run scoring. The next task waits
 until a task in flight is applied and its hold settled (``Run.settle_cost``); with none in
-flight, the search ends on the line's own reason (``Run.work_line_reason``), and the log
-says which task did not fit. Without a cost limit nothing is held. Once the seed is scored,
-the run warns when the reserve looks small for the team: less than a request per agent and
-the end-of-run scoring (``_advise_reserve``, ``costs.reserve_advice``); with no reserve at
-all, core's launch warning says so instead.
+flight, the search ends on the line's reason (``Run.work_line_reason``), said, when
+something was left under the line, as the task that could not start, its hold and what
+was left (``_misfit_reason``), and the log says which task did not fit. Without a cost
+limit nothing is held. A fresh run whose build's hold is more than the whole work line,
+so that no build could ever start, is refused before any model call, with the limit to
+set (``_check_build_fits``); a resumed one is warned. Once the seed is scored, the run
+warns when the reserve looks small for the team: less than a request per agent and the
+end-of-run scoring (``_advise_reserve``, ``costs.reserve_advice``); with no reserve at all,
+core's launch warning says so instead.
 
 **After the search.** A run the engine ended as failed (the model failed every task of a
 run of failed tasks, or every build of a run of idle builds: ``run_error``) is not scored
@@ -114,7 +118,7 @@ from __future__ import annotations
 from collections import Counter
 from typing import Any, Sequence
 
-from refactory_dsh.budgets import BudgetExhausted, cost_stop
+from refactory_dsh.budgets import COST_STOP, COST_TOLERANCE, BudgetExhausted, cost_stop
 from refactory_dsh.optim import Candidate
 from refactory_dsh.outerloop import (
     BudgetStopped, FinalEvaluation, OuterLoop, OuterLoopError, Run, ValidationGate,
@@ -136,6 +140,15 @@ from refactory_packages.team.scheduler import Agents
 STATE_VERSION = 6
 #: The trace file, in the run's directory.
 TRACE = "team_trace.jsonl"
+
+
+def _work_line(limit: float, reserve: float) -> str:
+    """The dollar work line, said with what makes it: the cost ``limit`` less its
+    ``reserve``."""
+    if not reserve:
+        return f"the whole ${limit:.2f} limit (no reserve is kept)"
+    return (f"the ${limit - reserve:.2f} work line (the ${limit:.2f} limit less the "
+            f"${reserve:.2f} reserve)")
 
 
 class TeamLoop(Engine, OuterLoop):
@@ -205,6 +218,8 @@ class TeamLoop(Engine, OuterLoop):
             knobs, shape = self._check(run)
             self._fresh(run.run_seed(), shape)
             self.knobs = knobs
+        elif not self.searched:
+            self._check_build_fits(run, fresh=False)
         self._run = run
         self._capped = run.remaining_cost_usd() is not None
         trace = TraceRecorder(run.root / TRACE)
@@ -242,7 +257,9 @@ class TeamLoop(Engine, OuterLoop):
         from the ledger (``Run.work_line_reason``) once the tasks the search cut are charged:
         their estimates may take it past the whole limit, and then the reserve kept at the
         line went to that work (``budgets.RESERVE_SPENT``), not to the final scoring. The
-        run stops on what it reads, so the report's ``stopped_by`` and ``bound`` agree."""
+        run stops on what it reads, so the report's ``stopped_by`` and ``bound`` agree. A
+        search that ended because the next task's hold did not fit (``_misfit_reason``) had
+        no task in flight to cut, and keeps its reason."""
         reason = str(run.stopped or "")
         if cost_stop(reason):
             reason = run.work_line_reason() or reason
@@ -252,8 +269,9 @@ class TeamLoop(Engine, OuterLoop):
     def _check(self, run: Run) -> tuple[list[str], Shape]:
         """Refuse, before anything is spent, a run this loop cannot search: no model, no
         val part, no knob the team may edit (or a ``knobs`` option that names one it may
-        not), a team option it cannot take, or no sealed build session on this machine and
-        route. The knobs a build may write, and the team."""
+        not), a team option it cannot take, no sealed build session on this machine and
+        route, or a cost limit under which no build can start (``_check_build_fits``). The
+        knobs a build may write, and the team."""
         if self.model is None:
             raise OuterLoopError("team: the team's stages ask a model, and the run has none")
         if not run.has_part("val"):
@@ -276,6 +294,7 @@ class TeamLoop(Engine, OuterLoop):
                              "own folder (it reads and writes that folder only, with no "
                              "network), so it never reads the run's records; this run cannot "
                              f"seal one: {why}")
+        self._check_build_fits(run, fresh=True)
         return knobs, shape
 
     def _start(self, run: Run) -> None:
@@ -321,6 +340,37 @@ class TeamLoop(Engine, OuterLoop):
         run.log(line)
         target_guard.warn(line)
 
+    def _check_build_fits(self, run: Run, *, fresh: bool) -> None:
+        """Under a cost limit, whether a build can ever start: its hold (``_estimate``, the
+        number the engine holds) must fit under the dollar work line, the limit less its
+        reserve, even with nothing else spent there. A fresh run whose build cannot is
+        refused before any model call, saying the numbers and what to set: its search would
+        spend on research and strategies and end with no build. A resumed run is warned
+        instead, on stderr and in ``strategy.log``: it has spent already and owes its final
+        scoring, which a refusal would leave undone, and its search ends on its own when the
+        next build does not fit (``_misfit_reason``); its hold is the engine's, the
+        costliest build taken back once there is one, so the two never disagree. Nothing on
+        a route with no price, whose calls a cost-limited run refuses anyway."""
+        from refactory_dsh import target_guard
+
+        limit = run.cost_limit()
+        hold = self._estimate("build")
+        if limit is None or hold is None or hold <= limit[0] - limit[1] + COST_TOLERANCE:
+            return
+        total, reserve = limit
+        measured = bool(self.stage_costs.get("build"))
+        line = (f"team: a build's {'hold' if measured else 'first hold'} is about ${hold:.2f} ("
+                + ("the costliest build this run has taken back" if measured
+                   else costs.FIRST_HOLD_SAID)
+                + f"), more than {_work_line(total, reserve)}; raise max_cost_usd to at least "
+                f"${costs.limit_for(hold, reserve):.2f}"
+                # A lower reserve helps only when the build fits under the whole limit.
+                + (" or lower validation_reserve_usd" if reserve and hold < total else ""))
+        if fresh:
+            raise ValueError(line)
+        run.log(line)
+        target_guard.warn(line)
+
     # ── the engine's hooks, on the run ────────────────────────────────────
 
     def _room(self, builds: int) -> bool:
@@ -344,15 +394,44 @@ class TeamLoop(Engine, OuterLoop):
             return "rollouts"
         if self._capped and (self._short or run.remaining_cost_usd() == 0):
             # The next task's hold did not fit under the dollar work line, or nothing is
-            # left under it (or a spend has no price): the line's own reason.
+            # left under it (or a spend has no price): the line's own reason, said as the
+            # hold that did not fit when something was left (``_misfit_reason``).
+            line = run.work_line_reason()
             if self._short and self._misfit is not None:
                 stage, estimate, left = self._misfit
                 held = f"${estimate:.2f}" if estimate is not None else "everything left"
                 self._log(f"team: the next {stage} task would hold {held} and ${left:.2f} is "
                           "left under the dollar work line, with no task in flight: the "
                           "search ends")
-            return run.work_line_reason() or "time or token budget"
+                if said := self._misfit_reason(run, line, self._misfit):
+                    return said
+            return line or "time or token budget"
         return "time or token budget"
+
+    @staticmethod
+    def _misfit_reason(run: Run, line: str | None,
+                       misfit: tuple[str, float | None, float]) -> str:
+        """Why the search ended when the next task's hold (``misfit``: its stage, its
+        estimate and what was left under the line) did not fit under the dollar work line
+        while something was left there: ``cost limit: no build could start under the $0.40
+        work line (the $0.80 limit less the $0.40 reserve): the next would hold $0.30 and
+        $0.07 is left``, then what the line's own reason (``line``, ``Run.work_line_reason``)
+        adds about the reserve. Core's ``cost budget exhausted`` reads as a limit spent,
+        when most of it may be left. It does not begin with ``budgets.COST_STOP``: no report
+        code classifies a strategy's stop by it, and ``_settled``, which does, has nothing
+        to read again, as no task was in flight to be cut. Empty when nothing was left, the
+        stage has no price or the line's reason is another (``COST_UNAVAILABLE``): the
+        line's own reason is then the true one."""
+        stage, estimate, left = misfit
+        limit = run.cost_limit()
+        if (estimate is None or left <= 0 or limit is None or line is None
+                or not line.startswith(COST_STOP)):
+            return ""
+        added = line[len(COST_STOP):].strip().removeprefix("(").removesuffix(")")
+        task = "build" if stage == "build" else f"{stage} task"
+        return (f"cost limit: no {task} could start under {_work_line(*limit)}: the next "
+                f"would hold ${estimate:.2f} and ${left:.2f} is left"
+                + (f"; {added}" if added else ""))
 
     def _control(self) -> str | None:
         return self._held_run().check_control()
@@ -368,7 +447,7 @@ class TeamLoop(Engine, OuterLoop):
             return ""
         run = self._held_run()
         left = run.remaining_cost_usd()
-        estimate = self.stage_costs.get(stage) or costs.first_hold(stage, self._route(stage))
+        estimate = self._estimate(stage)
         hold = None
         if left:
             hold = run.reserve_cost(left if estimate is None else estimate)
@@ -376,6 +455,12 @@ class TeamLoop(Engine, OuterLoop):
         if hold is None:
             self._misfit = (stage, estimate, left or 0.0)
         return hold
+
+    def _estimate(self, stage: str) -> float | None:
+        """What a task of ``stage`` holds before it starts, in dollars: the costliest of its
+        stage taken back so far, or, before one, its first hold priced on its route
+        (``costs.first_hold``); ``None`` on a route with no price."""
+        return self.stage_costs.get(stage) or costs.first_hold(stage, self._route(stage))
 
     def _route(self, stage: str) -> dict[str, Any] | None:
         """The route ``stage``'s calls go to (its routed client's ``route()``; a build's

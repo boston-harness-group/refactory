@@ -2270,17 +2270,32 @@ part, and `circle_packing/adaptive` has no text or code knob, so the strategy re
     and its own hold fit under the dollar work line, so the work running at the line is
     only work whose holds fit under it. A task that does not fit does not start, and each
     hold settles as its task is taken back to be decided or is cut (`Run.settle_cost`), so
-    the next task may fit then; with none in flight, the search ends on the line's own
-    reason (`Run.work_line_reason`), and `strategy.log` says which task did not fit. A
-    small limit can end the search before any build fits: a build needs its first hold
-    under the line beside research and strategize. A call refactory cancels mid-request
-    with nothing of its node to estimate from, as a cut task's may be, is counted at its
-    measured partial cost and flagged: the report says the dollar total may be low by up
-    to one in-flight request per such worker.
+    the next task may fit then; with none in flight, the search ends on the line, and
+    `strategy.log` says which task did not fit. A small limit can end the search before any
+    build fits: a build needs its first hold under the line beside research and strategize.
+    A call refactory cancels mid-request with nothing of its node to estimate from, as a
+    cut task's may be, is counted at its measured partial cost and flagged: the report says
+    the dollar total may be low by up to one in-flight request per such worker.
+  - **A limit no build fits under is refused.** When a build's first hold is more than the
+    whole work line, no build could ever start, so a new run is refused before any model
+    call, with the numbers and the least limit under which one build fits beside the
+    reserve:
+    `team: a build's first hold is about $0.31 (1.5 times the tokens of the largest build
+    session measured, at this route's list prices), more than the $0.25 work line (the
+    $0.40 limit less the $0.15 reserve); raise max_cost_usd to at least $0.47 or lower
+    validation_reserve_usd`. That limit is a floor: the research and strategize tasks
+    before the first build spend from the same line, so leave room for them too. A
+    resumed run is warned instead (it has spent already and still owes its final
+    scoring), with the hold the team would use: the costliest build so far once one has
+    been taken back.
   - When nothing has room and nothing is in flight, the search ends. The report's
-    `stopped_by` names the budget: `evaluations`, `rollouts`, `time or token budget`, or
-    under `max_cost_usd` the dollar work line's reason: `cost budget exhausted`, with
-    `(final validation reserve retained)` when the profile holds a reserve, or `cost
+    `stopped_by` (and the run's `bound`) names the budget: `evaluations`, `rollouts`,
+    `time or token budget`, or under `max_cost_usd` the dollar work line. When the next
+    task's hold did not fit while something was left under the line, it says so: `cost
+    limit: no build could start under the $0.40 work line (the $0.80 limit less the $0.40
+    reserve): the next would hold $0.30 and $0.07 is left; final validation reserve
+    retained`. When nothing was left it is the line's own reason, `cost budget exhausted`,
+    with `(final validation reserve retained)` when the profile holds a reserve, or `cost
     unavailable; cost-limited work cannot continue` when a spend has no price.
   - A spent time, token or cost limit ends the search at once. The tasks in flight are
     cut: their calls are ended and written to the trace, and no decision is recorded for

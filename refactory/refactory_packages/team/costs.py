@@ -21,7 +21,9 @@ build, and twice it for a text stage, which may ask twice (``engine.READS``). Pr
 route, the same bundle holds about $0.28 for a Sonnet 5.5 build on the Anthropic API, $0.31
 on Vertex and twice that on Opus 5.5. A route with no price has no first hold (``None``):
 its task holds everything left under the line, so it runs alone until it is measured (a
-cost-limited run refuses such a route's calls anyway).
+cost-limited run refuses such a route's calls anyway). A run whose build's first hold is
+more than its whole work line could never start a build, and is refused at launch with
+the least limit that fits one beside the reserve (``limit_for``).
 
 **The reserve** (``validation_reserve_usd``) is for the end-of-run scoring and for
 estimate error. Admission keeps the builds' holds under the work line, but a task can cost
@@ -55,6 +57,10 @@ FIRST_HOLD: dict[str, dict[str, int]] = {
     "text": {"input_tokens": 0, "output_tokens": 2_500, "cache_write_tokens": 6_000,
              "cache_read_tokens": 0},
 }
+#: How a build's first hold is made, in a few words, for the launch that refuses a run
+#: whose work line it does not fit under (``TeamLoop._check_build_fits``).
+FIRST_HOLD_SAID = ("1.5 times the tokens of the largest build session measured, at this "
+                   "route's list prices")
 
 
 #: The tokens, by kind, of one request at its upper bound: what a call cut at the whole
@@ -89,4 +95,14 @@ def request_usd(route: Mapping[str, Any] | None) -> float | None:
 def reserve_advice(agents: int, request: float, scoring: float) -> float:
     """The reserve a launch should keep: a ``request`` for each of ``agents``, and the
     end-of-run ``scoring``; rounded up to the cent."""
-    return math.ceil(round((agents * request + scoring) * 100, 6)) / 100
+    return _cents_up(agents * request + scoring)
+
+
+def limit_for(hold: float, reserve: float) -> float:
+    """The least cost limit under which a task holding ``hold`` fits beside the
+    ``reserve``: their sum, rounded up to the cent."""
+    return _cents_up(hold + reserve)
+
+
+def _cents_up(usd: float) -> float:
+    return math.ceil(round(usd * 100, 6)) / 100

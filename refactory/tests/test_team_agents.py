@@ -24,6 +24,7 @@ names is reverted.
 from __future__ import annotations
 
 import json
+import re
 import threading
 import time
 from collections import Counter
@@ -954,16 +955,22 @@ def test_under_a_cost_limit_four_agents_start_only_the_builds_whose_holds_fit_th
 def test_a_cost_limit_too_small_for_the_next_task_ends_the_search_once_none_is_in_flight(
         tmp_path, monkeypatch):
     """A $0.40 work line: once the first build is taken back at $0.30, no build fits under
-    it. The tasks in flight are applied, and with none left the search ends on the line's
-    own reason -- not "time or token budget" -- with no task cut or stopped, no call
-    refused, the line not crossed, every hold settled and the scoring run on the reserve."""
+    it. The tasks in flight are applied, and with none left the search ends on the line --
+    not "time or token budget" -- with no task cut or stopped, no call refused, the line not
+    crossed, every hold settled and the scoring run on the reserve. The reason says what
+    happened, the build's hold and what was left; the real run this follows said "cost
+    budget exhausted" with $0.33 of its $0.40 unspent."""
     report, root, log = _billed(tmp_path, monkeypatch, _first_build_costly,
                                 max_cost_usd=0.8, validation_reserve_usd=0.4)
     assert log[-1][:2] == ("misfit", "build") and all(
         entry[0] != "hold" or entry[1] != "build" for entry in log[log.index(
             ("settle", "build", True)):]), log
     team = report["strategy_report"]
-    assert team["stopped_by"] == report["bound"] == STOP
+    assert team["stopped_by"] == report["bound"] == (
+        "cost limit: no build could start under the $0.40 work line (the $0.80 limit less "
+        "the $0.40 reserve): the next would hold $0.30 and $0.07 is left; final validation "
+        "reserve retained")
+    assert "no build could start" in (root / "report.md").read_text()
     assert _assert_task_order(root) == team["tasks"]
     assert {d["step_type"] for d in _decisions(root) if "task" in d} <= {
         "research", "strategize", "review", "judged"}
@@ -1032,6 +1039,97 @@ def test_a_launch_says_a_missing_or_small_reserve_once(tmp_path, monkeypatch, ca
         assert warned == [WARNING + NO_COST_RESERVE] and said == []
 
 
+#: How a build's first hold is made, as the launch says it (``costs.FIRST_HOLD_SAID``).
+HOW = ("1.5 times the tokens of the largest build session measured, at this route's list "
+       "prices")
+
+
+@pytest.mark.parametrize("provider, limits, said", [
+    ("google-vertex", {"max_cost_usd": 0.40, "validation_reserve_usd": 0.15},
+     f"team: a build's first hold is about $0.31 ({HOW}), more than the $0.25 work line (the "
+     "$0.40 limit less the $0.15 reserve); raise max_cost_usd to at least $0.47 or lower "
+     "validation_reserve_usd"),
+    ("anthropic", {"max_cost_usd": 0.25, "validation_reserve_usd": 0.10},
+     f"team: a build's first hold is about $0.28 ({HOW}), more than the $0.15 work line (the "
+     "$0.25 limit less the $0.10 reserve); raise max_cost_usd to at least $0.39"),
+    ("anthropic", {"max_cost_usd": 0.25},
+     f"team: a build's first hold is about $0.28 ({HOW}), more than the whole $0.25 limit (no "
+     "reserve is kept); raise max_cost_usd to at least $0.29"),
+], ids=["the real run", "a build above the whole limit", "no reserve"])
+def test_a_cost_limit_no_build_fits_under_is_refused_before_any_model_call(
+        tmp_path, monkeypatch, provider, limits, said):
+    """The real run this follows: a $0.40 limit with $0.15 kept, on Vertex. A build's first
+    hold, $0.31, is more than the whole $0.25 work line, so no build could ever start: the
+    run researched and strategized, spent, and ended with no build. Now it is refused at
+    launch, before the seed is scored and before any research or strategize task, with the
+    numbers and the least limit under which a build fits beside the reserve; a lower reserve
+    is offered only when the build fits under the whole limit."""
+    monkeypatch.setattr(Billed, "route", staticmethod(lambda: {**ROUTE, "provider": provider}))
+    client = Billed(_builds_cost(0.05, 0.01), tmp_path / "receipts")
+    with pytest.raises(ValueError, match="^" + re.escape(said) + "$"):
+        _run(tmp_path, client, options=TEAMS["rules"], **limits)
+    # No model call, and no task: the trace, where the start and each task's decision go,
+    # was never written.
+    assert client.calls == [] and not (tmp_path / "run" / TRACE).exists()
+
+
+def test_a_resumed_run_whose_build_cannot_fit_is_warned_with_the_engines_own_hold(
+        monkeypatch):
+    """A resumed run has spent already and owes its final scoring, so a build that cannot
+    fit under the work line is warned, on stderr and in ``strategy.log``, not refused; the
+    hold it names is the one the engine holds (``TeamLoop._estimate``): the first hold
+    before a build is taken back, the costliest build after. A hold that fits says nothing,
+    and a fresh run with the same hold is refused."""
+    from types import SimpleNamespace
+
+    from refactory_dsh import target_guard
+
+    warned: list[str] = []
+    logged: list[str] = []
+    monkeypatch.setattr(target_guard, "warn", warned.append)
+    loop = TeamLoop()
+    loop.configure(model=SimpleNamespace(route=lambda: dict(ROUTE)))
+    run = SimpleNamespace(cost_limit=lambda: (0.40, 0.15), log=logged.append)
+    loop._check_build_fits(run, fresh=False)  # type: ignore[arg-type]
+    loop.stage_costs = {"build": 0.30}
+    loop._check_build_fits(run, fresh=False)  # type: ignore[arg-type]
+    loop.stage_costs = {"build": 0.20}
+    loop._check_build_fits(run, fresh=False)  # type: ignore[arg-type]
+    line = ("more than the $0.25 work line (the $0.40 limit less the $0.15 reserve); raise "
+            "max_cost_usd to at least ${} or lower validation_reserve_usd")
+    assert warned == logged == [
+        f"team: a build's first hold is about $0.28 ({HOW}), " + line.format("0.44"),
+        "team: a build's hold is about $0.30 (the costliest build this run has taken back), "
+        + line.format("0.45")]
+    loop.stage_costs = {}
+    with pytest.raises(ValueError, match=re.escape(line.format("0.44"))):
+        loop._check_build_fits(run, fresh=True)  # type: ignore[arg-type]
+    assert len(warned) == 2
+
+
+def test_a_search_that_ends_with_nothing_left_keeps_the_lines_own_reason():
+    """The ending names the task that could not start only when something was left under
+    the line: with nothing left, or a spend with no price (``cost unavailable``), or a stage
+    with no price, the line's own reason is the true one, and the team adds nothing."""
+    from types import SimpleNamespace
+
+    from refactory_dsh.budgets import COST_UNAVAILABLE
+
+    run = SimpleNamespace(cost_limit=lambda: (0.40, 0.15))
+    reason = TeamLoop._misfit_reason
+    assert reason(run, STOP, ("build", 0.31, 0.0)) == ""  # type: ignore[arg-type]
+    assert reason(run, COST_UNAVAILABLE, ("build", 0.31, 0.1)) == ""  # type: ignore[arg-type]
+    assert reason(run, STOP, ("build", None, 0.1)) == ""  # type: ignore[arg-type]
+    assert reason(run, STOP, ("research", 0.05, 0.03)) == (  # type: ignore[arg-type]
+        "cost limit: no research task could start under the $0.25 work line (the $0.40 "
+        "limit less the $0.15 reserve): the next would hold $0.05 and $0.03 is left; final "
+        "validation reserve retained")
+    assert reason(SimpleNamespace(cost_limit=lambda: (0.40, 0.0)), "cost budget exhausted",
+                  ("build", 0.50, 0.10)) == (  # type: ignore[arg-type]
+        "cost limit: no build could start under the whole $0.40 limit (no reserve is kept): "
+        "the next would hold $0.50 and $0.10 is left")
+
+
 def test_a_stage_with_no_history_holds_its_priced_first_hold_so_builds_stay_under_the_line(
         tmp_path, monkeypatch):
     """The real run this follows: four agents, research and strategize at two cents, builds
@@ -1043,7 +1141,7 @@ def test_a_stage_with_no_history_holds_its_priced_first_hold_so_builds_stay_unde
     one build starts beside the first three tasks, the next waits until it is measured, and
     every build after holds $0.25, the most one has cost. No call is refused or cut, nothing
     is estimated, the spend stays under the $0.60 work line, the reserve is untouched and the
-    search ends on the line's own reason with its test score."""
+    search ends on the line, saying the task that could not start, with its test score."""
     from refactory_packages.team import costs
 
     held: list[float] = []
@@ -1069,7 +1167,10 @@ def test_a_stage_with_no_history_holds_its_priced_first_hold_so_builds_stay_unde
     assert "cost_holds" not in ledger and ledger["estimated_cost_usd"] <= 0.6
     assert "cost_estimates" not in report and report.get("reserve_spent_at_line") is None
     team = report["strategy_report"]
-    assert team["stopped_by"] == report["bound"] == STOP
+    assert team["stopped_by"] == report["bound"] == (
+        "cost limit: no review task could start under the $0.60 work line (the $1.00 limit "
+        "less the $0.40 reserve): the next would hold $0.05 and $0.04 is left; final "
+        "validation reserve retained")
     assert team["test_eval"] == "done"
     assert team.get("count_accepted", 0) + team.get("count_rejected", 0) == len(builds)
     assert _assert_task_order(root) == team["tasks"]
