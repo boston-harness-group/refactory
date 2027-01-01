@@ -1114,6 +1114,7 @@ The steps a mode uses to change a repository: where it works, what lands, how it
 
 | kind | name | signature |
 |---|---|---|
+| function | `amended` | `(ctx: 'Any', found: 'worktree.Worktree', record: 'Callable[[str, Any], None]') -> 'None'` |
 | function | `apply_emission` | `(answer: 'str', found: 'worktree.Worktree', workdir: 'Path', *, from_worktree: 'bool' = False) -> 'tuple[dict[Path, str], tuple[Path, ...], str, list[str]]'` |
 | function | `check_steps` | `(ctx: 'Any', command: 'str', run: 'Any', *, beside_reviews: 'bool') -> 'Any'` |
 | function | `generate_unset` | `(path: 'Path') -> 'str'` |
@@ -1135,6 +1136,7 @@ The steps a mode uses to change a repository: where it works, what lands, how it
 | function | `trailing_text_warning` | `(files: 'dict[Path, str]') -> 'str'` |
 | function | `wants_worktree` | `(ctx: 'Any') -> 'bool'` |
 
+- **`amended`** — What materialise reported of the attempt follows an amendment to ``found.head``.
 - **`apply_emission`** — Parse emit.txt and resolve edits against the run worktree, read-only.
 - **`check_steps`** — Run ``command`` once through ``run`` (a `run_check` call), as its marker script when
 - **`generate_unset`** — What a run with no generate step is told when ``path``'s package.json pairs a

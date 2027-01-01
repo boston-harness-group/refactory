@@ -1440,14 +1440,25 @@ def _prepare_in_worktree(ctx: Any, found: worktree.Worktree, timeout: float
     )
     worktree.write_wrapper(found, ctx.workdir)
     if found.head != head_before:
-        ctx.set_fact("commit", found.head)
-        ctx.set_fact("files", _branch_files(found))
-        diff_text = worktree.diff(found)
-        ctx.write_text("changes.diff", diff_text)
-        from refactory_dsh.changed_functions import compute_and_write as _cf_write
-        cf_formatted = _cf_write(diff_text, Path(found.path), ctx.workdir, found.base)
-        ctx.set_fact("changed_functions", cf_formatted)
+        amended(ctx, found, ctx.set_fact)
     return found, env, home, problems, prep_fail
+
+
+def amended(ctx: Any, found: worktree.Worktree, record: Callable[[str, Any], None]) -> None:
+    """What materialise reported of the attempt follows an amendment to ``found.head``.
+
+    ``record`` (a node's ``set_fact``, or the result an op returns) gets the ``commit``
+    and ``files`` facts, ``changes.diff`` and the changed functions are written again,
+    and ``record`` gets ``changed_functions``. The check and the reviewers then judge
+    the amended attempt. Shared by the check's own amendments (`_prepare_in_worktree`)
+    and by a mode's op that amends the attempt materialise committed.
+    """
+    record("commit", found.head)
+    record("files", _branch_files(found))
+    diff_text = worktree.diff(found)
+    ctx.write_text("changes.diff", diff_text)
+    from refactory_dsh.changed_functions import compute_and_write as _cf_write
+    record("changed_functions", _cf_write(diff_text, Path(found.path), ctx.workdir, found.base))
 
 
 def _restored_attempt(ctx: Any) -> worktree.Worktree:

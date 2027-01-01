@@ -314,6 +314,167 @@ def test_pr_verification_says_why_the_new_tests_were_not_run_on_the_base():
     assert "sk-live-123" not in delivery._guardedness(leaked)
 
 
+# ── what a build step says of the change (``build_facts``) ────────────────────────────
+
+#: A design run whose base check could not run the new tests, and the body it delivers.
+BUILT_FACTS = {"check": "pytest", "name": "b2", "brief": "Count words."}
+BUILT_FILES = {"design.md": "# A design\n\nSummary.\n",
+               "authoring-evidence.json": '{"validation": {"status": "pass"}}',
+               "test-guardedness.json":
+                   '{"unavailable": "the base worktree could not be prepared: no uv"}'}
+NOT_RUN = "New tests on the base: not run: the base worktree could not be prepared: no uv."
+PLAIN_BODY = ("<!-- delivery:body -->\n## Summary\n\nSummary.\n\n## Changes\n\n- g.txt\n\n"
+              f"## Tests\n\n- {NOT_RUN}\n\n## Verification\n\n"
+              "- **Check:** `pytest` passed.\n- **Reviews:** not all review steps completed.\n"
+              "<!-- /delivery:body -->\n")
+TEAM_SUMMARY = ("Built by a team: 3 builds graded; winner c1 passes 96 of 96 approved tests "
+                "(the seed passed 5).")
+ON_BASE = {"passed": 5, "total": 96, "by": "the team's grader"}
+#: What a hostile hand might put in the summary: a link, an image tag, two headings.
+HOSTILE = "[click](https://evil.invalid) <img src=x onerror=1> # Heading\n## Injected"
+HOSTILE_INERT = ("\\[click\\](https\\://evil.invalid) &lt;img src=x onerror=1&gt; \\# Heading "
+                 "\\#\\# Injected")
+
+
+def _built_body(tmp_path, **facts) -> str:
+    from types import SimpleNamespace
+
+    base, head = _git_pair(tmp_path)
+    ctx = _TitleCtx(facts={**BUILT_FACTS, **facts}, files=BUILT_FILES)
+    return delivery._body(ctx, SimpleNamespace(path=str(tmp_path), base=base, head=head, branch="b"))
+
+
+def test_a_pr_body_without_the_build_facts_is_as_before(tmp_path):
+    assert _built_body(tmp_path) == PLAIN_BODY
+
+
+def test_a_pr_body_says_how_the_build_was_made_and_how_the_new_tests_did_on_the_base(tmp_path):
+    """The build step's run of the new tests on the base stands in for the base check's
+    "not run" line; its summary is a line of the Verification section. Nothing else
+    changes."""
+    body = _built_body(tmp_path, build_summary=TEAM_SUMMARY, new_tests_on_base=ON_BASE)
+    assert body == PLAIN_BODY.replace(
+        NOT_RUN, "New tests on the base: 5 of 96 passed (run by the team's grader).").replace(
+        "passed.\n- **Reviews:**", f"passed.\n- {TEAM_SUMMARY}\n- **Reviews:**")
+
+
+def test_a_build_summary_is_plain_text_on_one_short_line_whatever_it_holds(tmp_path):
+    """No link, image, heading, tag or code span of the summary reaches the body as such,
+    and a long one is cut to ``SUMMARY_CHARS`` with an ellipsis."""
+    from refactory_dsh import build_facts
+
+    body = _built_body(tmp_path / "hostile", build_summary=HOSTILE)
+    assert f"\n- {HOSTILE_INERT}\n" in body
+    assert "<img" not in body and "\n## Injected" not in body and "\n# Heading" not in body
+    long = _built_body(tmp_path / "long", build_summary="`x` " * 200)
+    line = next(line for line in long.splitlines() if line.startswith("- \\`x\\`"))
+    assert line.endswith("…") and "`x`" not in line.replace("\\`", "")
+    assert len(line.replace("\\", "")) <= len("- ") + build_facts.SUMMARY_CHARS
+
+
+#: An approved test a later round changed and the build step put back, as team_design's
+#: hold leaves it (``held_tests``).
+RESTORED = {"files": ["test_sub.py"], "round": 2, "restorations": [{
+    "file": "test_sub.py", "round": 2, "saved": "team/restored/2/test_sub.py",
+    "change": "changed", "tests_added": 0, "lines_added": 2, "lines_removed": 1,
+    "said": "test_sub.py: restored to the approved version; the round-2 edit (3 lines "
+            "changed) is saved at team/restored/2/test_sub.py"}]}
+#: A path a model named, with what markdown or HTML would read as structure: code spans,
+#: a link, a newline and a tag.
+HOSTILE_PATH = "tests/`rm -rf`[x](https://evil.invalid)\n<script>alert(1)</script>.py"
+
+
+def _restored(path: str, count: int = 1) -> dict:
+    saved = f"team/restored/2/{path}"
+    return {"files": [path] * count, "round": 2, "restorations": [{
+        "file": path, "round": 2, "saved": saved, "change": "added", "tests_added": 1,
+        "lines_added": 3, "lines_removed": 0,
+        "said": f"{path}: restored to the approved version; the round-2 edit only added to "
+                f"it (1 test added) and is saved at {saved}; to keep what it added, put it in "
+                "a new test file"} for _ in range(count)]}
+
+
+def test_a_pr_body_names_the_approved_tests_a_later_round_changed_and_a_step_put_back(tmp_path):
+    """Under the build summary, the Verification section names each approved test put back,
+    by the line its restoration says; nothing else changes."""
+    body = _built_body(tmp_path, build_summary=TEAM_SUMMARY, approved_tests_restored=RESTORED)
+    said = ("test\\_sub.py: restored to the approved version; the round-2 edit (3 lines "
+            "changed) is saved at team/restored/2/test\\_sub.py")
+    assert body == PLAIN_BODY.replace(
+        "passed.\n- **Reviews:**",
+        f"passed.\n- {TEAM_SUMMARY}\n- **Approved tests restored (a later attempt changed "
+        f"them; each is delivered as approved):**\n  - {said}\n- **Reviews:**")
+
+
+def test_a_pr_body_says_where_the_tests_a_later_round_added_were_moved(tmp_path):
+    """A restoration whose new tests the hold moved to a new file says so, next to the
+    restored file: by its line, or, with none, from its ``file`` and ``moved_to``."""
+    moved = {"file": "tests/test_sub.py", "round": 2, "saved": "team/restored/2/tests/test_sub.py",
+             "change": "added", "tests_added": 2, "lines_added": 6, "lines_removed": 0,
+             "moved_to": "tests/test_sub_added_r2.py", "tests_moved": 2,
+             "said": "tests/test_sub.py: restored to the approved version; the round-2 edit only "
+                     "added to it (2 tests added); its 2 new tests moved to "
+                     "tests/test_sub_added_r2.py"}
+    body = _built_body(tmp_path / "said", approved_tests_restored={
+        "files": ["tests/test_sub.py"], "round": 2, "restorations": [moved]})
+    assert ("\n  - tests/test\\_sub.py: restored to the approved version; the round-2 edit only "
+            "added to it (2 tests added); its 2 new tests moved to "
+            "tests/test\\_sub\\_added\\_r2.py\n"
+            ) in body
+    bare = _built_body(tmp_path / "bare", approved_tests_restored={"restorations": [
+        {**moved, "said": ""}]})
+    assert ("\n  - tests/test\\_sub.py: restored to the approved version; new tests moved to "
+            "tests/test\\_sub\\_added\\_r2.py\n") in bare
+
+
+def test_a_restored_tests_model_named_path_reaches_the_body_as_plain_text(tmp_path):
+    """The file's path is named by the design step's model: its code spans, link, newline
+    and tag reach the body escaped, on the restoration's one line, cut short; past
+    ``RESTORED_SHOWN`` restorations the rest are counted."""
+    import html
+
+    from refactory_dsh import build_facts
+
+    body = _built_body(tmp_path / "hostile", approved_tests_restored=_restored(HOSTILE_PATH))
+    [line] = [line for line in body.splitlines() if line.startswith("  - ")]
+    assert "<script" not in body and "&lt;script&gt;" in line
+    assert "](https://" not in body and "\\[x\\](https\\://evil.invalid)" in line
+    assert "`" not in line.replace("\\`", "")
+    assert not any(row.startswith(("<script", "[x]", "(https")) for row in body.splitlines())
+    # Cut to ``SUMMARY_CHARS`` before it is escaped.
+    assert line.endswith("…")
+    assert len(html.unescape(line.replace("\\", ""))) <= len("  - ") + build_facts.SUMMARY_CHARS
+    many = _built_body(tmp_path / "many", approved_tests_restored=_restored(
+        "t.py", build_facts.RESTORED_SHOWN + 3))
+    rows = [line for line in many.splitlines() if line.startswith("  - ")]
+    assert len(rows) == build_facts.RESTORED_SHOWN + 1
+    assert rows[-1] == "  - and 3 more, named in the run's facts.json"
+
+
+@pytest.mark.parametrize("restored", [
+    "test_sub.py", {"files": ["test_sub.py"]}, {"restorations": "test_sub.py"},
+    {"restorations": [{"said": 3, "file": None}, "test_sub.py"]},
+], ids=["not a record", "no restorations", "restorations not a list", "no line in them"])
+def test_a_malformed_restored_tests_fact_leaves_the_body_as_it_was(tmp_path, restored):
+    assert _built_body(tmp_path, approved_tests_restored=restored) == PLAIN_BODY
+
+
+@pytest.mark.parametrize("on_base", [
+    {"passed": "5", "total": 96, "by": "the team's grader"},
+    {"passed": 97, "total": 96, "by": "the team's grader"},
+    {"passed": -1, "total": 96, "by": "the team's grader"},
+    {"passed": True, "total": 96, "by": "the team's grader"},
+    {"passed": 5, "total": 96, "by": "anyone at all"},
+    {"passed": 5, "total": 96},
+    "5 of 96",
+], ids=["a count as text", "more passed than run", "a negative count", "a boolean count",
+        "an unknown runner", "no runner", "not a record"])
+def test_a_malformed_run_of_the_new_tests_on_the_base_leaves_the_line_as_it_was(on_base):
+    assert delivery._guardedness(_TitleCtx(facts={"new_tests_on_base": on_base},
+                                           files=BUILT_FILES)) == NOT_RUN
+    assert delivery._guardedness(_TitleCtx(facts={"new_tests_on_base": on_base})) == ""
+
+
 def test_contract_design_gives_title_summary_and_changes(tmp_path):
     design_text = (
         "# Enforce clause-level audit coverage\n\n"

@@ -15,9 +15,12 @@ a person can act on:
   and files under ``result/`` with the command that applies them, the branch, the pull
   request, or the files in the run folder.
 
-A run waiting at a user gate is not ended: the gate's own message says how to answer it.
-Every block ends by naming the CEO's full report when the run kept one (`FINAL_REPORT`),
-so nothing a person reads here stands in for it truncated.
+A run whose build step left a one-line summary (``build_facts.summary_line``), or named
+approved tests it put back (``build_facts.restored_lines``), says them under the block's
+first line, whatever kind of run it is. A run waiting at a user gate is
+not ended: the gate's own message says how to answer it. Every block ends by naming the
+CEO's full report when the run kept one (`FINAL_REPORT`), so nothing a person reads here
+stands in for it truncated.
 """
 
 from __future__ import annotations
@@ -27,6 +30,8 @@ import shlex
 import shutil
 from pathlib import Path
 from typing import Any
+
+from refactory_dsh import build_facts
 
 #: Where the graph runner keeps the CEO's whole final report (`packages/bundle/graph`).
 FINAL_REPORT = Path(".refactory") / "final-report.md"
@@ -115,7 +120,21 @@ def ending(workdir: Path) -> str:
         lines = package_ending(workdir, status, status_record, facts, config)
     else:
         lines = run_ending(workdir, status, status_record, facts, config)
+    told = _built_lines(facts)
+    if lines and told:
+        lines = [lines[0], *told, *lines[1:]]
     return "\n".join([*lines, *_report_line(workdir)]) if lines else ""
+
+
+def _built_lines(facts: dict[str, Any]) -> list[str]:
+    """What the run's build step left to be said under the ending's first line: its summary
+    (``build_facts.summary_line``) and the approved tests a step put back, under their
+    heading (``build_facts.restored_lines``); none when it left neither."""
+    built = build_facts.summary_line(facts)
+    restored = build_facts.restored_lines(facts)
+    return [*([f"  {built}"] if built else []),
+            *([f"  {build_facts.RESTORED_HEADING}:", *(f"    - {line}" for line in restored)]
+              if restored else [])]
 
 
 # ── a create or edit run ───────────────────────────────────────────────────────────────
@@ -732,10 +751,13 @@ _OUTCOME_END = "<!-- /run-outcome -->"
 def stamp_report(workdir: Path, said: str) -> None:
     """Put the run's own ending first in the CEO's report (`FINAL_REPORT`) when the run
     delivered a draft, so the report cannot say other than the ending does: a model's
-    summary may read a kept-aside draft as installed. ``said`` is the ending (`ending`);
-    a report stamped before is re-stamped, never stamped twice."""
+    summary may read a kept-aside draft as installed. So too when its build step left a
+    summary or named approved tests it put back (``_built_lines``), which a report written
+    by a session that did not see the build, a resumed run's, may leave out. ``said`` is
+    the ending (`ending`); a report stamped before is re-stamped, never stamped twice."""
     report = Path(workdir) / FINAL_REPORT
-    if not said or not report.is_file() or not delivered_draft(workdir):
+    built = _built_lines(_json(Path(workdir) / "facts.json"))
+    if not said or not report.is_file() or not (delivered_draft(workdir) or built):
         return
     text = report.read_text()
     if _OUTCOME_START in text and _OUTCOME_END in text:
