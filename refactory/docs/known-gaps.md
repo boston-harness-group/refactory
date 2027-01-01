@@ -233,6 +233,20 @@ do in the meantime.
   it runs. The judge does not stand against it either: it only orders builds whose test
   scores tie. *Meanwhile:* design's own check of the emitted attempt and its reviews
   still run.
+- **New tests a later round writes into an approved test file are not always
+  delivered.** An approved test file is put back as approved after every later attempt.
+  The round's new tests (names the approved file does not have) move to a new file beside
+  it only for Python, and for JavaScript that imports `node:test`; only when the new file
+  passes on its own and leaves every approved test's result as it was when run with the
+  approved files (checked by running, not proven); and only when the approved file's name
+  has the prefix or suffix a runner's default pattern finds (`test_*.py`, `*_test.py`,
+  `*.test.mjs`, ...). Otherwise, as with repeated node test titles, a statement holding
+  approved and new tests together, a test title that is not a plain string, or another
+  runner (jest, vitest, mocha), the tests stay saved in the run only
+  (`team/restored/<round>/`), and the pull request says why. A Python runner is run on the
+  files by name, so one set up to collect other names than its defaults may not run the
+  new file, and a Python test defined inside an `if` block or a function is not looked at. *Meanwhile:* the builder is told to put new tests in new files; copy a
+  saved test into one yourself when the pull request names it.
 - **A resumed run with a raised budget still ends on its old stop.** *Meanwhile:* start a
   new run.
 - **What git does as it reads a build back still happens.** A build's clone is read back

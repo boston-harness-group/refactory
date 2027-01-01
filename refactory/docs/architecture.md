@@ -948,7 +948,23 @@ is a declaration rather than a special case in the library:
   `approved_tests_restored` fact (`files`, `round`, and a `restorations` entry for each
   file and round, with where it is saved, whether the edit only added to the file, with
   the tests and lines it added, or changed it, and the line a person reads) names it,
-  built from paths and counts only; an attempt that leaves them alone is untouched, and
+  built from paths and counts only; when a round edited an approved file (not deleted
+  it) and its version holds tests whose names are not the approved file's (Python test
+  functions, methods and classes by qualified name; for JavaScript that imports
+  `node:test`, top-level statements holding `test`/`it`/`describe` calls, by title),
+  `added_tests.py` moves those tests to a new file beside it: the round's version with the
+  approved tests taken out, so the round's imports and helpers, changed ones included,
+  stay. It is named after the approved file and the round (`tests/test_x_added_r2.py`,
+  `tests/features.added-r2.test.mjs`, keeping the prefix or suffix a runner's default
+  pattern finds, never over an existing file). It is moved only when sealed runs in a
+  clone of the attempt, outcomes read per test from the grader's unittest or pytest report
+  or node's TAP report, show that it passes on its own and that running it with the
+  approved files in one process (node with `--test-isolation=none`) leaves every approved
+  test's outcome as it was alone; node titles that repeat, a statement holding approved
+  and new tests together, or outcomes that cannot be read also keep it from moving. The
+  new file is amended into the same attempt, and the entry names it (`moved_to`,
+  `tests_moved`), or says why the tests were not moved (`not_moved`), in which case they
+  stay saved in the run only; an attempt that leaves them alone is untouched, and
   the design step is asked to write in design.md, which the builder reads, that the
   approved test files are fixed and new tests go in new files; and the team's knobs. A
   person starts it as design, with design's flags and the mode named:

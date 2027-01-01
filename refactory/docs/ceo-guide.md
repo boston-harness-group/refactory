@@ -86,7 +86,12 @@ build beats the starting project's tests, its best attempt goes on to design's c
 reviews, with a run warning; when no build made a usable change, design's build loop goes
 on from the project unchanged. The approval is bound to these files: a change asks again.
 Builders cannot write or change tests, so every test the request asks for is an approved
-test the design step writes under `team/tests/`. Steering given while the team builds
+test the design step writes under `team/tests/`. A later attempt that changes an approved
+test file gets it put back as approved, and its version is saved under
+`<run>/team/restored/<round>/`; new tests a round wrote into one are moved to a new file
+beside it (`tests/test_x_added_r2.py`, `tests/features.added-r2.test.mjs`) when they pass
+on their own and change no approved test's result, so they are delivered. The pull request
+lists each file put back, and where its new tests went or why they stayed in the run. Steering given while the team builds
 reaches every build after it: an info note is context; a person's correction or
 constraint is also audited after the attempt, and one it misses sends the work back to
 design's builder. Knobs (`--knob name=value`, e.g. `--knob team_agents=4 --knob
