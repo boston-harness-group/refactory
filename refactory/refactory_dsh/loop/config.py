@@ -252,6 +252,36 @@ def cost_reserve_warning(config: Any) -> str:
         return ""
     return NO_COST_RESERVE
 
+
+def unpriced_route(config: Any, model: Any) -> str:
+    """Why a run with a cost limit could not price a call its ``model`` client makes: the
+    first of the run's route, each role's and each node's route (``role_routes``,
+    ``node_routes``) that ``prices.unpriced`` refuses, with what to do; empty without a
+    cost limit, for a client that names no route, or when every route is priced. Asked as
+    the search starts, before its ledger is opened or its seed scored: the limit would
+    refuse the first model call anyway (``RunBudget.require_priced_route``), after the
+    seed's scoring had spent its time."""
+    route = getattr(model, "route", None)
+    if getattr(config, "max_cost_usd", None) is None or not callable(route):
+        return ""
+    from refactory_dsh import prices
+
+    routes = [("the run's route", route)]
+    for_node = getattr(model, "for_node", None)
+    if callable(for_node):
+        routes += [(f"role {role}'s route", lambda role=role: for_node("", role=role).route())
+                   for role in sorted(getattr(config, "role_routes", None) or {})]
+        routes += [(f"node {node}'s route", lambda node=node: for_node(node).route())
+                   for node in sorted(getattr(config, "node_routes", None) or {})]
+    for where, resolved in routes:
+        why = prices.unpriced(resolved())
+        if why:
+            return (f"max_cost_usd is set, but {where} cannot be priced: {why}. Use a priced "
+                    "Claude route (the Anthropic API, or Opus or Sonnet 5.5 on Vertex), or drop "
+                    "max_cost_usd from the profile")
+    return ""
+
+
 #: ``LoopConfig.portfolio`` values: off, or one candidate per edit level.
 PORTFOLIOS = ("", "prompt+pipeline")
 

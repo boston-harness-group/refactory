@@ -3,6 +3,7 @@ refused before they start, and nothing priced without a limit."""
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import sys
 import threading
@@ -474,6 +475,32 @@ def test_a_run_reaches_its_budgets_holds_and_without_one_holds_nothing(tmp_path)
     assert (bare.remaining_cost_usd(), bare.reserve_cost(1.0), bare.settle_cost(""),
             bare.workers_cost(["w"]), bare.work_line_reason(),
             bare.cost_limit()) == (None, "", 0.0, None, None, None)
+
+
+@pytest.mark.parametrize("route, where", [
+    ({"provider": "deepseek-official", "model": "deepseek-v4-pro"}, "the run's route"),
+    ({**ROUTE, "role_routes": {"optimizer": {"provider": "deepseek-official",
+                                              "model": "deepseek-v4-pro"}}},
+     "role optimizer's route"),
+], ids=["the run's route", "a role's route"])
+def test_a_cost_limit_on_an_unpriced_route_is_refused_before_the_seed_is_scored(
+        tmp_path, route, where):
+    """The limit would refuse the first model call anyway (``require_priced_route``), after
+    the seed's scoring had spent its time; so the run is refused as it starts, for every
+    strategy, naming the route and what to do, before the seed is scored or any worker
+    starts. Nothing of the run is written: no ledger, no journal, no receipt."""
+    from refactory_dsh.loop import Loop, LoopConfig, LoopError
+
+    loop = Loop("circle_packing/adaptive", LoopConfig(epochs=1, batch_size=2, optimizer="random", seed=5,
+                                                      runs_root=tmp_path, max_cost_usd=1.0),
+                project=Path("."), model=DshModelClient(**route))
+    with pytest.raises(LoopError, match=re.escape(
+            f"max_cost_usd is set, but {where} cannot be priced: deepseek-official/deepseek-v4-pro "
+            "has no price") + r".*" + re.escape(
+            "Use a priced Claude route (the Anthropic API, or Opus or Sonnet 5.5 on Vertex), or "
+            "drop max_cost_usd from the profile")):
+        loop.run()
+    assert list(tmp_path.iterdir()) == []
 
 
 # The search setting: ``max_cost_usd`` in a profile, as ``max_tokens`` is.
