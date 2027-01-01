@@ -138,7 +138,13 @@ TRACE = "team_trace.jsonl"
 
 
 class TeamLoop(Engine, OuterLoop):
-    """The team outer-loop strategy (see the module docstring)."""
+    """`--strategy team`: agents research, plan, build and review a mode's text/code knobs.
+
+    The team outer-loop strategy (see the module docstring): a team of agents (option
+    ``agents``, default 4) on a shared board rewrites the mode's open text and code knobs
+    (``knobs``), and the validation gate selects on val; options ``layout`` and
+    ``islands``, ``stages`` and ``shares``. The guide is ``docs/outer-loop.md``, "The team
+    (``--strategy team``)"."""
 
     name = "team"
     requires_model = True

@@ -35,7 +35,8 @@ from refactory_packages.team.loop import TeamLoop
 
 PACKAGE = Package(
     name="team",
-    description="Team outer-loop strategy: a team of agents on a shared board.",
+    description="Team outer-loop strategy: a team of agents on a shared board (use: "
+                "refactory optimize <pkg>/<mode> --strategy team).",
     modes=(),
     strategies=(TeamLoop,),
 )
