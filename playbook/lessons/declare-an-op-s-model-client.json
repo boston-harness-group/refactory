@@ -1,0 +1,27 @@
+{
+  "id": "declare-an-op-s-model-client",
+  "scope": {
+    "paths": [
+      "refactory/refactory_packages/**",
+      "refactory/refactory_dsh/nn/executor/op_child.py",
+      "refactory/refactory_dsh/op_model.py"
+    ],
+    "phases": [
+      "implement",
+      "review"
+    ]
+  },
+  "claim": "A package op that makes a model client declares `op_model.uses_run_model`, calls `op_model.require_home` first, and binds the client's receipts to the run; never make a bare `DshModelClient()` in an op.",
+  "why": "team_build made `DshModelClient()` in the walker's op child, where the credential drop removes DSH_HOME and REFACTORY_MODEL_DSH_HOME: the client silently fell back to ~/.dsh (CI: 'No model chosen'; a person's machine: their own model, not the run's) and its receipts went to the shared model scratch.",
+  "anchors": [
+    "refactory/refactory_dsh/op_model.py::uses_run_model",
+    "refactory/refactory_dsh/op_model.py::require_home"
+  ],
+  "evidence": [
+    "refactory/docs/models.md#credentials-for-nested-execution"
+  ],
+  "helpful": 0,
+  "harmful": 0,
+  "last_verified_sha": "53019f90ff323e36bcfe112f2ee1c42db1b85dce",
+  "status": "active"
+}

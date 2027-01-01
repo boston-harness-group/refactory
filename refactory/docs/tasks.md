@@ -109,8 +109,9 @@ in every comparison, 0.5 when they tie, 0 when it never does; the item passes ab
 so the judge's position bias cancels. A judgement in which every call failed raises,
 so the item is recorded as failed with the reason, never as a 0.
 
-The judge runs on the run's own model (the route, route maps and budget ledger the
-runtime gives the item's grading), as role `judge` and node `judge` on train items and
+The judge runs on the run's own model (the route, route maps, DSH home and budget ledger
+the runtime gives the item's grading: the worker context on the spine, the walk's model
+on the walker, `op_model.running`), as role `judge` and node `judge` on train items and
 node `judge_val` on val and test items: `node_routes: {"judge_val": {"model": ...}}`
 scores held-out items with another model than the one the search was shaped by. Every
 call is charged to the run's budget, the ledger of the walk that grades the item when

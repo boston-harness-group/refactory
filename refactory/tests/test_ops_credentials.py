@@ -366,3 +366,102 @@ def test_a_providers_declared_key_variable_is_dropped_whatever_its_name():
     kept = drop_credentials(env)
     assert "FOO_GATEWAY" not in kept and kept["MY_SETTING"] == "hello"
     assert "FOO_GATEWAY" in drop_credentials({"FOO_GATEWAY": "x", "REFACTORY_WORKER_CONTEXT": "not json"})
+
+
+# ── the run's model context, for an op that calls the run's model ─────────
+
+_MODEL_PROBE_INIT = '''\
+from refactory_dsh import nn
+from .mode import ModelProbe
+
+PACKAGE = nn.Package(name="model_probe", description="model context probe",
+                     modes=(ModelProbe,))
+'''
+
+_MODEL_PROBE_MODE = '''\
+from refactory_dsh import nn
+
+
+class ModelProbe(nn.Mode):
+    name = "model_probe"
+    description = "two ops that report the model context they were handed"
+
+    def build(self):
+        graph = nn.Graph()
+        graph.add(nn.Node("asks", "op", call="refactory_packages.model_probe.ops:asks",
+                          writes=("asks.json",), produces=("asks_seen",)))
+        graph.add(nn.Node("plain", "op", call="refactory_packages.model_probe.ops:plain",
+                          writes=("plain.json",), produces=("plain_seen",)))
+        graph.connect("asks", "plain")
+        return graph
+
+    def score(self, run):
+        return 1.0
+'''
+
+_MODEL_PROBE_OPS = '''\
+import json
+import os
+
+from refactory_dsh.op_model import uses_run_model
+
+NAMES = ("REFACTORY_WORKER_CONTEXT", "DSH_HOME", "REFACTORY_MODEL_DSH_HOME")
+
+
+def _seen(ctx, name):
+    seen = {n: os.environ.get(n) for n in NAMES}
+    ctx.write_text(name, json.dumps(seen))
+    return seen
+
+
+@uses_run_model
+def asks(ctx):
+    return {"asks_seen": _seen(ctx, "asks.json")}
+
+
+def plain(ctx):
+    return {"plain_seen": _seen(ctx, "plain.json")}
+'''
+
+
+@pytest.mark.parametrize("client", ["scripted", "dsh"])
+def test_only_an_op_that_calls_the_run_s_model_is_handed_the_run_s_model_home_on_walker(
+    tmp_path, monkeypatch, client,
+):
+    """A package op runs with the DSH homes dropped (they name the credential store), so a
+    client it builds would resolve ``~/.dsh``, the person's default home. The walker hands
+    the run's model context, which names the run's home, to an op that declares it calls
+    the run's model (``op_model.uses_run_model``), as the spine hands it to every node
+    command: the run's DSH client's own context, or, for a run on a scripted model, the
+    run's DSH home. Any other op's environment is as it was, and both still lose the homes.
+
+    Mutation: drop the hand-off in ``op_child`` -> ``asks`` sees no context."""
+    from refactory_dsh.model import DshModelClient
+
+    project = tmp_path / "project"
+    project.mkdir()
+    monkeypatch.setenv("REFACTORY_PROJECT", str(project))
+    monkeypatch.chdir(project)
+    pkg = registry.workspace_root(project) / "model_probe"
+    pkg.mkdir(parents=True)
+    (pkg / "__init__.py").write_text(_MODEL_PROBE_INIT)
+    (pkg / "mode.py").write_text(_MODEL_PROBE_MODE)
+    (pkg / "ops.py").write_text(_MODEL_PROBE_OPS)
+    registry.install_workspace(project)
+    monkeypatch.delenv("REFACTORY_WORKER_CONTEXT", raising=False)
+    run_home = tmp_path / "run-dsh-home"
+    monkeypatch.setenv("DSH_HOME", str(run_home))
+    monkeypatch.setenv("REFACTORY_MODEL_DSH_HOME", str(run_home))
+    model = DshModelClient(provider="fakeprov", model="fake-model") if client == "dsh" else None
+    mode = registry.resolve(project, "model_probe/model_probe")[1]
+    result = mode().run(tmp_path / "run", model=model)
+    assert result.exit_ok, result.error
+    asked, plain = result.facts["asks_seen"], result.facts["plain_seen"]
+    handed = json.loads(asked["REFACTORY_WORKER_CONTEXT"])
+    if client == "dsh":
+        assert handed == model.context()
+        assert (handed["provider"], handed["model"]) == ("fakeprov", "fake-model")
+    assert handed["dsh_home"] == str(run_home.resolve())
+    assert plain["REFACTORY_WORKER_CONTEXT"] is None
+    for seen in (asked, plain):
+        assert seen["DSH_HOME"] is None and seen["REFACTORY_MODEL_DSH_HOME"] is None

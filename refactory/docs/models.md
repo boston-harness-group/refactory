@@ -341,6 +341,16 @@ key overrides both `.env` layers, but not an inherited environment override. The
 environment is a startup snapshot; changing the launching shell afterward does not
 change the running GUI's credential source.
 
+A package's op runs in a child without `DSH_HOME` or `REFACTORY_MODEL_DSH_HOME`
+(`sandbox.drop_credentials`). An op that calls the run's model declares it in its code
+(`op_model.uses_run_model`) and checks it was handed the run's model context before it
+makes its client (`op_model.require_home`). The spine hands every node command that
+context (`REFACTORY_WORKER_CONTEXT`); the walker hands it only to an op that declares it.
+Its client then calls on the run's DSH home and model choice and keeps its receipts in
+the run (`DshModelClient.with_receipts`). A client made in an op that declares nothing
+would take the person's default DSH home (`~/.dsh`) instead of the run's, so
+`require_home` refuses rather than make one.
+
 `refactory doctor --provider deepseek-official --model deepseek-flash` checks local
 credential configuration through the same scrubbed subprocess boundary as smoke. Create
 and edit perform this check before research. The check makes no model request: a
