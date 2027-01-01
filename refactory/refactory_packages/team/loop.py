@@ -184,6 +184,19 @@ class TeamLoop(Engine, OuterLoop):
         #: dollars: what the next task of that stage holds before it starts.
         self.stage_costs: dict[str, float] = {}
 
+    def run_shape(self) -> str:
+        """The team, for the run header (``OuterLoop.run_shape``): its agents, its boards
+        and its stage policy, as the options ask. The team ignores the epochs and the
+        batch size. ``""`` when the options ask for no team it can work; the run is then
+        refused, with why, before anything is spent (``_check``)."""
+        try:
+            shape = team_shape(self.options)
+        except ValueError:
+            return ""
+        agents = f"{shape.agents} agent" + ("s" if shape.agents != 1 else "")
+        boards = "one board" if shape.layout == "flat" else f"{shape.islands} islands"
+        return f"{agents} · {boards} · stage policy {shape.policy}"
+
     # ── the search ────────────────────────────────────────────────────────
 
     def strategy(self, run: Run) -> None:

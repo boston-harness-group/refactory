@@ -310,6 +310,30 @@ def test_four_agents_on_a_flat_board_by_the_rules_is_the_default_and_the_options
     assert tasks and not any("agent" in d or "island" in d for d in tasks)
 
 
+@pytest.mark.parametrize("options, shape", [
+    ({}, "4 agents · one board · stage policy rules"),
+    ({"agents": 1}, "1 agent · one board · stage policy rules"),
+    ({"agents": 6, "layout": "islands", "islands": 3, "stages": "fixed"},
+     "6 agents · 3 islands · stage policy fixed"),
+    ({"agents": 0}, ""),
+])
+def test_the_run_header_names_the_team_in_place_of_the_epochs_and_batch_size(options, shape):
+    """The team ignores the epochs and the batch size, so its ``run_shape`` names what shapes
+    its search; options it cannot take name none (the run is refused as it starts)."""
+    loop = TeamLoop()
+    loop.configure(**options)
+    assert loop.run_shape() == shape
+
+
+def test_a_team_runs_init_event_carries_its_shape(tmp_path):
+    _run(tmp_path, Team(ALPHA, BETA))
+    records = [json.loads(line)
+               for line in (tmp_path / "run" / "progress.jsonl").read_text().splitlines()]
+    init = next(record for record in records if record.get("step") == "init")
+    assert init["optimizer"] == "team"
+    assert init["shape"] == "1 agent · one board · stage policy rules"
+
+
 def test_the_knobs_option_names_the_knobs_a_build_may_edit(tmp_path):
     """On the two-knob mode, ``knobs=alpha_rule`` puts only that knob's file in a build's
     folder, and the board's knobs are those; by default both are."""
