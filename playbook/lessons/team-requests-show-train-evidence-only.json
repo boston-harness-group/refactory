@@ -1,0 +1,27 @@
+{
+  "id": "team-requests-show-train-evidence-only",
+  "scope": {
+    "paths": [
+      "refactory/refactory_packages/team/**",
+      "refactory/refactory_packages/team_design/**"
+    ],
+    "phases": [
+      "implement",
+      "review"
+    ]
+  },
+  "claim": "Build every team request, board view and build folder from train evidence only, in both workspaces: never a val or test score, nor a ranking, elite or reward derived from one.",
+  "why": "The team selects on val (elites, review targets, bandit rewards), so val numbers are close at hand in the engine; one shown to a model lets the builds fit val, which the validation gate then cannot catch (V17).",
+  "anchors": [
+    "refactory/refactory_packages/team/board.py::Board",
+    "refactory/refactory_packages/team/mode_state.py::KnobWorkspace",
+    "refactory/refactory_packages/team_design/requests.py::evidence_lines"
+  ],
+  "evidence": [
+    "refactory/docs/outer-loop.md#grader-derived-data-stays-on-the-grader-side-v17"
+  ],
+  "helpful": 0,
+  "harmful": 0,
+  "last_verified_sha": "b9642bce4e4671c386184e2987c6c4e671a1a23d",
+  "status": "active"
+}

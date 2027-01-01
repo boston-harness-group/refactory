@@ -40,6 +40,7 @@ INTERNAL_PACKAGES = (
     "spreadsheetbench_v2",
     "sympy_pack",
     "team",
+    "team_design",
 )
 
 

@@ -425,8 +425,10 @@ One kind of output stays where it is: an op's own resumable journal, a folder th
 of refactory's own packages declares in its code (`Package.journals`) for an op whose
 node writes it, and that the op reads back and validates itself when it is dispatched
 again (`recovery.kept_journals`). The manifest lists it under `kept_journals`, and the
-resume does not hold it to the checkpoint's fingerprint. Every other output is set aside
-as above.
+resume does not hold it to the checkpoint's fingerprint. `team_design`'s `team_build/` is
+one: a run stopped while its team builds goes on with the team's work after acknowledge
+and resume, and a state file the op cannot validate is set aside by the op itself, under
+`team_build/earlier/<n>/`, saying so. Every other output is set aside as above.
 
 For a fork with some branches completed before the crash: completed branches'
 outputs match the checkpoint's recorded fingerprints and stay in place.

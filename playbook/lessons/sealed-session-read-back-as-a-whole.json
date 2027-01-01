@@ -1,0 +1,31 @@
+{
+  "id": "sealed-session-read-back-as-a-whole",
+  "scope": {
+    "paths": [
+      "refactory/refactory_dsh/seal.py",
+      "refactory/refactory_dsh/workspace.py",
+      "refactory/refactory_packages/team/**",
+      "refactory/refactory_packages/team_design/**"
+    ],
+    "phases": [
+      "implement",
+      "review"
+    ]
+  },
+  "claim": "Run a sealed session on a folder you read back as a whole (a git clone's diff, a listing) through team/sealed_shell.runner, so its HOME and TMPDIR stay under .refactory/, and end its processes and move the folder off its sealed path before reading it, as workspace.collect does.",
+  "why": "seal.runner_command makes the sealed folder HOME and TMPDIR, and workspace._check_sealed allows sealed tools only in a scratch folder: one that holds copies of the files a step reads, collected by name after workspace.collect reaps it and moves it off its sealed path (#685's race-free collect). A clone breaks all of that. It holds the whole project, a core clone shares the person's objects, and derive_emission reads every changed file after an is_symlink check that a link swapped in by a live process defeats. A team_design build sealed to a clone, read back that way, committed 117 temporary files a project's tests made in TMPDIR, and a process its runner left alive could swap a link in while the clone was read.",
+  "anchors": [
+    "refactory/refactory_packages/team/sealed_shell.py::runner",
+    "refactory/refactory_packages/team_design/git_workspace.py::_sealed_off",
+    "refactory/refactory_dsh/workspace.py::_check_sealed",
+    "refactory/refactory_dsh/workspace.py::collect"
+  ],
+  "evidence": [
+    "PR #685",
+    "refactory/docs/architecture.md#the-exceptions-this-package-needs"
+  ],
+  "helpful": 0,
+  "harmful": 0,
+  "last_verified_sha": "53019f90ff323e36bcfe112f2ee1c42db1b85dce",
+  "status": "active"
+}

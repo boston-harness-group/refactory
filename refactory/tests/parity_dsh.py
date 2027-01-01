@@ -36,7 +36,9 @@ completion, or an object:
   answers (at most ``meet_timeout_s``, default 120), so nodes asked at once overlap
   however long each takes to reach its completion;
 - ``repo_questions``: append the repository-questions record a reviewer gives for the
-  functions in `changed-functions.json`.
+  functions in `changed-functions.json`;
+- ``command``: a command (its argv) run, and required to succeed, before the answer is
+  given, as a person runs one while the node works (``refactory steer --note ...``).
 
 Every completion is appended to ``DIR/calls.jsonl``: the node, its visit, the prompt it was
 given on stdin, its working directory, and the route it was started on: dsh's own
@@ -287,6 +289,10 @@ def main(argv: list[str]) -> int:
                   file=sys.stderr)
             return 4
         apply_in_workspace(text, Path(workspace["path"]))
+    if answer.get("command"):
+        import subprocess
+
+        subprocess.run(answer["command"], check=True, timeout=120, capture_output=True)
     judge = answer.get("judge")
     if judge == "early_asks":
         text = _early_asks(prompt)

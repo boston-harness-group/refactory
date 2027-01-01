@@ -863,6 +863,134 @@ is a declaration rather than a special case in the library:
   and how its change lands and is checked, is `repo_change`'s, which any mode that
   changes a repository attaches (`fix_pack` is one); design is one
   such mode, not a special case of the engine.
+- **A team can build the first attempt: `team_design/design`.** The product pack
+  `team_design` ships one op, `team_build`, which stands where the build loop's first
+  `emit` is: the team engine of the `team` pack works on the run's worktree with no
+  `Run` -- each candidate a commit in a store in the run (`team_build/store.git`), each
+  build an agent session sealed to a clone of its own outside the run, its HOME and
+  TMPDIR in the clone's `.refactory/`, which no read-back carries (read back once every
+  process it left in its seal is ended, through a git dir the op copied before the
+  session, so what a build leaves only in git -- a stash, a file git ignores -- is not
+  carried, and is named on the board and counted in the op's summary), each candidate
+  graded by the run's test command run sealed in a clone on the seed's own test files and
+  test runner configuration, with the approved new tests laid over them (a build's
+  changes to the tests and to what a runner reads are set aside, by the rule whose
+  patterns `approved_tests.py` defines (a builder's request spells it out,
+  `approved_tests.DEFAULT`; the card sums it up in a line that points there): files
+  named `test*.py`, `*_test.py`, `*_test.go`,
+  `*.test.*`, `*.spec.*`, `*_spec.rb` or `spec_helper.rb`, files under a folder named
+  `test`, `tests`, `__tests__`, `spec` or `testdata`, any `conftest.py`, and what a test
+  runner reads or a test command runs (`pytest.ini`, `.pytest.ini`, `pytest.toml`,
+  `.pytest.toml`, `tox.ini`, `setup.cfg`, `.coveragerc`, `noxfile.py`, `Makefile`,
+  `pyproject.toml`, `package.json`, `jest.config.*`, `vitest.config.*`, `.mocharc*`,
+  `karma.conf.*`, and the plugins a runner loads: files under a folder named
+  `*.dist-info` or `*.egg-info`), whatever their case, plus the paths the grader names; a build that adds a file Python would import in
+  place of a test module, such as a package `test_calc/` beside `test_calc.py`, or in
+  place of a module an approved test imports from outside the repository, such as a
+  `fractions.py` at the root, is refused; the command runs with Python's user site off;
+  the score is the pass fraction, read from a report the op asks a unittest or pytest command for, or else from the
+  final summary of pytest, unittest, vitest, jest, node's test runner or cargo, over the
+  seed's count so tests a build adds cannot raise it (`pass_fraction`), and from the exit
+  status alone for any other runner; a hidden
+  rubric and the pairwise judge break ties) -- and writes the winner's change, never the
+  seed, with the approved new tests, into `emit.txt` exactly as the single builder's is
+  written, for materialise to apply. The starting project may be empty or nearly so (a
+  repository holding only a README): the team builds from scratch as readily. It reads `team/brief.md`, `team/grader.json` (`{"command", "rubric", "tests"}`)
+  and the new tests under `team/tests/` (each at its repository path beneath it), or else
+  the run's brief and `--check`. Before any model call it refuses an approved new test
+  the winner's change could not carry (by the emission's own rules: a path with
+  whitespace, `=` or a quote, or one under `node_modules`, `.venv` or `.refactory`, or
+  ignored by the repository's `.gitignore`). The seed's grading settles how builds are
+  compared (`graded_by`): by the tests, or by the pairwise judge -- on the rubric, or on the
+  brief as the design step wrote it -- when the tests cannot grade them: a seed the command
+  cannot grade (with approved new tests, a command that counted zero tests: they do not run
+  in the sandbox), a module the tests import that is not installed and a dependency file
+  names (no sealed build could install it), approved tests whose ids cannot be named, or a
+  seed that passes every test when there is no rubric (the tests then stay a floor). A
+  check command that counts no tests (no report, no summary, no approved test) grades a
+  build by its pass or fail (`pass_fail`), and the judge ranks the builds that pass. By the
+  judge, the first build that finishes is the incumbent and a later one wins when the judge
+  prefers it; tests are the stronger signal. The team never hands the first attempt to
+  design's builder: when no build beat the seed's tests, its best attempt (the highest test
+  score, the judge breaking ties) is the emission, and a run warning says no build passed
+  more tests than the starting project; when no build made a usable change, the emission is
+  empty, so materialise refuses it and design's check sends it back, as it does any empty
+  emission. The `team_build` fact records `graded_by`, why the tests could not grade, and
+  `beat_seed`;
+  its knobs are `team_agents`, `team_builds`, `team_time_s`
+  (a time envelope under the op's timeout), `team_grade_s` (the wall of one grading) and
+  `team_seed`;
+  every model call is charged to the run's budget, and a spent budget ends it with the
+  best candidate so far; its `build_summary` and `new_tests_on_base` facts, made from
+  counts, ids and fixed sentences alone (`team_design/summary.py`), are what the pull
+  request's Verification and Tests sections and the run's ending say of it
+  (`refactory_dsh.build_facts`). The pack's mode, `team_design/design`, is design with four
+  changes to its graph: the design step also writes the team files and, when the
+  repository's tests cannot show the brief's change, new tests, which are among the
+  strategy gate's reads (so the verdict is bound to their hash, and the card shows them,
+  `show_team`, saying where a file it cuts is whole, and warning, never refusing, when
+  `team/brief.md` names a test file no build can change, or when the request asks for
+  tests and `team/tests/` holds none, since builds cannot write them; it also grades the
+  seed as the op will, sealed and with no model, and says first how builds will be
+  compared: by the tests, with how many approved, or by the judge, and why); the card records
+  the digests of what it showed (`team/approved.json`, a gate read too), and
+  `team_build` refuses, before any model call, team files that changed after the card
+  showed them (an upfront
+  `--approve`, given before any card, binds no hash: the op then holds the files to the
+  card no person saw); the first arrival at the builder goes to `team_build` instead
+  (`route_build`), every later one to design's builder; after it, materialise takes the
+  team's emission as it takes the builder's; after every materialise,
+  `hold_approved_tests` puts back, byte for byte, any approved new test the attempt
+  changed or deleted, amended into that attempt, so the check, the reviews and the
+  delivery carry the tests the person approved (each one's digest is in
+  `team/approved.json` and `team_build/inputs.json`); nothing the attempt wrote is
+  dropped: its version is saved in the run (`team/restored/<round>/<path>`), and the
+  `approved_tests_restored` fact (`files`, `round`, and a `restorations` entry for each
+  file and round, with where it is saved, whether the edit only added to the file, with
+  the tests and lines it added, or changed it, and the line a person reads) names it,
+  built from paths and counts only; when a round edited an approved file (not deleted
+  it) and its version holds tests whose names are not the approved file's (Python test
+  functions, methods and classes by qualified name; for JavaScript that imports
+  `node:test`, top-level statements holding `test`/`it`/`describe` calls, by title),
+  `added_tests.py` moves those tests to a new file beside it: the round's version with the
+  approved tests taken out, so the round's imports and helpers, changed ones included,
+  stay. It is named after the approved file and the round (`tests/test_x_added_r2.py`,
+  `tests/features.added-r2.test.mjs`, keeping the prefix or suffix a runner's default
+  pattern finds, never over an existing file). It is moved only when sealed runs in a
+  clone of the attempt, outcomes read per test from the grader's unittest or pytest report
+  or node's TAP report, show that it passes on its own and that running it with the
+  approved files in one process (node with `--test-isolation=none`) leaves every approved
+  test's outcome as it was alone; node titles that repeat, a statement holding approved
+  and new tests together, or outcomes that cannot be read also keep it from moving. The
+  new file is amended into the same attempt, and the entry names it (`moved_to`,
+  `tests_moved`), or says why the tests were not moved (`not_moved`), in which case they
+  stay saved in the run only; an attempt that leaves them alone is untouched, and
+  the design step is asked to write in design.md, which the builder reads, that the
+  approved test files are fixed and new tests go in new files; and the team's knobs. A
+  person starts it as design, with design's flags and the mode named:
+  `refactory design "<brief>" --check "<command>" --mode team_design/design` (with
+  `--target`, `--no-pr` and the rest as design takes them); a run with
+  `--no-worktree` or `--source-project`, or on a machine or route that cannot seal a
+  build, is refused before its run directory exists. A steering note given while
+  the team builds (`refactory steer --run <run> --note "..." --kind constraint`) is a
+  note on the team's boards and in every request made after it. Without `--mode`,
+  `refactory design` is unchanged. The op's model client is the run's: it declares that
+  it calls the run's model (`op_model.uses_run_model`), so the walker hands it the run's
+  model context as the spine hands every node command (and the dollar limit refuses the
+  op at its work line as it does an agent node, `Node.calls_model`), and it refuses to
+  run without one rather than read the person's default DSH home; every team call's
+  worker receipt is in
+  the run (`.refactory/workers/`), none in the shared model scratch. The op's folder is
+  its journal (`Package.journals`): a run stopped while the team builds (`refactory
+  stop`), acknowledged and resumed (`graph-control acknowledge`, `graph-control resume`)
+  keeps its folder, and the team goes on from its state file, nothing graded again; a
+  state file it cannot validate, or one for another key, is set aside under
+  `team_build/earlier/<n>/` and a fresh team starts, saying where the earlier work is and
+  what the run had spent, with every steering note given since the strategy gate's
+  approval on its boards. An earlier dispatch of the op that is still running (a stop
+  that did not end its process) holds the journal's lock (`team_build/.lock`), and the
+  resumed op refuses, naming that process, rather than write the journal beside it. Its
+  known limits are in [Known gaps](known-gaps.md#team-design).
 - **A plain folder is a target too, and only read (C31).** A `target` that no git
   repository holds is copied into the run as `<run>/target-snapshot/<name>` (writable,
   without `.factory`, nested `.git` directories, or the run folder when the target holds

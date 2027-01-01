@@ -23,6 +23,91 @@ with the mode, knobs, intent and a fresh absolute workdir. Continue with the
 workflow tools. The runtime asks user gates; never invent their verdicts.
 Headless approvals require an explicit user-approved answer and `headless: true`.
 
+Three routes put a team of agents to work. The strategy `team` (Optimize `start`, or
+`refactory optimize <package>/<mode> --strategy team`) searches a scored mode's open text
+or code knobs. `team_design/design` builds a repository change's first attempt, scored by
+a test command's pass fraction. A Swarm Refactory problem file (`BRIEF`, `SEED`, and a
+`score` or `evaluate` grader) becomes a pack any strategy searches (`docs` page
+`refactory/docs/outer-loop.md`, section `swarm-problem-files`). In Swarm Refactory's study
+(Sonnet 5.5, 5 problems, 140 runs;
+https://github.com/akashgit/refactory-swarm/blob/main/RESULTS.md) the default 4-agent team
+matched one agent's quality at equal dollars (no difference was detected) and was about
+3.6× faster. That was Swarm's own loop: refactory's port is unmeasured for speed, and
+with one agent there is no speed-up. No quality gain has been shown: Refactory's runs so
+far check the process.
+
+The strategy `team`: research, strategy, review and build agents rewrite the knobs on a
+shared board, and the validation gate keeps a child only on a higher val score. It needs
+a val split (from the Task, or a `parts_manifest`), an open text or code knob, and a
+route that can seal a build session; `banking77/route` works. Builds run on the DSH
+backend on an API route: a Claude Code subscription alone cannot build them. Set the
+budget in a saved profile, then start with it: `refactory profile-save --name team-small
+--spec '{"settings":{"max_cost_usd":10,"validation_reserve_usd":2,"max_evaluations":12}}'`,
+then `refactory optimize banking77/route --strategy team --profile team-small`. Dollar
+caps need an Anthropic or Vertex Claude route. Options (`--strategy-option`): `agents` (4,
+at most 16), `layout`, `islands`, `stages`, `shares`, `knobs`; `--epochs`, `--batch-size`
+and `--optimizer` have no effect. `best`, `leaderboard` and `adopt` work as for any
+search. Rules: `docs` page `refactory/docs/outer-loop.md`, section
+`the-team---strategy-team`.
+
+The design variant `team_design/design`: `refactory design "<brief>" --check "<command>"
+--mode team_design/design`. A team of agents builds the first attempt, each build sealed
+in its own clone and scored by the test command's pass fraction; design's builder makes
+every later attempt. The starting project may be empty or nearly so: the team builds from
+scratch as readily, graded by the approved tests the design step writes. Choose it when
+that score is fast, automatic and has room to improve. Its speed is unmeasured: an acceptance run of a small change took about 15
+minutes, against about 6 for a plain design run of another small brief, at about the
+same cost. A brief that fixes the code leaves builds nothing to differ on; the team has
+room only where the design leaves the how open. It needs design's worktree: a run with
+`--no-worktree` or `--source-project`, or on a machine or route that cannot seal a build,
+is refused before it starts.
+
+The strategy gate's card adds the team's files the design step writes: `team/brief.md`
+(what builders read, with the code), `team/grader.json` (`command`; optional `rubric`,
+how a judge ranks builds whose tests tie, never shown to builders; optional `tests`) and
+approved new tests under `team/tests/`. Have a person read the card before approving: the
+grader and tests on it alone decide which build wins. An up-front `--approve
+gate_strategy=proceed` approves them unseen, and the run warns so. Headless, the run stops
+at the gate: `refactory steer --run <dir> --gates` prints the card and the files the
+answer approves (`<dir>/team/brief.md`, `team/grader.json`, `team/tests/`,
+`team/approved.json`); answer `--verdict gate_strategy=proceed`, or `reloop` with a
+`--note` saying what to change. The card warns when the brief names a test file, or the
+request asks for tests and `team/tests/` holds none. It grades the starting project
+first, sealed and with no model, and says first how builds will be compared: `tests: N
+approved`; the check command's pass or fail when it counts no tests, then a judge among the
+builds that pass; or by a judge on the rubric or the brief, and why the tests cannot grade them
+(the test command runs no test or cannot run, approved tests do not run in the sandbox or
+cannot be named, a declared dependency is missing, or the starting project already passes
+every test and there is no rubric). When the starting project already passes every test,
+it says so: builds can at best tie it on the tests, and the best attempt is kept even if
+it scores below it. Tests are the stronger signal: to have them decide, answer `reloop`
+asking for a grader or tests that work. The team always builds: when no
+build beats the starting project's tests, its best attempt goes on to design's checks and
+reviews, with a run warning; when no build made a usable change, design's build loop goes
+on from the project unchanged. The approval is bound to these files: a change asks again.
+Builders cannot write or change tests, so every test the request asks for is an approved
+test the design step writes under `team/tests/`. A later attempt that changes an approved
+test file gets it put back as approved, and its version is saved under
+`<run>/team/restored/<round>/`; new tests a round wrote into one are moved to a new file
+beside it (`tests/test_x_added_r2.py`, `tests/features.added-r2.test.mjs`) when they pass
+on their own and change no approved test's result, so they are delivered. The pull request
+lists each file put back, and where its new tests went or why they stayed in the run. Steering given while the team builds
+reaches every build after it: an info note is context; a person's correction or
+constraint is also audited after the attempt, and one it misses sends the work back to
+design's builder. Knobs (`--knob name=value`, e.g. `--knob team_agents=4 --knob
+team_builds=8`): `team_agents` (4, at most 16; above 1 for any speed-up), `team_builds`
+(6, builds graded at most), `team_time_s` (3000, the team's time in seconds, at most
+3300), `team_grade_s` (180, seconds one grading may run), `team_seed` (0). The team is
+bounded by `team_builds`, `team_time_s` and the run's `--max-tokens` and
+`--max-elapsed-s`: design takes no dollar cap, so neither does the team. `--max-tokens`
+counts every token, cache reads and writes too; for a dollar amount, see `docs` page
+`refactory/docs/known-gaps.md`, section `team-design`. Its records are
+in `<run>/team_build/`: `trace.jsonl` (every team call and decision), `checks/` (each
+grading's output), `store.git`, `state.json` and `inputs.json`; the `team_build` fact names
+the build kept and its scores, how builds were compared (`graded_by`) and whether it beat
+the starting project (`beat_seed`). Known limits: `docs` page
+`refactory/docs/known-gaps.md`, section `team-design`.
+
 For optimization, inspect `strategies` and `profiles`; `profile-resolve` previews
 settings and the contract. `start` returns a durable run ID. Read incremental
 `status` using its offset, then candidates, artifacts and winner evidence. A run

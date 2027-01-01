@@ -1,0 +1,27 @@
+{
+  "id": "team-state-version-is-raised-and-old-refused",
+  "scope": {
+    "paths": [
+      "refactory/refactory_packages/team/loop.py",
+      "refactory/refactory_packages/team/engine_state.py",
+      "refactory/refactory_packages/team_design/driver.py"
+    ],
+    "phases": [
+      "implement",
+      "review"
+    ]
+  },
+  "claim": "Raise STATE_VERSION (team/loop.py for the strategy, team_design/driver.py for the op) whenever the saved team state's shape changes, and refuse a state of another version rather than read it.",
+  "why": "A resumed run reads its journaled team state back as the same tasks; an old state read under a new shape makes tasks twice, loses them, or counts them twice, with no error.",
+  "anchors": [
+    "refactory/refactory_packages/team/loop.py::STATE_VERSION",
+    "refactory/refactory_packages/team_design/driver.py::STATE_VERSION"
+  ],
+  "evidence": [
+    "refactory/docs/methods.md#adding-a-stage-to-the-team"
+  ],
+  "helpful": 0,
+  "harmful": 0,
+  "last_verified_sha": "b9642bce4e4671c386184e2987c6c4e671a1a23d",
+  "status": "active"
+}

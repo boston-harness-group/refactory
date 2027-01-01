@@ -199,7 +199,9 @@ Measured with DeepSeek v4-pro as both the task model and the optimizer. Each lin
   ```
 - **Other workers:** DSH is the default worker; Codex and Claude Code are optional. New workers run with your account's permissions (`skip`). `--permission-mode default` keeps the backend's own checks, but it does not hide your credentials. [Models](refactory/docs/models.md)
 - **Let a model drive the search:** the same circle-packing search with `--optimizer autoresearch` instead of `--optimizer random` (needs a model key); measured 0.875 → 1.080 on two seeds, against 0.955 for random. [Outer loop](refactory/docs/outer-loop.md)
+- **Work as a team (opt-in):** `--strategy team` has several agents research, plan, build and review in one search, and `refactory design "<what you want>" --check "<command>" --mode team_design/design` has a team build design's first attempt, compared on the tests you approve, or by a judge when there are none. A team spends more than one agent does. [Outer loop](refactory/docs/outer-loop.md#the-team---strategy-team) · [Design variants](refactory/docs/cli.md)
 - **Write your own optimizer:** [How to add a strategy](refactory/docs/outer-loop.md#strategies-and-how-to-add-one)
+- **A team of agents (opt-in):** `--strategy team` searches a scored mode with a team of agents on a shared board, and `refactory design ... --mode team_design/design` has a team build a design run's first attempt. Both are a port of [Swarm Refactory](https://github.com/akashgit/refactory-swarm)'s team method; their speed here is unmeasured. [Which team?](refactory/docs/outer-loop.md#the-team---strategy-team)
 - **Scripts and CI:** `refactory run` exits 0 the run finished (create: the package is installed; design: its pull request or branch is ready); 4 it delivered its best attempt as a draft (a create or edit package kept aside, not installed, or a design's draft pull request); 5 done, unverified (--unverified-ok makes it 0); any other code means it did not finish (a bad argument, a stop, a failure, or the worker's own exit code passed on). The run's last line says which. [Exit codes](refactory/docs/cli.md#exit-codes)
 - **Updating:** after `git pull`, run `./install.sh` again and restart `refactory ui`. [More](refactory/docs/getting-started.md#updating)
 
@@ -210,3 +212,5 @@ Measured with DeepSeek v4-pro as both the task model and the optimizer. Each lin
 **Working on Refactory with a coding agent:** the guidance agents follow is the playbook (`AGENTS.md`, the area guides, the skills and the checked lessons). It is the source of truth for how to change this repository, and CI keeps it true. [The agent guide](refactory/docs/contributing.md#the-agent-guide-the-playbook)
 
 **Acknowledgements:** the SkillOpt and GEPA strategies port their authors' methods, and the math discovery tasks derive from SkyDiscover (Apache-2.0).
+
+**History:** Refactory was created by Akash Srivastava. Its first version, [remote-factory](https://github.com/boston-harness-group/remote-factory), is kept in `v1/`.

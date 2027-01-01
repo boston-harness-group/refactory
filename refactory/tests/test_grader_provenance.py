@@ -125,8 +125,11 @@ def test_validate_state_reports_it_and_every_shipped_mode_is_clean():
     assert any(i.code == "V17" for i in validate_state(state, resolve_calls=False))
     from test_lowering_smoke import _mode_classes
 
+    from refactory_packages.team_design.design import TeamDesignMode
+
     classes = [c[-1] if isinstance(c, tuple) else c for c in _mode_classes()]
-    assert len(classes) == 29
+    assert len(classes) == 30  # team_design/design added
+    assert TeamDesignMode in classes
     for cls in classes:
         mode = cls()
         issues = validate_state(mode.state_dict(), invariants=mode.invariants(),

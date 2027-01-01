@@ -1,0 +1,27 @@
+{
+  "id": "int-knob-ranges-are-listed",
+  "scope": {
+    "paths": [
+      "refactory/refactory_packages/**",
+      "refactory/refactory_dsh/nn/knob.py"
+    ],
+    "phases": [
+      "plan",
+      "implement",
+      "review"
+    ]
+  },
+  "claim": "Give an int knob a range small enough to list, and declare a seed or id frozen=True with no upper bound: Knob.alternatives lists every value in an int knob's range.",
+  "why": "team_design's team_seed was declared with hi=2**31 - 1. The render round-trip test asked for its alternatives and built a list two billion values long: 267 s on a 12-CPU Linux machine and tens of gigabytes of memory, in a test that takes milliseconds for every other mode.",
+  "anchors": [
+    "refactory/refactory_dsh/nn/knob.py::Knob.alternatives",
+    "refactory/refactory_packages/team_design/design.py::TeamDesignMode.declare"
+  ],
+  "evidence": [
+    "refactory/docs/contributing.md#every-knob-is-reachable-and-every-file-is-produced"
+  ],
+  "helpful": 0,
+  "harmful": 0,
+  "last_verified_sha": "143dc2262413f5f2c7baf7b32a34c381d9737564",
+  "status": "active"
+}

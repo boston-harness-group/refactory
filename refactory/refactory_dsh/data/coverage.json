@@ -589,6 +589,29 @@
       },
       "purpose": "solve Game of 24 puzzles: combine four numbers with +-\u00d7\u00f7 to make 24. Inspect declared ports and Task inputs before launch. Optimize only when scored; higher is better.",
       "reviewed_schema": "1be3837b6bec7f53aab825c6f5998af23a64798f74db571a9a35764c30bad2fa"
+    },
+    "team_design/design": {
+      "doc": "refactory/docs/architecture.md",
+      "examples": [
+        {
+          "explanation": "Design on an existing repository with a team building the first attempt: the person approves the design, team/brief.md, team/grader.json and any new tests under team/tests/ at the strategy gate (headless: refactory steer --run <dir> --gates prints the card and the files the answer approves); four agents build, each sealed in a clone of its own, graded by the approved test command and judge.",
+          "knobs": {
+            "brief": "Turn the calculator page into a small website with a history panel",
+            "check": "python3 -m unittest discover -s tests -t . -q",
+            "name": "calc_site",
+            "target": "/path/to/repository",
+            "pr": false,
+            "team_agents": 4
+          }
+        }
+      ],
+      "interfaces": {
+        "chat": "wf_open mode=team_design/design; use refactory help topic=team_design/design first",
+        "cli": "refactory design \"<what you want>\" --check \"<command>\" --mode team_design/design",
+        "panel": "Mode picker; Run once executes enabled modes including authoring; Optimize requires a scored mode. Use chat for stepwise gates."
+      },
+      "purpose": "Design, with a team of agents (team_agents, 4 by default) building the first attempt (team_build) instead of design's single builder, from scratch or on existing code: the design step also writes team/brief.md, team/grader.json (a test command, an optional judge rubric and optional test paths) and, optionally, new tests under team/tests/; the strategy gate shows them, grades the seed sealed and model-free and says how the builds will be compared, and binds its verdict to their hash (an up-front --approve gate_strategy approves them unseen, with a warning). The team's builds run sealed in clones and are graded by the command on the seed's own test files and runner configuration with the approved new tests laid over them (a build's changes to the tests and the runner's configuration are set aside; unittest and pytest counts are read from a report the op asks for), with the pairwise judge breaking ties; when the tests cannot grade the builds (they cannot run, count nothing, already pass on the seed, or none are named) the judge compares them on the rubric or the brief, and a check that counts no tests grades pass or fail with the judge ranking those that pass. The winner, or with none the best attempt, with the new tests is the first attempt; a team that made no usable change says so and design's builder makes the next attempt. Every later attempt, the check, the reviews and delivery are design's, but an approved new test a later attempt changed or deleted is put back byte for byte, amended into that attempt, its version saved under team/restored/<round>/, and named in the approved_tests_restored fact; new tests a round wrote into an approved file are moved to a new file beside it (tests/test_x_added_r2.py) when they pass on their own and leave every approved test's outcome as it was. It needs design's worktree and a sealable route: --no-worktree, --source-project and an unsealable machine or route are refused before the run starts. Bounded by team_builds, team_time_s (at most 3300) and the run's --max-tokens and --max-elapsed-s; no dollar cap. team_grade_s is the wall of one grading. Unscored.",
+      "reviewed_schema": "8aafcb019bc188e851bab6bc04537936c13eb1f746e57168de1352370b2ec53b"
     }
   },
   "operations": {
@@ -756,6 +779,14 @@
             "check": "pytest -q"
           },
           "explanation": "Design a checked artifact \u2014 equivalent to refactory run --mode design."
+        },
+        {
+          "arguments": {
+            "what": "add a history panel to the calculator page",
+            "check": "python3 -m unittest discover -s tests -t . -q",
+            "variant": "team_design/design"
+          },
+          "explanation": "Design with a team of agents building the first attempt: the design step also writes team/brief.md and team/grader.json (a test command and an optional judge rubric), which the person approves at the strategy gate."
         }
       ],
       "interfaces": {
@@ -763,8 +794,8 @@
         "cli": "refactory design \"<what you want>\" --check \"<command>\" [--mode <package>/<mode>]",
         "panel": "Equivalent to ceo --mode design; use the ceo operation."
       },
-      "purpose": "Design a checked artifact. This is the default authoring mode. Equivalent to refactory run --mode design. --mode <package>/<mode> runs a design variant (a shipped mode built on design) in design's place, with design's flags; any other name is refused.",
-      "reviewed_schema": "bc8f4ca94863e0dd46cf1b0636abb93c68e1b7ee0dc8e4127ab87e73321b89fd"
+      "purpose": "Design a checked artifact. This is the default authoring mode. Equivalent to refactory run --mode design. --mode <package>/<mode> runs a design variant (a shipped mode built on design, such as team_design/design) in design's place, with design's flags; any other name is refused.",
+      "reviewed_schema": "b19869c0a64bd53f6d430c635b58e5bd8fdfac9de6bb3ec91cfd104d50978729"
     },
     "cli:doctor": {
       "doc": "refactory/docs/cli.md",

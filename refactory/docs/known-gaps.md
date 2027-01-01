@@ -167,6 +167,97 @@ do in the meantime.
   change can take well over an hour. *Meanwhile:* watch with
   `refactory status --follow`, and split very large briefs.
 
+## Team design
+
+`team_design/design` has a team of agents build a design run's first attempt
+([the guide](ceo-guide.md); how it works:
+[architecture](architecture.md#the-exceptions-this-package-needs)).
+
+- **Its speed is unmeasured.** Swarm Refactory's 3.6× speed-up was measured on its own
+  loop; here the team builds only the first attempt, and research, design, review and
+  every later attempt stay serial. An acceptance run of a small change took about 15
+  minutes, against about 6 for a plain design run of another small brief.
+  *Meanwhile:* use it when the design leaves the how open, with `team_agents` above 1.
+- **No dollar cap.** Design takes no `max_cost_usd`, so neither does the team.
+  *Meanwhile:* bound it with `team_builds`, `team_time_s`, `--max-tokens` and
+  `--max-elapsed-s`. `--max-tokens` counts every token: input, output, cache writes and
+  cache reads. In acceptance runs (Sonnet 5.5 on Vertex, December 2026) a team design run
+  cost about $0.40 to $1.70 per million tokens counted that way, most of them $1.10 to
+  $1.70, so to keep under a dollar amount, divide it by about $1.70 per million.
+- **When the tests cannot grade the builds, a judge does, and it is a weaker signal.** A
+  test command that cannot grade anything on the starting project (it runs no test, the
+  shell cannot find it, it runs over its time; approved tests it does not run in the
+  sandbox), approved tests whose ids cannot be named, a declared dependency not installed
+  where the tests run, or a starting project that already passes every test with no
+  rubric: the pairwise judge then compares the builds, each shown as its change, on the
+  rubric or on the brief, a model's opinion rather than a run. The first build to finish
+  is kept unless the judge prefers a later one. A check command that counts no tests
+  (`test -s index.html`, say) tells builds only pass from fail; the judge ranks those
+  that pass. When no build beats the starting
+  project's tests, the best attempt goes on to design's checks and reviews; with no judge
+  (tests, no rubric) a tie among such builds keeps the earliest. *Meanwhile:* approve
+  tests the brief's change must pass under `team/tests/`, or a rubric; the strategy
+  gate's card says before you approve how builds will be compared.
+- **Approved tests whose ids only their run makes leave the builds to the judge.** The
+  tests of an approved module the seed cannot import are read from its file, so these
+  cannot be named before any build, and the judge compares the builds instead of the
+  tests: a parametrizing decorator, fixture `params`, a `pytest_generate_tests`
+  hook, a `subTest` under pytest, a `load_tests` function, a test defined under an `if`
+  or a loop or made by an assignment, or a test class deriving from a class another file
+  defines. The reading follows pytest's default naming, not a `python_functions` or
+  `python_classes` setting. *Meanwhile:* write approved tests as plain test functions or
+  methods.
+- **Only unittest and pytest are scored test by test.** Every candidate is scored on one
+  fixed set of tests, named from the seed's report before any build. Another runner is
+  scored by its output's final summary (vitest, jest, node's test runner, cargo), with no
+  test ids to hold a build to, and a runner whose summary is none of these (`go test`,
+  say) by its exit status alone. A summary is counted over the seed's count, each test
+  beyond it taken off the passed ones, so tests a build adds cannot raise its score, and
+  a build's own new test that fails lowers it. *Meanwhile:* prefer a pytest or unittest
+  command.
+- **A missing dependency no file declares wastes builds.** A seed whose tests fail because
+  a module they import is not installed has the judge compare the builds when the
+  repository's dependency files name it (`requirements*.txt`, `pyproject.toml`, `setup.cfg`, `setup.py`,
+  `Pipfile`, `environment.yml`). When none does, the module may be one the change is to
+  write, so the tests grade the builds and the team spends `IDLE_BUILDS` builds that
+  cannot do better. *Meanwhile:* run the test command once on the seed and install what it lacks
+  before you start.
+- **A test module that fails to load counts as one failed test.** A test module of the
+  seed's own that fails to load on the seed counts as one failed test, and a build that
+  makes it load is refused for running tests outside the set; a test the seed's run skips
+  counts for no candidate, an approved one included. *Meanwhile:* check that the seed's
+  own tests load before you start.
+- **A grading is not proof against monkeypatching.** The op's test runner binds what
+  writes the report before any of the repository's code, so a module of the candidate's
+  cannot stand in for it, but code under test can still change the runner's objects as
+  it runs. The judge does not stand against it either: it only orders builds whose test
+  scores tie. *Meanwhile:* design's own check of the emitted attempt and its reviews
+  still run.
+- **New tests a later round writes into an approved test file are not always
+  delivered.** An approved test file is put back as approved after every later attempt.
+  The round's new tests (names the approved file does not have) move to a new file beside
+  it only for Python, and for JavaScript that imports `node:test`; only when the new file
+  passes on its own and leaves every approved test's result as it was when run with the
+  approved files (checked by running, not proven); and only when the approved file's name
+  has the prefix or suffix a runner's default pattern finds (`test_*.py`, `*_test.py`,
+  `*.test.mjs`, ...). Otherwise, as with repeated node test titles, a statement holding
+  approved and new tests together, a test title that is not a plain string, or another
+  runner (jest, vitest, mocha), the tests stay saved in the run only
+  (`team/restored/<round>/`), and the pull request says why. A Python runner is run on the
+  files by name, so one set up to collect other names than its defaults may not run the
+  new file, and a Python test defined inside an `if` block or a function is not looked at. *Meanwhile:* the builder is told to put new tests in new files; copy a
+  saved test into one yourself when the pull request names it.
+- **A resumed run with a raised budget still ends on its old stop.** *Meanwhile:* start a
+  new run.
+- **What git does as it reads a build back still happens.** A build's clone is read back
+  by git, through the op's own copy of its git dir, as core reads every clone after a
+  session (`clone_git`, #1090), without the run's generated files or skip list. The stock
+  git-lfs filter core carries from the person's own git config (`clone_git.carried`) runs
+  when a `.gitattributes` the session left names it; the stashes the session left are
+  listed with its own objects borrowed, so an alternates file it wrote there is followed;
+  and a very large stash log can stall the read-back. A clone itself holds its own
+  objects, fetched from the store at depth 1, with no alternates.
+
 ## Outer loop
 
 - **Results depend on the model.** How much a search improves a harness depends

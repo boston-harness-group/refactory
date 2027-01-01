@@ -46,6 +46,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -174,8 +175,11 @@ class World:
         return done
 
 
-def _world(base: Path, gh_shim: Path, answers: list[Any], *, built: bool = True) -> World:
-    """GitHub with `octo/app` on it, its checkout, a DSH home and the fake dsh, under ``base``."""
+def _world(base: Path, gh_shim: Path, answers: list[Any], *, built: bool = True,
+           files: dict[str, str] | None = None, script: dict[str, list[Any]] | None = None) -> World:
+    """GitHub with `octo/app` on it, its checkout, a DSH home and the fake dsh, under ``base``:
+    the checkout holds ``files`` (``TARGET_FILES``), and the fake dsh answers ``script``
+    (``SCRIPT``)."""
     base.mkdir(parents=True)
     github = base / "github"
     (github / LOGIN).mkdir(parents=True)
@@ -186,7 +190,7 @@ def _world(base: Path, gh_shim: Path, answers: list[Any], *, built: bool = True)
     graph_profile(home, REPO_ROOT)
     dsh = base / "dsh"
     dsh.mkdir()
-    scenario = json.loads(json.dumps(SCRIPT))
+    scenario = json.loads(json.dumps(SCRIPT if script is None else script))
     if not built:
         scenario["emit"] = [
             _files({"tool.py": "VERSION = 2\n"}),
@@ -211,7 +215,7 @@ def _world(base: Path, gh_shim: Path, answers: list[Any], *, built: bool = True)
         "DSH_CLI": str(launcher), "PYTHONDONTWRITEBYTECODE": "1",
     })
     repo = git_repo(base / "app")
-    for name, text in TARGET_FILES.items():
+    for name, text in (TARGET_FILES if files is None else files).items():
         (repo / name).parent.mkdir(parents=True, exist_ok=True)
         (repo / name).write_text(text)
     git(repo, "add", "-A")
@@ -2093,3 +2097,295 @@ def _write_pass_all_package(project: Path) -> None:
         '    def verify(self, instance, workspace):\n'
         '        return VerifyResult(passed=True, score=1.0)\n'
     )
+
+
+# ── team_design/design on the spine ───────────────────────────────────────────
+#
+# `refactory design --mode team_design/design` runs on the spine, as every design run does:
+# the strategy gate shows the team's brief, grader and tests (`show_team`), a route sends
+# the first attempt to the team (`route_build`), and the `team_build` op runs the team in
+# its own process, its model client the fake dsh through `DSH_CLI` like every agent's.
+
+TEAM_MODE = "team_design/design"
+CALC_SEED = "def add(a, b):\n    return 0\n\n\ndef mul(a, b):\n    return 0\n"
+CALC_FIXED = "def add(a, b):\n    return a + b\n\n\ndef mul(a, b):\n    return a * b\n"
+CALC_TESTS = ("import unittest\n\nfrom calc import add, mul\n\n\nclass Calc(unittest.TestCase):\n"
+              "    def test_add(self):\n        self.assertEqual(add(2, 3), 5)\n\n"
+              "    def test_mul(self):\n        self.assertEqual(mul(2, 3), 6)\n")
+CALC_FILES = {"calc.py": CALC_SEED, "tests/__init__.py": "", "tests/test_calc.py": CALC_TESTS}
+CALC_BRIEF = "Make add and mul in calc.py add and multiply."
+CALC_CHECK = "python3 -m unittest discover -s tests -t . -q"
+TEAM_BRIEF = "Make add and mul in calc.py add and multiply; leave the tests as they are.\n"
+TEAM_GRADER = {"command": CALC_CHECK, "rubric": "PRIVATE-RUBRIC: prefer the shorter change."}
+TEAM_NOTE = "STEER-NOTE: keep calc.py free of imports."
+#: The design step's new test (``team/tests/tests/test_more.py``): the seed fails it.
+TEAM_TEST = ("import unittest\n\nfrom calc import mul\n\n\nclass More(unittest.TestCase):\n"
+             "    def test_mul_more(self):\n        self.assertEqual(mul(3, 4), 12)\n")
+TEAM_BUILDS = 3
+
+
+def _team_script(run: Path, *, steer: bool) -> dict[str, list[Any]]:
+    """Design's agents for the calculator, its design step writing the team's brief,
+    grader and one new test beside the design; the team's stages; each build fixing
+    ``calc.py`` with its number (with ``steer``, the first running ``refactory steer
+    --note ... --kind constraint`` on the run as it works); and the judge, whom the
+    rubric's ties reach. Design's builder answers too: a run whose team's first attempt
+    passes never asks it, and a constraint given after the approval is applied in design's
+    next round, by its builder."""
+    script = json.loads(json.dumps(SCRIPT))
+    footprint = {"existing_functions": ["calc.py:1 add", "calc.py:5 mul"], "new_items": [],
+                 "shared_engine": []}
+    script["size_change"] = [json.dumps([{"size": "scoped", "why": "two functions: calc.py",
+                                          "footprint": footprint, "cross_cutting": []}])]
+    research = json.dumps([{"focus": "what add and mul return and what pins them",
+                            "slug": "calc", "ids": ["FND-calc-1"],
+                            "finding": "calc.py:1 add and calc.py:5 mul return 0; "
+                                       "tests/test_calc.py pins both",
+                            "footprint": {**footprint, "new_items": ["none"]}}])
+    script["research_director"] = [{**script["research_director"][0], "text": research}]
+    script["design"] = [{"text": DESIGN_DOC_ANSWER, "run_files": {
+        "team/brief.md": TEAM_BRIEF, "team/grader.json": json.dumps(TEAM_GRADER),
+        "team/tests/tests/test_more.py": TEAM_TEST}}]
+    script["emit"] = [_files({"calc.py": CALC_FIXED})]
+    script["team_research"] = [json.dumps({"notes": [
+        {"title": "What the tests call", "body": "tests/test_calc.py calls add and mul."}]})]
+    script["team_strategize"] = [json.dumps({
+        "title": "Write add and mul", "approach": "Return a + b and a * b.",
+        "rationale": "Both tests pass.", "differs_from": "No strategy yet."})]
+    script["team_review"] = [json.dumps({"diagnosis": "Nothing limits it.", "keep": "The names.",
+                                         "next_steps": ["Keep it short."]})]
+    command = [REFACTORY, "steer", "--run", str(run), "--note", TEAM_NOTE, "--kind", "constraint"]
+    script["team_build"] = [
+        {"text": f"Build {number}: add and mul compute.",
+         "files": {"calc.py": f"{CALC_FIXED}\n# built by build {number}\n"},
+         **({"command": command} if steer and number == 1 else {})}
+        for number in range(1, 2 * TEAM_BUILDS + 1)]
+    script["judge_val"] = [json.dumps({"winner": "A", "reason": "JUDGE-REASON"})]
+    # The person's constraint is a requirement the overwatch audits; the scenario says the
+    # attempt meets it (it adds no import).
+    script["overwatch"] = [{"judge": "corrections_met"}]
+    return script
+
+
+def _shown(repo: Path, spec: str) -> str:
+    """A file as ``git show <rev>:<path>`` prints it in ``repo``, to the last byte."""
+    return subprocess.run(["git", "-C", str(repo), "show", spec], check=True,
+                          capture_output=True, text=True).stdout
+
+
+def _team_world(base: Path, gh_shim: Path, *, steer: bool) -> World:
+    """A world for one team_design/design run: the calculator on the fake GitHub, the
+    person proceeding at the strategy gate's card, no route credential in its
+    environment, and its model scratch a folder of its own."""
+    from _team_design_support import CREDENTIALS
+
+    world = _world(base, gh_shim, [{"selected": "proceed"}], files=CALC_FILES,
+                   script=_team_script(base / "run", steer=steer))
+    for name in CREDENTIALS:
+        world.env.pop(name, None)
+    world.env["REFACTORY_MODEL_SCRATCH"] = str(base / "model-scratch")
+    return world
+
+
+def _team_design(world: World) -> subprocess.CompletedProcess[str]:
+    """`refactory design --mode team_design/design`, headless, delivered locally."""
+    return world.call([REFACTORY, "design", CALC_BRIEF, "--mode", TEAM_MODE, "--name", "calc",
+                       "--check", CALC_CHECK, "--target", str(world.base / "app"),
+                       "--workdir", str(world.run), "--headless", "--no-pr",
+                       "--knob", f"team_builds={TEAM_BUILDS}", "--knob", "team_agents=2"],
+                      timeout=1200)
+
+
+@pytest.mark.slow(reason="two whole design runs on the spine, every step a process of its own: "
+                  "~35 s alone, over two minutes beside three other workers; PR CI runs the "
+                  "same wiring in process (test_team_design_mode.py: "
+                  "test_a_design_run_s_first_attempt_is_the_team_s_and_the_rest_is_design_s, "
+                  "test_a_steering_note_given_while_the_team_builds_reaches_every_later_build)")
+def test_team_design_runs_on_the_spine_from_the_card_to_a_local_branch(tmp_path, _real_gh_shim):
+    """Whole `refactory design --mode team_design/design` runs on the spine, every model
+    call the fake dsh's, two at once:
+
+    - **plain**: the design step writes the team's brief, grader and a new test; the
+      strategy gate is put to the person as a user gate, its card showing them, answered
+      there (no `--approve`), its verdict bound to reads that hold them; the route sends
+      the first attempt to `team_build`, where two agents build in sealed clones and a
+      winner is picked; `emit.txt` is the winner's change with the new test, which
+      materialise commits; design's check, reviews and judges pass it; and it is
+      delivered to a local branch (`--no-pr`), design's builder never asked and no gh
+      call made;
+    - **steered**: a person's `refactory steer --note ... --kind constraint`, given while
+      the first build works, is in the ledger and in the last build's request, and design
+      applies it in its next round.
+    """
+    from shield_support import need
+
+    from _team_design_support import answered
+    from refactory_dsh import repo_change, seal, steering
+    from refactory_dsh.create_ops import parse_emission
+
+    ok, why = seal.available()
+    need(ok, f"no seal here: {why}")
+    worlds = {name: _team_world(tmp_path / name, _real_gh_shim[0], steer=name == "steered")
+              for name in ("plain", "steered")}
+    with ThreadPoolExecutor(max_workers=len(worlds)) as pool:
+        done = dict(zip(worlds, pool.map(_team_design, worlds.values())))
+    for name, world in worlds.items():
+        log = (world.base / "commands.log").read_text()[-8000:]
+        assert done[name].returncode == 0 and _spine_status(world) == "done", f"{name}:\n{log}"
+        assert answered(world.run / ".refactory") == [], name
+        assert answered(world.base / "model-scratch") == [], name
+
+    world = worlds["plain"]
+    run = world.run
+    # The design step wrote the team's files; the gate asked the person, showing them.
+    assert (run / "team" / "brief.md").read_text() == TEAM_BRIEF
+    assert json.loads((run / "team" / "grader.json").read_text()) == TEAM_GRADER
+    assert (run / "team" / "tests" / "tests" / "test_more.py").read_text() == TEAM_TEST
+    asked = [json.loads(line) for line in (world.dsh / "asked.jsonl").read_text().splitlines()]
+    assert [entry["id"] for entry in asked] == ["gate_strategy"]
+    card = asked[0]["question"] + asked[0]["detail"]
+    assert TEAM_BRIEF.strip() in card and CALC_CHECK in card and TEAM_GRADER["rubric"] in card
+    assert "tests/test_more.py" in card and "self.assertEqual(mul(3, 4), 12)" in card
+    assert {"team/brief.md", "team/grader.json", "team/tests/"} <= set(
+        steering.Ledger(run).gate_reads("gate_strategy") or [])
+
+    # The team built the first attempt: two agents, a winner, its change and the new test
+    # in emit.txt.
+    facts = json.loads((run / "facts.json").read_text())
+    built = facts["team_build"]
+    assert built["winner"] != "c0" and (built["seed_test"], built["test"]) == (0.0, 1.0)
+    assert built["graded"] == TEAM_BUILDS
+    trace = [json.loads(line)
+             for line in (run / "team_build" / "trace.jsonl").read_text().splitlines()]
+    assert {entry["agent"] for entry in trace
+            if entry.get("type") == "decision" and "agent" in entry} == {1, 2}
+    won = _shown(run / "team_build" / "store.git", f"{built['commit']}:calc.py")
+    assert won.startswith(CALC_FIXED) and "# built by build" in won
+    files, deletes = parse_emission((run / repo_change.EMIT_FILE).read_text())
+    assert (files, list(deletes)) == ({"calc.py": won, "tests/test_more.py": TEAM_TEST}, [])
+    calls = [json.loads(line) for line in (world.dsh / "calls.jsonl").read_text().splitlines()]
+    assert "emit" not in [call["node"] for call in calls], "design's builder never built"
+    builds = [call for call in calls if call["node"] == "team_build"]
+    assert len(builds) == TEAM_BUILDS
+    assert not any(Path(call["cwd"]).resolve().is_relative_to(run.resolve()) for call in builds)
+    assert not any(TEAM_GRADER["rubric"] in call["prompt"] for call in calls
+                   if call["node"] != "judge_val")
+
+    # Checked, reviewed and delivered to a local branch: no pull request, no gh call.
+    assert _shown(world.base / "app", f"{facts['branch']}:calc.py") == won
+    assert _shown(world.base / "app", f"{facts['branch']}:tests/test_more.py") == TEAM_TEST
+    assert not (world.github / f"{SLUG}.pulls.json").exists()
+    gh_calls = world.base / "bin" / "calls.log"
+    assert not gh_calls.exists() or "pr create" not in gh_calls.read_text()
+    assert not _real_gh_shim[1].exists() or _real_gh_shim[1].read_text() == ""
+
+    # The person's steering note, given during the first build, reached the last one, and
+    # design applied it in its next round.
+    world = worlds["steered"]
+    noted = [entry for entry in steering.Ledger(world.run).entries()
+             if TEAM_NOTE in str(entry.get("text"))]
+    assert [entry["kind"] for entry in noted] == ["constraint"]
+    calls = [json.loads(line) for line in (world.dsh / "calls.jsonl").read_text().splitlines()]
+    builds = [call["prompt"] for call in calls if call["node"] == "team_build"]
+    assert TEAM_NOTE not in builds[0] and TEAM_NOTE in builds[-1]
+    nodes = [call["node"] for call in calls]
+    assert TEAM_NOTE in json.loads((world.run / "facts.json").read_text())["gate_corrections"]
+    assert nodes.index("apply_corrections") < nodes.index("emit")
+
+
+@pytest.mark.slow(reason="a whole design run on the spine, stopped and resumed, every step a "
+                  "process of its own: ~35 s alone, about two minutes beside three other "
+                  "workers; PR CI resumes the team in process (test_team_design.py: "
+                  "test_a_run_killed_mid_search_resumes_from_its_state_file_naming_candidates_"
+                  "as_before; test_team_design_workspace.py: "
+                  "test_a_commit_is_the_same_on_a_resumed_run)")
+def test_team_design_stopped_in_the_middle_of_team_build_resumes_its_team_after_acknowledge(
+        tmp_path, _real_gh_shim):
+    """`refactory stop` in the middle of `team_build` (the seed and the first build graded,
+    the second build working), then what a person does next: `graph-control resume` refuses
+    (the op's outcome is unknown), `graph-control acknowledge` sets aside what the checkpoint
+    cannot vouch for but leaves the op's folder, its journal (`Package.journals`), and
+    `graph-control resume` goes on. The team resumes from its state file: one `start`
+    decision, no task decided twice, the seed graded once, and the person's steering note,
+    given during the first build, on the board of every build after the resume."""
+    from shield_support import need
+
+    from refactory_dsh import seal
+
+    ok, why = seal.available()
+    need(ok, f"no seal here: {why}")
+    world = _team_world(tmp_path / "stopped", _real_gh_shim[0], steer=True)
+    scenario = json.loads((world.dsh / "scenario.json").read_text())
+    # The second build works until the run is stopped.
+    scenario["team_build"][1] = {**scenario["team_build"][1], "hold_s": 900}
+    (world.dsh / "scenario.json").write_text(json.dumps(scenario))
+    calls = world.dsh / "calls.jsonl"
+
+    def team_calls() -> list[dict[str, Any]]:
+        rows = [json.loads(line) for line in calls.read_text().splitlines()] if calls.exists() else []
+        return [row for row in rows if row["node"] == "team_build"]
+
+    first = subprocess.Popen(
+        [REFACTORY, "design", CALC_BRIEF, "--mode", TEAM_MODE, "--name", "calc", "--check", CALC_CHECK,
+         "--target", str(world.base / "app"), "--workdir", str(world.run), "--headless", "--no-pr",
+         "--knob", f"team_builds={TEAM_BUILDS}", "--knob", "team_agents=1"],
+        env=world.env, cwd=REPO_ROOT, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        start_new_session=True)
+    try:
+        deadline = time.monotonic() + 900
+        while len(team_calls()) < 2:
+            assert first.poll() is None, first.communicate()[1][-5000:]
+            assert time.monotonic() < deadline, "the team's second build never started"
+            time.sleep(0.5)
+        stopped = world.call([REFACTORY, "stop", "--run", str(world.run)])
+        assert stopped.returncode == 0, stopped.stdout + stopped.stderr[-3000:]
+        assert json.loads(stopped.stdout)["stopped"] is True, stopped.stdout
+        first.communicate(timeout=300)
+    finally:
+        if first.poll() is None:
+            os.killpg(first.pid, signal.SIGKILL)
+            first.communicate()
+    folder = world.run / "team_build"
+    # The stop ended the owner. The op it dispatched, and the build session the op
+    # started, each run in a process group of their own, which this owner, as DSH, does
+    # not end when it is interrupted, so they may still be running. Until the op is gone a
+    # resumed op refuses to write the journal beside it, naming its process (the
+    # journal's lock), and a person ends it as that says; the test ends both.
+    held = (folder / ".lock").read_text().strip()
+    left = subprocess.run(["pgrep", "-f", str(world.dsh)], capture_output=True,
+                          text=True).stdout.split()
+    for pid in {*(int(pid) for pid in left), *([int(held)] if held.isdigit() else [])}:
+        if is_alive(pid):
+            os.killpg(os.getpgid(pid), signal.SIGKILL)
+    deadline = time.monotonic() + 60
+    while held.isdigit() and is_alive(int(held)):
+        assert time.monotonic() < deadline, f"the stopped op {held} did not end"
+        time.sleep(0.2)
+    before = json.loads((folder / "state.json").read_text())
+    assert sorted(before["grader"]["graded"]) == ["c0", "c1"]
+    decided = [json.loads(line) for line in (folder / "trace.jsonl").read_text().splitlines()]
+    assert any(entry.get("step_type") == "steering" for entry in decided)
+
+    refused = world.call([REFACTORY, "graph-control", "resume", "--run", str(world.run), "--json"])
+    assert refused.returncode != 0
+    assert "last node outcome is unknown" in refused.stdout + refused.stderr, refused.stdout
+    acknowledged = world.call([REFACTORY, "graph-control", "acknowledge", "--run", str(world.run),
+                               "--json"])
+    assert acknowledged.returncode == 0, acknowledged.stdout + acknowledged.stderr[-3000:]
+    moved = [entry["original_path"] for entry in json.loads(acknowledged.stdout)["files"]]
+    assert "team_build/" not in moved and (folder / "state.json").is_file()
+
+    assert _spine_resume(world) == "done", (world.base / "commands.log").read_text()[-8000:]
+    facts = json.loads((world.run / "facts.json").read_text())
+    built = facts["team_build"]
+    assert built["graded"] == TEAM_BUILDS and "restarted" not in built
+    trace = [json.loads(line) for line in (folder / "trace.jsonl").read_text().splitlines()]
+    decisions = [entry for entry in trace if entry.get("type") == "decision"]
+    steps = [entry["step_type"] for entry in decisions]
+    assert steps.count("start") == 1 and steps.count("seed") == 1
+    tasks = [entry["task"] for entry in decisions if "stage" in entry and "task" in entry]
+    assert tasks and len(tasks) == len(set(tasks)), tasks
+    assert not (folder / "earlier").exists()
+    after = team_calls()[2:]
+    assert after and all(f"The person said (constraint)" in call["prompt"] and TEAM_NOTE in call["prompt"]
+                         for call in after)

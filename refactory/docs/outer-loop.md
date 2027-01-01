@@ -2153,11 +2153,12 @@ Sonnet 5.5 on Vertex); on any other route a cost-capped run is refused as it sta
 before the seed is scored ([dollar limits](cli.md#dollar-limits)). `refactory profile-resolve banking77/route
 --strategy team --profile team-small` previews the settings first.
 
-**Which team?** Two routes put a team of agents to work:
+**Which team?** Three routes put a team of agents to work:
 
 | route | what it improves | what it needs | how it is scored |
 |---|---|---|---|
 | `refactory optimize <package>/<mode> --strategy team` (this section) | a scored mode's open text or code knobs | a val split (from the Task, or a `parts_manifest`), an open text or code knob, a sealable API route | the Task's val score |
+| `refactory design "<brief>" --check "<command>" --mode team_design/design` ([the guide](ceo-guide.md)) | a repository change, from scratch or on existing code: the team builds the first attempt | a git repository (design's worktree, empty or not), a test command, a sealable API route | the test command's pass fraction, ties ranked by a judge on an optional rubric; the judge alone, on the rubric or the brief, when the tests cannot grade the builds |
 | a [Swarm problem file](#swarm-problem-files) turned into a pack, then `--strategy team` | a program | a problem file with `BRIEF` and `score` or `evaluate` | the problem file's graders |
 
 `banking77/route` is a shipped mode the strategy works on. `discovery_math` has no val
@@ -2227,7 +2228,10 @@ part, and `circle_packing/adaptive` has no text or code knob, so the strategy re
   to a model: a request, the board and the build folder show train evidence only
   ([V17](#grader-derived-data-stays-on-the-grader-side-v17)).
 - **No judge.** The strategy selects on val scores alone; it never calls the
-  [pairwise judge](#the-pairwise-judge).
+  [pairwise judge](#the-pairwise-judge). The judge ranks builds only in `team_design`'s
+  grader, which asks it to order builds whose test scores tie, or to compare the builds on
+  the rubric or the brief when the tests cannot grade them ([A team can build the first
+  attempt](architecture.md#the-exceptions-this-package-needs)).
 - **Crossover lineage.** A crossover child records both parents. On the board its
   `parents` are `[A, B]`. In `journal.jsonl` its `parent` is A, whose files the session
   started from, and its `parents` is `[B]` (`Proposal.parents`). Its `edits` are A's

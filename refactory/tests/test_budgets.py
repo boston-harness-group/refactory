@@ -343,6 +343,66 @@ def test_a_cost_limit_stops_an_op_that_declares_it_calls_the_run_model(tmp_path)
     assert not (tmp_path / "second.txt").exists()
 
 
+_DECLARING = """\
+from refactory_dsh import op_model
+from refactory_dsh.op_model import uses_run_model as declare
+import refactory_dsh.op_model as om
+
+
+@declare
+def aliased(ctx): ...
+
+
+@op_model.uses_run_model
+def by_module(ctx): ...
+
+
+@om.uses_run_model
+def by_module_alias(ctx): ...
+
+
+def _assigned(ctx): ...
+
+
+assigned = declare(_assigned)
+
+
+class Ops:
+    @declare
+    def method(self, ctx): ...
+
+
+def plain(ctx): ...
+
+
+@other
+def decorated_otherwise(ctx): ...
+"""
+
+
+def test_an_ops_declaration_is_read_from_its_source_without_importing_it(tmp_path, monkeypatch):
+    """`Node.calls_model` reads the declaration from the op's source: the walker's own process
+    and the outer loop's never import a package's op code."""
+    import sys
+
+    from refactory_dsh.op_model import declared_at
+
+    (tmp_path / "declaring_ops.py").write_text(_DECLARING)
+    monkeypatch.syspath_prepend(str(tmp_path))
+    for name, said in [("aliased", True), ("by_module", True), ("by_module_alias", True),
+                       ("assigned", True), ("Ops.method", True), ("plain", False),
+                       ("decorated_otherwise", False), ("missing", False)]:
+        assert declared_at(f"declaring_ops:{name}") is said, name
+    assert declared_at("declaring_ops.aliased") and not declared_at("no_such_module:op")
+    assert "declaring_ops" not in sys.modules
+    # Another test in this process may have imported it: read it as if none had.
+    monkeypatch.delitem(sys.modules, "refactory_packages.team_design.ops", raising=False)
+    build = nn.Node("team", "op", call="refactory_packages.team_design.ops:team_build")
+    assert build.calls_model and "refactory_packages.team_design.ops" not in sys.modules
+    assert not nn.Node("seed", "op", call="refactory_packages.team_design.ops:run_request").calls_model
+    assert nn.Graph.from_state(CostlyThenDeclaredMode().build().to_state()).calls_model()
+
+
 def test_a_cost_limit_never_stops_a_node_that_calls_no_model(tmp_path):
     # Spending is a model's: past the limit, an op that calls none still runs.
     result = CostlyThenFreeMode().run(tmp_path, resource_limits=ResourceLimits(max_cost_usd=1.0))
