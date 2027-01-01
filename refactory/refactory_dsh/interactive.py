@@ -735,6 +735,9 @@ def run(
             approved = any(str(pair).partition("=")[0].strip() == "gate_strategy" for pair in approve or [])
             (delivery.announce if approved else delivery.forget)(
                 dict(str(pair).split("=", 1) for pair in knobs or [] if "=" in str(pair)), workdir)
+            unseen = run_mode.approved_unseen() if approved else ""
+            if unseen:
+                print(f"refactory: warning: {unseen}", file=sys.stderr)
         argv = command(
             identifier, workdir=workdir, graphs=graphs, name=name, knobs=knobs, project=project,
             provider=provider, model=model, effort=ceo_effort(model_context), headless=headless,

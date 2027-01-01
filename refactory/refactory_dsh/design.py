@@ -373,6 +373,13 @@ class DesignMode(build_loop.LoopLimits, Mode):
         refuses nothing here."""
         return ""
 
+    def approved_unseen(self) -> str:
+        """What an up-front approval of the strategy gate (``--approve
+        gate_strategy=...``) approves beyond the design that nobody will have seen, in a
+        sentence; empty for design. Said as a warning when such an approval is given
+        (`interactive.run`)."""
+        return ""
+
     @classmethod
     def declare(cls) -> dict[str, Knob]:
         # The build loop's knobs (`build_loop.build_loop_knobs`) among design's own, in the
