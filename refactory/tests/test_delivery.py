@@ -314,6 +314,80 @@ def test_pr_verification_says_why_the_new_tests_were_not_run_on_the_base():
     assert "sk-live-123" not in delivery._guardedness(leaked)
 
 
+# ── what a build step says of the change (``build_facts``) ────────────────────────────
+
+#: A design run whose base check could not run the new tests, and the body it delivers.
+BUILT_FACTS = {"check": "pytest", "name": "b2", "brief": "Count words."}
+BUILT_FILES = {"design.md": "# A design\n\nSummary.\n",
+               "authoring-evidence.json": '{"validation": {"status": "pass"}}',
+               "test-guardedness.json":
+                   '{"unavailable": "the base worktree could not be prepared: no uv"}'}
+NOT_RUN = "New tests on the base: not run: the base worktree could not be prepared: no uv."
+PLAIN_BODY = ("<!-- delivery:body -->\n## Summary\n\nSummary.\n\n## Changes\n\n- g.txt\n\n"
+              f"## Tests\n\n- {NOT_RUN}\n\n## Verification\n\n"
+              "- **Check:** `pytest` passed.\n- **Reviews:** not all review steps completed.\n"
+              "<!-- /delivery:body -->\n")
+TEAM_SUMMARY = ("Built by a team: 3 builds graded; winner c1 passes 96 of 96 approved tests "
+                "(the seed passed 5).")
+ON_BASE = {"passed": 5, "total": 96, "by": "the team's grader"}
+#: What a hostile hand might put in the summary: a link, an image tag, two headings.
+HOSTILE = "[click](https://evil.invalid) <img src=x onerror=1> # Heading\n## Injected"
+HOSTILE_INERT = ("\\[click\\](https\\://evil.invalid) &lt;img src=x onerror=1&gt; \\# Heading "
+                 "\\#\\# Injected")
+
+
+def _built_body(tmp_path, **facts) -> str:
+    from types import SimpleNamespace
+
+    base, head = _git_pair(tmp_path)
+    ctx = _TitleCtx(facts={**BUILT_FACTS, **facts}, files=BUILT_FILES)
+    return delivery._body(ctx, SimpleNamespace(path=str(tmp_path), base=base, head=head, branch="b"))
+
+
+def test_a_pr_body_without_the_build_facts_is_as_before(tmp_path):
+    assert _built_body(tmp_path) == PLAIN_BODY
+
+
+def test_a_pr_body_says_how_the_build_was_made_and_how_the_new_tests_did_on_the_base(tmp_path):
+    """The build step's run of the new tests on the base stands in for the base check's
+    "not run" line; its summary is a line of the Verification section. Nothing else
+    changes."""
+    body = _built_body(tmp_path, build_summary=TEAM_SUMMARY, new_tests_on_base=ON_BASE)
+    assert body == PLAIN_BODY.replace(
+        NOT_RUN, "New tests on the base: 5 of 96 passed (run by the team's grader).").replace(
+        "passed.\n- **Reviews:**", f"passed.\n- {TEAM_SUMMARY}\n- **Reviews:**")
+
+
+def test_a_build_summary_is_plain_text_on_one_short_line_whatever_it_holds(tmp_path):
+    """No link, image, heading, tag or code span of the summary reaches the body as such,
+    and a long one is cut to ``SUMMARY_CHARS`` with an ellipsis."""
+    from refactory_dsh import build_facts
+
+    body = _built_body(tmp_path / "hostile", build_summary=HOSTILE)
+    assert f"\n- {HOSTILE_INERT}\n" in body
+    assert "<img" not in body and "\n## Injected" not in body and "\n# Heading" not in body
+    long = _built_body(tmp_path / "long", build_summary="`x` " * 200)
+    line = next(line for line in long.splitlines() if line.startswith("- \\`x\\`"))
+    assert line.endswith("…") and "`x`" not in line.replace("\\`", "")
+    assert len(line.replace("\\", "")) <= len("- ") + build_facts.SUMMARY_CHARS
+
+
+@pytest.mark.parametrize("on_base", [
+    {"passed": "5", "total": 96, "by": "the team's grader"},
+    {"passed": 97, "total": 96, "by": "the team's grader"},
+    {"passed": -1, "total": 96, "by": "the team's grader"},
+    {"passed": True, "total": 96, "by": "the team's grader"},
+    {"passed": 5, "total": 96, "by": "anyone at all"},
+    {"passed": 5, "total": 96},
+    "5 of 96",
+], ids=["a count as text", "more passed than run", "a negative count", "a boolean count",
+        "an unknown runner", "no runner", "not a record"])
+def test_a_malformed_run_of_the_new_tests_on_the_base_leaves_the_line_as_it_was(on_base):
+    assert delivery._guardedness(_TitleCtx(facts={"new_tests_on_base": on_base},
+                                           files=BUILT_FILES)) == NOT_RUN
+    assert delivery._guardedness(_TitleCtx(facts={"new_tests_on_base": on_base})) == ""
+
+
 def test_contract_design_gives_title_summary_and_changes(tmp_path):
     design_text = (
         "# Enforce clause-level audit coverage\n\n"

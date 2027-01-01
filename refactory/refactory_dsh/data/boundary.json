@@ -202,6 +202,7 @@
     "refactory_dsh.authoring_evidence",
     "refactory_dsh.base_check",
     "refactory_dsh.brief_guard",
+    "refactory_dsh.build_facts",
     "refactory_dsh.build_loop",
     "refactory_dsh.change_view",
     "refactory_dsh.cli",

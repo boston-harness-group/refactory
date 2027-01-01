@@ -82,7 +82,7 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from refactory_dsh.nn import Verdict
 
-from refactory_dsh import projects, target_guard, target_snapshot, worktree
+from refactory_dsh import build_facts, projects, target_guard, target_snapshot, worktree
 from refactory_dsh.nn import Knob
 from refactory_dsh.paths import project_for_nodes
 
@@ -2218,7 +2218,10 @@ def _suite_counts(output: str) -> str:
 def _guardedness(ctx: Any) -> str:
     """Whether the new test files fail without the change (`base_check.compute_test_guardedness`):
     the run's own revert check, on one line, counted by file throughout, or ``""`` when it
-    has none. A file is guarding when any of its tests fails on the base."""
+    has none. A file is guarding when any of its tests fails on the base. Where that
+    check has no record or could not run, the build step's own run of the new tests on
+    the base, when it left one (`build_facts.base_tests_line`)."""
+    ran = build_facts.base_tests_line(ctx.facts)
     record = None
     if ctx.exists("test-guardedness.json"):
         try:
@@ -2226,8 +2229,10 @@ def _guardedness(ctx: Any) -> str:
         except ValueError:
             record = None
     if not isinstance(record, dict):
-        return ""
+        return ran
     if record.get("unavailable"):
+        if ran:
+            return ran
         reason = _shorten(_public(str(record["unavailable"])).replace("\n", " "), 300)
         return f"New tests on the base: not run: {reason}."
     files = [entry for entry in record.get("results") or [] if isinstance(entry, dict)]
@@ -2484,7 +2489,8 @@ def _body(ctx: Any, found: worktree.Worktree, *, merge: MergeResult | None = Non
     file none of them names (`_changes`, dm-191). ``## Tests``: the design's tests whose file
     the branch changes, by name, then whether the new test files fail without the change
     (`_guardedness`). ``## Verification``: one line on the
-    check with its suite counts (`_check_line`) and one on the reviews (`_reviews_line`),
+    check with its suite counts (`_check_line`), the build step's summary when it left one
+    (`build_facts.summary_line`), one on the reviews (`_reviews_line`),
     and a line each for an uncommitted base and for advisories, when there are any.
     ``## Follow-ups`` and ``## Corrections given at approval``: a short bullet each. All of
     it between `BODY_START` and `BODY_END`, so a later delivery replaces only this
@@ -2529,7 +2535,7 @@ def _body(ctx: Any, found: worktree.Worktree, *, merge: MergeResult | None = Non
     check_passed = (isinstance(ev_data, dict) and isinstance(ev_data.get("validation"), dict)
                     and ev_data["validation"].get("status") == "pass")
     left = _follow_ups(ctx)
-    lines = [_check_line(ctx, found, ev_data, merge)]
+    lines = [_check_line(ctx, found, ev_data, merge), build_facts.summary_line(ctx.facts)]
     uncommitted = worktree.uncommitted_record(found)
     if uncommitted:
         paths = [entry["path"] for entry in uncommitted]
