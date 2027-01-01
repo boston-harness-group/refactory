@@ -12,6 +12,7 @@ out of it, and the DSH process's environment.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shlex
@@ -257,6 +258,151 @@ def test_a_sealed_command_sees_its_inputs_and_nothing_else(tmp_path, seal_path):
     assert out["system secrets"].stdout == ""
     assert out["limits"].stdout.split() == ["3600", "4194304"], out["limits"]
     assert out["settings"].stdout.strip().isdigit(), out["settings"]
+
+
+def _homebrew_node() -> str:
+    """Homebrew's node where it is installed and linked to Homebrew's OpenSSL, else ""."""
+    for root in seal._HOMEBREW:
+        node = f"{root}/bin/node"
+        if not os.path.realpath(node).startswith(f"{root}/Cellar/"):
+            continue
+        shared = subprocess.run([node, "-p", "process.config.variables.node_shared_openssl"],
+                                capture_output=True, text=True, timeout=60)
+        if shared.stdout.strip() == "true":
+            return node
+    return ""
+
+
+def _other_homebrew_config() -> str:
+    """A non-empty file of Homebrew's ``etc`` this process can read, outside OpenSSL's
+    folders (`seal.openssl_etc`) and reached through no link, else ""."""
+    openssl = set(seal.openssl_etc()[0])
+    for root in seal._HOMEBREW:
+        etc = f"{root}/etc"
+        for folder, dirs, files in os.walk(etc):
+            if folder == etc:
+                dirs[:] = [d for d in dirs if os.path.join(etc, d) not in openssl]
+            dirs.sort()
+            for name in sorted(files):
+                path = os.path.join(folder, name)
+                if (os.path.realpath(path) == path and os.path.isfile(path)
+                        and os.access(path, os.R_OK) and os.path.getsize(path) > 0):
+                    return path
+    return ""
+
+
+def _openssl_private_file() -> str:
+    """A file this process can read in the ``private`` folder of whichever OpenSSL
+    formulae Homebrew holds here (`seal.openssl_etc`; Homebrew leaves a ``.keepme``
+    there), else ""."""
+    for folder in seal.openssl_etc()[1]:
+        for name in sorted(os.listdir(folder)) if os.path.isdir(folder) else ():
+            path = os.path.join(folder, name)
+            if os.path.isfile(path) and os.access(path, os.R_OK):
+                return path
+    return ""
+
+
+#: What of Homebrew's ``etc`` stays unreadable to a sealed command, each found on this
+#: machine by its function.
+UNREADABLE_ETC = {"other_formula": _other_homebrew_config,
+                  "openssl_private": _openssl_private_file}
+
+
+@pytest.fixture
+def fake_brew(tmp_path) -> Path:
+    """A Homebrew prefix whose ``etc`` holds two OpenSSL formulae's folders (each with a
+    key in its ``private`` folder), the CA bundle, another formula's configuration, and
+    names that only look like an OpenSSL folder (a link, a file, no version)."""
+    etc = tmp_path / "brew" / "etc"
+    for name in ("openssl@3", "openssl@4"):
+        (etc / name / "private").mkdir(parents=True)
+        (etc / name / "openssl.cnf").write_text(f"# {name}\n")
+        (etc / name / "private" / "key.pem").write_text(f"KEY-{name}\n")
+    (etc / "ca-certificates").mkdir()
+    (etc / "ca-certificates" / "cert.pem").write_text("CA-BUNDLE\n")
+    (etc / "redis").mkdir()
+    (etc / "redis" / "redis.conf").write_text("requirepass REDIS-SECRET\n")
+    for name in ("openssl", "openssl@", "openssl@x", "openssl@3.", "openssl@4-old", "libressl@3"):
+        (etc / name).mkdir()
+    (etc / "openssl@5").symlink_to(etc / "redis")
+    (etc / "openssl@6").write_text("a file, not a folder\n")
+    return tmp_path / "brew"
+
+
+def test_each_openssl_folder_is_found_by_name_and_its_private_folder_denied(
+        fake_brew, monkeypatch, tmp_path):
+    """Homebrew moves OpenSSL's version (``openssl@3``, ``openssl@4``), so the folders of
+    its ``etc`` a sealed macOS command reads are found as its profile is made: each
+    ``openssl@<version>`` folder and ``ca-certificates``, and nothing else there; each
+    OpenSSL folder's ``private`` is denied, after the reads so that the deny wins."""
+    etc = str(fake_brew / "etc")
+    reads, denied = seal.openssl_etc((str(fake_brew),))
+    assert reads == [f"{etc}/ca-certificates", f"{etc}/openssl@3", f"{etc}/openssl@4"]
+    assert denied == [f"{etc}/openssl@3/private", f"{etc}/openssl@4/private"]
+    monkeypatch.setattr(seal, "_HOMEBREW", (str(fake_brew),))
+    (tmp_path / "ws").mkdir()
+    lines = seal.mac_profile(tmp_path / "ws").splitlines()
+    allowed = next(line for line in lines if line.startswith("(allow file-read* "))
+    assert all(f'(subpath "{path}")' in allowed for path in reads), allowed
+    others = [f'"{etc}/{name}"' for name in os.listdir(etc) if f"{etc}/{name}" not in reads]
+    assert not any(other in line for other in others for line in lines), others
+    assert lines[-1] == ("(deny file-read* process-exec "
+                         + " ".join(f'(subpath "{path}")' for path in denied) + ")"), lines[-1]
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="Homebrew's etc under Seatbelt")
+def test_a_sealed_command_reads_each_openssl_folder_found_and_no_private_key(
+        fake_brew, monkeypatch, tmp_path):
+    """The folders found, under the real seal, whatever OpenSSL this machine's Homebrew
+    holds: both formulae's configuration and the CA bundle are read; neither private key,
+    nor another formula's configuration, nor it through a link named like OpenSSL's."""
+    _sealable()
+    monkeypatch.setattr(seal, "_HOMEBREW", (str(fake_brew),))
+    _run, place = _layout(tmp_path)
+    etc = fake_brew / "etc"
+    read = _sealed(place, "cat " + " ".join(shlex.quote(str(etc / path)) for path in (
+        "openssl@3/openssl.cnf", "openssl@4/openssl.cnf", "ca-certificates/cert.pem")))
+    assert read.returncode == 0, read
+    assert read.stdout == "# openssl@3\n# openssl@4\nCA-BUNDLE\n", read
+    for path in ("openssl@3/private/key.pem", "openssl@4/private/key.pem", "redis/redis.conf",
+                 "openssl@5/redis.conf"):
+        denied = _sealed(place, f"cat {shlex.quote(str(etc / path))}")
+        assert denied.returncode != 0 and denied.stdout == "", (path, denied)
+        assert "Operation not permitted" in denied.stderr, (path, denied)
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="Homebrew's OpenSSL under Seatbelt")
+def test_homebrew_node_runs_sealed_and_reads_its_openssl_configuration(tmp_path):
+    """Homebrew's node links Homebrew's OpenSSL, which reads ``openssl.cnf`` from its folder
+    in Homebrew's ``etc`` as it starts. Denied (not missing, which it ignores), node stops
+    with "OpenSSL configuration error" before running anything, and npm with it."""
+    _sealable()
+    node = _homebrew_node()
+    if not node:
+        pytest.skip("no Homebrew node linked to Homebrew's OpenSSL here")
+    _run, place = _layout(tmp_path)
+    script = 'console.log(require("crypto").createHash("sha256").update("x").digest("hex"))'
+    done = _sealed(place, f"{node} -e {shlex.quote(script)}")
+    assert done.returncode == 0, done
+    assert done.stdout.strip() == hashlib.sha256(b"x").hexdigest(), done
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="Homebrew's etc under Seatbelt")
+@pytest.mark.parametrize("what", list(UNREADABLE_ETC))
+def test_the_rest_of_homebrew_s_etc_stays_unreadable_to_a_sealed_command(tmp_path, what):
+    """Of Homebrew's ``etc`` a sealed command reads only OpenSSL's folders: not another
+    formula's configuration there (a database's or a cache's, some of it secret), and not
+    OpenSSL's own ``private`` folder, where a person may keep keys. Neither the file nor
+    a listing of its folder."""
+    _sealable()
+    path = UNREADABLE_ETC[what]()
+    if not path:
+        pytest.skip(f"no such file of Homebrew's etc here ({what})")
+    _run, place = _layout(tmp_path)
+    denied = _sealed(place, f"cat {shlex.quote(path)}; ls -A {shlex.quote(os.path.dirname(path))}")
+    assert denied.returncode != 0 and denied.stdout == "", (path, denied)
+    assert denied.stderr.count("Operation not permitted") == 2, (path, denied)
 
 
 def test_a_sealed_command_gets_no_descriptor_but_its_own(tmp_path, seal_path):
