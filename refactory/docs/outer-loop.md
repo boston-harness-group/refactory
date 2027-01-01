@@ -182,6 +182,10 @@ The built-in strategies are `default`, `best_of_n`, `reflective`,
 `autoscientists` and `research_then_optimize`. Packages may contribute more: SkillOpt
 and GEPA each register their own strategy.
 
+A Swarm Refactory problem file becomes a pack any strategy searches:
+`python -m refactory_packages.problem_files <file> <project>/.factory/packages` writes it
+(`refactory_packages/problem_files`, `generate_pack`), and its README says how to run it.
+
 A new optimization method (a strategy, a parent picker, or a proposer) is a package
 that composes the core building blocks. See [Adding an optimization
 method](methods.md) for the rule, the blocks, and worked examples.

@@ -393,6 +393,7 @@
     "_sealed_build": "core",
     "default_pack": "product",
     "fix_pack": "product",
+    "problem_files": "product",
     "annealing_pack": "core",
     "circle_packing": "core",
     "counting_pack": "core",
