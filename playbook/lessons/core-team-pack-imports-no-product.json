@@ -1,0 +1,25 @@
+{
+  "id": "core-team-pack-imports-no-product",
+  "scope": {
+    "paths": [
+      "refactory/refactory_packages/team/**"
+    ],
+    "phases": [
+      "implement",
+      "review"
+    ]
+  },
+  "claim": "Put code the team needs from a product module (git clones, design's build loop, repo_change) in a product pack that names team in Package.requires, never in the core team pack.",
+  "why": "The team pack is core, as the outer-loop methods are; the boundary test scans core packs and fails on a product import, so the repository work went into the separate team_design pack.",
+  "anchors": [
+    "refactory/tests/test_boundary.py::test_no_core_imports_product_static",
+    "refactory/refactory_packages/team_design/__init__.py::PACKAGE"
+  ],
+  "evidence": [
+    "refactory/docs/architecture.md#coreproduct-boundary"
+  ],
+  "helpful": 0,
+  "harmful": 0,
+  "last_verified_sha": "b9642bce4e4671c386184e2987c6c4e671a1a23d",
+  "status": "active"
+}

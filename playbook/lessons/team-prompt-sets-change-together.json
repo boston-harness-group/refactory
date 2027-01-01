@@ -1,0 +1,28 @@
+{
+  "id": "team-prompt-sets-change-together",
+  "scope": {
+    "paths": [
+      "refactory/refactory_packages/team/stages.py",
+      "refactory/refactory_packages/team/build.py",
+      "refactory/refactory_packages/team_design/requests.py"
+    ],
+    "phases": [
+      "implement",
+      "review"
+    ]
+  },
+  "claim": "Change a team stage's request in both prompt sets, team/stages.py (mode states) and team_design/requests.py (repositories), and keep its reply format and reader in team/stages.py, which both share.",
+  "why": "The two workspaces ask every stage with prompts of their own and share only the reply formats and readers, and no test compares the prompts, so a change made to one set leaves the other behind unnoticed (usability review of the team, C3).",
+  "anchors": [
+    "refactory/refactory_packages/team/stages.py::research_request",
+    "refactory/refactory_packages/team_design/requests.py::research_request",
+    "refactory/refactory_packages/team/stages.py::read_research"
+  ],
+  "evidence": [
+    "refactory/docs/methods.md#adding-a-stage-to-the-team"
+  ],
+  "helpful": 0,
+  "harmful": 0,
+  "last_verified_sha": "b9642bce4e4671c386184e2987c6c4e671a1a23d",
+  "status": "active"
+}

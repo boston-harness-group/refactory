@@ -1,0 +1,26 @@
+{
+  "id": "team-always-builds-the-first-attempt",
+  "scope": {
+    "paths": [
+      "refactory/refactory_packages/team_design/**"
+    ],
+    "phases": [
+      "plan",
+      "implement",
+      "review"
+    ]
+  },
+  "claim": "Keep team_design's first attempt the team's, whatever the tests can do: when they cannot grade the builds the judge compares them on the rubric or the brief (graded_by), with no build better than the starting project the best attempt is emitted, only a missing worktree or seal is refused, and nothing assumes the starting project holds code.",
+  "why": "A team run that fell back to design's single builder looked like a team run while it was a plain design run, and it refused from-scratch projects, whose tests cannot grade an empty start; the judge is the weaker signal, so docs and the card say the tests are the stronger one.",
+  "anchors": [
+    "refactory/refactory_packages/team_design/grader.py::CommandGrader.start",
+    "refactory/refactory_packages/team_design/ops.py::deliver"
+  ],
+  "evidence": [
+    "refactory/docs/known-gaps.md#team-design"
+  ],
+  "helpful": 0,
+  "harmful": 0,
+  "last_verified_sha": "53019f90ff323e36bcfe112f2ee1c42db1b85dce",
+  "status": "active"
+}

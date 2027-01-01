@@ -71,7 +71,8 @@ def test_committed_rules_fresh():
         pytest.skip("not a git checkout, so the area guides cannot be listed")
     assert playbook_render.check(REPO) == []
     assert sorted(path.name for path in (REPO / ".claude/rules").glob("*.md")) == [
-        "packages.md", "refactory-dsh.md", "refactory-packages.md", "team.md", "v1.md"]
+        "packages.md", "refactory-dsh.md", "refactory-packages.md", "team-design.md", "team.md",
+        "v1.md"]
 
 
 def test_skill_frontmatter_links(tmp_path):
