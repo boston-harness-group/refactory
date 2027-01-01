@@ -1,0 +1,258 @@
+import copy
+import unittest
+from math import gcd
+
+from exactmath.ntheory import crt, is_prime, modinv
+
+
+def sieve(limit):
+    flags = [True] * limit
+    flags[0:2] = [False, False]
+    for i in range(2, limit):
+        if flags[i]:
+            for j in range(i * i, limit, i):
+                flags[j] = False
+    return flags
+
+
+def lcm(a, b):
+    return a // gcd(a, b) * b
+
+
+class ModinvTest(unittest.TestCase):
+    def test_simple_inverse(self):
+        self.assertEqual(modinv(3, 7), 5)
+        self.assertEqual(modinv(1, 5), 1)
+
+    def test_negative_a(self):
+        self.assertEqual(modinv(-3, 7), 2)
+        self.assertEqual(modinv(-1, 5), 4)
+
+    def test_a_larger_than_m(self):
+        self.assertEqual(modinv(10, 7), 5)
+        self.assertEqual(modinv(7 * 1000 + 3, 7), 5)
+        self.assertEqual(modinv(5, 5 + 1), 5)
+
+    def test_a_equal_to_m_plus_one(self):
+        self.assertEqual(modinv(8, 7), 1)
+
+    def test_modulus_one_gives_zero(self):
+        self.assertEqual(modinv(5, 1), 0)
+        self.assertEqual(modinv(0, 1), 0)
+        self.assertEqual(modinv(-4, 1), 0)
+        self.assertIsInstance(modinv(5, 1), int)
+
+    def test_non_invertible_a_raises(self):
+        for a, m in ((2, 4), (6, 9), (0, 5), (5, 5), (10, 5), (-4, 6)):
+            with self.assertRaises(ValueError):
+                modinv(a, m)
+
+    def test_modulus_below_one_raises(self):
+        for m in (0, -1, -7):
+            with self.assertRaises(ValueError):
+                modinv(3, m)
+
+    def test_large_modulus(self):
+        m = 2 ** 61 - 1
+        x = modinv(123456789123456789, m)
+        self.assertTrue(0 <= x < m)
+        self.assertEqual(123456789123456789 * x % m, 1)
+
+    def test_brute_force_sweep(self):
+        for m in range(1, 40):
+            for a in range(-3 * m, 3 * m + 1):
+                if m == 1 or gcd(a, m) == 1:
+                    x = modinv(a, m)
+                    self.assertIsInstance(x, int)
+                    self.assertTrue(0 <= x < m, (a, m, x))
+                    self.assertEqual(a * x % m, 1 % m, (a, m, x))
+                else:
+                    with self.assertRaises(ValueError):
+                        modinv(a, m)
+
+
+class CrtTest(unittest.TestCase):
+    def test_coprime_moduli(self):
+        self.assertEqual(crt([2, 3, 2], [3, 5, 7]), (23, 105))
+        self.assertEqual(crt([1, 2], [3, 4]), (10, 12))
+
+    def test_non_coprime_consistent_moduli(self):
+        self.assertEqual(crt([2, 4], [4, 6]), (10, 12))
+
+    def test_non_coprime_inconsistent_moduli_raise(self):
+        with self.assertRaises(ValueError):
+            crt([1, 2], [4, 6])
+
+    def test_repeated_modulus(self):
+        self.assertEqual(crt([3, 3], [5, 5]), (3, 5))
+        with self.assertRaises(ValueError):
+            crt([3, 4], [5, 5])
+
+    def test_negative_residues(self):
+        self.assertEqual(crt([-1, -1], [3, 5]), (14, 15))
+        self.assertEqual(crt([-2, 4], [4, 6]), (10, 12))
+
+    def test_residues_larger_than_the_modulus(self):
+        self.assertEqual(crt([17, 13], [5, 4]), (17, 20))
+
+    def test_single_congruence(self):
+        self.assertEqual(crt([3], [5]), (3, 5))
+        self.assertEqual(crt([8], [5]), (3, 5))
+        self.assertEqual(crt([-1], [5]), (4, 5))
+
+    def test_modulus_one(self):
+        self.assertEqual(crt([5], [1]), (0, 1))
+        self.assertEqual(crt([5, 2], [1, 3]), (2, 3))
+
+    def test_empty_system(self):
+        self.assertEqual(crt([], []), (0, 1))
+
+    def test_result_is_a_tuple_of_ints(self):
+        result = crt([2, 3], [3, 5])
+        self.assertIsInstance(result, tuple)
+        self.assertEqual(len(result), 2)
+        self.assertIsInstance(result[0], int)
+        self.assertIsInstance(result[1], int)
+
+    def test_length_mismatch_raises(self):
+        with self.assertRaises(ValueError):
+            crt([1, 2], [3])
+        with self.assertRaises(ValueError):
+            crt([1], [3, 5])
+        with self.assertRaises(ValueError):
+            crt([], [3])
+
+    def test_modulus_below_one_raises(self):
+        for moduli in ([0], [-3], [3, 0], [3, -5], [0, 3]):
+            with self.assertRaises(ValueError):
+                crt([1] * len(moduli), moduli)
+
+    def test_bad_modulus_raises_even_when_the_length_is_wrong(self):
+        with self.assertRaises(ValueError):
+            crt([1], [0, 3])
+
+    def test_large_moduli(self):
+        m1, m2 = 2 ** 61 - 1, 2 ** 31 - 1
+        x, big_m = crt([5, 7], [m1, m2])
+        self.assertEqual(big_m, m1 * m2)
+        self.assertTrue(0 <= x < big_m)
+        self.assertEqual((x - 5) % m1, 0)
+        self.assertEqual((x - 7) % m2, 0)
+
+    def test_inputs_are_not_changed(self):
+        residues, moduli = [2, 4, -2], [4, 6, 9]
+        before = copy.deepcopy((residues, moduli))
+        self.assertEqual(crt(residues, moduli), (34, 36))
+        self.assertEqual((residues, moduli), before)
+
+    def test_tuples_are_accepted(self):
+        self.assertEqual(crt((2, 4), (4, 6)), (10, 12))
+
+    def test_brute_force_comparison(self):
+        moduli_sets = [(4, 6), (6, 9), (4, 6, 10), (12, 18), (5, 10), (8, 12, 3),
+                       (9, 6, 4), (1, 7), (2, 2, 2)]
+        for moduli in moduli_sets:
+            big_m = 1
+            for m in moduli:
+                big_m = lcm(big_m, m)
+            for r0 in range(-3, 7):
+                for r1 in range(-3, 13):
+                    residues = [r0, r1] + [r0 + r1] * (len(moduli) - 2)
+                    expected = [x for x in range(big_m)
+                                if all((x - r) % m == 0 for r, m in zip(residues, moduli))]
+                    if expected:
+                        self.assertEqual(expected, [expected[0]])
+                        self.assertEqual(crt(residues, moduli), (expected[0], big_m),
+                                         (residues, moduli))
+                    else:
+                        with self.assertRaises(ValueError):
+                            crt(residues, moduli)
+
+
+class IsPrimeTest(unittest.TestCase):
+    def test_small_values(self):
+        self.assertIs(is_prime(0), False)
+        self.assertIs(is_prime(1), False)
+        self.assertIs(is_prime(2), True)
+        self.assertIs(is_prime(3), True)
+        self.assertIs(is_prime(4), False)
+
+    def test_negatives_are_not_prime(self):
+        for n in (-1, -2, -3, -7, -97, -(2 ** 61 - 1), -(2 ** 70)):
+            self.assertIs(is_prime(n), False)
+
+    def test_primes_used_as_bases_and_their_multiples(self):
+        for p in (2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43):
+            self.assertIs(is_prime(p), True)
+            self.assertIs(is_prime(p * p), False)
+            self.assertIs(is_prime(p * 41 * 43), False)
+
+    def test_carmichael_numbers(self):
+        for n in (561, 1105, 1729, 2465, 2821, 6601, 8911, 41041, 825265, 321197185):
+            self.assertIs(is_prime(n), False, n)
+
+    def test_strong_pseudoprimes_to_small_bases(self):
+        for n in (2047, 1373653, 25326001, 3215031751, 3825123056546413051):
+            self.assertIs(is_prime(n), False, n)
+
+    def test_mersenne_prime(self):
+        self.assertIs(is_prime(2 ** 61 - 1), True)
+        self.assertIs(is_prime(2 ** 61 + 1), False)
+        self.assertIs(is_prime(2 ** 31 - 1), True)
+
+    def test_largest_prime_below_2_pow_64(self):
+        self.assertIs(is_prime(2 ** 64 - 59), True)
+        for n in range(2 ** 64 - 58, 2 ** 64):
+            self.assertIs(is_prime(n), False, n)
+
+    def test_two_pow_64_minus_one_is_composite(self):
+        self.assertIs(is_prime(2 ** 64 - 1), False)
+
+    def test_square_of_a_large_prime(self):
+        self.assertIs(is_prime(4294967291), True)
+        self.assertIs(is_prime(4294967291 ** 2), False)
+        self.assertIs(is_prime(4294967291 * 4294967279), False)
+
+    def test_large_primes_below_2_pow_64(self):
+        for p in (4294967291, 4294967279, 1000000007, 998244353, 18446744073709551557):
+            self.assertIs(is_prime(p), True, p)
+
+    def test_agrees_with_a_sieve_below_10000(self):
+        flags = sieve(10000)
+        for n in range(10000):
+            self.assertIs(is_prime(n), flags[n], n)
+
+    def test_at_and_above_2_pow_64_known_primes(self):
+        for p in (2 ** 89 - 1, 2 ** 107 - 1, 2 ** 127 - 1):
+            self.assertIs(is_prime(p), True, p)
+
+    def test_at_and_above_2_pow_64_known_composites(self):
+        for n in (2 ** 64, 2 ** 64 + 1, (2 ** 61 - 1) * (2 ** 31 - 1), 2 ** 67 - 1,
+                  (2 ** 61 - 1) ** 2, 4294967291 * 4294967279 * 3, 2 ** 128 + 1):
+            self.assertIs(is_prime(n), False, n)
+
+    def test_strong_pseudoprime_to_bases_up_to_37_is_composite(self):
+        # 399165290221 * 798330580441 passes Miller-Rabin for every prime base <= 37.
+        n = 399165290221 * 798330580441
+        self.assertGreaterEqual(n, 2 ** 64)
+        self.assertIs(is_prime(n), False)
+
+    def test_more_large_primes_and_composites(self):
+        for p in (2 ** 64 + 13, 2 ** 89 - 1, 10 ** 30 + 57, 2 ** 521 - 1):
+            self.assertIs(is_prime(p), True, p)
+        for n in (2 ** 64 + 15, (2 ** 64 + 13) ** 2, (2 ** 89 - 1) * (2 ** 107 - 1)):
+            self.assertIs(is_prime(n), False, n)
+
+    def test_docstring_says_result_is_not_guaranteed_from_2_pow_64(self):
+        doc = is_prime.__doc__ or ""
+        self.assertIn("2**64", doc)
+        self.assertIn("NOT guaranteed", doc)
+
+    def test_result_is_a_bool(self):
+        self.assertIsInstance(is_prime(97), bool)
+        self.assertIsInstance(is_prime(98), bool)
+        self.assertIsInstance(is_prime(-5), bool)
+
+
+if __name__ == "__main__":
+    unittest.main()

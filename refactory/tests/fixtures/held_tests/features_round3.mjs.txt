@@ -1,0 +1,306 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { build } from "../build.mjs";
+
+const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
+const BUILD = path.join(ROOT, "build.mjs");
+const CHECK = path.join(ROOT, "check-links.mjs");
+
+function tmp(prefix) {
+  return fs.mkdtempSync(path.join(os.tmpdir(), `field-notes-${prefix}-`));
+}
+
+function built() {
+  const out = tmp("real");
+  const pages = build({ contentDir: path.join(ROOT, "content"), outDir: out });
+  return { out, pages };
+}
+
+// A content directory written from { "name.md": "source" }.
+function contentDir(files) {
+  const dir = tmp("content");
+  for (const [name, source] of Object.entries(files)) fs.writeFileSync(path.join(dir, name), source);
+  return dir;
+}
+
+function htmlFiles(out) {
+  return fs.readdirSync(out).filter((n) => n.endsWith(".html")).sort();
+}
+
+const unescape = (s) =>
+  s.replaceAll("&lt;", "<").replaceAll("&gt;", ">").replaceAll("&quot;", '"').replaceAll("&amp;", "&");
+
+// The anchors of the single <nav> of a page: [{ href, current }].
+function navLinks(html, name) {
+  const navs = [...html.matchAll(/<nav\b[\s\S]*?<\/nav>/g)];
+  assert.equal(navs.length, 1, `${name} has exactly one <nav>`);
+  assert.ok(html.indexOf("<nav") < html.indexOf("<main"), `${name}: the nav comes before <main>`);
+  return [...navs[0][0].matchAll(/<a\b([^>]*)>/g)].map((m) => ({
+    href: unescape(/href="([^"]*)"/.exec(m[1])[1]),
+    current: /aria-current="page"/.test(m[1]),
+  }));
+}
+
+function check(dir, cwd) {
+  const args = dir ? [CHECK, dir] : [CHECK];
+  return spawnSync(process.execPath, args, { encoding: "utf8", cwd: cwd ?? ROOT });
+}
+
+const FIXTURE = {
+  "alpha.md": "---\ntitle: Alpha\ntags: a&b, plain\norder: 3\n---\nAlpha body.\n",
+  "beta.md": "---\ntitle: Beta\ntags: plain\norder: 1\n---\nBeta body.\n",
+  "gamma.md": "Gamma has no front matter.\n",
+};
+
+// ---- (1) navigation bar -------------------------------------------------------------
+
+test("every generated page has one nav: Home, then the pages in order, current marked", () => {
+  const { out, pages } = built();
+  const names = htmlFiles(out);
+  assert.ok(names.includes("index.html") && names.includes("tags.html"));
+  const expected = ["index.html", ...pages.map((p) => p.file)];
+  for (const name of names) {
+    const links = navLinks(fs.readFileSync(path.join(out, name), "utf8"), name);
+    assert.deepEqual(links.map((l) => l.href), expected, name);
+    const current = links.filter((l) => l.current).map((l) => l.href);
+    if (name === "tags.html") assert.deepEqual(current, [], "tags.html is not a content page or Home");
+    else assert.deepEqual(current, [name], name);
+  }
+});
+
+test("the nav follows order: front matter, not file names, and is on the index and tags pages", () => {
+  const out = tmp("order");
+  const pages = build({ contentDir: contentDir(FIXTURE), outDir: out });
+  assert.deepEqual(pages.map((p) => p.file), ["beta.html", "alpha.html", "gamma.html"]);
+  for (const name of ["index.html", "tags.html", "alpha.html"]) {
+    const links = navLinks(fs.readFileSync(path.join(out, name), "utf8"), name);
+    assert.deepEqual(
+      links.map((l) => l.href),
+      ["index.html", "beta.html", "alpha.html", "gamma.html"],
+      name,
+    );
+  }
+});
+
+test("the existing index list and titles are untouched by the nav", () => {
+  const { out, pages } = built();
+  const html = fs.readFileSync(path.join(out, "index.html"), "utf8");
+  assert.equal([...html.matchAll(/<ul class="pages">/g)].length, 1);
+  const page = fs.readFileSync(path.join(out, pages[0].file), "utf8");
+  assert.match(page, new RegExp(`<title>${pages[0].title} · Field Notes</title>`));
+  assert.match(page, new RegExp(`<h1>${pages[0].title}</h1>`));
+});
+
+// ---- (2) tags -----------------------------------------------------------------------
+
+// The links found after each id="..." in the <main> of tags.html: Map id -> [href].
+function tagBlocks(html) {
+  const main = html.slice(html.indexOf("<main"));
+  const marks = [...main.matchAll(/\sid="([^"]*)"/g)];
+  const blocks = new Map();
+  marks.forEach((m, i) => {
+    const text = main.slice(m.index, i + 1 < marks.length ? marks[i + 1].index : main.length);
+    blocks.set(unescape(m[1]), [...text.matchAll(/<a href="([^"]+)"/g)].map((a) => a[1]));
+  });
+  return { ids: marks.map((m) => unescape(m[1])), blocks };
+}
+
+function shownTags(html) {
+  const main = html.slice(html.indexOf("<main"));
+  return [...main.matchAll(/href="tags\.html#([^"]*)"/g)].map((m) => decodeURIComponent(unescape(m[1])));
+}
+
+test("each page shows its tags as links to tags.html#<tag>", () => {
+  const { out, pages } = built();
+  assert.ok(pages.some((p) => p.tags.length > 0));
+  for (const page of pages) {
+    const html = fs.readFileSync(path.join(out, page.file), "utf8");
+    assert.deepEqual(shownTags(html), page.tags, page.file);
+  }
+});
+
+test("tags.html lists every tag sorted, id equal to the tag, with links to the pages that carry it", () => {
+  const { out, pages } = built();
+  const html = fs.readFileSync(path.join(out, "tags.html"), "utf8");
+  assert.match(html, /<title>Tags · Field Notes<\/title>/);
+  assert.match(html, /<h1>Tags<\/h1>/);
+  const all = [...new Set(pages.flatMap((p) => p.tags))].sort();
+  assert.ok(all.length > 0);
+  const { ids, blocks } = tagBlocks(html);
+  assert.deepEqual(ids, all);
+  for (const tag of all) {
+    const carrying = pages.filter((p) => p.tags.includes(tag)).map((p) => p.file);
+    assert.deepEqual(blocks.get(tag), carrying, `pages for ${tag}`);
+  }
+  for (const page of pages) {
+    for (const tag of shownTags(fs.readFileSync(path.join(out, page.file), "utf8"))) {
+      assert.ok(blocks.has(tag), `${page.file} links tags.html#${tag}`);
+    }
+  }
+});
+
+test("tags needing escaping keep id and link in agreement; a page without tags shows none", () => {
+  const out = tmp("tags");
+  build({ contentDir: contentDir(FIXTURE), outDir: out });
+  const html = fs.readFileSync(path.join(out, "tags.html"), "utf8");
+  assert.match(html, /id="a&amp;b"/);
+  const { ids, blocks } = tagBlocks(html);
+  assert.deepEqual(ids, ["a&b", "plain"]);
+  assert.deepEqual(blocks.get("a&b"), ["alpha.html"]);
+  assert.deepEqual(blocks.get("plain"), ["beta.html", "alpha.html"]);
+  const alpha = fs.readFileSync(path.join(out, "alpha.html"), "utf8");
+  assert.deepEqual(shownTags(alpha), ["a&b", "plain"]);
+  const gamma = fs.readFileSync(path.join(out, "gamma.html"), "utf8");
+  assert.deepEqual(shownTags(gamma), []);
+  assert.doesNotMatch(gamma, /class="tags"/);
+});
+
+// ---- (3) broken-link check ----------------------------------------------------------
+
+function site(files) {
+  const dir = tmp("site");
+  for (const [name, html] of Object.entries(files)) {
+    fs.mkdirSync(path.dirname(path.join(dir, name)), { recursive: true });
+    fs.writeFileSync(path.join(dir, name), html);
+  }
+  return dir;
+}
+
+const link = (href) => `<a href="${href}">x</a>`;
+
+test("check-links prints '<page>: <href>' for a missing file and exits 1; ignores the rest", () => {
+  const dir = site({
+    "page.html": [
+      link("missing.html"),
+      link("other.html#sec"),
+      link("other.html?v=1"),
+      link("https://example.com/nope.html"),
+      link("mailto:someone@example.invalid"),
+      link("#x"),
+    ].join("\n"),
+    "other.html": "<p>other</p>",
+  });
+  const run = check(dir);
+  assert.equal(run.status, 1);
+  assert.equal(run.stdout.trim(), "page.html: missing.html");
+});
+
+test("check-links reports every broken link on every page", () => {
+  const dir = site({
+    "a.html": link("x.html") + link("b.html"),
+    "b.html": link("y.html") + link("z.html#top"),
+  });
+  const run = check(dir);
+  assert.equal(run.status, 1);
+  assert.deepEqual(run.stdout.trim().split("\n").sort(), ["a.html: x.html", "b.html: y.html", "b.html: z.html#top"]);
+});
+
+test("check-links exits 0 with no output when every internal link resolves", () => {
+  const dir = site({
+    "a.html": link("b.html#part") + link("https://example.com/") + link("#here"),
+    "b.html": link("a.html"),
+  });
+  const run = check(dir);
+  assert.equal(run.status, 0);
+  assert.equal(run.stdout, "");
+});
+
+test("check-links uses site/ in the current directory when no directory is given", () => {
+  const cwd = tmp("cwd");
+  fs.mkdirSync(path.join(cwd, "site"));
+  fs.writeFileSync(path.join(cwd, "site", "page.html"), link("missing.html"));
+  const run = check(null, cwd);
+  assert.equal(run.status, 1);
+  assert.equal(run.stdout.trim(), "page.html: missing.html");
+});
+
+test("check-links fails loudly on a directory that does not exist", () => {
+  const run = check(path.join(tmp("none"), "not-there"));
+  assert.equal(run.status, 2);
+  assert.equal(run.stdout, "");
+});
+
+test("the built handbook has no dead links, and the dead link is fixed in content/", () => {
+  const { out } = built();
+  const run = check(out);
+  assert.equal(run.stdout, "");
+  assert.equal(run.status, 0);
+  assert.ok(!fs.existsSync(path.join(ROOT, "content", "setup-old.md")));
+  assert.ok(!fs.readFileSync(path.join(ROOT, "content", "getting-started.md"), "utf8").includes("setup-old"));
+});
+
+test("check-links finds a link that was broken in a built site", () => {
+  const { out, pages } = built();
+  const file = path.join(out, pages[0].file);
+  fs.appendFileSync(file, '\n<a href="gone.html">gone</a>\n');
+  const run = check(out);
+  assert.equal(run.status, 1);
+  assert.equal(run.stdout.trim(), `${pages[0].file}: gone.html`);
+});
+
+// ---- the build command still works --------------------------------------------------
+
+test("node build.mjs --content DIR --out DIR still builds, with the nav and the tags page", () => {
+  const out = tmp("cli");
+  const run = spawnSync(process.execPath, [BUILD, "--content", contentDir(FIXTURE), "--out", out], {
+    encoding: "utf8",
+    cwd: tmp("elsewhere"),
+  });
+  assert.equal(run.status, 0, run.stderr);
+  assert.match(run.stdout, /built 3 pages/);
+  assert.deepEqual(htmlFiles(out), ["alpha.html", "beta.html", "gamma.html", "index.html", "tags.html"]);
+  assert.ok(fs.existsSync(path.join(out, "style.css")));
+  assert.equal(check(out).status, 0);
+});
+
+// ---- reserved names, checker edge cases, nav styling --------------------------------
+
+for (const name of ["tags", "index"]) {
+  test(`a content page named ${name}.md is rejected, not silently overwritten`, () => {
+    const dir = contentDir({ ...FIXTURE, [`${name}.md`]: "---\ntitle: Tagsy\norder: 1\n---\nMine.\n" });
+    const out = tmp("reserved");
+    const run = spawnSync(process.execPath, [BUILD, "--content", dir, "--out", out], { encoding: "utf8" });
+    assert.equal(run.status, 1);
+    assert.match(run.stderr, new RegExp(`${name}\\.md`));
+    assert.doesNotMatch(run.stdout, /built/);
+  });
+}
+
+test("check-links ignores protocol-relative, empty and directory links", () => {
+  const dir = site({
+    "a.html": link("//cdn.example.com/x.js") + link("") + link("sub/") + link("sub") + link("?q=1"),
+    "sub/index.html": "<p>sub</p>",
+  });
+  const run = check(dir);
+  assert.equal(run.stdout, "");
+  assert.equal(run.status, 0);
+});
+
+test("check-links reports single-quoted and unquoted hrefs, and scans subdirectories", () => {
+  const dir = site({
+    "a.html": "<a href='single.html'>x</a> <a href=bare.html>y</a> <a class=c href=\"../up.html\">z</a>",
+    "sub/deep.html": link("../a.html") + link("missing.html") + link("../nope.html"),
+  });
+  const run = check(dir);
+  assert.equal(run.status, 1);
+  assert.deepEqual(run.stdout.trim().split("\n").sort(), [
+    "a.html: ../up.html",
+    "a.html: bare.html",
+    "a.html: single.html",
+    `${path.join("sub", "deep.html")}: ../nope.html`,
+    `${path.join("sub", "deep.html")}: missing.html`,
+  ]);
+});
+
+test("the stylesheet presents the nav as a bar, not a bulleted list", () => {
+  const { out } = built();
+  const css = fs.readFileSync(path.join(out, "style.css"), "utf8");
+  assert.match(css, /nav\s+ul\s*\{[^}]*list-style:\s*none/);
+  assert.match(css, /nav\s+ul\s*\{[^}]*display:\s*flex/);
+  assert.match(css, /nav\s+a\[aria-current="page"\]/);
+});

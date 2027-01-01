@@ -33,6 +33,9 @@ attempt from a brief and a grader the person approves at the strategy gate.
   on the gate's card.
 - ``summary.py``: the ``build_summary`` and ``new_tests_on_base`` facts, from counts and
   fixed sentences alone.
+- ``held_tests.py``: the node after every materialise that puts the approved tests back as
+  approved; ``added_tests.py``: the new tests a later round wrote into one, moved to a new
+  file beside it that passes on its own and changes no approved test's outcome.
 
 Its known limits are listed where design's architecture describes it
 (``docs/architecture.md``, "A team can build the first attempt").

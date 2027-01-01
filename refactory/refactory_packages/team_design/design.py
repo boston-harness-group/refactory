@@ -30,9 +30,11 @@ its delivery are design's:
   every materialise, puts back, byte for byte, any approved new test a later round's
   attempt changed or deleted, amends it into that attempt, saves that round's version in
   the run and names it (``approved_tests_restored``), so the check, the reviews and the
-  delivery carry the tests the person approved; an attempt that leaves them as approved
-  is untouched. The design step is asked to write in design.md, which the builder reads,
-  that the approved test files are fixed and new tests go in new files
+  delivery carry the tests the person approved; the new tests a round wrote into one are
+  moved to a new file beside it, amended into the same attempt, when they pass on their
+  own and change no approved test's outcome (``added_tests.py``); an attempt that leaves
+  them as approved is untouched. The design step is asked to write in design.md, which the
+  builder reads, that the approved test files are fixed and new tests go in new files
   (``FIXED_TESTS_LINE``).
 - **The team's knobs**, which only the op and the card read (``build()`` is the same
   graph whatever their values): ``team_agents``, ``team_builds``, ``team_time_s``, ``team_grade_s`` (the

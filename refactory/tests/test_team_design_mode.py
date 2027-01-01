@@ -791,36 +791,44 @@ def test_an_approved_test_a_later_round_changed_is_delivered_as_approved_and_nam
     assert inputs["new_test_sha256"] == approved["new_test_sha256"]
 
 
-def test_a_test_a_later_round_appended_to_an_approved_file_is_saved_and_said_not_dropped(
+def test_a_test_a_later_round_appended_to_an_approved_file_is_delivered_in_a_new_file(
         target, tmp_path, fake_dsh, sealed):
     """design.md says the approved test file is fixed (the line the design step is asked
     for); design's builder still appends a test to it as it adds ``sub``. The hold puts the
-    approved bytes back, saves the round's version, test and all, in the run, and the fact
-    says the edit only added to the file, with the test it added and where it is saved."""
+    approved bytes back and moves the appended test to ``test_sub_added_r2.py``, which passes
+    on its own and leaves the approved test's outcome as it was, amended into the same
+    attempt: design's check passes on both, the branch delivers both, the approved file byte
+    for byte, and the fact says where the test went. The round's version is still saved in
+    the run."""
     fake_dsh()
     run = tmp_path / "run"
     line = FIXED_TESTS_LINE.format(paths="test_sub.py")
     design = DESIGN_DOC_ANSWER.replace("## Tests\n\n", f"## Tests\n\n{line}\n\n", 1)
-    stronger = SUB_TEST + "\n    def test_sub_negative(self):\n        self.assertEqual(sub(1, 3), -2)\n"
+    added = "\n    def test_sub_negative(self):\n        self.assertEqual(sub(1, 3), -2)\n"
     second = render({"calc.py": FIXED + "\n\ndef sub(a, b):\n    return a - b\n",
-                     "test_sub.py": stronger})
+                     "test_sub.py": SUB_TEST + added})
     model = WithTests([RESEARCH_ANSWER, "one plan", design, second, *AFTER_GATE],
                       {"test_sub.py": SUB_TEST})
     result = _mode(team_builds=2).run(run, model=model, verdicts={APPROVAL: "proceed"},
                                       task=_task(target))
     assert result.exit_ok, result.error
     assert line in (run / "design.md").read_text(), "the builder reads design.md"
-    assert _blob(target, result.facts["commit"], "test_sub.py") == SUB_TEST.encode()
+    head = result.facts["commit"]
+    assert _blob(target, head, "test_sub.py") == SUB_TEST.encode()
+    moved = "test_sub_added_r2.py"
+    assert _blob(target, head, moved).decode() == (
+        "import unittest\n\nfrom calc import sub\n\n\nclass Sub(unittest.TestCase):\n"
+        + added.lstrip("\n"))
     [entry] = result.facts[held_tests.FACT]["restorations"]
     saved = f"{held_tests.RESTORED}2/test_sub.py"
-    assert (run / saved).read_bytes() == stronger.encode()
+    assert (run / saved).read_bytes() == (SUB_TEST + added).encode()
     assert {k: entry[k] for k in ("file", "round", "saved", "change", "tests_added",
-                                  "lines_removed")} == {
+                                  "lines_removed", "moved_to", "tests_moved")} == {
         "file": "test_sub.py", "round": 2, "saved": saved, "change": "added",
-        "tests_added": 1, "lines_removed": 0}
+        "tests_added": 1, "lines_removed": 0, "moved_to": moved, "tests_moved": 1}
     assert entry["said"] == ("test_sub.py: restored to the approved version; the round-2 edit "
-                             f"only added to it (1 test added) and is saved at {saved}; to keep "
-                             "what it added, put it in a new test file")
+                             f"only added to it (1 test added); its 1 new test moved to {moved}")
+    assert f"+++ b/{moved}" in (run / "changes.diff").read_text()
 
 
 def test_a_run_whose_rounds_leave_the_approved_tests_alone_is_untouched_by_the_hold(
