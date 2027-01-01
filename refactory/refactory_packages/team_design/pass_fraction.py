@@ -26,11 +26,16 @@ skipped or expected to fail; the grader leaves out of the set the tests the seed
 skipped. A command that exits non-zero though every test of the set passed counts one more
 failure, as below.
 
-**The score** without a report (``score``) is passed over passed plus failed, and never
-over fewer tests than the seed's (``floor``: a seed's test the candidate's run did not count -- skipped, or
-never collected -- counts as failed). A command that exits non-zero though every counted
-test passed (a coverage floor, a second suite that crashed before its summary) counts one
-more failure, so it never scores 1. A command asked for a report that wrote none did not
+**The score** without a report (``score``) is passed over passed plus failed, over just as
+many tests as the seed's run counted (``floor``): a seed's test the candidate's run did not
+count -- skipped, or never collected -- counts as failed, and each test it counts beyond
+the seed's is taken off its passed ones. With no ids a new test cannot be told from the
+seed's, and none needs to count (the approved new tests are laid over the seed too, so its
+count holds them): so a build that adds tests that always pass, where the runner finds them
+and the rule that sets tests aside does not (``lib/extra-test.mjs`` under ``node --test``),
+cannot raise its score, and a build whose own new test fails scores lower for it. A
+command that exits non-zero though every counted test passed (a coverage floor, a second
+suite that crashed before its summary) counts one more failure, so it never scores 1. A command asked for a report that wrote none did not
 finish its tests: 0.0. With no test counted otherwise, a candidate's score is 0.0 when the
 seed's run counted tests, and for the seed the exit status decides: 0 scores 1.0, anything
 else 0.0. A command that ran over its time scores 0.0. So a score is in [0, 1], and 1.0
@@ -117,9 +122,9 @@ def counted(output: str) -> Counted | None:
 
 def score(found: Counted | None, exit_code: int | None, *, timed_out: bool = False,
           floor: int = 0, reported: bool = False) -> tuple[float, str]:
-    """The score of a run that counted ``found`` and exited ``exit_code``, never over
-    fewer than ``floor`` tests (the seed's; 0 for the seed itself), by the rule (see the
-    module docstring), and how it was found, in a phrase. ``reported``: the command was
+    """The score of a run that counted ``found`` and exited ``exit_code``, over as many
+    tests as the seed's run counted (``floor``; 0 for the seed itself), by the rule (see
+    the module docstring), and how it was found, in a phrase. ``reported``: the command was
     asked for a report, so ``found`` is its report's."""
     if timed_out or exit_code is None:
         return 0.0, "the command ran over its time"
@@ -130,10 +135,16 @@ def score(found: Counted | None, exit_code: int | None, *, timed_out: bool = Fal
         how = f"{', '.join(found.runners)}: {found.passed} passed, {found.failed} failed"
         if failed != found.failed:
             how += f", and the command exited {exit_code}"
-        missing = max(0, floor - found.passed - found.failed)
+        ran = found.passed + found.failed
+        missing = max(0, floor - ran)
         if missing:
             how += f", and {missing} of the seed's tests not counted"
-        return found.passed / (found.passed + failed + missing), how
+        extra = max(0, ran - floor) if floor else 0
+        passed = max(0, found.passed - extra)
+        if extra:
+            how += (f", and {extra} test{'s' if extra != 1 else ''} beyond the seed's "
+                    f"{floor} not counted as passed")
+        return passed / max(1, passed + failed + missing), how
     if floor:
         return 0.0, f"no test counted (the seed's run counted {floor}); the command exited {exit_code}"
     return (1.0 if exit_code == 0 else 0.0), f"no test counted; the command exited {exit_code}"

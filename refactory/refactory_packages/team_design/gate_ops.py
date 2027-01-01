@@ -1,5 +1,5 @@
 """The ops ``team_design/design`` adds around design's graph (``design.py``): the team's
-files on the strategy gate's card, and the route to the first attempt's builder.
+files on the strategy gate's card, and the route of the first attempt to the team.
 
 - ``show_team``, before the strategy gate: the ``team_card`` fact, the brief, the grader
   and the approved new tests the team will build and be graded by (``ops.inputs``, which
@@ -17,7 +17,13 @@ files on the strategy gate's card, and the route to the first attempt's builder.
   test's own path excepted) -- a build's changes to it are never graded or delivered --
   and when ``ops.NEW_TESTS`` is empty and the person's request asks for tests
   (``asks_for_tests``) -- builds cannot write them, so none tells builds apart and the
-  delivery carries none.
+  delivery carries none. The card also grades the seed as the op will (``preflight.plan``,
+  sealed and model-free, each grading under ``team_grade_s``) and says first how builds
+  will be compared (``comparison``): by the tests, with how many approved new tests; by
+  the judge on the rubric or the brief, with why the tests cannot grade them -- approved
+  tests the sandbox cannot run among the reasons -- and that tests are the stronger signal;
+  or by a check command's pass or fail, when it counts no tests, then the judge among the
+  builds that pass.
 - ``route_build``, a gate before the builder: ``team`` on the first arrival (no
   ``team_build`` fact yet), to the ``team_build`` op; ``proceed`` after it, to design's
   builder, which makes every later attempt from the team's.
@@ -33,6 +39,7 @@ from refactory_dsh.nn import Verdict
 
 from refactory_packages.team_design import ops
 from refactory_packages.team_design.approved_tests import ApprovedTests, clean
+from refactory_packages.team_design.preflight import Plan, plan
 
 #: The most characters of the team's brief the card shows, and of each approved new test.
 CARD_BRIEF_CHARS = 2400
@@ -67,12 +74,15 @@ def show_team(ctx: Any) -> dict[str, Any]:
         return {"team_card": card}
     brief, command, rubric, tests = found
     ctx.write_json(ops.APPROVED, ops.shown(found))
+    planned = plan(ctx.workdir, found, grade_s=float(
+        ctx.knob("team_grade_s", ops.KNOBS["team_grade_s"])))
     source = ops.BRIEF if ctx.exists(ops.BRIEF) else "the run's brief and this design"
     graded = (f"{ops.GRADER}" if ctx.exists(ops.GRADER) else "the run's --check")
     whole = ctx.path(ops.BRIEF) if ctx.exists(ops.BRIEF) else None
     named = _named_tests(brief, tests) if ctx.exists(ops.BRIEF) else []
     asks = not tests.added and asks_for_tests(str(ops.run_request(ctx).get("brief") or ""))
-    lines = [f"The team's brief ({source}{_cut(brief, CARD_BRIEF_CHARS, whole)}):", "",
+    lines = [*comparison(planned, rubric=rubric, added=len(tests.added)),
+             f"The team's brief ({source}{_cut(brief, CARD_BRIEF_CHARS, whole)}):", "",
              *("    " + line for line in brief[:CARD_BRIEF_CHARS].splitlines()), "",
              *([f"WARNING: the brief names {', '.join(named)}, "
                 f"{'a test file' if len(named) == 1 else 'test files'}: a build's changes to "
@@ -81,11 +91,13 @@ def show_team(ctx: Any) -> dict[str, Any]:
                 ""] if named else []),
              f"The team's grader ({graded}): each build's score is the pass fraction of",
              f"    {command}",
-             f"on the seed's own test files and runner configuration, which no build "
-             f"changes: {tests.describe()};",
+             f"on the starting project's own test files and runner configuration, if any, "
+             f"which no build changes: {tests.describe()};",
              *_new_tests(tests.added, ctx.path(ops.NEW_TESTS)),
              (f"and builds whose tests tie are ranked by a judge on this rubric, which no "
               f"builder sees:\n    {rubric}" if rubric else
+              "with no rubric: builds whose tests tie are ranked by a judge on the brief."
+              if planned is not None and planned.by in ("judge", "pass_fail") else
               "with no rubric: builds whose tests tie are not ranked further."),
              *(["", f"WARNING: the request asks for tests to be written, but "
                     f"{ops.NEW_TESTS} holds none, and no build can write them (a build's "
@@ -94,6 +106,34 @@ def show_team(ctx: Any) -> dict[str, Any]:
                     f"change: the design step writes them under {ops.NEW_TESTS}."]
                if asks else [])]
     return {"team_card": "\n".join(lines)}
+
+
+def comparison(planned: Plan | None, *, rubric: str, added: int) -> list[str]:
+    """The card's first lines: how builds will be compared (see the module docstring), from
+    the seed's grading (``planned``; ``None`` without a worktree, which the op refuses), the
+    ``rubric`` and the number of approved new test files (``added``)."""
+    if planned is None:
+        return []
+    if planned.error:
+        return [f"WARNING: the starting project could not be graded: {planned.error}. The "
+                "team's op stops on the same error.", ""]
+    change = (f"To have tests decide, answer reloop with a note asking the design step to "
+              f"change {ops.GRADER} or {ops.NEW_TESTS}.")
+    on = "the rubric" if rubric else "the brief"
+    if planned.by == "pass_fail":
+        return [f"How builds are compared: the check command's pass or fail (it counts no "
+                f"tests), then a judge on {on} among the builds that pass. {change}", ""]
+    if planned.by == "judge":
+        return [f"How builds are compared: by a judge on {on}, because {planned.reason}. "
+                f"Tests are the stronger signal: a judge's comparison is a model's opinion. "
+                f"{change}", ""]
+    if planned.approved is not None:
+        new = f"{planned.approved} approved"
+    else:
+        new = f"{added} approved test file{'' if added == 1 else 's'}" if added else "0 approved"
+    return [f"How builds are compared: tests: {new}, with the project's own tests"
+            + (", and a judge on the rubric among builds whose tests tie." if rubric else "."),
+            ""]
 
 
 def asks_for_tests(request: str) -> bool:
@@ -142,6 +182,6 @@ def route_build(ctx: Any) -> Verdict:
     """``team`` for the first attempt, ``proceed`` for every later one (see the module
     docstring)."""
     if ctx.facts.get("team_build"):
-        return Verdict("proceed", "the team built the first attempt; the builder makes "
-                                  "every later one")
+        return Verdict("proceed", "the team has had the first attempt; design's builder "
+                                  "makes every later one")
     return Verdict("team", "the first attempt is the team's")

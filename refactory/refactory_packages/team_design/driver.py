@@ -51,7 +51,6 @@ from typing import Any, Callable, Mapping
 from refactory_dsh.budgets import BudgetExhausted
 from refactory_dsh.outerloop import BudgetStopped
 from refactory_dsh.steering import BOOKKEEPING_KINDS, Ledger
-from refactory_dsh.workspace import sealed_steps
 
 from refactory_packages.team import engine_state
 from refactory_packages.team.engine import Engine, Shape
@@ -189,11 +188,6 @@ class TeamDriver(Engine):
         if stop.get("kind") == "BudgetExhausted":
             return BudgetExhausted(str(stop.get("message")), limit=stop.get("limit"))
         return BudgetStopped(str(stop.get("message")), reason=str(stop.get("reason") or ""))
-
-    def can_seal(self) -> tuple[bool, str]:
-        """Whether this machine and the build stage's route can seal a build session
-        (``workspace.sealed_steps``), and why not: refused before anything is spent."""
-        return sealed_steps(self._routed("build"))
 
     @property
     def failure(self) -> str:

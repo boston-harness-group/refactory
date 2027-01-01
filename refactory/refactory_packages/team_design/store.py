@@ -149,6 +149,11 @@ class Store:
         return worktree.git(self.path, "diff", "--no-color", "--no-ext-diff",
                             *(("--stat=100",) if stat else ()), base, commit)
 
+    def show(self, commit: str, path: str) -> str:
+        """The text of the file ``path`` in ``commit``; a ``ValueError`` in git's words when
+        it holds none."""
+        return worktree.git(self.path, "show", f"{commit}:{path}")
+
     def files(self, commit: str) -> list[str]:
         """Every file ``commit`` holds, by path."""
         return [name for name in worktree.git(self.path, "ls-tree", "-r", "--name-only", "-z",

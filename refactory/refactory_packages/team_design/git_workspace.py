@@ -44,7 +44,10 @@ seed's files), the grader's train-side output and the run's intent ledger.
   summary): each file in a stash it left (``_stashed``), and each file it added to git
   though the repository's ignore rules leave it out (``_ignored_added``) -- read from its
   git dir, moved aside first, as data only, through the op's, with core's overrides and
-  environment (``clone_git.OVERRIDES``, ``clone_git.isolated``). What it changed of the
+  environment (``clone_git.OVERRIDES``, ``clone_git.isolated``). The first read-back of a
+  place records what it named (``DROPPED``, beside ``Place.git``), and a later read-back of
+  the same place -- whose clone's git dir is then the op's copy, not the session's -- names
+  the same from that record, never the copy as the session's. What it changed of the
   grader's test files and the test runner's configuration
   (``Problem.tests``, ``approved_tests.py``) is set aside, named as ignored but for the
   approved new tests ``opened`` laid there and the session left as they were: every
@@ -69,6 +72,7 @@ seed's files), the grader's train-side output and the run's intent ledger.
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import re
 import shutil
@@ -94,8 +98,10 @@ from refactory_packages.team_design.store import PREFIX, SEED_REF, Store, clone
 #: The seed's id.
 SEED = "c0"
 #: Where, in the op's folder beside its copy of a clone's git dir, the session's own git
-#: dir is moved to be read; and the most of one of its files read.
+#: dir is moved to be read; what the first read-back found there that it does not carry
+#: (``read_back``); and the most of one of its files read.
 LEFT = "left"
+DROPPED = "dropped.json"
 STASH_BYTES = 1 << 20
 #: What a build's clone is renamed to while it is read back (``_sealed_off``): its own
 #: name with this after it, beside it, off the one path its session's seal may write.
@@ -301,11 +307,9 @@ class GitWorkspace:
     def read_back(self, place: Place) -> Left:
         """On an agent: the clone's change from its parent, as a single-agent emit collects
         it (see the module docstring)."""
-        left = place.git.parent / LEFT
         try:
             with _sealed_off(place.path) as clone:
-                _restore(clone, place.git, left)
-                dropped = _dropped(clone, left)
+                dropped = _set_aside(place, clone)
                 emission, refused, approximate = derive_emission(clone, place.base)
                 files, deletes = parse_emission(emission)
         except (OSError, ValueError) as exc:
@@ -396,6 +400,26 @@ class GitWorkspace:
         self._shown = {}
 
 
+def _set_aside(place: Place, clone: Path) -> list[str]:
+    """``place``'s clone, at ``clone`` while it is read (``_sealed_off``), read through a
+    fresh copy of the op's git dir (``_restore``), and what the session left only in git
+    that the read-back does not carry (``_dropped``): on the first read-back of the place,
+    read from the session's git dir, moved aside, and recorded (``DROPPED``); on a later
+    one, whose clone's git dir is the op's copy the first put there, from that record."""
+    record = place.git.parent / DROPPED
+    if record.is_file():
+        _restore(clone, place.git, None)
+        found = json.loads(record.read_text())
+        if not isinstance(found, list) or not all(isinstance(name, str) for name in found):
+            raise ValueError(f"{DROPPED} holds no list of names: {found!r}"[:300])
+        return found
+    left = place.git.parent / LEFT
+    _restore(clone, place.git, left)
+    dropped = _dropped(clone, left)
+    record.write_text(json.dumps(dropped))
+    return dropped
+
+
 @contextmanager
 def _sealed_off(clone: Path) -> Iterator[Path]:
     """``clone``, the folder a build session's commands were sealed to, ready to be read:
@@ -418,16 +442,19 @@ def _sealed_off(clone: Path) -> Iterator[Path]:
             raise
 
 
-def _restore(clone: Path, git: Path, left: Path) -> None:
-    """``clone``'s git dir, whatever the session left there, replaced by a copy of ``git``
-    (the op's, made before the session): a folder, as core reads a clone
-    (``clone_git.held``), so git in the clone reads that state alone; the session's own git
-    dir, when it is a folder, moved to ``left`` (the op's), to be read as data. A copy, so
-    ``git`` stays as it was made for a later read-back of the same place."""
+def _restore(clone: Path, git: Path, left: Path | None) -> None:
+    """``clone``'s git dir, whatever is there, replaced by a copy of ``git`` (the op's, made
+    before the session): a folder, as core reads a clone (``clone_git.held``), so git in the
+    clone reads that state alone; the session's own git dir, when it is a folder, moved to
+    ``left`` (the op's), to be read as data, or removed without one. A copy, so ``git`` stays
+    as it was made for a later read-back of the same place."""
     own = clone / ".git"
     if own.is_dir() and not own.is_symlink():
-        shutil.rmtree(left, ignore_errors=True)
-        shutil.move(str(own), str(left))
+        if left is None:
+            shutil.rmtree(own)
+        else:
+            shutil.rmtree(left, ignore_errors=True)
+            shutil.move(str(own), str(left))
     elif own.exists() or own.is_symlink():
         own.unlink()
     shutil.copytree(git, own, symlinks=True)

@@ -286,6 +286,26 @@ def test_work_a_session_left_in_git_that_is_not_carried_is_named(run):
         "notes.txt (in a git stash the session left, not in the folder)"]
 
 
+def test_a_second_read_back_of_a_place_names_the_same_work_not_carried(run):
+    """The first read-back of a place sets the session's git dir aside and puts the op's
+    copy in its place; a second read-back of the same place would read that copy as the
+    session's and find no stash. It names what the first found instead, from the record the
+    first kept, and reads the same change."""
+    workspace, _, _ = _workspace(run)
+    plan = workspace.build("fresh", [_parent("c0")], "", best=0.0, strategy=None,
+                           framing="").plan
+    with workspace.opened(plan) as place:
+        (place.path / "calc.py").write_text(HALF)
+        git(place.path, "stash", "-q")
+        (place.path / "notes.txt").write_text("kept in the folder\n")
+        first = workspace.read_back(place)
+        again = workspace.read_back(place)
+    assert list(first.dropped) == ["calc.py (in a git stash the session left, not in the folder)"]
+    assert (again.changed, list(again.dropped), list(again.refusals)) == (
+        first.changed, list(first.dropped), []) == (
+        {"notes.txt": "kept in the folder\n"}, list(first.dropped), [])
+
+
 def test_read_back_runs_nothing_the_session_set_in_its_clone_s_git_config(
         run, tmp_path, monkeypatch):
     """The session can write its clone's git dir and tree: a ``core.fsmonitor``, hooks, and a

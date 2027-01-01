@@ -70,7 +70,8 @@ def main() -> int:
             from refactory_dsh import steering
 
             steering.Ledger(Path(run)).note("constraint", note)
-        (cwd / "calc.py").write_text(f"{FIXED}\n\n# built by build {number}\n")
+        if not os.environ.get("FAKE_TEAM_IDLE"):
+            (cwd / "calc.py").write_text(f"{FIXED}\n\n# built by build {number}\n")
         answer = f"why build {number}"
     elif node == "judge_val":
         first, _, second = prompt.partition("## Candidate B")

@@ -3,8 +3,8 @@ akashgit/refactory#14).
 
 The team's grader scores a design run's candidate by the fraction of the seed's tests that
 pass: counted by the command's report or, for a command that writes none, by the final
-summary its output ends with (an earlier one counts nothing); never over fewer tests than
-the seed's run counted; a non-zero exit with every counted test passing counted as one
+summary its output ends with (an earlier one counts nothing); over as many tests as the
+seed's run counted, a test beyond them taken off the passed ones; a non-zero exit with every counted test passing counted as one
 more failure; and, for the seed, the exit status deciding when nothing is counted.
 """
 
@@ -64,8 +64,24 @@ def test_a_candidate_is_never_scored_over_fewer_tests_than_the_seed_s():
     assert how == "pytest: 3 passed, 1 failed, and 4 of the seed's tests not counted"
     assert score(counted("built ok\n"), 0, floor=8) == (
         0.0, "no test counted (the seed's run counted 8); the command exited 0")
-    assert score(counted(PYTEST), 1, floor=2)[0] == pytest.approx(3 / 4)
+    # Two tests beyond the seed's two are taken off the passed ones
+    # (``test_each_test_counted_beyond_the_seed_s_is_taken_off_the_passed_ones``).
+    assert score(counted(PYTEST), 1, floor=2)[0] == pytest.approx(1 / 2)
 
+
+def test_each_test_counted_beyond_the_seed_s_is_taken_off_the_passed_ones():
+    """With no ids a new test cannot be told from the seed's: a build that adds four tests
+    that always pass, where the runner finds them and no rule sets them aside, would score
+    7 of 8 over a seed's 3 of 4. Over the seed's count it scores what the seed does; a test
+    of its own that fails lowers its score."""
+    padded = counted("tests/test_a.py ..F.....\n=== 1 failed, 7 passed in 0.12s ===\n")
+    value, how = score(padded, 1, floor=4)
+    assert value == pytest.approx(3 / 4)
+    assert how == ("pytest: 7 passed, 1 failed, and 4 tests beyond the seed's 4 not counted "
+                   "as passed")
+    assert score(counted("=== 2 failed, 3 passed in 0.1s ===\n"), 1, floor=4)[0] == (
+        pytest.approx(2 / 4))
+    assert score(counted(PYTEST), 1, floor=4) == score(counted(PYTEST), 1)
 
 def test_a_command_asked_for_a_report_that_wrote_none_scores_zero():
     assert score(None, 0, reported=True) == (0.0, "the command wrote no test report; it "

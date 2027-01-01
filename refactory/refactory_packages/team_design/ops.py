@@ -23,12 +23,16 @@ grader's command from the run's check (``--check``: the ``check`` fact, or
 tests, the test runner's configuration and the paths the grader names, which no build
 changes, with the approved new tests laid over every graded tree; each new test's path
 under ``team/tests/`` is its path in the repository, and it must be a test file.
-The run must work in a worktree (``worktree.recorded``): the seed is its recorded attempt.
+The run must work in a worktree (``worktree.recorded``): the seed is its recorded attempt,
+the starting project, which may be empty or nearly so (a repository holding only a README):
+building from scratch is a case like any other.
 
-**Knobs.** ``team_agents`` (default 2) agents work at once on one board; ``team_builds``
+**Knobs.** ``team_agents`` (default 4, the strategy's ``scheduler.DEFAULT_AGENTS``)
+agents work at once on one board; ``team_builds``
 (default 6) children are graded at most; ``team_time_s`` (default 3000) is the op's time
-envelope, never more than the op's own timeout less ``OP_MARGIN_S`` (an unclassified op's,
-``lowering.DEFAULT_COMMAND_TIMEOUT_S``) nor than the run's time budget has left;
+envelope, at most ``MOST_TIME_S`` (3300: the op's own timeout, an unclassified op's
+``lowering.DEFAULT_COMMAND_TIMEOUT_S``, less ``OP_MARGIN_S``), the knob's own bound, and
+never more than the run's time budget has left;
 ``team_grade_s`` (default 180) is the wall of each grading, the test command ended when
 it runs longer (design's ``check_timeout_s`` is an inactivity limit, and a node that
 declares it is lowered as a delivery, with a delivery's timeout); ``team_seed`` seeds the
@@ -38,10 +42,19 @@ which the envelope is computed from.
 **Before anything is spent** the op refuses a run with no worktree, no brief or no test
 command, an approved new test that is not a test file, team files that are not the ones
 the strategy gate showed (``as_shown``), a team its knobs cannot ask for, or a machine or
-route that cannot seal a build session (``workspace.sealed_steps``); approved new tests
-no emission could carry (``GitWorkspace.start``), a seed the test command cannot run on,
-or one that passes every test when the grader has no rubric (``CommandGrader.start``: no
-build could do better), fail it before any model is asked.
+route that cannot seal a build session (``preflight.seal_refusal``); approved new tests
+no emission could carry (``GitWorkspace.start``) fail it before any model is asked. The
+run's start refuses the worktree and the seal earlier still
+(``TeamDesignMode.start_refusal``).
+
+**How builds are compared.** The seed's grading settles it before any model is asked
+(``CommandGrader.graded_by``): by the tests, or, when they cannot grade the builds -- the
+command cannot grade anything on the seed, the approved new tests' ids cannot be named
+before they run, a module the tests import is not installed where they run, or the seed
+passes every test with no rubric -- by the pairwise judge, on the rubric or, without one,
+on the brief. The team builds either way; it never hands the first attempt to design's
+builder. The strategy gate's card grades the seed the same way (``preflight.plan``) and
+says how builds will be compared before anyone approves.
 
 **What the person approved.** The strategy gate's verdict is bound to the hash of what it
 reads -- the team's brief, grader and new tests among them, and ``APPROVED``, the digests
@@ -61,19 +74,35 @@ each is charged where every other call of the run is, and each keeps its worker 
 the run (``.refactory/workers/``, ``with_receipts``) beside the run's other workers', never
 in the shared model scratch: a build session works in a clone outside the run, which is
 deleted, and its receipt stays. A spent budget's stop ends the search at once: the op then
-writes the winner so far, if there is one, and returns (the runtime stops the run on its
-next check of the budget); with none, the stop goes on as it is.
+writes the winner so far, or the best attempt, if a build was graded, and returns (the
+runtime stops the run on its next check of the budget); with none, the stop goes on as it
+is.
 
 **The output.** The winner is the grader's (``CommandGrader.winner``): never the seed, but
-the build with the highest selection score among those whose tests did strictly better
-than the seed's, or passed when the seed's passed too (the first to pass, or with a rubric
-the one the judge prefers). Its change from the seed, with the approved new tests, is
-written to ``emit.txt`` (``GitWorkspace.emission``); a search that found none fails, saying
-so. The facts: ``emit``, a line saying what was built, and ``team_build``, the winner and
-its scores; both say how many files the builds left that were not carried
-(``not_carried``: in a git stash, or added though git ignores them -- each build's named
-on the board and in its decision), as does a search's failure. Everything else is the
-op's folder, ``team_build/``: what the visit runs with
+the build with the highest selection score among the eligible ones (the first to pass, or
+the one the judge prefers). With none -- no build beat the seed's tests -- the team's best
+attempt (``CommandGrader.attempt``: the highest test score, the judge breaking ties) is
+kept in its place, and a run warning says no build passed more tests than the starting
+project: design's checks, reviews and send-backs then work on it as on any first attempt.
+Its change from the seed, with the approved new tests, is written to ``emit.txt``
+(``GitWorkspace.emission``). When no build made a usable change at all (every build empty
+or refused), no change is made up: the emission is empty (``unchanged``), the facts and a
+run warning say so, and design's build loop goes on from the project as it was --
+materialise refuses an emission that changes nothing and design's check sends it back, as
+it does any empty emission. The facts: ``emit``, a line saying what was built, and ``team_build``,
+the build kept and its scores, how builds were compared (``graded_by``: ``"tests"``,
+``"judge"``, with the kind of reason the tests could not, ``judge_because``, and the reason
+itself, ``tests_could_not_grade``, or ``"pass_fail"`` for a check command that counts no
+tests; by the judge or pass or fail, what the judge compared on, ``judged_on``) and
+whether it beat the starting project (``beat_seed``); both say how many files the builds
+left that were not carried (``not_carried``: in a git stash, or added though git ignores
+them -- each build's named on the board and in its decision). Two more, made from counts,
+ids and fixed sentences alone (``summary``), are what the pull request and the run's ending
+say of the team (``refactory_dsh.build_facts``): ``build_summary``, one line on how the
+change was built, and whether the team went on after a stop (``team_build``'s
+``resume``); and ``new_tests_on_base``, how many of the approved new tests the seed passed,
+when its grading counted them. Everything else is the op's folder, ``team_build/``: what
+the visit runs with
 (``inputs.json``), the store of commits, each grading's output (``checks/``), the trace of
 every model call and decision (``trace.jsonl``), the state file (``state.json``) and the
 lock the op holds while it runs (``.lock``, naming its process; ``sole``).
@@ -105,6 +134,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import sys
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -119,11 +149,13 @@ from refactory_dsh.steering import Ledger
 from refactory_dsh.strategy_trace import TraceRecorder
 
 from refactory_packages.team.engine_state import team_shape, whole
-from refactory_packages.team.scheduler import MAX_AGENTS
+from refactory_packages.team.scheduler import DEFAULT_AGENTS, MAX_AGENTS
+from refactory_packages.team_design import summary
 from refactory_packages.team_design.approved_tests import ApprovedTests
 from refactory_packages.team_design.driver import Envelope, TeamDriver
 from refactory_packages.team_design.git_workspace import SEED, GitWorkspace
 from refactory_packages.team_design.grader import CommandGrader
+from refactory_packages.team_design.preflight import seal_refusal
 from refactory_packages.team_design.requests import Problem
 from refactory_packages.team_design.store import Store
 
@@ -150,11 +182,14 @@ SKIPPED = frozenset({"__pycache__", ".DS_Store"})
 #: write and produce, and its knobs with their defaults.
 READS = ("brief.json", "design.md", BRIEF, GRADER, NEW_TESTS, APPROVED)
 WRITES = (EMIT_FILE, f"{FOLDER}/")
-PRODUCES = ("emit", "team_build")
-KNOBS = {"team_agents": 2, "team_builds": 6, "team_time_s": 3000, "team_grade_s": 180,
-         "team_seed": 0}
+PRODUCES = ("emit", "team_build", "build_summary", "new_tests_on_base")
+KNOBS = {"team_agents": DEFAULT_AGENTS, "team_builds": 6, "team_time_s": 3000,
+         "team_grade_s": 180, "team_seed": 0}
 #: Kept below the op's own timeout (seconds): the end of a grading or a call in flight.
 OP_MARGIN_S = 300
+#: The longest time envelope the op takes (seconds): its own timeout less the margin; the
+#: ``team_time_s`` knob's upper bound.
+MOST_TIME_S = DEFAULT_COMMAND_TIMEOUT_S - OP_MARGIN_S
 #: The characters of the approved design a fallback brief carries.
 DESIGN_CHARS = 8000
 
@@ -233,7 +268,7 @@ def _team(ctx: Any, model: Any) -> dict[str, Any]:
     seed = store.resolve(found.head)
     key = {"seed": seed, **shown(found_inputs)}
     ledger = Ledger(ctx.workdir)
-    envelope = Envelope(min(knob["team_time_s"], DEFAULT_COMMAND_TIMEOUT_S - OP_MARGIN_S),
+    envelope = Envelope(min(knob["team_time_s"], MOST_TIME_S),
                         ctx.budget)
 
     def team(attached: bool = True) -> TeamDriver:
@@ -255,12 +290,10 @@ def _team(ctx: Any, model: Any) -> dict[str, Any]:
         driver.attach(workspace, grader, trace)
         return driver
 
+    why = seal_refusal(model)
+    if why:
+        raise ValueError(f"team_build: {why}")
     driver = team(attached=False)
-    ok, why = driver.can_seal()
-    if not ok:
-        raise ValueError("team_build: a build is an agent session whose shell is sealed to its "
-                         "own clone (it reads and writes that clone only, with no network), so "
-                         f"it never reads the run's records; this run cannot seal one: {why}")
     # The state file is read back only when it is this team's, and loads back whole; any
     # other is set aside, never trusted, and a fresh team starts, saying so.
     saved, unusable = driver.saved(), driver.unusable
@@ -270,6 +303,8 @@ def _team(ctx: Any, model: Any) -> dict[str, Any]:
             driver.load(saved)
         except ValueError as exc:
             saved, unusable = None, f"its state file did not load back: {exc}"
+    # What a stop did to the team, for the op's summary (``summary.RESUMED``).
+    resume = "resumed" if saved is not None else ""
     if saved is None:
         from refactory_dsh.front_end import APPROVAL
 
@@ -279,8 +314,9 @@ def _team(ctx: Any, model: Any) -> dict[str, Any]:
         if place is not None:
             driver.restarted = restarted(ctx, place, unusable)
             driver._log(f"team_build: {driver.restarted['said']}")
+            resume = "restarted"
     stop = driver.run(driver.workspace.start(seed) if not driver.started else None)
-    return deliver(ctx, driver, stop)
+    return deliver(ctx, driver, stop, resume=resume)
 
 
 def restarted(ctx: Any, place: Path, why: str) -> dict[str, Any]:
@@ -390,50 +426,102 @@ def new_tests(ctx: Any) -> dict[str, str]:
     return found
 
 
-def deliver(ctx: Any, driver: TeamDriver, stop: BaseException | None) -> dict[str, Any]:
-    """The winner's change into ``emit.txt``, and the facts; the search's failure, or the
-    budget's stop, when there is no winner."""
+def deliver(ctx: Any, driver: TeamDriver, stop: BaseException | None, *,
+            resume: str = "") -> dict[str, Any]:
+    """The winner's change into ``emit.txt`` -- or, with none, the best attempt's -- and the
+    facts (see the module docstring); with no build graded, an empty emission
+    (``unchanged``), or the budget's stop as it is. ``resume``: what a stop did to the team,
+    when one did (``summary.RESUMED``); a restarted team's facts and line also carry what
+    it set aside (``restarted``)."""
+    resumed = {**({"resume": resume} if resume else {}),
+               **({"restarted": driver.restarted} if driver.restarted else {})}
     grader, workspace = driver.grader, driver.workspace
     winner = grader.winner
+    kept = winner or grader.attempt
     seed = grader.graded.get(SEED) or {}
     dropped = not_carried(ctx.path(FOLDER) / TRACE)
     lost = (f"; {dropped} file{'' if dropped == 1 else 's'} the builds left not carried "
             "(stashed, or ignored by git: see the board)" if dropped else "")
-    if winner is None:
+    on = {"judged_on": "rubric" if grader.rubric else "brief"}
+    graded = {"graded_by": grader.graded_by,
+              **({"judge_because": grader.because, "tests_could_not_grade": grader.reason, **on}
+                 if grader.graded_by == "judge" else on if grader.graded_by == "pass_fail"
+                 else {})}
+    if kept is None:
         if stop is not None:
             raise stop
-        why = driver.failure or driver.halted
-        earlier = f"; {driver.restarted['said']}" if driver.restarted else ""
-        raise ValueError(f"team_build: no build beat the seed's tests (test score "
-                         f"{seed.get('test')}: {seed.get('how')}), nor passed as they did, so "
-                         f"there is nothing to emit; the search stopped on {why}{lost}{earlier}")
-    ctx.write_text(EMIT_FILE, workspace.emission(winner))
-    won = grader.graded[winner]
-    result = {"winner": winner, "commit": workspace.commits[winner], "test": won["test"],
-              "how": won["how"], "seed_test": seed.get("test"),
-              "graded": len(grader.graded) - 1, "judged": grader.rounds,
-              "stopped_by": driver.halted, "tasks": driver.task, "not_carried": dropped,
-              **({"restarted": driver.restarted} if driver.restarted else {})}
+        return unchanged(ctx, driver, why=driver.failure or driver.halted, lost=lost,
+                         not_carried=dropped, **graded, **resumed)
+    ctx.write_text(EMIT_FILE, workspace.emission(kept))
+    won = grader.graded[kept]
+    result = {"winner": kept, "beat_seed": winner is not None, **graded,
+              "commit": workspace.commits[kept], "test": won["test"], "how": won["how"],
+              "seed_test": seed.get("test"), "graded": len(grader.graded) - 1,
+              "judged": grader.rounds, "stopped_by": driver.halted, "tasks": driver.task,
+              "not_carried": dropped, **resumed}
     driver.decide("emitted", **result)
-    said = (f"team: candidate {winner} (test score {won['test']:.3g} against the seed's "
-            f"{float(seed.get('test') or 0):.3g}) after {result['graded']} builds graded; "
-            f"stopped by {driver.halted or 'nothing'}{lost}"
-            f"{'; ' + driver.restarted['said'] if driver.restarted else ''}")
-    return {"emit": said, "team_build": result}
+    scores = (f"test score {won['test']:.3g} against the starting project's "
+              f"{float(seed.get('test') or 0):.3g}")
+    if winner is None:
+        floor = "as many" if grader.graded_by == "judge" else "more"
+        print(f"refactory: run warning: no build passed {floor} tests than the starting "
+              f"project; the team's best attempt, candidate {kept} ({scores}), goes on to "
+              "design's checks and reviews", file=sys.stderr, flush=True)
+    said = (f"team: {'candidate' if winner else 'best attempt, candidate'} {kept} ({scores}"
+            f"{', chosen by the judge' if grader.graded_by != 'tests' and winner else ''}) "
+            f"after {result['graded']} builds graded; stopped by "
+            f"{driver.halted or 'nothing'}{lost}{_earlier(driver)}")
+    return {"emit": said, "team_build": result, **summary.facts(result, seed=seed, winner=won)}
+
+
+def unchanged(ctx: Any, driver: TeamDriver, *, why: str, lost: str,
+              **more: Any) -> dict[str, Any]:
+    """No build of the team made a usable change (every one empty or refused): an empty
+    emission, so design's build loop goes on from the project as it was (see the module
+    docstring); the facts say so, the team's trace records it, and a run warning -- fixed
+    phrases and the count of builds alone (``summary.unchanged``) -- puts it in the run's
+    end. The search stopped on ``why``."""
+    ctx.write_text(EMIT_FILE, "")
+    result = {"winner": None, "unchanged": True, "graded": 0,
+              "builds": builds_tried(ctx.path(FOLDER) / TRACE), "stopped_by": driver.halted,
+              "tasks": driver.task, **more}
+    driver.decide("unchanged", **result)
+    said = summary.unchanged(result["builds"])
+    print(f"refactory: run warning: {said}", file=sys.stderr, flush=True)
+    return {"emit": f"team: {said}; the search stopped on {why or 'nothing'}{lost}"
+                    f"{_earlier(driver)}",
+            "team_build": result, **summary.facts(result, seed=driver.grader.graded.get(SEED))}
+
+
+def _earlier(driver: TeamDriver) -> str:
+    """What a restarted team says of the earlier team's work it set aside
+    (``restarted``), for the end of the op's line; empty for a team that did not restart."""
+    return f"; {driver.restarted['said']}" if driver.restarted else ""
+
+
+def builds_tried(trace: Path) -> int:
+    """How many build tasks of this visit ``trace`` records a decision for, whatever came of
+    them."""
+    return sum(1 for entry in _decisions(trace) if entry.get("stage") == "build")
+
+
+def _decisions(trace: Path) -> list[dict[str, Any]]:
+    """The decisions in ``trace``, a line a killed run left half written skipped."""
+    found = []
+    for line in trace.read_text().splitlines() if trace.is_file() else ():
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(entry, dict) and entry.get("type") == "decision":
+            found.append(entry)
+    return found
 
 
 def not_carried(trace: Path) -> int:
     """How many files the builds of this visit left that their read-backs did not carry:
     the ``dropped`` its build decisions in ``trace`` name."""
-    count = 0
-    for line in trace.read_text().splitlines() if trace.is_file() else ():
-        try:
-            entry = json.loads(line)
-        except ValueError:
-            continue  # a line a killed run left half written
-        if isinstance(entry, dict) and entry.get("type") == "decision":
-            count += len(entry.get("dropped") or ())
-    return count
+    return sum(len(entry.get("dropped") or ()) for entry in _decisions(trace))
 
 
 def _set_aside(folder: Path) -> Path | None:

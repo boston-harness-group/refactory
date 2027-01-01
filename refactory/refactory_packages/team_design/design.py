@@ -19,9 +19,13 @@ its delivery are design's:
   and a declared write is an output the step must deliver: ``show_team`` declares it, and
   makes it empty when the step wrote none.
 - **The first attempt is the team's.** ``route_build`` (``gate_ops.py``) sends the first
-  arrival at the builder to the ``team_build`` op (``ops.py``), which writes the winner's
-  change into ``emit.txt`` as the builder would, for ``materialise``; every later arrival
-  -- a send-back, a fix-up -- goes to design's builder, ``emit``, as in design.
+  arrival at the builder to the ``team_build`` op (``ops.py``), which writes into
+  ``emit.txt``, as the builder would, the change of the build it keeps -- its winner, by
+  the tests or by the judge when the tests cannot grade the builds, or its best attempt
+  when no build beat the starting project -- or an empty emission when no build made a
+  usable change; ``materialise`` takes it from there as it takes the builder's. The
+  starting project may be empty or nearly so: the team builds from scratch as readily.
+  Every later arrival -- a send-back, a fix-up -- goes to design's builder, as in design.
 - **The approved tests stay approved.** ``hold_approved_tests`` (``held_tests.py``), after
   every materialise, puts back, byte for byte, any approved new test a later round's
   attempt changed or deleted, amends it into that attempt, saves that round's version in
@@ -30,20 +34,26 @@ its delivery are design's:
   is untouched. The design step is asked to write in design.md, which the builder reads,
   that the approved test files are fixed and new tests go in new files
   (``FIXED_TESTS_LINE``).
-- **The team's knobs**, which only the op reads (``build()`` is the same graph whatever
-  their values): ``team_agents``, ``team_builds``, ``team_time_s``, ``team_grade_s`` (the
+- **The team's knobs**, which only the op and the card read (``build()`` is the same
+  graph whatever their values): ``team_agents``, ``team_builds``, ``team_time_s``, ``team_grade_s`` (the
   wall of one grading, where design's ``check_timeout_s`` is an inactivity limit) and
   ``team_seed``. The op's node declares none of design's, so lowering gives it the default
   timeout of an op (``lowering.DEFAULT_COMMAND_TIMEOUT_S``), which the op's envelope stays
   under.
 
 A person runs it as design with the mode named: ``refactory design "<brief>" --check
-"<command>" --mode team_design/design`` (``cli.py``), with design's flags.
+"<command>" --mode team_design/design`` (``cli.py``), with design's flags. It builds only
+in a worktree (``needs_worktree``), so ``--no-worktree`` and ``--source-project`` are
+refused at once, and a machine or route that cannot seal a build session is refused
+before the run directory exists (``start_refusal``). An up-front ``--approve
+gate_strategy=...`` is taken, with a warning that it approves the team's grader and tests
+unseen (``approved_unseen``).
 """
 
 from __future__ import annotations
 
 from dataclasses import replace
+from typing import Any
 
 from refactory_dsh.design import DesignMode
 from refactory_dsh.front_end import APPROVAL, DESIGN_STEP
@@ -51,6 +61,7 @@ from refactory_dsh.nn import Edge, Graph, Knob, Node
 
 from refactory_packages.team.scheduler import MAX_AGENTS
 from refactory_packages.team_design import held_tests, ops
+from refactory_packages.team_design.preflight import seal_refusal
 
 GATE_OPS = "refactory_packages.team_design.gate_ops"
 #: The node that puts the team's files on the strategy gate's card.
@@ -61,8 +72,8 @@ ROUTE = "route_build"
 TEAM = "team_build"
 #: The builder, design's.
 BUILDER = "emit"
-#: Design's node that commits each attempt, and the node after it that holds the approved
-#: new tests to what the person approved.
+#: Design's node that commits each attempt, the team's emission as the builder's, and the
+#: node after it that holds the approved new tests to what the person approved.
 MATERIALISE = "materialise"
 HOLD = "hold_approved_tests"
 
@@ -104,12 +115,16 @@ TEAM_FILES = (
     "write it and the delivery will carry none. "
     "Write them too when the repository's tests already pass, or do not test what the brief "
     "asks for: a build is scored only by what the tests show, so tests that fail now and "
-    "pass once the brief is met give the team its aim. Without them or a rubric, the team "
-    "refuses to start on a repository whose tests already pass. Write each new test as a "
+    "pass once the brief is met give the team its aim. Without them or a rubric, when the "
+    "repository's tests already pass or there are none, a judge compares the builds on the "
+    "brief instead, a weaker signal than tests. The repository may be empty or nearly so: "
+    "the team builds from scratch as readily, graded by the new tests you write here. "
+    "Write each new test as a "
     "`def test_...` function or a `test...` method of a test class at the top level of its "
     "file, never parametrized or generated (no `@pytest.mark.parametrize`, fixture `params`, "
     "`pytest_generate_tests`, `load_tests`, or `subTest` under pytest): the team names every "
-    "test from the file before any build runs, and refuses tests it cannot name.\n"
+    "test from the file before any build runs, and tests it cannot name leave the builds to "
+    "a judge.\n"
     "- When you write approved new tests, end design.md's `## Tests` section with this line, "
     "naming each one by its path in the repository: `"
     + FIXED_TESTS_LINE.format(paths="<path>, <path>") + "` Every later attempt is built "
@@ -123,6 +138,30 @@ class TeamDesignMode(DesignMode):
 
     description = ("design, emit and check a software artifact from a brief, with a team "
                    "building the first attempt from a brief and a grader the person approves")
+    #: The team builds on the run's worktree: its seed is the worktree's attempt.
+    needs_worktree = True
+
+    def start_refusal(self, model: Any) -> str:
+        """A run with its worktree turned off, or on a machine or route that cannot seal a
+        build session (``preflight.seal_refusal``), is refused before it starts: the team
+        would refuse it only after the paid research and design and the person's
+        approval."""
+        if self.values().get("worktree") in (False, 0, "0", "false"):
+            return (f"team_design/{self.name} builds in a worktree of the "
+                    "target repository, so it takes no --no-worktree (worktree=0)")
+        why = seal_refusal(model)
+        if why:
+            return (f"team_design/{self.name} cannot run here: {why}. Run "
+                    "plain `refactory design` (without --mode) instead, or fix the seal or "
+                    "route first")
+        return ""
+
+    def approved_unseen(self) -> str:
+        return (f"--approve gate_strategy=... approves the team's grader and tests "
+                f"({ops.GRADER}, {ops.NEW_TESTS}) before anyone has seen them, and they "
+                "decide which build wins. To read them first, start without it: the run "
+                "stops at the strategy gate's card (with --headless, `refactory steer --run "
+                "<run> --gates` prints the card; answer with --verdict gate_strategy=proceed)")
 
     @classmethod
     def declare(cls) -> dict[str, Knob]:
@@ -132,9 +171,10 @@ class TeamDesignMode(DesignMode):
                                 description="how many agents of the team work at once"),
             "team_builds": Knob(ops.KNOBS["team_builds"], "int", lo=1, hi=100,
                                 description="the most builds the team's grader scores"),
-            "team_time_s": Knob(ops.KNOBS["team_time_s"], "int", lo=60, hi=3600,
-                                description="the team's time envelope, in seconds; never "
-                                            "more than its op's timeout allows"),
+            "team_time_s": Knob(ops.KNOBS["team_time_s"], "int", lo=60, hi=ops.MOST_TIME_S,
+                                description="the team's time envelope, in seconds, at most "
+                                            "its op's timeout less a margin for the work "
+                                            "in flight"),
             "team_grade_s": Knob(ops.KNOBS["team_grade_s"], "int", lo=10, hi=1800,
                                  description="the most one grading runs, in seconds: the "
                                              "test command on one candidate, ended at this "
@@ -158,8 +198,9 @@ class TeamDesignMode(DesignMode):
             SHOW, "op", call=f"{GATE_OPS}:show_team",
             reads=("brief.json", "design.md", ops.BRIEF, ops.GRADER, ops.NEW_TESTS),
             writes=(ops.NEW_TESTS, ops.APPROVED), produces=("team_card",),
+            knobs=("team_grade_s",),
             notes="put the team's brief, grader and new tests on the strategy gate's card, "
-                  "as the team will read them",
+                  "as the team will read them, and how its builds will be compared",
         ))
         graph.add(Node(
             ROUTE, "gate", evaluator=f"{GATE_OPS}:route_build",
@@ -170,8 +211,8 @@ class TeamDesignMode(DesignMode):
             reads=ops.READS, writes=ops.WRITES, produces=ops.PRODUCES,
             knobs=tuple(ops.KNOBS),
             notes="a team of agents builds the first attempt, each build sealed in a clone of "
-                  "its own, graded by the approved test command and judge; the winner's "
-                  "change is the emission",
+                  "its own, graded by the approved test command, or by a judge when the tests "
+                  "cannot grade the builds; the kept build's change is the emission",
         ))
         graph.add(Node(
             HOLD, "op", call=f"{held_tests.__name__}:hold_approved_tests",

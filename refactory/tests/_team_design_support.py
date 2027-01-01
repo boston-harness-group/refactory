@@ -125,6 +125,24 @@ def make_run(tmp_path: Path, *, calc: str = SEED_CALC,
     return folder
 
 
+def make_scratch_run(tmp_path: Path) -> Path:
+    """A design run's folder on a worktree of a target that holds only a README: a project
+    built from scratch, with the brief to write the calculator and the test command."""
+    target = tmp_path / "target"
+    target.mkdir()
+    git(target, "init", "-q", "-b", "main")
+    (target / "README.md").write_text("# calc\n\nA calculator, to be written.\n")
+    git(target, "add", ".")
+    git(target, "commit", "-q", "-m", "a README")
+    folder = tmp_path / "run"
+    folder.mkdir()
+    worktree.create(target, "HEAD", "team0001", folder)
+    (folder / "brief.json").write_text(json.dumps(
+        {"name": "calc", "brief": "Write calc.py with add and mul that add and multiply.",
+         "check": COMMAND}))
+    return folder
+
+
 class Scripted:
     """A scripted model: each stage answers ``REPLIES`` for its task; a build session
     edits its clone with ``write(task, clone)`` and replies with a rationale; a judge call

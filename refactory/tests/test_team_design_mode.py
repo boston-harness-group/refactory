@@ -29,7 +29,7 @@ from refactory_packages.team_design.design import (BUILDER, FIXED_TESTS_LINE, HO
 from tests_support import DESIGN_DOC_ANSWER, RESEARCH_ANSWER, REVIEW_ANSWERS, FakeModel, render
 
 from _team_design_support import *  # noqa: F403
-from _team_design_support import COMMAND, FIXED, SEED_CALC, SUB_TEST, TESTS, git
+from _team_design_support import COMMAND, FIXED, SEED_CALC, SUB, SUB_TEST, TESTS, git, make_run
 
 #: A design run plans its delivery by asking gh for its login, so it asks the fake.
 pytestmark = pytest.mark.usefixtures("fake_gh")
@@ -56,9 +56,11 @@ class Designer(FakeModel):
     """Design's agents, scripted: its design step also writes the team's two files, as the
     prompt asks (``TEAM_FILES``)."""
 
-    def __init__(self, answers: list[str], grader: dict[str, str] | None = None) -> None:
+    def __init__(self, answers: list[str], grader: dict[str, str] | None = None,
+                 tests: dict[str, str] | None = None) -> None:
         super().__init__(answers)
         self.grader = dict(grader or GRADER)
+        self.tests = dict(tests or {})
 
     def complete(self, prompt: str, *, workdir: object = None, **kwargs: Any) -> str:
         if TEAM_FILES.strip().splitlines()[0] in prompt and workdir is not None:
@@ -66,6 +68,9 @@ class Designer(FakeModel):
             team.mkdir(parents=True, exist_ok=True)
             (team / "brief.md").write_text(TEAM_BRIEF + "\n")
             (team / "grader.json").write_text(json.dumps(self.grader))
+            for path, text in self.tests.items():
+                (team / "tests" / path).parent.mkdir(parents=True, exist_ok=True)
+                (team / "tests" / path).write_text(text)
         return super().complete(prompt, workdir=workdir, **kwargs)
 
 
@@ -82,8 +87,8 @@ def fake_dsh(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     folder.mkdir()
     log = folder / "calls.jsonl"
 
-    def point(note: str = "", run: Path | None = None) -> Path:
-        exports = [f'export FAKE_TEAM_LOG="{log}"']
+    def point(note: str = "", run: Path | None = None, *, idle: bool = False) -> Path:
+        exports = [f'export FAKE_TEAM_LOG="{log}"', *(["export FAKE_TEAM_IDLE=1"] if idle else [])]
         if note and run is not None:
             exports += [f'export FAKE_TEAM_NOTE="{note}"', f'export FAKE_TEAM_RUN="{run}"']
         launcher = folder / "dsh"
@@ -164,9 +169,10 @@ def test_the_design_step_writes_new_tests_whose_ids_their_file_shows():
 def test_the_mode_is_design_s_graph_with_the_team_s_files_gate_reads_and_first_build():
     """The variant's graph is valid and design's but for: the design step's prompt and
     writes, the gate's reads and card, the card's node before the gate, the route before
-    the builder, the team's node, the approved tests' hold after materialise, and the
-    team's knobs. Design's own graph is unchanged (its lowering snapshot,
-    ``test_lowering_smoke``, holds it byte for byte)."""
+    the builder, the team's node, on to materialise as the builder is -- never to the
+    builder -- the approved tests' hold after materialise, and the team's knobs. Design's
+    own graph is unchanged (its lowering snapshot, ``test_lowering_smoke``, holds it byte
+    for byte)."""
     mode, design = TeamDesignMode(), DesignMode()
     assert validate_state(mode.state_dict()) == []
     graph, base = mode.graph(), design.graph()
@@ -186,6 +192,7 @@ def test_the_mode_is_design_s_graph_with_the_team_s_files_gate_reads_and_first_b
                                            ops.NEW_TESTS, ops.APPROVED)
     assert ops.NEW_TESTS not in graph.nodes[DESIGN_STEP].writes, "optional for the step"
     assert graph.nodes[SHOW].writes == (ops.NEW_TESTS, ops.APPROVED)
+    assert graph.nodes[SHOW].knobs == ("team_grade_s",), "the card grades the seed"
     assert ops.NEW_TESTS in ops.READS and ops.APPROVED in ops.READS
     assert "{{team_card}}" in graph.nodes[APPROVAL].notes
     assert [(e.source, e.condition) for e in graph.in_edges(APPROVAL)] == [(SHOW, None)]
@@ -193,9 +200,9 @@ def test_the_mode_is_design_s_graph_with_the_team_s_files_gate_reads_and_first_b
         ("pick_corrections", "skip"), ("show_corrections", None)]
     assert sorted((e.target, e.condition) for e in graph.out_edges(ROUTE)) == [
         (BUILDER, "proceed"), (TEAM, "team")]
-    assert [(e.source, e.condition) for e in graph.in_edges(BUILDER)] == [
+    assert sorted((e.source, e.condition) for e in graph.in_edges(BUILDER)) == [
         ("prepare_check", "fixup"), (ROUTE, "proceed")]
-    assert [e.target for e in graph.out_edges(TEAM)] == ["materialise"]
+    assert [(e.target, e.condition) for e in graph.out_edges(TEAM)] == [("materialise", None)]
     node = graph.nodes[TEAM]
     assert (node.reads, node.writes, node.produces, node.knobs) == (
         ops.READS, ops.WRITES, ops.PRODUCES, tuple(ops.KNOBS))
@@ -206,7 +213,7 @@ def test_the_mode_is_design_s_graph_with_the_team_s_files_gate_reads_and_first_b
     # build() is pure: the team's knobs change no part of the graph.
     other = TeamDesignMode()
     state = other.state_dict()
-    state["knobs"]["team_agents"]["value"] = 4
+    state["knobs"]["team_agents"]["value"] = 2
     other.load_state_dict(state)
     assert other.graph().to_state() == graph.to_state()
 
@@ -215,7 +222,8 @@ def test_the_team_s_op_is_lowered_with_the_timeout_its_envelope_is_computed_unde
     """The op's node declares only the team's knobs, none of design's check knobs, so it is
     lowered as an unclassified op (``DEFAULT_COMMAND_TIMEOUT_S``), not as a delivery (a
     node that declares ``check_timeout_s``, with a timeout of hours); the op's envelope is
-    that timeout less its margin, and ``team_time_s`` can ask for no more."""
+    that timeout less its margin, and ``team_time_s`` can ask for no more: its bound is
+    that envelope, so a value the op would cut is refused when it is set."""
     from refactory_dsh.lowering import DEFAULT_COMMAND_TIMEOUT_S, command_timeout_s, to_workflow
 
     mode = TeamDesignMode()
@@ -226,8 +234,10 @@ def test_the_team_s_op_is_lowered_with_the_timeout_its_envelope_is_computed_unde
     lowered = to_workflow(state, name="team_design-design").to_dict()
     assert lowered["nodes"][TEAM]["command_timeout_s"] == DEFAULT_COMMAND_TIMEOUT_S
     longest = mode.parameters()["team_time_s"].hi
-    assert min(longest, DEFAULT_COMMAND_TIMEOUT_S - ops.OP_MARGIN_S) + ops.OP_MARGIN_S <= (
-        lowered["nodes"][TEAM]["command_timeout_s"])
+    assert longest == DEFAULT_COMMAND_TIMEOUT_S - ops.OP_MARGIN_S == 3300
+    assert longest + ops.OP_MARGIN_S <= lowered["nodes"][TEAM]["command_timeout_s"]
+    with pytest.raises(ValueError):
+        _mode(team_time_s=longest + 1)
 
 
 def test_the_route_sends_the_first_attempt_to_the_team_and_every_later_one_to_the_builder():
@@ -235,6 +245,8 @@ def test_the_route_sends_the_first_attempt_to_the_team_and_every_later_one_to_th
         facts: dict[str, Any] = {}
     assert gate_ops.route_build(Ctx()) == "team"
     Ctx.facts = {"team_build": {"winner": "c1"}}
+    assert gate_ops.route_build(Ctx()) == "proceed"
+    Ctx.facts = {"team_build": {"winner": None, "unchanged": True}}
     assert gate_ops.route_build(Ctx()) == "proceed"
 
 
@@ -364,6 +376,77 @@ def test_the_card_records_what_it_showed_and_says_where_a_cut_test_is_whole(tmp_
     assert shown["new_tests_sha256"] and shown["command"] == GRADER["command"]
 
 
+def test_the_card_says_first_how_builds_will_be_compared(tmp_path, sealed):
+    """The card grades the seed as the op will, sealed and with no model, and says first
+    how builds will be compared: on a worktree whose tests already pass, with no rubric and
+    no approved new test, by a judge on the brief, why, that tests are the stronger signal
+    and how to have them decide; with a rubric, by the tests, the judge ranking ties; with
+    approved new tests the command cannot run in the sandbox, in one plain line, by a judge
+    instead. Nothing on it says the team would refuse or skip."""
+    from refactory_dsh.nn.executor.context import RunContext
+
+    run = make_run(tmp_path, calc=FIXED)
+    (run / "team").mkdir()
+    (run / ops.BRIEF).write_text(TEAM_BRIEF)
+    (run / ops.GRADER).write_text(json.dumps({"command": COMMAND}))
+    card = gate_ops.show_team(RunContext(run, knobs={"team_grade_s": 60}))["team_card"]
+    first = card.splitlines()[0]
+    assert first == (
+        "How builds are compared: by a judge on the brief, because the starting project "
+        "already passes every test the grader runs (unittest: 2 of 2 tests passed, 0 "
+        "failed), and there is no approved new test, and there is no rubric, so the tests "
+        "cannot tell a better build from it: they only keep every build passing. Tests are "
+        "the stronger signal: a judge's comparison is a model's opinion. To have tests "
+        f"decide, answer reloop with a note asking the design step to change {ops.GRADER} or "
+        f"{ops.NEW_TESTS}."), card
+    assert "refuse" not in card and "skip" not in card
+    assert not (run / ops.FOLDER).exists(), "the card grades in a store of its own"
+    (run / ops.GRADER).write_text(json.dumps(GRADER))
+    card = gate_ops.show_team(RunContext(run))["team_card"]
+    assert card.splitlines()[0] == ("How builds are compared: tests: 0 approved, with the "
+                                    "project's own tests, and a judge on the rubric among "
+                                    "builds whose tests tie.")
+    (run / ops.GRADER).write_text(json.dumps({"command": "true"}))
+    (run / ops.NEW_TESTS / "test_sub.py").write_text(SUB_TEST)
+    card = gate_ops.show_team(RunContext(run))["team_card"]
+    assert card.splitlines()[0].startswith(
+        "How builds are compared: by a judge on the brief, because the approved new tests "
+        "cannot run in the sandbox: `true` counted zero tests there (it exited 0). "), card
+
+
+def test_the_card_says_a_check_that_counts_no_tests_grades_pass_or_fail(tmp_path, sealed):
+    """A check command that counts no tests, with no approved new test: the card does not
+    say tests decide; it says the check's pass or fail does, then a judge on the brief among
+    the builds that pass -- and so does its line on ties."""
+    from refactory_dsh.nn.executor.context import RunContext
+
+    run = make_run(tmp_path)
+    (run / "team").mkdir()
+    (run / ops.BRIEF).write_text(TEAM_BRIEF)
+    (run / ops.GRADER).write_text(json.dumps({"command": "test -s calc.py && test -s notes.txt"}))
+    card = gate_ops.show_team(RunContext(run))["team_card"]
+    assert card.splitlines()[0].startswith(
+        "How builds are compared: the check command's pass or fail (it counts no tests), then "
+        "a judge on the brief among the builds that pass. "), card
+    assert "with no rubric: builds whose tests tie are ranked by a judge on the brief." in card
+    assert "tests: 0 approved" not in card and "not ranked further" not in card
+
+
+def test_the_card_counts_the_approved_new_tests_the_tests_grade_by(tmp_path, sealed):
+    """Approved new tests the seed fails give the tests an aim: the card says the tests
+    compare the builds, with how many approved tests the seed's run counted."""
+    from refactory_dsh.nn.executor.context import RunContext
+
+    run = make_run(tmp_path, calc=FIXED)
+    (run / ops.NEW_TESTS).mkdir(parents=True)
+    (run / ops.BRIEF).write_text(TEAM_BRIEF)
+    (run / ops.GRADER).write_text(json.dumps({"command": COMMAND}))
+    (run / ops.NEW_TESTS / "test_sub.py").write_text(SUB_TEST)
+    card = gate_ops.show_team(RunContext(run))["team_card"]
+    assert card.splitlines()[0] == ("How builds are compared: tests: 1 approved, with the "
+                                    "project's own tests.")
+
+
 # ── a scripted design run through the walker ─────────────────────────────
 
 
@@ -400,6 +483,69 @@ def test_a_design_run_s_first_attempt_is_the_team_s_and_the_rest_is_design_s(
     assert not any(Path(call["cwd"]).resolve().is_relative_to(run.resolve()) for call in builds)
     assert not any(GRADER["rubric"] in call["prompt"] for call in _calls(log)
                    if call["node"] != "judge_val")
+
+
+def test_a_seed_whose_tests_already_pass_is_built_on_by_the_team_with_the_judge_comparing(
+        tmp_path, fake_dsh, sealed):
+    """The repository's tests already pass and the grader has no rubric: the card says a
+    judge will compare the builds on the brief; approved as it is, the team builds, the
+    judge on its held-out route compares the builds, and the build kept is the first
+    attempt, which design's check, reviews and delivery take as in any design run.
+    Design's builder is never asked."""
+    log = fake_dsh()
+    repo = tmp_path / "target"
+    repo.mkdir()
+    git(repo, "init", "-q", "-b", "main")
+    (repo / "calc.py").write_text(FIXED)
+    (repo / "test_calc.py").write_text(TESTS)
+    git(repo, "add", ".")
+    git(repo, "commit", "-q", "-m", "a calculator that works")
+    run = tmp_path / "run"
+    model = Designer([RESEARCH_ANSWER, "one plan", DESIGN_DOC_ANSWER, *AFTER_GATE],
+                     grader={"command": COMMAND})
+    result = _mode(team_builds=2).run(run, model=model, verdicts={APPROVAL: "proceed"},
+                                      task=_task(repo))
+    assert result.exit_ok, result.error
+    assert result.facts["team_card"].startswith("How builds are compared: by a judge on the "
+                                                "brief, because the starting project already "
+                                                "passes every test")
+    built = result.facts["team_build"]
+    assert (built["graded_by"], built["judge_because"]) == ("judge", "aimless")
+    assert built["winner"] == "c1" and built["beat_seed"] is True
+    assert len(_calls(log, "team_build")) == 2 and _calls(log, "judge_val")
+    assert not [prompt for prompt in model.prompts if "Write the artifact `" in prompt]
+    assert "# built by build 1" in git(repo, "show", f"{result.facts['commit']}:calc.py")
+
+
+def test_a_team_whose_builds_change_nothing_leaves_design_s_loop_to_go_on_and_end(
+        target, tmp_path, fake_dsh, sealed):
+    """No build of the team made a usable change: nothing is made up -- its emission is
+    empty -- and the graph does not dead-end: materialise refuses the empty emission and
+    design's check sends it back, as it does any; design's builder makes the next attempt,
+    whose check and reviews pass, and the run ends delivered. The facts, the summary and
+    the run's warnings say what the team did."""
+    from refactory_dsh import interactive
+
+    log = fake_dsh(idle=True)
+    run = tmp_path / "run"
+    model = Designer([RESEARCH_ANSWER, "one plan", DESIGN_DOC_ANSWER,
+                      render({"calc.py": FIXED}), *AFTER_GATE])
+    result = _mode(team_builds=2).run(run, model=model, verdicts={APPROVAL: "proceed"},
+                                      task=_task(target))
+    assert result.exit_ok, result.error
+    built = result.facts["team_build"]
+    assert (built["winner"], built["unchanged"], built["graded"]) == (None, True, 0)
+    assert not _calls(log, "judge_val")
+    builds = built["builds"]
+    # The builds the team applied; one still in flight when the search stopped is not.
+    assert 1 <= builds <= len(_calls(log, "team_build"))
+    said = (f"he team made no usable change ({builds} builds, none usable); design's loop "
+            "makes the next attempt")
+    assert result.facts["build_summary"] == f"T{said}."
+    assert any("code reviewer" in prompt for prompt in model.prompts), "the reviews ran"
+    # The team was idle, so the committed attempt is design's builder's, sent back to it.
+    assert git(target, "show", f"{result.facts['commit']}:calc.py") == FIXED
+    assert f"  Warning: T{said}\n" in interactive.run_warnings(run) + "\n"
 
 
 @pytest.mark.parametrize("person", ["no DSH home", "another model chosen"])
@@ -470,6 +616,35 @@ def test_the_gate_s_verdict_is_bound_to_the_team_s_files_and_a_change_asks_again
     third = TeamDesignMode.resume(run, model=Designer([]))
     assert not third.exit_ok and _calls(log) == []
     assert len(_gate_visits(run)) == 3
+
+
+def test_steer_gates_on_a_run_stopped_at_the_strategy_gate_shows_its_card_and_files(
+        target, tmp_path, fake_dsh, capsys):
+    """A headless run stops at the strategy gate, and the documented command shows what it
+    is waiting on: `refactory steer --gates` prints the card the gate puts to a person (the
+    team's brief, grader command, rubric and approved new tests, as ``show_team`` rendered
+    them) and the absolute path of each file the answer approves. It printed the gate's
+    name and verdicts alone, so an agent answering it could not see what it approved."""
+    from refactory_dsh import console, lowering
+
+    fake_dsh()
+    run = tmp_path / "run"
+    designer = Designer([RESEARCH_ANSWER, "one plan", DESIGN_DOC_ANSWER],
+                        tests={"tests/test_sub.py": SUB_TEST})
+    mode = _mode(team_builds=2)
+    assert not mode.run(run, model=designer, task=_task(target)).exit_ok
+    # The run's lowered graph, where a run `refactory design` starts keeps it.
+    lowering.write_mode_graph(mode.state_dict(), run / "graphs", name="design")
+    capsys.readouterr()
+    assert console.main(["steer", "--run", str(run), "--gates"]) == 0
+    text = json.loads(capsys.readouterr().out)["text"]
+    assert f"Waiting for your answer at {APPROVAL}" in text
+    assert TEAM_BRIEF in text and COMMAND in text and GRADER["rubric"] in text
+    assert "  tests/test_sub.py:" in text and "self.assertEqual(sub(5, 3), 2)" in text
+    binds = text[text.index("The answer approves these files as they are now:"):]
+    for path in (ops.BRIEF, ops.GRADER, ops.NEW_TESTS, ops.APPROVED):
+        assert f"  {run / path}" in binds, path
+    assert text.index(TEAM_BRIEF) < text.index(f"refactory steer --run {run} --verdict")
 
 
 #: An approved new test the team's builds cannot pass (none writes ``sub``), so design's
@@ -646,3 +821,160 @@ def test_refactory_design_with_a_variant_starts_it_as_design_with_design_s_flags
     assert len(seen) == 2
     assert run_flags.is_design("default_pack/design") and run_flags.is_design("team_design/design")
     assert not run_flags.is_design("default_pack/create")
+
+
+def test_a_variant_that_builds_in_a_worktree_refuses_no_worktree_and_source_project_at_once(
+        tmp_path, monkeypatch, capsys):
+    """``--no-worktree`` and ``--source-project`` take the run out of a worktree, where the
+    team builds: ``refactory design --mode team_design/design`` refuses either before
+    anything runs, naming the flag; plain design is unchanged."""
+    from refactory_dsh import cli
+
+    seen: list[list[str]] = []
+    monkeypatch.setattr(cli, "_forward", lambda module, argv: seen.append([module, *argv]) or 0)
+    flags = ["--check", COMMAND, "--workdir", str(tmp_path / "run"), "--headless"]
+    for extra, named in ((["--no-worktree"], "--no-worktree"),
+                         (["--source-project", str(tmp_path)], "--source-project")):
+        assert cli.main(["design", "Make the calculator add.", *flags, *extra,
+                         "--mode", "team_design/design"]) == 2
+        said = capsys.readouterr().err
+        assert (f"refactory: --mode team_design/design builds in a worktree of the target "
+                f"repository, so it takes no {named}") in said
+    assert seen == []
+    assert cli.main(["design", "Make the calculator add.", *flags, "--no-worktree"]) == 0
+
+
+def test_the_run_refuses_to_start_without_a_worktree_or_a_seal_for_its_builds(monkeypatch):
+    """Before the run directory exists (``DesignMode.start_refusal``), the variant refuses
+    a run with its worktree turned off, or on a machine or route that cannot seal a build
+    session: the team would otherwise refuse it after the paid research and design and the
+    person's approval. Plain design refuses neither."""
+    from refactory_packages.team_design import preflight
+
+    assert TeamDesignMode().start_refusal(object()) == "" or not _seal_here()
+    assert "takes no --no-worktree" in _with_knobs(worktree=False).start_refusal(object())
+    monkeypatch.setattr(preflight, "sealed_steps", lambda _model: (False, "no sandbox here"))
+    said = TeamDesignMode().start_refusal(object())
+    assert said.startswith("team_design/design cannot run here: a build is an agent session "
+                           "whose shell is sealed") and said.count("no sandbox here") == 1
+    assert "Run plain `refactory design` (without --mode) instead" in said
+    assert DesignMode().start_refusal(object()) == ""
+
+
+def test_interactive_refuses_a_team_run_without_a_worktree_before_its_run_directory_exists(
+        tmp_path, monkeypatch):
+    """``refactory run team_design/design --knob worktree=0`` (and ``refactory design``,
+    which forwards to the same place) is refused before the run directory exists, on the
+    route the run resolved, and nothing is spawned."""
+    from refactory_dsh import dsh_profile, interactive, workers
+    from refactory_dsh import model as model_module
+    from tests_support import _link_bundle, _profile
+
+    root = Path(__file__).resolve().parents[2]
+    home = tmp_path / "dsh-home"
+    _profile(home, "graph", ["@deepseek-ai/dsh-base", dsh_profile.GRAPH_BUNDLE])
+    _link_bundle(home, "graph", dsh_profile.GRAPH_BUNDLE, root / "packages" / "bundle" / "graph")
+    monkeypatch.setenv("DSH_HOME", str(home))
+    monkeypatch.delenv("REFACTORY_MODEL_DSH_HOME", raising=False)
+
+    class RoutedClient:
+        def __init__(self, **kwargs: Any) -> None:
+            self.given = kwargs
+
+        def context(self) -> dict[str, Any]:
+            return {"routes_resolved": True, "routing_provenance": {},
+                    "dsh_home": str(tmp_path), "provider": "gateway", "model": "gateway-model",
+                    "timeout_s": 1800, "attempts": 3, "backoff_s": 1.0,
+                    "runtime_root": str(root), "dsh_cli": "",
+                    "python_bin": str(root / ".venv/bin"), "worker_backend": "dsh",
+                    "effort": "", "permission_mode": "skip", "role_routes": {},
+                    "node_routes": {}, "provider_config": {}, "budget_ledger": ""}
+
+    def spawned(*_args: Any, **_kwargs: Any) -> None:
+        raise AssertionError("a refused run was spawned")
+
+    monkeypatch.setattr(model_module, "DshModelClient", RoutedClient)
+    monkeypatch.setattr(workers, "run_graph_command", spawned)
+    # The spine's build is the runner's, which a refused start never reaches.
+    monkeypatch.setattr(interactive, "require_build", lambda **_kwargs: None)
+    with pytest.raises(ValueError, match=r"team_design/design builds in a worktree of the "
+                                         r"target repository, so it takes no --no-worktree"):
+        interactive.run("team_design/design", workdir=tmp_path / "run", project=root,
+                        headless=True, knobs=["brief=Make it add.", f"check={COMMAND}",
+                                              "worktree=0"])
+    assert not (tmp_path / "run").exists(), "a refused start leaves no run directory"
+
+
+def test_an_up_front_approval_of_a_team_run_starts_it_with_a_warning(
+        tmp_path, target, monkeypatch, capsys):
+    """An up-front ``--approve gate_strategy=proceed`` is taken, as design takes it, and
+    warned about where the run starts (`interactive.run`): it approves the team's grader
+    and tests, which decide the winner, before anyone read them."""
+    from refactory_dsh import dsh_profile, interactive, workers
+    from refactory_dsh import model as model_module
+    from refactory_packages.team_design import preflight
+    from tests_support import _link_bundle, _profile
+
+    root = Path(__file__).resolve().parents[2]
+    home = tmp_path / "dsh-home"
+    _profile(home, "graph", ["@deepseek-ai/dsh-base", dsh_profile.GRAPH_BUNDLE])
+    _link_bundle(home, "graph", dsh_profile.GRAPH_BUNDLE, root / "packages" / "bundle" / "graph")
+    monkeypatch.setenv("DSH_HOME", str(home))
+    monkeypatch.delenv("REFACTORY_MODEL_DSH_HOME", raising=False)
+
+    class RoutedClient:
+        def __init__(self, **kwargs: Any) -> None:
+            self.given = kwargs
+
+        def context(self) -> dict[str, Any]:
+            return {"routes_resolved": True, "routing_provenance": {},
+                    "dsh_home": str(tmp_path), "provider": "gateway", "model": "gateway-model",
+                    "timeout_s": 1800, "attempts": 3, "backoff_s": 1.0,
+                    "runtime_root": str(root), "dsh_cli": "",
+                    "python_bin": str(root / ".venv/bin"), "worker_backend": "dsh",
+                    "effort": "", "permission_mode": "skip", "role_routes": {},
+                    "node_routes": {}, "provider_config": {}, "budget_ledger": ""}
+
+    class Ran:
+        returncode = 0
+
+    monkeypatch.setattr(model_module, "DshModelClient", RoutedClient)
+    monkeypatch.setattr(workers, "run_graph_command", lambda *_args, **_kwargs: Ran())
+    monkeypatch.setattr(interactive, "require_build", lambda **_kwargs: None)
+    monkeypatch.setattr(preflight, "sealed_steps", lambda _model: (True, ""))
+    # The lowering is design's, tested with design; this test is about where the run starts.
+    monkeypatch.setattr(interactive, "prepare",
+                        lambda *_args, **_kwargs: ("team_design-design", tmp_path / "graphs"))
+    interactive.run("team_design/design", workdir=tmp_path / "run", project=root, headless=True,
+                    knobs=["brief=Make it add.", f"check={COMMAND}", f"target={target}", "pr=0"],
+                    approve=["gate_strategy=proceed"])
+    assert ("refactory: warning: --approve gate_strategy=... approves the team's grader and "
+            "tests (team/grader.json, team/tests/) before anyone has seen them") in (
+        capsys.readouterr().err)
+
+
+def test_an_up_front_approval_says_the_team_s_grader_and_tests_go_unseen():
+    """An up-front ``--approve gate_strategy=...`` is taken, as design takes it, but warned
+    about: it approves the team's grader and tests, which decide the winner, before anyone
+    read them; the warning says how to read them at the card instead. Design warns of
+    nothing beyond its own plan."""
+    said = TeamDesignMode().approved_unseen()
+    assert said.startswith("--approve gate_strategy=... approves the team's grader and tests "
+                           "(team/grader.json, team/tests/) before anyone has seen them")
+    assert "`refactory steer --run <run> --gates` prints the card" in said
+    assert DesignMode().approved_unseen() == ""
+
+
+def _with_knobs(**values: Any) -> TeamDesignMode:
+    mode = TeamDesignMode()
+    state = mode.state_dict()
+    for name, value in values.items():
+        state["knobs"][name]["value"] = value
+    mode.load_state_dict(state)
+    return mode
+
+
+def _seal_here() -> bool:
+    from refactory_dsh import seal
+
+    return seal.available()[0]

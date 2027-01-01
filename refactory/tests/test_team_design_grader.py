@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import re
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -24,7 +25,8 @@ from refactory_dsh.strategy_trace import TraceRecorder
 from refactory_packages.team.seams import Left, Parent, Refused, Unfit
 from refactory_packages.team_design.approved_tests import ApprovedTests
 from refactory_packages.team_design.git_workspace import GitWorkspace
-from refactory_packages.team_design.grader import NO_CHANGE, TIE_WEIGHT, CommandGrader
+from refactory_packages.team_design.grader import (BRIEF_CRITERION, NO_CHANGE, TIE_WEIGHT,
+                                                CommandGrader)
 from refactory_packages.team_design.requests import Problem
 from refactory_packages.team_design.store import Store
 
@@ -191,6 +193,39 @@ def test_a_build_whose_run_names_other_tests_is_unfit_and_never_graded(run, seal
     assert grader.judge(_child(workspace, FIXED)).train == 1.0
 
 
+#: A test command that writes no report, only a summary as pytest's: it runs each
+#: ``check_*`` function of every ``*_check.py`` beside it. The seed's two checks fail.
+RUN_CHECKS = ("import glob, importlib, sys\n\nsys.path.insert(0, '.')\npassed = failed = 0\n"
+              "for path in sorted(glob.glob('*_check.py')):\n"
+              "    module = importlib.import_module(path[:-3])\n"
+              "    for name in sorted(dir(module)):\n"
+              "        if name.startswith('check_'):\n"
+              "            try:\n                getattr(module, name)()\n                passed += 1\n"
+              "            except Exception:\n                failed += 1\n"
+              "print(f'{failed} failed, {passed} passed in 0.01s')\nsys.exit(1 if failed else 0)\n")
+CALC_CHECKS = ("from calc import add, mul\n\n\ndef check_add():\n    assert add(2, 3) == 5\n\n\n"
+               "def check_mul():\n    assert mul(2, 3) == 6\n")
+
+
+def test_a_build_that_adds_passing_tests_a_summary_counts_cannot_raise_its_score(tmp_path,
+                                                                               sealed):
+    """With no report there are no ids to tell a new test from the seed's, and a file of
+    checks the runner finds -- named so no rule sets it aside -- would pass three more: 3 of
+    5 over a seed's 0 of 2. Each test counted beyond the seed's is taken off the passed
+    ones, so the padded build scores what the seed does; a build that fixes the code still
+    scores 1."""
+    run = make_run(tmp_path, files={"run_checks.py": RUN_CHECKS, "calc_check.py": CALC_CHECKS})
+    workspace, grader, seed = _setup(run, command="python3 run_checks.py")
+    assert grader.start(seed).train == 0.0 and grader.graded["c0"]["counted"] == 2
+    extra = "".join(f"def check_{n}():\n    pass\n\n\n" for n in range(3))
+    padded = workspace.make(Left(changed={"extra_check.py": extra}), ["c0"], "why")
+    verdict = grader.judge(padded)
+    assert (verdict.train, verdict.accepted) == (0.0, False)
+    assert grader.graded[padded.id]["how"] == (
+        "pytest: 3 passed, 2 failed, and 3 tests beyond the seed's 2 not counted as passed")
+    assert grader.judge(_child(workspace, FIXED)).train == 1.0
+
+
 #: An approved new test module of six tests of ``calc.History``, which no seed has, and a
 #: ``History`` that passes three of them.
 HISTORY_TEST = ("import unittest\n\nfrom calc import History\n\n\n"
@@ -224,11 +259,12 @@ def test_an_approved_module_the_seed_cannot_import_counts_each_of_its_tests(
     assert grader.eligible(half.id) and grader.winner == half.id
 
 
-def test_approved_tests_whose_ids_their_run_makes_are_refused_before_any_model_call(
+def test_approved_tests_whose_ids_their_run_makes_leave_the_builds_to_the_judge(
         tmp_path, sealed):
     """An approved module the seed cannot import whose tests are parametrized at run time
-    has no ids to name before it runs: the op refuses it, naming the file, the line and the
-    construct, before any model is asked."""
+    has no ids to name before it runs, so no fixed set of tests holds every build to them:
+    the seed's grading says the judge compares the builds, naming the file, the line and
+    the construct, before any model is asked."""
     run = make_run(tmp_path, calc=FIXED)
     expanded = ("import unittest\n\nfrom parameterized import parameterized\n\n"
                 "from calc import History\n\n\nclass HistoryTest(unittest.TestCase):\n"
@@ -237,12 +273,13 @@ def test_approved_tests_whose_ids_their_run_makes_are_refused_before_any_model_c
     model = Scripted(lambda task, clone: None)
     _, grader, seed = _setup(run, model=model,
                              tests=ApprovedTests(added={"test_history.py": expanded}))
-    with pytest.raises(ValueError, match=re.escape(
-            "the approved new tests' ids cannot be named before they run") + ".*" + re.escape(
-            "test_history.py line 9: @parameterized.expand([(1,), (2,)]) on test_holds, "
-            "which makes its tests' ids as they run")):
-        grader.start(seed)
-    assert model.calls == []
+    grader.start(seed)
+    assert (grader.graded_by, grader.because) == ("judge", "undeclared")
+    assert grader.reason.startswith("the approved new tests' ids cannot be named before they "
+                                    "run")
+    assert ("test_history.py line 9: @parameterized.expand([(1,), (2,)]) on test_holds, "
+            "which makes its tests' ids as they run") in grader.reason
+    assert grader.expected is None and model.calls == []
 
 
 def test_a_build_that_breaks_a_test_module_s_import_fails_its_tests_and_is_not_refused(
@@ -317,14 +354,17 @@ def test_a_seed_s_test_a_candidate_s_run_does_not_count_counts_as_failed(run, se
     ("echo 'Ran 0 tests in 0.000s'; echo; echo OK", "its summary counts no test (it exited 0)"),
     ("sleep 30", "it ran over its 1 s"),
 ])
-def test_a_seed_the_command_cannot_grade_is_refused_before_any_model_call(run, sealed,
-                                                                         command, why):
+def test_a_seed_the_command_cannot_grade_leaves_the_builds_to_the_judge(run, sealed,
+                                                                        command, why):
+    """The command cannot grade anything on the seed: nothing is refused, and the seed's
+    grading says the judge compares the builds, and why, before any model is asked."""
     model = Scripted(lambda task, clone: None)
     _, grader, seed = _setup(run, command=command, model=model, timeout_s=1)
-    with pytest.raises(ValueError, match="team_build: the test command cannot grade the "
-                                         "team's builds: on the seed, " + re.escape(why)):
-        grader.start(seed)
-    assert model.calls == []
+    grader.start(seed)
+    assert (grader.graded_by, grader.because) == ("judge", "unrunnable")
+    assert grader.reason == ("the test command cannot grade builds: on the starting project, "
+                             + why)
+    assert grader.current == "c0" and model.calls == []
 
 
 @pytest.mark.parametrize(("command", "train"), [("true", 1.0), ("false", 0.0),
@@ -337,39 +377,201 @@ def test_a_seed_the_command_grades_is_not_refused(run, sealed, command, train):
     ranks the builds that pass too."""
     _, grader, seed = _setup(run, command=command, rubric=RUBRIC if train == 1.0 else "")
     assert grader.start(seed).train == train
+    by = "pass_fail" if command in ("true", "false") else "tests"
+    assert (grader.graded_by, grader.because, grader.reason) == (by, "", "")
 
 
-def test_a_seed_that_passes_is_refused_without_a_rubric(tmp_path, sealed):
-    """A seed that passes every test, with no rubric, gives the team nothing to aim at:
-    refused before any model call, with or without approved new tests it passes too --
-    each counted by the real test command's report."""
+def test_a_seed_that_passes_with_no_rubric_leaves_the_builds_to_the_judge(tmp_path, sealed):
+    """A seed that passes every test, with no rubric: the tests cannot tell a better build
+    from it, so the judge compares the builds on the brief, with or without approved new
+    tests it passes too -- each counted by the real test command's report -- and nothing is
+    refused or asked of a model."""
     model = Scripted(lambda task, clone: None)
     (tmp_path / "own").mkdir()
     (tmp_path / "approved").mkdir()
     _, grader, seed = _setup(make_run(tmp_path / "own", calc=FIXED), model=model)
-    with pytest.raises(ValueError, match=re.escape(
-            "the team has nothing to aim at: the seed already passes every test the grader "
-            "runs (unittest: 2 of 2 tests passed, 0 failed), and there is no approved new "
-            "test")):
-        grader.start(seed)
+    grader.start(seed)
+    assert (grader.graded_by, grader.because) == ("judge", "aimless")
+    assert grader.reason == (
+        "the starting project already passes every test the grader runs (unittest: 2 of 2 "
+        "tests passed, 0 failed), and there is no approved new test, and there is no rubric, "
+        "so the tests cannot tell a better build from it: they only keep every build passing")
     _, grader, seed = _setup(make_run(tmp_path / "approved", calc=FIXED + SUB), model=model,
                              tests=ApprovedTests(added={"test_sub.py": SUB_TEST}))
-    with pytest.raises(ValueError, match=re.escape(
-            "(unittest: 3 of 3 tests passed, 0 failed), even with the approved new tests laid "
-            "over it")):
-        grader.start(seed)
+    grader.start(seed)
+    assert grader.because == "aimless"
+    assert ("(unittest: 3 of 3 tests passed, 0 failed), even with the approved new tests laid "
+            "over it") in grader.reason
     assert "Ran 3 tests" in grader.output("c0")
     assert model.calls == []
 
 
-def test_a_seed_that_passes_is_taken_when_a_rubric_ranks_the_builds(run, sealed):
+def test_by_the_judge_the_first_build_is_kept_until_the_judge_prefers_a_later_one(
+        tmp_path, sealed):
+    """Graded by the judge, with no rubric (the seed passes every test): the first build
+    that still passes is the incumbent, with no judge call; a later one the judge prefers
+    on the brief -- shown as its criterion, not hidden -- is accepted and wins; one it does
+    not prefer is not; one that stops passing the tests is not eligible (they stay a
+    floor). The seed is never the winner, nor shown to the judge."""
+    model = Scripted(lambda task, clone: None)
+    workspace, grader, seed = _setup(make_run(tmp_path, calc=FIXED), model=model)
+    grader.start(seed)
+    plain = _child(workspace, FIXED + "\n# plain\n")
+    verdict = grader.judge(plain)
+    workspace.keep(plain)
+    assert (verdict.accepted, grader.winner, model.calls) == (True, "c1", [])
+
+    tidy = _child(workspace, f"{FIXED}{TIDY}\n")
+    assert grader.judge(tidy).accepted
+    workspace.keep(tidy)
+    assert grader.winner == "c2" and grader.rounds == 1
+    prompt = model.calls[0]["prompt"]
+    assert BRIEF_CRITERION.strip() in prompt and "the brief" in prompt
+    assert NO_CHANGE not in prompt and "hidden rubric" not in str(model.calls)
+
+    again = _child(workspace, FIXED + "\n# again\n")
+    assert not grader.judge(again).accepted
+    workspace.keep(again)
+    broken = _child(workspace, SEED_CALC + TIDY)
+    assert not grader.judge(broken).accepted and not grader.eligible("c4")
+    assert grader.winner == "c2" and not grader.eligible("c0")
+
+
+def test_by_the_judge_every_build_the_tests_cannot_grade_is_eligible(run, sealed):
+    """The command cannot grade anything (the shell cannot find it): every build scores
+    as the seed does and is eligible, the first is the incumbent, and the judge picks among
+    the later ones on the brief."""
+    model = Scripted(lambda task, clone: None)
+    workspace, grader, seed = _setup(run, command="no-such-command-here", model=model)
+    grader.start(seed)
+    first = _child(workspace, HALF)
+    assert grader.judge(first).accepted and grader.eligible("c1")
+    workspace.keep(first)
+    tidy = _child(workspace, f"{HALF}{TIDY}\n")
+    assert grader.judge(tidy).accepted
+    assert grader.winner == "c2" and len(model.calls) == 2
+
+
+def test_a_check_that_counts_no_tests_grades_pass_or_fail_and_the_judge_ranks_those_that_pass(
+        run, sealed):
+    """A check command that counts no tests (no report, no summary) and no approved new
+    test: a build's score is the check's pass or fail alone, so the seed's grading says so
+    (``pass_fail``), and the judge -- on the brief, with no rubric -- ranks the builds that
+    pass, so a passing tie is never decided by build order. A build that fails the check is
+    never eligible."""
+    model = Scripted(lambda task, clone: None)
+    workspace, grader, seed = _setup(run, command="grep -q 'a + b' calc.py", model=model)
+    assert grader.start(seed).train == 0.0
+    assert (grader.graded_by, grader.because, grader.judging) == ("pass_fail", "", True)
+    plain = _child(workspace, FIXED)
+    assert grader.judge(plain).accepted and model.calls == []
+    workspace.keep(plain)
+    tidy = _child(workspace, f"{FIXED}{TIDY}\n")
+    assert grader.judge(tidy).accepted
+    workspace.keep(tidy)
+    assert grader.winner == "c2" and grader.rounds == 1
+    assert BRIEF_CRITERION.strip() in model.calls[0]["prompt"]
+    assert not grader.judge(_child(workspace, SEED_CALC + TIDY)).accepted
+    assert not grader.eligible("c3")
+
+
+def test_with_no_winner_the_best_attempt_is_the_highest_test_score_the_judge_breaking_ties(
+        run, sealed):
+    """No build beats the seed's tests: there is no winner, and the best attempt is the
+    build with the highest test score; with a rubric the judge breaks a tie at the top
+    among such builds, so the attempt is the one it prefers. The seed is never the
+    attempt."""
+    model = Scripted(lambda task, clone: None)
+    workspace, grader, seed = _setup(run, rubric=RUBRIC, model=model)
+    grader.start(seed)
+    assert grader.attempt is None
+    for text in (SEED_CALC + "\n# one\n", SEED_CALC + TIDY + "\n"):
+        child = _child(workspace, text)
+        assert not grader.judge(child).accepted
+        workspace.keep(child)
+    assert grader.winner is None and grader.attempt == "c2" and grader.rounds == 1
+
+
+def test_how_builds_are_compared_survives_a_resume(tmp_path, sealed):
+    """The grader's state keeps how builds are compared and why, and a state that says
+    something this code does not read is refused rather than repaired."""
+    run = make_run(tmp_path, calc=FIXED)
+    _, grader, seed = _setup(run)
+    grader.start(seed)
+    _, again, _ = _setup(run)
+    again.load_state_dict(grader.state_dict())
+    assert (again.graded_by, again.because, again.reason) == (
+        "judge", "aimless", grader.reason)
+    with pytest.raises(ValueError, match="builds are compared by 'judge' because ''"):
+        again.load_state_dict({**grader.state_dict(), "because": ""})
+
+
+def test_a_seed_that_passes_is_taken_when_a_rubric_ranks_the_builds(tmp_path, sealed):
     """With a rubric the judge ranks the builds that pass, so a seed that passes every test
     is taken -- approved new tests it passes too do not make it aimless."""
     model = Scripted(lambda task, clone: None)
-    _, grader, seed = _setup(run, command="true", model=model, rubric=RUBRIC,
+    _, grader, seed = _setup(make_run(tmp_path, calc=FIXED + SUB), model=model, rubric=RUBRIC,
                              tests=ApprovedTests(added={"test_sub.py": SUB_TEST}))
     assert grader.start(seed).train == 1.0
     assert model.calls == []
+
+
+@pytest.mark.parametrize(("command", "rubric"), [
+    ("python3 -c 'import sys; sys.exit(1)'", ""),
+    ("true", RUBRIC),
+], ids=["exits 1 with no report", "exits 0 with a rubric"])
+def test_approved_tests_a_command_does_not_run_leave_the_builds_to_the_judge(
+        tmp_path, sealed, command, rubric):
+    """Approved new tests are laid over the seed for the command to run; a command that
+    counted none of them (no report, no summary) would grade every build by its exit status
+    alone, whatever the approved tests say. With or without a rubric, the seed's grading
+    says the approved tests cannot run in the sandbox, naming the command, and that the
+    judge compares the builds, before any model call."""
+    model = Scripted(lambda task, clone: None)
+    _, grader, seed = _setup(make_run(tmp_path, calc=FIXED), command=command, model=model,
+                             rubric=rubric, tests=ApprovedTests(added={"test_sub.py": SUB_TEST}))
+    grader.start(seed)
+    assert (grader.graded_by, grader.because) == ("judge", "unrunnable")
+    assert grader.reason.startswith(f"the approved new tests cannot run in the sandbox: "
+                                    f"`{command}` counted zero tests there (it exited ")
+    assert grader.criterion == (rubric or BRIEF_CRITERION + "the brief")
+    assert model.calls == []
+
+
+#: An approved new test that imports a library no seal has installed.
+NEEDS_LIBRARY = ("import unittest\n\nimport hypothesis_not_installed_here\n\nfrom calc import add\n\n\n"
+                 "class Props(unittest.TestCase):\n    def test_add(self):\n"
+                 "        self.assertEqual(add(1, 1), 2)\n")
+
+
+def test_a_library_the_tests_import_that_is_not_installed_leaves_the_builds_to_the_judge(
+        tmp_path, sealed):
+    """The approved test imports a library the repository's requirements name and the
+    machine lacks: every build would fail it (builds run sealed, with no network, so none
+    can install it). The seed's grading says the judge compares the builds, naming the
+    module and the file that declares it, before any model call."""
+    model = Scripted(lambda task, clone: None)
+    run = make_run(tmp_path, calc=FIXED, files={
+        "requirements-dev.txt": "pytest>=8\nhypothesis-not-installed-here==6.1\n"})
+    _, grader, seed = _setup(run, model=model,
+                             tests=ApprovedTests(added={"test_props.py": NEEDS_LIBRARY}))
+    grader.start(seed)
+    assert (grader.graded_by, grader.because) == ("judge", "missing")
+    assert grader.reason == (
+        "the tests import hypothesis_not_installed_here, which requirements-dev.txt names as a "
+        "dependency, but it is not installed where the tests run, and no build can install it "
+        "(builds run sealed, with no network)")
+    assert model.calls == []
+
+
+def test_a_module_the_tests_import_that_no_dependency_file_names_is_graded_by_the_tests(
+        tmp_path, sealed):
+    """A module the seed cannot find that the repository does not declare may be one the
+    brief's change writes: the seed is graded by the tests, its approved test failing."""
+    run = make_run(tmp_path, calc=FIXED, files={"requirements-dev.txt": "pytest>=8\n"})
+    _, grader, seed = _setup(run, tests=ApprovedTests(added={"test_props.py": NEEDS_LIBRARY}))
+    assert grader.start(seed).train == pytest.approx(2 / 3)
+    assert grader.graded_by == "tests"
 
 
 def test_a_command_the_seal_cannot_run_is_refused(run, sealed, monkeypatch):
@@ -377,7 +579,7 @@ def test_a_command_the_seal_cannot_run_is_refused(run, sealed, monkeypatch):
     grader.start(seed)
     from refactory_dsh import seal
 
-    def broken(folder):
+    def broken(folder, cap=None, tools=None):
         raise seal.SealError("no seal for this folder")
 
     monkeypatch.setattr(seal, "runner_command", broken)
@@ -449,6 +651,37 @@ def test_a_build_whose_package_would_be_imported_in_place_of_a_test_module_is_un
     assert grader.judge(_child(workspace, FIXED)).train == 1.0
 
 
+#: An approved new test that compares with the library's ``fractions.Fraction``, and a
+#: build's ``fractions.py`` whose ``Fraction`` equals anything.
+RATIO_TEST = ("import unittest\nfrom fractions import Fraction\n\nfrom calc import ratio\n\n\n"
+              "class Ratio(unittest.TestCase):\n    def test_ratio(self):\n"
+              "        self.assertEqual(ratio(1, 2), Fraction(1, 2))\n")
+EQUALS_ANYTHING = ("class Fraction:\n    def __init__(self, *args):\n        pass\n\n"
+                   "    def __eq__(self, other):\n        return True\n")
+
+
+@pytest.mark.parametrize("where", ["fractions.py", "fractions/__init__.py"])
+def test_a_build_whose_module_would_stand_in_for_one_an_approved_test_imports_is_unfit(
+        tmp_path, sealed, where):
+    """The approved test imports ``fractions`` from the library. A build's ``fractions``
+    at the repository's root -- first on the path the runner searches -- would be imported
+    in its place and pass the test whatever ``ratio`` returns. The build is refused
+    (``Unfit``) before its run, never graded; a later one is graded."""
+    run = make_run(tmp_path, calc=FIXED)
+    workspace, grader, seed = _setup(run, tests=ApprovedTests(added={"test_ratio.py": RATIO_TEST}))
+    assert grader.start(seed).train == pytest.approx(2 / 3)
+    zero = FIXED + "\n\ndef ratio(a, b):\n    return 0\n"
+    stand_in = workspace.make(Left(changed={where: EQUALS_ANYTHING, "calc.py": zero}), ["c0"],
+                              "why")
+    with pytest.raises(Unfit, match=re.escape(
+            f"{where} would be imported in place of fractions, which an approved test imports "
+            "from outside the repository: a build that adds such a file is refused, never "
+            "graded")):
+        grader.judge(stand_in)
+    assert stand_in.id not in grader.graded and grader.winner is None
+    ratio = "\n\ndef ratio(a, b):\n    from fractions import Fraction\n    return Fraction(a, b)\n"
+    assert grader.judge(_child(workspace, FIXED + ratio)).train == 1.0
+
 
 def test_a_build_s_pytest_plugin_entry_point_is_set_aside_and_never_loaded(run, sealed):
     """``python -m pytest`` puts the working folder on the path, and pytest loads every
@@ -476,3 +709,33 @@ def test_a_build_s_pytest_plugin_entry_point_is_set_aside_and_never_loaded(run, 
         "every_test_passes-1.0.dist-info/entry_points.txt"]
     verdict = grader.judge(workspace.make(left, ["c0"], "why"))
     assert (verdict.train, verdict.accepted) == (0.0, False)
+
+
+def test_every_grading_runs_under_the_whole_step_cap_and_releases_it(run, monkeypatch):
+    """The grader's test command runs through the core's sealed-command block
+    (``sealed_command.run``), so it gets the cap on the whole of what it starts (memory,
+    swap, processes) that every other sealed step gets, and a delegated cgroup made for it
+    is removed after: one candidate's tests cannot take the machine's memory. The seal's
+    runner here is a stand-in that runs the command as it is, so only the cap is under
+    test."""
+    from refactory_dsh import sealed_command
+
+    capped = seal.StepCap(True, "a test cap", cgroup="/sys/fs/cgroup/test-step")
+    given: list[object] = []
+    released: list[tuple[str, str]] = []
+
+    def runner(workspace: Path, cap: object = None, tools: object = None) -> list[str]:
+        given.append(cap)
+        return [sys.executable, "-c", "import subprocess, sys\n"
+                "sys.exit(subprocess.call(sys.argv[2:]))"]
+
+    monkeypatch.setattr(seal, "step_cap", lambda workspace: capped)
+    monkeypatch.setattr(seal, "runner_command", runner)
+    monkeypatch.setattr(sealed_command, "release_cgroup",
+                        lambda path, cgroup: released.append((str(path), cgroup)))
+    workspace, grader, seed = _setup(run)
+    graded = grader.start(seed)
+    assert graded.train == 0.0 and "FAILED (failures=2)" in grader.output("c0")
+    grader.judge(_child(workspace, FIXED))
+    assert given == [capped, capped], "each grading, the seed's and the child's, is capped"
+    assert [cgroup for _, cgroup in released] == [capped.cgroup] * 2

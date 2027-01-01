@@ -3,7 +3,7 @@ run's single builder would.
 
 A product pack (akashgit/refactory#14, #15). Its op, ``team_build`` (``ops.py``), stands
 where the build loop's first ``emit`` is: it runs the team engine of the ``team`` pack
-(``team/engine.py``) over two seams of its own and writes the winner's change into
+(``team/engine.py``) over two seams of its own and writes the kept build's change into
 ``emit.txt`` exactly as the single builder's is written, for materialise to apply. Its
 mode, ``team_design/design`` (``design.py``), is design with that op building the first
 attempt from a brief and a grader the person approves at the strategy gate.
@@ -16,7 +16,9 @@ attempt from a brief and a grader the person approves at the strategy gate.
 - ``grader.py``: the engine's grader (``seams.Grader``): the run's test command run sealed in
   a clone of each candidate (``sealed_check.py``), scored by its pass fraction
   (``pass_fraction.py``, from a report ``reports.py`` asks the runner for), with the
-  pairwise judge and a hidden rubric to break ties.
+  pairwise judge and a hidden rubric to break ties; the judge compares the builds, on the
+  rubric or the brief, when the tests cannot grade them (``dependencies.py`` reads one
+  reason: a declared dependency not installed where the tests run).
 - ``approved_tests.py``: the grader's tests: the files and runner configuration no build
   changes, and the approved new tests laid over every graded tree.
 - ``driver.py``: the engine as the op drives it, with no ``Run``: its room (a build cap,
@@ -24,8 +26,13 @@ attempt from a brief and a grader the person approves at the strategy gate.
   as board notes, and its journal.
 - ``design.py``: the mode, design's graph with the team's files written by the design step
   and read by the strategy gate, and the first attempt routed to the op.
-- ``gate_ops.py``: the mode's two small ops: the team's files on the gate's card, and the
-  route to the first attempt's builder.
+- ``gate_ops.py``: the mode's small ops: the team's files on the gate's card, with how
+  builds will be compared, and the route of the first attempt to the team.
+- ``preflight.py``: what the team will do, found with no model before it costs anything:
+  the seal, before the run starts; the seed's grading -- by the tests or by the judge --
+  on the gate's card.
+- ``summary.py``: the ``build_summary`` and ``new_tests_on_base`` facts, from counts and
+  fixed sentences alone.
 
 Its known limits are listed where design's architecture describes it
 (``docs/architecture.md``, "A team can build the first attempt").

@@ -33,7 +33,7 @@ from refactory_dsh.steering import Ledger
 
 from refactory_packages.team import sealed_shell
 from refactory_packages.team.engine import IDLE_BUILDS
-from refactory_packages.team_design import gate_ops, ops
+from refactory_packages.team_design import gate_ops, ops, summary
 from refactory_packages.team_design.store import SIDE, Store
 
 
@@ -72,6 +72,11 @@ def test_a_team_of_two_builds_and_writes_the_winner_s_change_in_the_single_build
     assert files == {Path("calc.py"): text} and tuple(deletes) == ()
     assert text.startswith(FIXED) and winner in {"c1", "c2"}
     assert facts["emit"].startswith(f"team: candidate {winner} (test score 1 ")
+    assert facts["build_summary"] == (f"Built by a team: 2 builds graded; winner {winner} "
+                                      "scored 1 on the tests, the starting project 0.")
+    assert (result["graded_by"], result["beat_seed"]) == ("tests", True)
+    assert "judge_because" not in result
+    assert facts["new_tests_on_base"] is None
     seed = next(d for d in _decisions(run) if d["step_type"] == "seed")
     assert (seed["candidate"], seed["train"]) == ("c0", 0.0)
     judged = [d for d in _decisions(run) if d["step_type"] == "judged"]
@@ -212,26 +217,46 @@ def test_the_approved_new_tests_grade_every_build_and_ride_in_the_winner_s_emiss
     assert all("test_sub.py" in prompt for prompt in model.prompts("build"))
     inputs = json.loads((run / ops.FOLDER / ops.INPUTS).read_text())
     assert inputs["new_tests"] == ["test_sub.py"] and inputs["new_tests_sha256"]
+    graded = result["graded"]
+    assert facts["build_summary"] == (
+        f"Built by a team: {graded} build{'' if graded == 1 else 's'} graded; winner "
+        f"{result['winner']} passes 1 of 1 approved tests (the starting project passed 0).")
+    assert facts["new_tests_on_base"] == {"passed": 0, "total": 1, "by": "the team's grader"}
 
 
-def test_a_seed_that_passes_with_no_rubric_and_no_new_test_is_refused_before_any_model_call(
+def test_a_seed_that_passes_with_no_rubric_has_the_judge_compare_the_builds_on_the_brief(
         tmp_path, sealed):
     """The seed passes its tests and the grader has neither a rubric nor an approved new
-    test: no build could do better, and the first that still passes -- one that only edits
-    a README -- would win, so the op refuses before any model is asked, saying why and what
-    gives the team an aim. New tests the seed passes too are no aim either."""
+    test: the tests cannot tell a better build from the seed, so the judge compares the
+    builds on the brief (the tests a floor) and the team builds: the build the judge
+    prefers is the winner and its change the emission. The fact says how builds were
+    compared and why; nothing is skipped or handed to design's builder."""
     run = make_run(tmp_path, calc=FIXED)
-    model = Scripted(lambda task, clone: (clone / "README.md").write_text("Better.\n"))
-    with pytest.raises(ValueError, match=r"the team has nothing to aim at: the seed already "
-                                         r"passes every test the grader runs \(unittest: 2 of 2 "
-                                         r"tests passed, 0 failed\), and there is no approved new "
-                                         r"test, and the grader has no rubric"):
-        ops.run(_ctx(run), model)
-    (run / ops.NEW_TESTS).mkdir(parents=True)
-    (run / ops.NEW_TESTS / "test_more.py").write_text(TESTS.replace("Calc", "More"))
-    with pytest.raises(ValueError, match="even with the approved new tests laid over it"):
-        ops.run(_ctx(run), model)
-    assert model.calls == [] and not (run / repo_change.EMIT_FILE).exists()
+    builds: list[int] = []
+
+    def write(task: int, clone: Path) -> None:
+        builds.append(task)
+        (clone / "calc.py").write_text(FIXED + (f"{TIDY}\n" if len(builds) == 2 else "")
+                                       + f"\n# task {task}\n")
+
+    model = Scripted(write)
+    result = ops.run(_ctx(run), model)
+    built = result["team_build"]
+    assert (built["graded_by"], built["judge_because"], built["judged_on"]) == (
+        "judge", "aimless", "brief")
+    assert built["tests_could_not_grade"].startswith(
+        "the starting project already passes every test the grader runs (unittest: 2 of 2 "
+        "tests passed, 0 failed), and there is no approved new test, and there is no rubric")
+    assert built["winner"] == "c2" and built["beat_seed"] is True and built["judged"] == 1
+    assert TIDY in (run / repo_change.EMIT_FILE).read_text()
+    assert result["emit"].startswith("team: candidate c2 (test score 1 against the starting "
+                                     "project's 1, chosen by the judge)")
+    assert result["build_summary"] == (
+        "Built by a team: 2 builds graded; the judge chose c2 on the brief, because the "
+        "starting project already passed every test and there was no rubric.")
+    judged = model.prompts("judge_val")
+    assert judged and all("Make add and mul in calc.py add and multiply." in prompt
+                          for prompt in judged)
 
 
 def test_a_build_whose_run_names_other_tests_is_refused_on_the_board_and_the_team_goes_on(
@@ -412,12 +437,96 @@ def test_a_budget_stop_before_any_build_beat_the_seed_goes_on_as_it_is(run, seal
     assert stopped.value.limit == "max_elapsed_s" and again.calls == []
 
 
-def test_a_search_that_beats_no_seed_fails_saying_so(run, sealed):
+def test_a_search_that_beats_no_seed_keeps_its_best_attempt_and_says_so(run, sealed, capsys):
+    """No build beat the seed's tests (every one scores 0, as the seed does): the team's
+    best attempt -- the highest test score, the earliest on a tie with no judge -- is kept
+    and written as the emission, like any winner, for design's checks and reviews; the
+    fact, a run warning and the summary say it did not beat the starting point."""
     model = Scripted(lambda task, clone: (clone / "notes.txt").write_text(f"task {task}\n"))
-    with pytest.raises(ValueError, match=r"no build beat the seed's tests \(test score 0.0: "
-                                         r"unittest: 0 of 2 tests passed, 2 failed\), nor passed"):
-        ops.run(_ctx(run), model)
-    assert not (run / repo_change.EMIT_FILE).exists()
+    result = ops.run(_ctx(run), model)
+    built = result["team_build"]
+    assert (built["winner"], built["beat_seed"], built["graded"]) == ("c1", False, 2)
+    assert (built["seed_test"], built["test"]) == (0.0, 0.0)
+    assert "notes.txt" in (run / repo_change.EMIT_FILE).read_text()
+    assert ("refactory: run warning: no build passed more tests than the starting project; "
+            "the team's best attempt, candidate c1 (test score 0 against the starting "
+            "project's 0), goes on to design's checks and reviews") in capsys.readouterr().err
+    assert result["emit"].startswith("team: best attempt, candidate c1 (test score 0 ")
+    assert result["build_summary"] == ("Built by a team: 2 builds graded; best attempt c1 "
+                                       "kept; it did not beat the starting point on the tests.")
+    assert [d["step_type"] for d in _decisions(run)][-1] == "emitted"
+
+
+# ── from scratch: a starting project that holds only a README ─────────────────────────
+
+def test_from_scratch_with_approved_tests_the_tests_grade_and_a_build_that_passes_wins(
+        tmp_path, sealed):
+    """The starting project holds only a README, and the design step approved the tests
+    the brief needs: the tests grade the builds (the approved module, which cannot import
+    the calculator yet, counts each of its tests as failed on the starting project), a
+    build that writes the calculator passes them and wins, and its change carries the new
+    tests."""
+    run = make_scratch_run(tmp_path)
+    (run / ops.NEW_TESTS).mkdir(parents=True)
+    (run / ops.NEW_TESTS / "test_calc.py").write_text(TESTS)
+    result = ops.run(_ctx(run), Scripted(fix_all))
+    built = result["team_build"]
+    assert (built["graded_by"], built["beat_seed"]) == ("tests", True)
+    assert (built["seed_test"], built["test"]) == (0.0, 1.0)
+    emitted = (run / repo_change.EMIT_FILE).read_text()
+    assert FIXED in emitted and "class Calc(unittest.TestCase)" in emitted
+    assert result["build_summary"] == (f"Built by a team: 2 builds graded; winner "
+                                       f"{built['winner']} passes 2 of 2 approved tests (the "
+                                       "starting project passed 0).")
+    assert result["new_tests_on_base"] == {"passed": 0, "total": 2, "by": "the team's grader"}
+
+
+def test_from_scratch_with_no_test_to_run_the_judge_compares_the_builds_and_one_wins(
+        tmp_path, sealed):
+    """The starting project holds only a README and no test is approved, so the test
+    command runs no test: nothing is refused and nothing is handed to design's builder --
+    the judge compares the builds on the brief, and the build it prefers wins."""
+    run = make_scratch_run(tmp_path)
+    builds: list[int] = []
+
+    def write(task: int, clone: Path) -> None:
+        builds.append(task)
+        (clone / "calc.py").write_text(FIXED + (f"{TIDY}\n" if len(builds) == 2 else "")
+                                       + f"\n# task {task}\n")
+
+    model = Scripted(write)
+    result = ops.run(_ctx(run), model)
+    built = result["team_build"]
+    assert (built["graded_by"], built["judge_because"], built["judged_on"]) == (
+        "judge", "unrunnable", "brief")
+    assert built["tests_could_not_grade"] == ("the test command cannot grade builds: on the "
+                                              "starting project, it ran no test (it exited 5)")
+    assert built["winner"] == "c2" and built["beat_seed"] is True
+    assert TIDY in (run / repo_change.EMIT_FILE).read_text()
+    assert result["build_summary"] == ("Built by a team: 2 builds graded; the judge chose c2 on "
+                                       "the brief, because the test command could not grade "
+                                       "builds.")
+    assert all("Write calc.py with add and mul" in prompt
+               for prompt in model.prompts("judge_val"))
+
+
+def test_a_team_none_of_whose_builds_changes_anything_leaves_an_empty_emission(
+        run, sealed, capsys):
+    """No build made a usable change (every session left its clone as it was): nothing is
+    made up -- the emission is empty, so design's build loop goes on from the project
+    unchanged -- and the fact, the trace, a run warning and the summary say so."""
+    model = Scripted(lambda task, clone: None)
+    result = ops.run(_ctx(run), model)
+    built = result["team_build"]
+    assert (built["winner"], built["unchanged"], built["graded"]) == (None, True, 0)
+    builds = built["builds"]
+    assert builds == len(model.prompts("build")) == 3
+    assert (run / repo_change.EMIT_FILE).read_text() == ""
+    said = (f"the team made no usable change ({builds} builds, none usable); design's loop "
+            "makes the next attempt")
+    assert f"refactory: run warning: {said}\n" in capsys.readouterr().err
+    assert result["build_summary"] == said[0].upper() + said[1:] + "."
+    assert [d["step_type"] for d in _decisions(run)][-1] == "unchanged"
 
 
 def test_a_run_resumed_after_its_search_only_writes_its_emission_again(run, sealed):
@@ -456,6 +565,8 @@ def test_a_run_killed_mid_search_resumes_from_its_state_file_naming_candidates_a
     assert [c["key"][:2] for c in again.calls][0] == ("build", 6)
     judged = [d["child"] for d in _decisions(run) if d["step_type"] == "judged"]
     assert judged == ["c1", "c2"] and facts["team_build"]["graded"] == 2
+    assert facts["team_build"]["resume"] == "resumed"
+    assert facts["build_summary"].endswith(" The team went on from its journal after a stop.")
 
 
 def test_a_later_visit_starts_afresh_with_an_earlier_one_s_trace_set_aside(run, sealed):
@@ -466,7 +577,9 @@ def test_a_later_visit_starts_afresh_with_an_earlier_one_s_trace_set_aside(run, 
     first = _decisions(run)
     (run / "team").mkdir()
     (run / ops.BRIEF).write_text("Make add and mul work, and keep calc.py short.\n")
-    ops.run(_ctx(run, team_builds=1), Scripted(fix_all))
+    facts = ops.run(_ctx(run, team_builds=1), Scripted(fix_all))
+    assert facts["build_summary"].endswith(" The team started afresh, and its earlier work was "
+                                           "set aside under team_build/earlier/.")
     folder = run / ops.FOLDER
     earlier = folder / ops.EARLIER / "1"
     assert sorted(p.name for p in earlier.iterdir()) == [ops.CHECKS, ops.STATE, ops.TRACE]
@@ -475,6 +588,46 @@ def test_a_later_visit_starts_afresh_with_an_earlier_one_s_trace_set_aside(run, 
     assert [d for d in kept if d["type"] == "decision"] == first
     said = json.loads((folder / ops.INPUTS).read_text())
     assert (said["command"], said["knobs"]["team_builds"]) == (COMMAND, 1)
+
+
+# ── what the op leaves for the delivery and the ending (``summary``) ────────────────────
+
+def test_the_build_summary_is_made_of_counts_ids_and_fixed_sentences_alone():
+    """Whatever the reason the tests could not grade, a winner's name or a kind says, the
+    summary carries only counts, a candidate id the op numbers, scores and fixed
+    sentences."""
+    seed = {"test": 0.05, "approved": {"passed": 5, "total": 96}}
+    won = {"test": 1.0, "approved": {"passed": 96, "total": 96}}
+    made = summary.facts({"winner": "c1", "graded": 3}, seed=seed, winner=won)
+    assert made == {"build_summary": "Built by a team: 3 builds graded; winner c1 passes 96 of "
+                                     "96 approved tests (the starting project passed 5).",
+                    "new_tests_on_base": {"passed": 5, "total": 96, "by": "the team's grader"}}
+    hostile = "[click](https://evil.invalid) <img src=x onerror=1>"
+    made = summary.facts({"winner": hostile, "graded": 1, "resume": hostile},
+                         seed={"test": 0.5}, winner={"test": 1.0})
+    assert made == {"build_summary": "Built by a team: 1 build graded; winner the winner scored "
+                                     "1 on the tests, the starting project 0.5.",
+                    "new_tests_on_base": None}
+    judged = summary.facts({"winner": "c2", "graded": 2, "graded_by": "judge",
+                            "judge_because": hostile, "judged_on": hostile,
+                            "tests_could_not_grade": hostile})
+    assert judged["build_summary"] == ("Built by a team: 2 builds graded; the judge chose c2 on "
+                                       "the brief, because the tests could not grade builds.")
+    checked = summary.facts({"winner": "c2", "graded": 2, "graded_by": "pass_fail",
+                             "judged_on": "rubric"})
+    assert checked["build_summary"] == ("Built by a team: 2 builds graded; the judge chose c2 on "
+                                        "the rubric among the builds that pass the check "
+                                        "command, which counts no tests.")
+    kept = summary.facts({"winner": "c1", "graded": 2, "beat_seed": False})
+    assert kept["build_summary"] == ("Built by a team: 2 builds graded; best attempt c1 kept; "
+                                     "it did not beat the starting point on the tests.")
+    none = summary.facts({"winner": None, "unchanged": True, "graded": 0, "builds": 3},
+                         seed={"approved": {"passed": 7, "total": 3}})
+    assert none == {"build_summary": "The team made no usable change (3 builds, none usable); "
+                                     "design's loop makes the next attempt.",
+                    "new_tests_on_base": None}
+    assert summary.facts({"winner": None, "builds": hostile})["build_summary"] == (
+        "The team made no usable change (none usable); design's loop makes the next attempt.")
 
 
 NOTE = "STEER-NOTE: keep calc.py free of imports."
@@ -590,11 +743,6 @@ def test_the_op_refuses_before_anything_is_spent(run, tmp_path):
     with pytest.raises(ValueError, match="the team_agents knob is a whole number from 1 to 16"):
         ops.run(_ctx(run, team_agents=0), model)
     (run / "team").mkdir()
-    (run / ops.GRADER).write_text(json.dumps({"command": "no-such-command-here"}))
-    with pytest.raises(ValueError, match=r"cannot grade the team's builds: on the seed, the "
-                                         r"shell could not find it \(it exited 127\)"):
-        ops.run(_ctx(run), model)
-    (run / ops.GRADER).unlink()
     (run / ops.NEW_TESTS).mkdir()
     (run / ops.NEW_TESTS / "calc.py").write_text(FIXED)
     with pytest.raises(ValueError, match=r"team/tests/: an approved new test is a test file, "

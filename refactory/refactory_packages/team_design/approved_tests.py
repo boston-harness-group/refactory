@@ -47,6 +47,15 @@ bytecode (``__pycache__/test_calc.*``), none of which the rule covers, would be 
 its place, and its tests run under the module's names. So would a module named as a folder
 above it (``pkg.py`` beside the folder ``pkg/`` holding ``pkg/test_calc.py``). The grader
 refuses a build that adds one (``seams.Unfit``), before its run.
+
+**What would stand in for a module a test imports** (``standing_in``). An approved new test
+imports modules by name (``imported``), and one from outside the repository -- the
+library's, or one the machine has installed -- is found on the import path after the
+folders a test command puts first: the repository's root, and the test's own folder. A
+module of that name a build adds there (``fractions.py``, ``numpy/__init__.py``) would be
+imported in its place, and could make the test pass whatever the code does. The grader
+refuses a build that adds one too, for the modules the seed's run found from outside the
+repository (a module it could not find may be one the brief's change writes).
 """
 
 from __future__ import annotations
@@ -166,6 +175,54 @@ def shadowing(added: Sequence[str], modules: Sequence[str]) -> list[str]:
         module = next((module for module in modules if _shadows(path, module)), None)
         if module is not None:
             found.append(f"{path} would be imported in place of the test module {module}")
+    return found
+
+
+#: The suffixes of a file Python imports as a module.
+MODULE_SUFFIXES = frozenset({"py", "pyc", "pyd", "so"})
+
+
+def imported(text: str) -> list[str]:
+    """The top-level modules a Python file's ``text`` imports by absolute name (``import
+    x.y``, ``from x import y``: ``x``), once each, in order; none when it does not parse."""
+    import ast
+
+    try:
+        tree = ast.parse(text)
+    except (SyntaxError, ValueError):
+        return []
+    names: list[str] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            names += [alias.name.split(".")[0] for alias in node.names]
+        elif isinstance(node, ast.ImportFrom) and not node.level and node.module:
+            names.append(node.module.split(".")[0])
+    return [name for name in dict.fromkeys(names) if name != "__future__"]
+
+
+def standing_in(added: Sequence[str], modules: frozenset[str] | set[str],
+                roots: set[str]) -> list[str]:
+    """Each of ``added`` -- files a build added -- that Python would import in place of one
+    of ``modules`` (imported from outside the repository; see the module docstring) from
+    one of ``roots`` (folders, ``""`` the repository's root), whatever the case: a module
+    file of that name there, or a package's ``__init__``; as ``<path> would be imported in
+    place of <module>, which an approved test imports from outside the repository``."""
+    wanted = {module.lower(): module for module in modules}
+    found = []
+    for path in added:
+        pure = PurePosixPath(path.lower())
+        for root in roots:
+            base = PurePosixPath(root.lower()) if root else None
+            if base is not None and base not in pure.parents:
+                continue
+            rest = pure.relative_to(base).parts if base is not None else pure.parts
+            file = rest[0] if len(rest) == 1 else rest[1] if len(rest) == 2 else ""
+            stem, _, suffix = file.partition(".")
+            name = stem if len(rest) == 1 else rest[0] if stem == "__init__" else ""
+            if name in wanted and suffix.rsplit(".", 1)[-1] in MODULE_SUFFIXES:
+                found.append(f"{path} would be imported in place of {wanted[name]}, which an "
+                             "approved test imports from outside the repository")
+                break
     return found
 
 
