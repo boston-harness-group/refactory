@@ -2196,6 +2196,11 @@ def _team_design(world: World) -> subprocess.CompletedProcess[str]:
                       timeout=1200)
 
 
+@pytest.mark.slow(reason="two whole design runs on the spine, every step a process of its own: "
+                  "~35 s alone, over two minutes beside three other workers; PR CI runs the "
+                  "same wiring in process (test_team_design_mode.py: "
+                  "test_a_design_run_s_first_attempt_is_the_team_s_and_the_rest_is_design_s, "
+                  "test_a_steering_note_given_while_the_team_builds_reaches_every_later_build)")
 def test_team_design_runs_on_the_spine_from_the_card_to_a_local_branch(tmp_path, _real_gh_shim):
     """Whole `refactory design --mode team_design/design` runs on the spine, every model
     call the fake dsh's, two at once:
@@ -2288,6 +2293,12 @@ def test_team_design_runs_on_the_spine_from_the_card_to_a_local_branch(tmp_path,
     assert nodes.index("apply_corrections") < nodes.index("emit")
 
 
+@pytest.mark.slow(reason="a whole design run on the spine, stopped and resumed, every step a "
+                  "process of its own: ~35 s alone, about two minutes beside three other "
+                  "workers; PR CI resumes the team in process (test_team_design.py: "
+                  "test_a_run_killed_mid_search_resumes_from_its_state_file_naming_candidates_"
+                  "as_before; test_team_design_workspace.py: "
+                  "test_a_commit_is_the_same_on_a_resumed_run)")
 def test_team_design_stopped_in_the_middle_of_team_build_resumes_its_team_after_acknowledge(
         tmp_path, _real_gh_shim):
     """`refactory stop` in the middle of `team_build` (the seed and the first build graded,
