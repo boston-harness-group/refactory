@@ -7,15 +7,18 @@ below is SkillOpt's, cited where it is applied.
 Each line is a JSON object with ``type`` (``model_call`` or ``decision``),
 ``timestamp``, ``epoch``, ``step_type``, and an optional ``call_key`` (the
 stable 4-tuple ``[step_type, epoch, group_index, call_order]`` that names the
-call site). A ``model_call`` made by :func:`ask` also has ``attempt`` (from 1):
+call site). ``timestamp`` is when the line was written, or, for a call a strategy
+writes after it ended (made on another thread, written in the strategy's own order),
+when the call ended. A ``model_call`` made by :func:`ask` also has ``attempt`` (from 1):
 an optimizer call is retried as SkillOpt retries it, one line per attempt; an
 attempt that waited out a network outage also has ``network_waits`` (one entry per
 outage: ``started_at``, ``ended_at``, ``waited_s``, ``error``, ``outcome``).
 
 The call key is never sent to the model client: an optimizer call uses the
 client protocol the walker uses, ``complete(prompt, *, system=...)``, so any
-client works (refactory's live ``DshModelClient`` takes no other keyword;
-#493 G30). While a call is in flight its key is readable through
+client works (#493 G30); only an agent session's own keywords (``cwd``,
+``confine``, ``seal``: :func:`ask`'s ``session``) go beside it, for a client that
+runs agents in a folder. While a call is in flight its key is readable through
 :func:`current_call_key`, for clients that observe calls (the F20 replay picks
 an optimizer call's attempts by it; test doubles key canned replies by it).
 """
@@ -24,7 +27,7 @@ from __future__ import annotations
 
 import json
 import time
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
@@ -89,10 +92,14 @@ class TraceRecorder:
         error: str | None = None,
         attempt: int | None = None,
         network_waits: list[dict[str, Any]] | None = None,
+        timestamp: float | None = None,
     ) -> None:
+        """One model call's line. ``timestamp`` is when the call ended, for a caller that
+        writes it later than that (a strategy that makes calls on other threads and
+        writes them in its own order); now, when not given."""
         entry: dict[str, Any] = {
             "type": "model_call",
-            "timestamp": time.time(),
+            "timestamp": time.time() if timestamp is None else float(timestamp),
             "epoch": self._epoch,
             "step_type": step_type,
             "system_prompt": system,
@@ -175,6 +182,8 @@ def ask(
     *,
     system: str,
     call_key: tuple[str, int, int, int],
+    attempts: int = OPTIMIZER_ATTEMPTS,
+    session: Mapping[str, Any] | None = None,
 ) -> str | None:
     """One optimizer call, retried as SkillOpt retries it, every attempt recorded
     in the trace; ``None`` when every attempt fails.
@@ -203,6 +212,14 @@ def ask(
     The client is called as the walker calls it, ``complete(user, system=...)``;
     ``call_key`` goes to the trace and to :func:`current_call_key` only.
 
+    An agent session -- a call whose agent works with tools in a folder of its own --
+    is one too: ``session`` holds its keywords (``cwd``, ``confine``, ``seal``:
+    `DshModelClient.complete`), given to ``complete`` beside ``system``, and
+    ``attempts`` how many it makes (a session asks for one: the client already retries
+    a transport failure inside it, and its own failure, a timeout included, is no
+    transient reply worth a second paid session). The trace and the listener take it
+    as any call.
+
     A network, DNS or credential-refresh outage is not one of these attempts: the
     model client waits it out inside one ``complete`` and asks again
     (``DshModelClient._wait_for_network``), so an attempt here fails only for a reason
@@ -211,11 +228,11 @@ def ask(
     """
     from refactory_dsh.model import observe_network_waits
 
-    for attempt in range(1, OPTIMIZER_ATTEMPTS + 1):
+    for attempt in range(1, max(1, int(attempts)) + 1):
         with observe_network_waits() as waits:
             try:
                 with optimizer_call(call_key):
-                    output = client.complete(user, system=system)
+                    output = client.complete(user, system=system, **dict(session or {}))
             except _fatal() as exc:
                 error = f"{type(exc).__name__}: {exc}"
                 trace.record_model_call(step_type, system, user, None, call_key=call_key,
