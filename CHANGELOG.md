@@ -15,6 +15,7 @@ Each release lists what changed, and the behaviour changes a user would notice. 
 - **An op can call the run's model.** An op that declares it (`op_model.uses_run_model`) is handed the run's model context on the walker, as on the spine, and the dollar limit refuses it at its work line as it refuses an agent node. A model client the run's code builds during a walk calls on the run's route and DSH home. See [Models](refactory/docs/models.md).
 - **A package can keep an op's folder as its journal.** `Package(journals=...)` names an op's output folder that `graph-control acknowledge` leaves in place and a resume does not hold to the checkpoint, so the op goes on from it. See [Live control](refactory/docs/live-control.md).
 - **A build step's facts reach the pull request and the ending.** A build step can leave a one-line summary (`build_summary`), its run of the new tests on the base (`new_tests_on_base`) and the approved tests it put back (`approved_tests_restored`); the pull request, the run's ending and the final report show them as plain text. A run without them reads exactly as before.
+- **One core block runs a command sealed.** `sealed_command.run` runs a command sealed in a folder under the whole-step cap, its output kept to its tail and its cgroup released however it ends.
 
 ### Changed
 - **A dollar limit on a route it cannot price is refused as the search starts**, before the seed is scored, naming the route and the fix (a priced Claude route, or no `max_cost_usd`); it used to be refused at the first model call.
