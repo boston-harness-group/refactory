@@ -280,7 +280,8 @@ class _ResumeMixin:
                            **({"tools_not_offered": why_not} if (why_not := self._tools_not_offered())
                               else {}),
                            epochs=self.config.epochs, batch_size=self.config.batch_size,
-                           optimizer=self.search_name())
+                           optimizer=self.search_name(),
+                           **({"shape": shape} if (shape := self.search_shape()) else {}))
             return
 
         self._journal("start", mode=self.mode_id, config=self.config.to_dict())
@@ -306,6 +307,7 @@ class _ResumeMixin:
             epochs=self.config.epochs,
             batch_size=self.config.batch_size,
             optimizer=self.search_name(),
+            **({"shape": shape} if (shape := self.search_shape()) else {}),
         )
 
     def _package_sources(self) -> dict[str, dict[str, str]]:

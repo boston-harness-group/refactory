@@ -860,6 +860,14 @@ class Loop(_ResumeMixin, _PartsMixin, _ForwardMixin, _EvaluateMixin, _IncidentsM
         attached = getattr(self, "_custom_strategy", None)
         return str(attached.name) if attached is not None else self.optimizer.name
 
+    def search_shape(self) -> str:
+        """What shapes the search, as the run header says it: the running strategy's
+        ``run_shape`` (an attached custom strategy's, or this loop's own), ``""`` for a
+        search the epochs and batch size shape."""
+        attached = getattr(self, "_custom_strategy", None)
+        strategy = attached if attached is not None else self
+        return str(strategy.run_shape() or "")
+
     def _code_nodes_offered(self, sandbox: tuple[bool, str] | None = None) -> bool:
         """Whether the request describes code nodes: the run allows them and this
         machine can sandbox them (``sandbox``, the request's `snippet.available`

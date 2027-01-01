@@ -931,7 +931,7 @@ class OuterLoop:
         "strategy", "select_parents", "propose", "batch_size", "install", "accepts",
         "update", "should_stop", "on_epoch_end", "report", "memory",
         "strategy_state_dict", "load_strategy_state",
-        "bind_model", "best_candidate", "run_error",
+        "bind_model", "best_candidate", "run_error", "run_shape",
     )
 
     def __init_subclass__(cls, **kwargs: Any) -> None:
@@ -994,6 +994,18 @@ class OuterLoop:
         reason here, and the report says the run failed with it as the error.
         """
         return None
+
+    def run_shape(self) -> str:
+        """What shapes the strategy's search, for the run header; ``""`` when the
+        epochs and batch size do.
+
+        A plain run's header reads ``run · optimizer <name> · <epochs> epoch(s) x
+        <batch>``. A strategy that runs its own loop, and so ignores the epochs and the
+        batch size, returns what shapes its search instead (the team: its agents, its
+        boards and its stage policy), and the header reads ``run · strategy <name> ·
+        <shape>``. It is asked as the run starts, after ``configure``.
+        """
+        return ""
 
     # ── the entry point, in one place ──────────────────────────────────────
     def run(self) -> dict[str, Any]:

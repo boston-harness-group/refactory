@@ -249,6 +249,15 @@ def format_steer(payload: dict[str, Any]) -> str:
             verdicts = [str(verdict) for verdict in gate.get('verdicts') or []]
             accepted = f" (verdicts: {', '.join(verdicts)})" if verdicts else ""
             lines.append(f"Waiting for your answer at {gate_id}{accepted}.")
+            # The card the gate puts to a person, and the files the answer approves: a
+            # caller reading only this command sees what it is answering.
+            prompt = str(gate.get('prompt') or '').strip()
+            if prompt:
+                lines.extend(f"  {line}".rstrip() for line in prompt.splitlines())
+            binds = [str(path) for path in gate.get('binds') or []]
+            if binds:
+                lines.append("The answer approves these files as they are now:")
+                lines.extend(f"  {path}" for path in binds)
             choice = '|'.join(verdicts) or '<verdict>'
             lines.append(f"  refactory steer --run {payload.get('run', '')} "
                          f"--verdict {gate_id}=<{choice}> [--note \"...\"]")
