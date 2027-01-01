@@ -737,10 +737,10 @@ def _record_phases(monkeypatch: Any) -> list[tuple[str, str | None]]:
         finally:
             local.part = None
 
-    def checking(self, phase=None):  # type: ignore[no-untyped-def]
+    def checking(self, phase=None, **kwargs):  # type: ignore[no-untyped-def]
         if getattr(local, "part", None) and phase is not None:
             seen.append((local.part, phase))
-        return checkpoint(self, phase)
+        return checkpoint(self, phase, **kwargs)
 
     monkeypatch.setattr(Loop, "_measure", measuring)
     monkeypatch.setattr(RunBudget, "checkpoint", checking)
