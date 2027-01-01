@@ -20,8 +20,9 @@ run (``_build_wall``) -- and calls ``take_seed``, ``open`` and ``search``:
   test-command grader, with no ``Run``;
 - ``tests/test_team_engine.py`` drives it over fakes.
 
-**The team** (``scheduler.py``, akashgit/refactory#7). ``agents`` agents (default 1, at
-most ``scheduler.MAX_AGENTS``) work at once, each on one task. The ``layout`` arranges them
+**The team** (``scheduler.py``, akashgit/refactory#7). ``agents`` agents (the options'
+default ``scheduler.DEFAULT_AGENTS``, 4; at most ``scheduler.MAX_AGENTS``) work at once,
+each on one task. The ``layout`` arranges them
 (``island.py``): ``flat`` (the default), one board that every agent works on; or
 ``islands``, ``islands`` boards (default 2, each with at least one agent), each with its own
 policy counts, bandit and angle of attack, isolated. The driver's own thread is the
@@ -58,8 +59,9 @@ place:
   task is chosen, the state it is chosen from and the agent it goes to depend on task
   numbers only, never on which call ended first; and its draws come from the engine's
   seed and its number. The trace -- each task's model calls, then its decision, task
-  after task in task order -- is the same but for its times. With one agent the team is
-  the sequential loop it was: each task chosen, made and applied before the next.
+  after task in task order -- is the same but for its times. With one agent (``agents=1``)
+  the team is the sequential loop it was: each task chosen, made and applied before the
+  next.
 - **Resume.** The journaled state holds every task in flight. A run killed with tasks in
   flight resumes by making each again first, in task order, as the same task -- the same
   stage, agent, mode and parents, the same request rebuilt from the board it was chosen

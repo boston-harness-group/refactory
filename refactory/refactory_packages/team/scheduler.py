@@ -52,6 +52,11 @@ from refactory_dsh.workers import noting_workers
 #: The most agents a team may have: each runs a model session (a build is a sealed agent
 #: session with its own process), so a run asks for this many at most at once.
 MAX_AGENTS = 16
+#: The team a run gets when it names none: four agents, the swarm's own default and the
+#: only team with evidence (Swarm Refactory's study: it matched one agent's quality at
+#: equal dollars and finished about 3.6 times sooner). It spends no more in all than one
+#: agent would; it spends it faster.
+DEFAULT_AGENTS = 4
 #: A ticket's fields, as ``Ticket.state_dict`` writes them.
 TICKET_FIELDS = ("task", "stage", "agent", "island", "mark", "current", "target", "mode",
                  "parents", "strategy", "best", "strategy_builds")

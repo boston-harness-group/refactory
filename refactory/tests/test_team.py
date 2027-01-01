@@ -164,11 +164,17 @@ def _parts(root: Path, *, val: bool = True, val_ids: list[str] | None = None) ->
     return path
 
 
+#: The options of a run whose test names none: one agent, the sequential loop these tests
+#: script reply by reply. ``options={}`` is the strategy's own default team.
+SEQUENTIAL = {"agents": 1}
+
+
 def _run(tmp_path: Path, client: Any, *, options: dict[str, Any] | None = None,
          resume: bool = False, val: bool = True, val_ids: list[str] | None = None,
          max_evaluations: int = 3, mode: type = OneKnob, **limits: Any) -> dict[str, Any]:
     """A team run through the Python API (``strategies.create``), with the resource
-    ``limits`` named (``LoopConfig``'s)."""
+    ``limits`` named (``LoopConfig``'s); one agent unless ``options`` say otherwise."""
+    options = SEQUENTIAL if options is None else options
     parts = _parts(tmp_path, val=val, val_ids=val_ids)
     config = LoopConfig(epochs=2, batch_size=1, optimizer="random", seed=1,
                         runs_root=tmp_path / "run", parts_manifest=str(parts),
@@ -281,21 +287,26 @@ def test_a_team_option_it_cannot_take_is_refused_before_any_call_or_rollout(tmp_
     assert client.calls == [] and not (tmp_path / "run" / TRACE).exists()
 
 
-def test_one_agent_on_a_flat_board_by_the_rules_is_the_default_and_the_options_are_recorded(
+def test_four_agents_on_a_flat_board_by_the_rules_is_the_default_and_the_options_are_recorded(
         tmp_path):
-    """``agents=1``, ``layout=flat`` and ``stages=rules`` are the defaults: named, they
+    """``agents=4``, ``layout=flat`` and ``stages=rules`` are the defaults: named, they
     change no request and no decision, and are recorded; nor does ``knobs`` naming the
-    knobs the team edits anyway. With one agent a task's decision names no agent, and on a
-    flat team no island."""
+    knobs the team edits anyway. With several agents a task's decision names its agent,
+    and on a flat team no island. ``agents=1`` is the sequential loop, one agent: its
+    decisions name no agent."""
     plain, optioned = Team(ALPHA, BETA), Team(ALPHA, BETA)
-    _run(tmp_path / "plain", plain)
-    options = {"agents": 1, "layout": "flat", "stages": "rules", "knobs": "instruction"}
+    _run(tmp_path / "plain", plain, options={})
+    options = {"agents": 4, "layout": "flat", "stages": "rules", "knobs": "instruction"}
     report = _run(tmp_path / "optioned", optioned, options=options)
     assert report["strategy_report"]["options"] == options
     assert _decisions(tmp_path / "optioned" / "run")[0]["options"] == options
-    assert [c["prompt"] for c in optioned.calls] == [c["prompt"] for c in plain.calls]
+    assert sorted(c["prompt"] for c in optioned.calls) == sorted(c["prompt"] for c in plain.calls)
     assert _steps(tmp_path / "optioned" / "run") == _steps(tmp_path / "plain" / "run")
     tasks = [d for d in _decisions(tmp_path / "plain" / "run") if "task" in d]
+    assert tasks and all("agent" in d for d in tasks) and not any("island" in d for d in tasks)
+    one = Team(ALPHA, BETA)
+    _run(tmp_path / "one", one, options={"agents": 1})
+    tasks = [d for d in _decisions(tmp_path / "one" / "run") if "task" in d]
     assert tasks and not any("agent" in d or "island" in d for d in tasks)
 
 
@@ -399,7 +410,9 @@ def _cli(tmp_path: Path, client: Any, monkeypatch: pytest.MonkeyPatch, *extra: s
     """``refactory optimize <toy>/<mode> --strategy team`` on the walker, in-process, with
     ``client`` as the model (``routed``: behind ``_Routed``, made with the route the run
     resolved); the parts manifest and ``settings`` come from a profile, as only a profile
-    sets them."""
+    sets them. One agent unless ``extra`` names another team."""
+    if not any(str(flag).startswith("agents=") for flag in extra):
+        extra = ("--strategy-option", "agents=1", *extra)
 
     class ScriptedRoute:
         def __new__(cls, **kwargs: Any) -> Any:

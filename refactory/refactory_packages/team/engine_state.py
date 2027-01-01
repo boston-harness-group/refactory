@@ -27,7 +27,7 @@ from typing import Any, Mapping
 from refactory_packages.team import island as islands_, policy
 from refactory_packages.team.engine import Engine, Shape
 from refactory_packages.team.island import Island
-from refactory_packages.team.scheduler import MAX_AGENTS, Ticket
+from refactory_packages.team.scheduler import DEFAULT_AGENTS, MAX_AGENTS, Ticket
 
 
 def state_dict(engine: Engine) -> dict[str, Any]:
@@ -87,7 +87,7 @@ def load_state_dict(engine: Engine, data: Mapping[str, Any]) -> None:
 def team_shape(options: Mapping[str, Any]) -> Shape:
     """The team the options ask for (``agents``, ``layout``, ``islands``, ``stages``,
     ``shares``); a ``ValueError`` saying what is wrong with any of them."""
-    agents = whole(options.get("agents", 1), "agents", 1, MAX_AGENTS)
+    agents = whole(options.get("agents", DEFAULT_AGENTS), "agents", 1, MAX_AGENTS)
     layout = options.get("layout", "flat")
     if layout not in islands_.LAYOUTS:
         raise ValueError(f"the layout option is one of {', '.join(islands_.LAYOUTS)}, not "
