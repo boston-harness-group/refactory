@@ -111,10 +111,10 @@ file `{problem}`, copied here as `problem.py`. Its one mode, `{name}/{mode}`, ha
 
 It runs from a project's `.factory/packages/` folder (generate it there):
 
-    refactory optimize {name}/{mode} --project <project>
+    refactory optimize {name}/{mode} --strategy team --project <project>
 
-The parts manifest comes from the Task; every generated pack has a val part, for a strategy
-that selects on val. `refactory adopt --run <run> --as <name> --project <project>` writes the
+The parts manifest comes from the Task; the team strategy needs its val part, which every
+generated pack has. `refactory adopt --run <run> --as <name> --project <project>` writes the
 winner's program into a copy of `mode.py` as the knob's default.
 
 `mode.py` is written from `problem.py` (the starting program and the brief are in it as

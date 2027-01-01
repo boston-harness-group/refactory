@@ -295,6 +295,18 @@ def test_a_problem_file_off_the_spec_is_refused_and_nothing_is_written(tmp_path,
     assert not (tmp_path / "out").exists()
 
 
+def test_a_taken_or_bad_name_is_refused_and_nothing_is_written(tmp_path):
+    path = _problem(tmp_path, EVALUATE_PROBLEM)
+    with pytest.raises(ProblemFileError, match="one of refactory's own packages"):
+        problem_files.generate_pack(path, tmp_path / "out", name="team")
+    with pytest.raises(ProblemFileError, match="is not valid"):
+        problem_files.generate_pack(path, tmp_path / "out", name="Bad-Name")
+    assert not (tmp_path / "out").exists()
+    problem_files.generate_pack(path, tmp_path / "out")
+    with pytest.raises(ProblemFileError, match="already exists; no files were written"):
+        problem_files.generate_pack(path, tmp_path / "out")
+
+
 def test_python_m_writes_the_pack_and_says_how_to_run_it(tmp_path):
     path = _problem(tmp_path, EVALUATE_PROBLEM, stem="long_source")
     done = subprocess.run([sys.executable, "-m", "refactory_packages.problem_files", str(path),
@@ -302,7 +314,8 @@ def test_python_m_writes_the_pack_and_says_how_to_run_it(tmp_path):
     assert done.returncode == 0, done.stderr
     assert (tmp_path / "out" / "long_source" / "problem.py").is_file()
     assert done.stdout.splitlines()[-1] == ("run it from its project: refactory optimize "
-                                            "long_source/long_source --project <project>")
+                                            "long_source/long_source --strategy team "
+                                            "--project <project>")
     again = subprocess.run([sys.executable, "-m", "refactory_packages.problem_files", str(path),
                             str(tmp_path / "out")], capture_output=True, text=True, timeout=120)
     assert again.returncode == 2 and "already exists" in again.stderr

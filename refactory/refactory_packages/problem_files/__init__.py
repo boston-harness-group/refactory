@@ -6,7 +6,7 @@ A Swarm problem file is a Python module with a ``BRIEF``, a ``SEED``, one grader
 (`problem_file`). This pack turns one into a pack of its own (`generate`)::
 
     python -m refactory_packages.problem_files job_shop.py <project>/.factory/packages
-    refactory optimize job_shop/job_shop --project <project>
+    refactory optimize job_shop/job_shop --strategy team --project <project>
 
 or, from Python, ``generate_pack(problem_file, out_dir, name=None)``. The generated pack's
 mode has a ``program`` code knob (SEED, or a stub that scores 0 where there is none),

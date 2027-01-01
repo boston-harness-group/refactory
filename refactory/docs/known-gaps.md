@@ -174,6 +174,11 @@ do in the meantime.
   lower on changes that rewrite a whole program.
   *Meanwhile:* use a model with a large output limit for program-rewriting
   searches, and compare runs on the same model.
+- **The team strategy's speed is unmeasured.** `--strategy team` defaults to 4 agents,
+  the team Swarm Refactory's study measured on its own loop (no quality difference
+  detected, about 3.6× faster); this port's speed and quality are unmeasured.
+  *Meanwhile:* compare its run time and score with a default search on the same mode and
+  budget before relying on it.
 
 ## Chains and contracts
 

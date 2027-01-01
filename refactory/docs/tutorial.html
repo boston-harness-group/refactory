@@ -517,8 +517,11 @@ options:
   --evaluator EVALUATOR
                         which runtime scores a candidate: walker (fast) or dsh
                         (the spine) (default: walker)
-  --strategy STRATEGY   which outer loop drives the search, e.g. default or
-                        skillopt (default: default)
+  --strategy STRATEGY   which outer loop drives the search, e.g. default,
+                        gepa, skillopt or team (a team of agents researching,
+                        planning, building and reviewing a mode&#x27;s text and
+                        code knobs; `refactory help` lists every strategy)
+                        (default: default)
   --intent INTENT       what the run is for, in your words; seeds the ledger
                         the agents read
   --seed-results SEED_RESULTS

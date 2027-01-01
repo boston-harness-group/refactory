@@ -1,0 +1,28 @@
+{
+  "id": "cost-capped-models-are-in-prices",
+  "scope": {
+    "paths": [
+      "refactory/refactory_dsh/prices.py",
+      "refactory/refactory_dsh/budgets.py",
+      "refactory/refactory_packages/team/**",
+      "refactory/refactory_packages/team_design/**"
+    ],
+    "phases": [
+      "implement",
+      "review"
+    ]
+  },
+  "claim": "Add a model to prices.py before a cost-capped run uses it: under max_cost_usd a call the table cannot price is refused before it spends.",
+  "why": "Only the Anthropic API and Opus and Sonnet 5.5 on Vertex are priced; a team run on another model (the README's DeepSeek example, a new Claude model) is refused as unpriced, which reads as a team failure rather than a missing price.",
+  "anchors": [
+    "refactory/refactory_dsh/prices.py::unpriced",
+    "refactory/refactory_dsh/budgets.py::RunBudget.require_priced_route"
+  ],
+  "evidence": [
+    "refactory/docs/cli.md#dollar-limits"
+  ],
+  "helpful": 0,
+  "harmful": 0,
+  "last_verified_sha": "b9642bce4e4671c386184e2987c6c4e671a1a23d",
+  "status": "active"
+}

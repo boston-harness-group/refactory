@@ -13,7 +13,8 @@ single score, so a part holds the one item that asks for it):
 The parts manifest says so (``parts_manifest``), and the loop takes it from the Task. Each
 item shows the composed brief (``problem``), whether its grader reads what ``main()``
 returned (``runs_main``) and how long that run may take (``timeout_s``); the problem
-file's FILES are laid next to program.py in every item's pass (``item_files``).
+file's FILES are laid next to program.py in every item's pass (``item_files``), and a
+team build's folder holds them too (``build_files``).
 
 A grader's feedback is the item record's prediction and, for an invalid result, its
 reason (``VerifyResult.details``): the train side shows both. An invalid result scores 0.
@@ -123,6 +124,12 @@ class ProblemTask(Task):
         self.problem = problem_file.load(self.problem_file, default_name=self.default_name)
         self.roles = item_roles(self.problem)
         super().__init__(_Items(self.problem, type(self).item_files))
+
+    def build_files(self) -> dict[str, str | bytes]:
+        """The problem's FILES, which a team build's folder holds read only
+        (`refactory_packages.team.problem.task_files`), as Swarm puts them in each agent's
+        scratch directory."""
+        return dict(self.problem.files)
 
     def parts_manifest(self) -> dict[str, list[str]]:
         """One item per part: train, val, and test where the problem file has a ``test``."""
